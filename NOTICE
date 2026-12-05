@@ -1,0 +1,21 @@
+Tekt Orbiter
+Copyright (c) 2026 Anant Corporation
+
+This product includes software developed by Anant Corporation:
+Tekt Orbiter (the Orbit desktop companion and the Orbit Link browser extension),
+https://github.com/Anant/tekt.orbiter
+
+Attribution required. If you distribute this software, a modified version of it, or a product
+that includes substantial portions of it, you must:
+
+  1. keep the LICENSE and this NOTICE file with every copy, and
+  2. state, in the product's documentation (README or About screen) and in any source or
+     binary distribution, that it is "Based on Tekt Orbiter by Anant Corporation
+     (https://github.com/Anant/tekt.orbiter)", and say which parts you changed.
+
+Trademarks. "Tekt", "Orbit", "Orbit Link" and the robot mark are not licensed to you except to
+state the attribution above. Do not use them to suggest your product is made or endorsed by
+Anant Corporation.
+
+Third-party components are used under their own licenses; see each dependency's license in the
+package manifests (package.json, Cargo.toml) and their lockfiles.
