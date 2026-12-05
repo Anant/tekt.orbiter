@@ -5,10 +5,17 @@ The detailed sequencing and dependency graph stay in [`.manage/ROADMAP.md`](.man
 this file groups the same work into milestones and says, for every next action, whether it needs a
 decision first or is ready to build.
 
-**Tracking.** Work is done in GitHub issues in this repository. Each issue is mirrored to the
-owner's Notion system of record, which is where status and next actions are managed. Labels used here:
-`clarify` = needs a decision or a written spec before anyone builds; `execute` = ready to build.
-(Proposed labels, not yet created.)
+**Tracking.** Work is done in GitHub issues in this repository, grouped on milestones
+[v0.2](https://github.com/Anant/tekt.orbiter/milestone/1),
+[v0.3](https://github.com/Anant/tekt.orbiter/milestone/2),
+[v0.4](https://github.com/Anant/tekt.orbiter/milestone/3),
+[v0.5](https://github.com/Anant/tekt.orbiter/milestone/4) and
+[v0.6](https://github.com/Anant/tekt.orbiter/milestone/5).
+Each issue is mirrored to the owner's Notion system of record, which is where status and next
+actions are managed. The Type column uses the repository labels
+[`clarify`](https://github.com/Anant/tekt.orbiter/labels/clarify) (needs a decision or a written
+spec before anyone builds) and [`execute`](https://github.com/Anant/tekt.orbiter/labels/execute)
+(ready to build).
 
 **What Orbiter is.** A desktop companion (the Orbit robot) and the Orbit Link browser extension
 that start, find and organise a person's AI chats (ChatGPT, Claude, Grok, later more) on their own
@@ -27,7 +34,7 @@ Orbit Link extension (save from Chrome/Edge/Firefox, import existing Claude and 
 projects); index mirrors the provider (renames refreshed, removed projects dropped). Details in
 `CHANGELOG.md`.
 
-## v0.2 — A dependable chat index, plus Linkwarden
+## [v0.2](https://github.com/Anant/tekt.orbiter/milestone/1) — A dependable chat index, plus Linkwarden
 
 Goal: the index you already have is fast, durable and installable by a non-developer, and your
 saved chat and project links reach your own Linkwarden through `tekt.leaves`.
@@ -43,9 +50,9 @@ saved chat and project links reach your own Linkwarden through `tekt.leaves`.
 | Install instructions: show where to get and how to load the extension | #46 | EXECUTE | Install-page draft already exists in `.manage` |
 | Release Chrome and Firefox zips | #40 | EXECUTE | Firefox packaging format to confirm |
 | Cannot rename the browser node after connecting | #47 | CLARIFY | Needs repro steps and the expected behaviour |
-| Linkwarden sync via tekt.leaves (proposed new issue) | new | CLARIFY | Decide: one-way push or two-way; which Linkwarden collection and tags per chat/project; per-user token handling; whether chats are "links" or only projects are |
+| Linkwarden sync through tekt.leaves | [#50](https://github.com/Anant/tekt.orbiter/issues/50) | CLARIFY | Decide: one-way push or two-way; which Linkwarden collection and tags per chat/project; per-user token handling; whether chats are "links" or only projects are |
 
-## v0.3 — Accounts, projects and providers
+## [v0.3](https://github.com/Anant/tekt.orbiter/milestone/2) — Accounts, projects and providers
 
 Goal: one index across accounts and kinds of chat, with chats started in the right project.
 
@@ -53,22 +60,25 @@ Goal: one index across accounts and kinds of chat, with chats started in the rig
 | --- | --- | --- | --- |
 | Organise by account and chat type | #31 | EXECUTE | After #6 |
 | Combined project list; start a chat on a project; assign across accounts | #34, #35, #33 | EXECUTE | After #31; #33 needs the multi-account model from #31 |
-| Rename and organise chats into tasks, routines, reference, projects (proposed new issue) | new | CLARIFY | Naming convention first: `<prefix><area/project> - <outcome>` per the owner's thread-naming rule; decide manual-confirm vs automatic |
-| Update mechanism for the app and extension | #45 | CLARIFY | Decide update source (GitHub releases vs the user's S3/proxy), signing, per-browser handling. No updater exists today |
+| Install Orbiter through a Claude Code skill | [#51](https://github.com/Anant/tekt.orbiter/issues/51) | CLARIFY | A skill install path beside the download installers |
+| Naming convention for synced files and organised chats | [#54](https://github.com/Anant/tekt.orbiter/issues/54) | CLARIFY | Written convention: `<prefix><area/project> - <outcome>` |
+| Rename and organise chats into tasks, routines, reference and projects | [#55](https://github.com/Anant/tekt.orbiter/issues/55) | CLARIFY | After [#54](https://github.com/Anant/tekt.orbiter/issues/54); decide manual-confirm vs automatic |
+| Update mechanism for the app and extension | #45 | CLARIFY | Build follows the update-source decision in [#56](https://github.com/Anant/tekt.orbiter/issues/56). No updater exists today |
+| Decision record: update source and signing | [#56](https://github.com/Anant/tekt.orbiter/issues/56) | CLARIFY | Split from #45: GitHub releases vs the user's S3/proxy, signing, per-browser handling |
 | Claude Code and Codex sessions | #5 | CLARIFY | Held by decision until signed-in machines are available |
 | Send a prompt to a found chat (prime, never submit) | #11 | CLARIFY | Can only be confirmed signed in |
 | Perplexity, Grok beyond the website | #19, #20 | CLARIFY | Backlog / potential |
 
-## v0.4 — Browser control
+## [v0.4](https://github.com/Anant/tekt.orbiter/milestone/3) — Browser control
 
 Goal: Orbiter can run and control a person's browser to index and rename chats in the background.
 
 | Item | Issue | Type | Notes |
 | --- | --- | --- | --- |
 | Bundled browser control, session reuse, background index and rename | #42 | CLARIFY | Cannot start until decided: how the signed-in session is held (today's rule is "never stores passwords or cookies"), the browser automation approach, how captchas and 2FA are handed back to the person, and provider terms of service. A local-only first phase is the proposed way to learn without a cloud store |
-| Spec the first phase of #42 (proposed new issue) | new | CLARIFY | A written decision record, then EXECUTE issues per phase |
+| Spec the first phase of #42 | [#57](https://github.com/Anant/tekt.orbiter/issues/57) | CLARIFY | A written decision record, then EXECUTE issues per phase |
 
-## v0.5 — Orbits: shared spaces and sync
+## [v0.5](https://github.com/Anant/tekt.orbiter/milestone/4) — Orbits: shared spaces and sync
 
 Goal: a person's index syncs to storage they own, and people can join an orbit to share parts of it.
 
@@ -78,19 +88,22 @@ Goal: a person's index syncs to storage they own, and people can join an orbit t
 | Deployment modes (local SQLite / hosted Postgres) | #16 | CLARIFY | After #14 |
 | Queue and addressing between nodes (for example per-project addresses) | #39 | CLARIFY | Security model, who may post to a queue |
 | Mobile client, read-only | #15 | CLARIFY | After #16 |
-| Sync the index to the person's own S3 bucket (proposed new issue) | new | CLARIFY | Format, one-way vs two-way, per-person isolation, conflicts |
-| Ledger of every item and where it was sent (proposed new issue) | new | CLARIFY | Extends #6 tombstones |
-| Naming convention for synced files (proposed new issue) | new | CLARIFY | Written convention |
+| Sync the index to the person's own S3 bucket | [#52](https://github.com/Anant/tekt.orbiter/issues/52) | CLARIFY | Format, one-way vs two-way, per-person isolation, conflicts |
+| Ledger of every item and where it was sent | [#53](https://github.com/Anant/tekt.orbiter/issues/53) | CLARIFY | Extends #6 tombstones |
+| Personal sandbox, joining an orbit, and an invite page | [#58](https://github.com/Anant/tekt.orbiter/issues/58) | CLARIFY | Join/invite flow and a personal invite page; with #14 |
+| A managed bucket as a sync target | [#59](https://github.com/Anant/tekt.orbiter/issues/59) | CLARIFY | Anant/Konotree account option beside one's own S3 |
+| Sync through a shared folder (OneDrive, iCloud, Google Drive) | [#60](https://github.com/Anant/tekt.orbiter/issues/60) | CLARIFY | After #6, so two machines can merge |
+| Change detection for Google Drive and OneDrive | [#61](https://github.com/Anant/tekt.orbiter/issues/61) | CLARIFY | Low priority; polling or each provider's change feed |
+| Dogfood on Anant's inventory, then a 4–5 person shared demo | [#63](https://github.com/Anant/tekt.orbiter/issues/63) | CLARIFY | Needs #14 and a storage target |
 | Local bot API and MCP over the index | draft in `.manage` | CLARIFY | After #7 and #14 |
 
-## v0.6 — Archive
+## [v0.6](https://github.com/Anant/tekt.orbiter/milestone/5) — Archive
 
 Goal: everything a person has organised can be archived to storage they control.
 
 | Item | Issue | Type | Notes |
 | --- | --- | --- | --- |
-| Save full conversation content into the index and archive it (proposed new issue) | new | CLARIFY | Reverses "never message content" in today's principles; needs an explicit decision, consent model and storage target |
-| Browsable map of what has been captured (proposed new issue) | new | CLARIFY | After the index is shared and synced |
+| Content capture and archive: decision record | [#62](https://github.com/Anant/tekt.orbiter/issues/62) | CLARIFY | Reverses "never message content" in today's principles; needs an explicit decision, consent model and storage target. The browsable map of what has been captured is part of this decision, after the index is shared and synced |
 
 ## Parked / outside this repository
 
@@ -100,19 +113,19 @@ Goal: everything a person has organised can be archived to storage they control.
 - Portal manager with widget specs; exploratory tools that spider a whole organisation — likely other
   repositories (tekt.md, arkitype, the observer line). Decide where before filing here.
 
-## Proposed new issues (not filed yet)
+## Filed from this proposal
 
-1. Linkwarden sync through tekt.leaves (decision record, then build)
-2. Orbiter install path as a Claude Code skill
-3. Sync a person's index to their own S3 bucket
-4. Ledger of items and destinations
-5. Naming convention for synced and organised chats
-6. Rename and organise chats into tasks, routines, reference, projects
-7. Update mechanism for the app and extension (split from #45 once decided)
-8. Spec the first phase of bundled browser control (#42)
-9. Personal sandbox and joining an orbit (join/invite flow, personal invite page)
-10. Konotree-managed bucket as a sync target
-11. Shared-folder sync (OneDrive, iCloud, Google Drive)
-12. Content capture and archive (decision record)
-13. Change detection for Google Drive and OneDrive (low priority)
-14. Dogfood: run Orbiter on Anant's own inventory, and a 4–5 person shared-bucket demo
+1. [#50](https://github.com/Anant/tekt.orbiter/issues/50) Linkwarden sync through tekt.leaves — [v0.2](https://github.com/Anant/tekt.orbiter/milestone/1)
+2. [#51](https://github.com/Anant/tekt.orbiter/issues/51) Install Orbiter through a Claude Code skill — [v0.3](https://github.com/Anant/tekt.orbiter/milestone/2)
+3. [#52](https://github.com/Anant/tekt.orbiter/issues/52) Sync a person's index to their own S3 bucket — [v0.5](https://github.com/Anant/tekt.orbiter/milestone/4)
+4. [#53](https://github.com/Anant/tekt.orbiter/issues/53) Ledger of every item and where it has been sent — [v0.5](https://github.com/Anant/tekt.orbiter/milestone/4)
+5. [#54](https://github.com/Anant/tekt.orbiter/issues/54) Naming convention for synced files and organised chats — [v0.3](https://github.com/Anant/tekt.orbiter/milestone/2)
+6. [#55](https://github.com/Anant/tekt.orbiter/issues/55) Rename and organise chats into tasks, routines, reference and projects — [v0.3](https://github.com/Anant/tekt.orbiter/milestone/2)
+7. [#56](https://github.com/Anant/tekt.orbiter/issues/56) Decision record: update source and signing — [v0.3](https://github.com/Anant/tekt.orbiter/milestone/2)
+8. [#57](https://github.com/Anant/tekt.orbiter/issues/57) Spec the first phase of bundled browser control (#42) — [v0.4](https://github.com/Anant/tekt.orbiter/milestone/3)
+9. [#58](https://github.com/Anant/tekt.orbiter/issues/58) Personal sandbox, joining an orbit, and an invite page — [v0.5](https://github.com/Anant/tekt.orbiter/milestone/4)
+10. [#59](https://github.com/Anant/tekt.orbiter/issues/59) A managed bucket as a sync target — [v0.5](https://github.com/Anant/tekt.orbiter/milestone/4)
+11. [#60](https://github.com/Anant/tekt.orbiter/issues/60) Sync through a shared folder in OneDrive, iCloud or Google Drive — [v0.5](https://github.com/Anant/tekt.orbiter/milestone/4)
+12. [#61](https://github.com/Anant/tekt.orbiter/issues/61) Change detection for Google Drive and OneDrive — [v0.5](https://github.com/Anant/tekt.orbiter/milestone/4)
+13. [#62](https://github.com/Anant/tekt.orbiter/issues/62) Content capture and archive: decision record — [v0.6](https://github.com/Anant/tekt.orbiter/milestone/5)
+14. [#63](https://github.com/Anant/tekt.orbiter/issues/63) Dogfood: Anant's inventory, then a 4–5 person shared demo — [v0.5](https://github.com/Anant/tekt.orbiter/milestone/4)
