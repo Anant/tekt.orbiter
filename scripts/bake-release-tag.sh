@@ -29,7 +29,8 @@ def once(name, old, new):
     if baked.count("ORBIT_RELEASE_TAG_DEFAULT") != 1:
         raise SystemExit(f"{name} lost its sentinel. The published script would reject its own tag.")
     path = out / name
-    path.write_text(baked)
+    # Text mode on Windows turns LF into CRLF, and sh then rejects `set -eu`.
+    path.write_bytes(baked.encode("utf-8"))
     if name.endswith(".sh"):
         path.chmod(0o755)
 

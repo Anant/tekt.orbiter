@@ -150,6 +150,11 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
 }
 
 fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Result<(), String> {
+    let existed: bool = conn
+        .query_row("SELECT 1 FROM items WHERE id = ?1", [id], |_| Ok(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .is_some();
     conn.execute(
         "INSERT INTO items (
             id, type, title, provider, url, folder, note, pinned, updated, project_id,
@@ -184,8 +189,11 @@ fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Resul
         ],
     )
     .map_err(|e| e.to_string())?;
-    // Tags travel with a backup. A save that does not mention them keeps the ones already stored:
-    // the window may not have seen a tag added since it loaded.
+    // A backup of a new row carries its tags. An ordinary save of a row that already exists
+    // does not: the window's copy can still list a tag that item_tag has since removed.
+    if existed {
+        return Ok(());
+    }
     sync_tags(conn, id, item)
 }
 
@@ -271,14 +279,14 @@ fn bury(conn: &Connection, id: &str, reason: &str, at: i64) -> Result<(), String
     conn.execute("DELETE FROM items WHERE id = ?1", [id])
         .map_err(|e| e.to_string())?;
     // A chat filed under a project that has just gone would otherwise point at nothing.
-    // `updated` moves with the clear, so a window snapshot from before the deletion does not
-    // write the dead project id back on its next save.
+    // The chat's own revision stays. Moving it would either go backwards or leave the window
+    // unable to save a later pin. `project_is_live` refuses the dead link on the next write.
     ensure_tags(conn)?;
     conn.execute("DELETE FROM item_tags WHERE item_id = ?1", [id])
         .map_err(|e| e.to_string())?;
     conn.execute(
-        "UPDATE items SET project_id = '', updated = ?2 WHERE project_id = ?1",
-        params![id, at],
+        "UPDATE items SET project_id = '' WHERE project_id = ?1",
+        [id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -439,7 +447,11 @@ pub fn save_window(conn: &Connection, document: &Value, removed: &[String]) -> R
         bury(&tx, id, "user", now_ms())?;
     }
     if let Some(items) = document.get("items").and_then(Value::as_array) {
-        for item in items {
+        // Projects first. A chat earlier in the same save can name a project that has not
+        // been inserted yet; checking the database alone would drop that link.
+        let mut items = items.clone();
+        items.sort_by_key(|item| if item["type"] == "project" { 0 } else { 1 });
+        for item in &items {
             write_window_item(&tx, item)?;
         }
     }
@@ -783,7 +795,7 @@ mod tests {
             .find(|item| item["id"] == "c")
             .unwrap();
         assert_eq!(chat["projectId"], "");
-        assert!(chat["updated"].as_i64().unwrap() > 10);
+        assert_eq!(chat["updated"], 10);
         // The window still has the chat filed under the project, at the old revision.
         save_window(
             &conn,
@@ -835,5 +847,40 @@ mod tests {
         .unwrap();
         let loaded = load_value(&conn).unwrap();
         assert_eq!(loaded["items"][0]["tags"][0], "finance");
+        // Removing the tag, then saving the window's old copy of it, must not put it back.
+        conn.execute(
+            "DELETE FROM item_tags WHERE item_id = 'a' AND tag = 'finance'",
+            [],
+        )
+        .unwrap();
+        let mut stale = entry("a", "chat", "", 40);
+        stale["tags"] = json!(["finance"]);
+        save_window(&conn, &json!({ "items": [stale] }), &[]).unwrap();
+        let loaded = load_value(&conn).unwrap();
+        assert!(loaded["items"][0]["tags"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_chat_keeps_its_link_when_the_project_is_later_in_the_same_save() {
+        let (_dir, conn) = db();
+        save_window(
+            &conn,
+            &json!({
+                "items": [
+                    entry("c", "chat", "p", 50),
+                    entry("p", "project", "", 10)
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+        let loaded = load_value(&conn).unwrap();
+        let chat = loaded["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "c")
+            .unwrap();
+        assert_eq!(chat["projectId"], "p");
     }
 }
