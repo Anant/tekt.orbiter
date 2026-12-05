@@ -2,6 +2,7 @@
 name = "orbit"
 version = "0.1.0"
 description = "Orbit: a local desktop robot launcher for AI chats and projects"
+license-file = "../LICENSE"
 edition = "2021"
 rust-version = "1.90"
 
