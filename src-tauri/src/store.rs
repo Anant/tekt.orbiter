@@ -146,7 +146,11 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         let _ = conn.execute_batch("ROLLBACK");
         return Err(error);
     }
-    conn.execute_batch("COMMIT").map_err(|e| e.to_string())
+    if let Err(error) = conn.execute_batch("COMMIT") {
+        let _ = conn.execute_batch("ROLLBACK");
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Result<(), String> {
@@ -321,9 +325,15 @@ fn write_window_item(conn: &Connection, item: &Value) -> Result<(), String> {
     // Opening a chat stamps `updated` without the window having seen a rename that landed
     // since it loaded. The provider title stays unless this row is one the person edited.
     let mut item = item.clone();
-    if let Some((stored_title, edited)) = stored_title(conn, id)? {
-        if !edited {
+    if let Some((stored_title, edited, stored_project, stored_updated)) = stored_row(conn, id)? {
+        let window_edited = item["titleEditedByUser"].as_bool().unwrap_or(false);
+        if !edited && !window_edited {
             item["title"] = Value::String(stored_title);
+        }
+        // A pin does not move `updated`. The same revision is not proof the window has seen a
+        // link the service cleared, so that link stays cleared until a newer edit sets it.
+        if updated <= stored_updated {
+            item["projectId"] = Value::String(stored_project);
         }
     }
     let project = item["projectId"].as_str().unwrap_or("").to_string();
@@ -333,11 +343,11 @@ fn write_window_item(conn: &Connection, item: &Value) -> Result<(), String> {
     insert_item(conn, &item, id, origin)
 }
 
-fn stored_title(conn: &Connection, id: &str) -> Result<Option<(String, bool)>, String> {
+fn stored_row(conn: &Connection, id: &str) -> Result<Option<(String, bool, String, i64)>, String> {
     conn.query_row(
-        "SELECT title, title_edited_by_user FROM items WHERE id = ?1",
+        "SELECT title, title_edited_by_user, project_id, updated FROM items WHERE id = ?1",
         [id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )
     .optional()
     .map_err(|e| e.to_string())
@@ -882,5 +892,58 @@ mod tests {
             .find(|item| item["id"] == "c")
             .unwrap();
         assert_eq!(chat["projectId"], "p");
+    }
+
+    #[test]
+    fn a_window_title_edit_is_kept_when_the_stored_flag_is_still_false() {
+        let (_dir, conn) = db();
+        save_window(
+            &conn,
+            &json!({ "items": [entry("a", "chat", "", 10)] }),
+            &[],
+        )
+        .unwrap();
+        let mut edited = entry("a", "chat", "", 40);
+        edited["title"] = json!("Chosen here");
+        edited["titleEditedByUser"] = json!(true);
+        save_window(&conn, &json!({ "items": [edited] }), &[]).unwrap();
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(loaded["items"][0]["title"], "Chosen here");
+        assert_eq!(loaded["items"][0]["titleEditedByUser"], true);
+    }
+
+    #[test]
+    fn a_project_that_returns_does_not_revive_a_link_the_window_has_not_seen_cleared() {
+        let (_dir, conn) = db();
+        save_window(
+            &conn,
+            &json!({
+                "items": [
+                    entry("p", "project", "", 10),
+                    entry("c", "chat", "p", 10)
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+        save_import(&conn, &[], &["p".to_string()]).unwrap();
+        save_window(
+            &conn,
+            &json!({ "items": [entry("p", "project", "", 9_000_000_000_000)] }),
+            &[],
+        )
+        .unwrap();
+        let mut pinned = entry("c", "chat", "p", 10);
+        pinned["pinned"] = json!(true);
+        save_window(&conn, &json!({ "items": [pinned] }), &[]).unwrap();
+        let loaded = load_value(&conn).unwrap();
+        let chat = loaded["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "c")
+            .unwrap();
+        assert_eq!(chat["projectId"], "");
+        assert_eq!(chat["pinned"], true);
     }
 }

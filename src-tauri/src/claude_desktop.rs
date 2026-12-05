@@ -247,12 +247,32 @@ fn replace_without_deleting(tmp: &Path, path: &Path) -> Option<String> {
     if !path.exists() {
         return fs::rename(tmp, path).err().map(|error| error.to_string());
     }
-    let aside = path.with_file_name(format!(
-        "{}.aside",
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "config".into())
-    ));
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config".into());
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let aside = (0..100).find_map(|suffix| {
+        let candidate = dir.join(format!(
+            "{name}.{}.{}.{suffix}.aside",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|since| since.as_nanos())
+                .unwrap_or(0)
+        ));
+        if candidate.exists() {
+            None
+        } else {
+            Some(candidate)
+        }
+    });
+    let Some(aside) = aside else {
+        return Some(format!(
+            "Could not choose a temporary name beside {}.",
+            path.display()
+        ));
+    };
     if let Err(error) = fs::rename(path, &aside) {
         return Some(error.to_string());
     }

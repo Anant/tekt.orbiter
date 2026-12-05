@@ -154,6 +154,17 @@ fn paired_clients(app: &AppHandle) -> Vec<PairedClient> {
 /// Rotating the token is how a user revokes a browser they no longer trust: every paired
 /// extension stops being able to write until it pairs again.
 pub fn rotate_token(app: &AppHandle) -> Result<(), String> {
+    // The token lock is taken before the database, which is the same order pairing uses.
+    // Closing the window while the lock is held means a pairing request cannot observe an open
+    // window and then read the token this rotation is about to install.
+    let held: State<Option<Arc<Service>>> = app.state();
+    let service = held.inner().as_ref().cloned();
+    let mut token_guard = service
+        .as_ref()
+        .map(|service| service.token.lock().unwrap_or_else(PoisonError::into_inner));
+    if let Some(service) = service.as_ref() {
+        close_pairing(service);
+    }
     let state: State<Database> = app.state();
     let db = state.0.lock().map_err(|e| e.to_string())?;
     let token: String = db
@@ -164,11 +175,8 @@ pub fn rotate_token(app: &AppHandle) -> Result<(), String> {
     db.execute("DELETE FROM paired", [])
         .map_err(|e| e.to_string())?;
     drop(db);
-    // The token captured at startup would otherwise keep accepting the revoked value, including
-    // on the MCP and rename routes, until Orbit was quit.
-    let held: State<Option<Arc<Service>>> = app.state();
-    if let Some(service) = held.inner().as_ref() {
-        *service.token.lock().unwrap_or_else(PoisonError::into_inner) = token;
+    if let Some(guard) = token_guard.as_mut() {
+        **guard = token;
     }
     Ok(())
 }
@@ -340,17 +348,28 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                     origin,
                 ),
                 ref caller => {
-                    remember_paired(app, caller, agent.as_deref());
+                    // Held across the window check and the token read. Unpairing takes the same
+                    // lock before it closes the window and rotates the token, so this request
+                    // either returns the token that rotation will revoke, or finds the window
+                    // already closed.
                     let token = service
                         .token
                         .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clone();
-                    json(
-                        200,
-                        serde_json::json!({ "token": token }).to_string(),
-                        origin,
-                    )
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if pairing_seconds(service) == 0 {
+                        error(
+                            403,
+                            "Open Orbit, go to Preferences and choose Pair a browser, then try again.",
+                            origin,
+                        )
+                    } else {
+                        remember_paired(app, caller, agent.as_deref());
+                        json(
+                            200,
+                            serde_json::json!({ "token": token.clone() }).to_string(),
+                            origin,
+                        )
+                    }
                 }
             },
             Route::Chats => match caller {
