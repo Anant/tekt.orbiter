@@ -5,7 +5,7 @@ import { currentMonitor, getCurrentWindow, LogicalPosition, LogicalSize } from '
 import { listen } from '@tauri-apps/api/event';
 import { providers, searchItems, validateChatUrl } from './providers.mjs';
 import { anchorOf, place } from './placement.mjs';
-import { loadData, saveData, openDestination, emptyData, sanitizeData, type Data } from './storage';
+import { loadData, saveData, openDestination, emptyData, sanitizeData, watchWorkspace, workspaceSource, type Data } from './storage';
 import type { Item } from './types';
 
 // Loaded only when the robot is on, so Three.js is never fetched or parsed when it is off.
@@ -68,6 +68,7 @@ export default function App() {
   const drag=useRef<{x:number;y:number;moved:boolean}|null>(null);
   const [caps,setCaps]=useState<{os:string;shortcut_label:string;tray:boolean;shortcut:boolean}|null>(null);
   const [service,setService]=useState<ServiceInfo|null>(null);
+  const [live,setLive]=useState(false);
   const [pairing,setPairing]=useState(0);
   const [compact,setCompact]=useState(false);
   const searchRef=useRef<HTMLInputElement>(null);
@@ -94,7 +95,7 @@ export default function App() {
     document.addEventListener('keydown',trap);
     return()=>{document.removeEventListener('keydown',trap);previous?.focus();};
   },[modal,remove]);
-  useEffect(()=>{loadData().then(value=>{setData(value);setReady(true);}).catch(()=>{setLoadingError(true);setNotice('Could not read saved data. Reload to try again; saving is paused.');});},[]);
+  useEffect(()=>{loadData().then(value=>{setData(value);setLive(workspaceSource==='http');setReady(true);}).catch(()=>{setLoadingError(true);setNotice('Could not read saved data. Reload to try again; saving is paused.');});},[]);
   useEffect(()=>{
     if(!ready) return;
     // The freshest state is saved, not the one captured when this effect was queued, so a save
@@ -203,11 +204,11 @@ export default function App() {
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
   useEffect(()=>{
-    if(!native)return;
     // The browser extension posts to the companion service, which saves to SQLite and then sends
     // the items here. Merging the payload rather than re-reading keeps a concurrent window save
-    // from dropping them.
-    const subscription=listen<Item[]>('chats-added',event=>{
+    // from dropping them. The browser preview polls the same workspace.
+    const stop=watchWorkspace(payload=>{
+      const event={payload};
       const arriving=sanitizeData({items:event.payload}).items;
       if(!arriving.length)return;
       // An arriving entry is either new, or one already saved that the service has just filed under
@@ -220,7 +221,7 @@ export default function App() {
       if(refiled)said.push(`Filed ${refiled} ${refiled===1?'chat':'chats'} under ${refiled===1?'its project':'their projects'}.`);
       setNotice(said.join(' '));
     });
-    return()=>{void subscription.then(unlisten=>unlisten());};
+    return stop;
   },[]);
   const refreshService=()=>{void invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setPairing(info?.pairing_seconds??0);}).catch(()=>setService(null));};
   useEffect(()=>{if(native)refreshService();},[]);
@@ -292,7 +293,7 @@ export default function App() {
     return <div className="result-row"><button className="result-main" onClick={()=>void openItem(item)}><span className={`item-icon ${item.type}`} style={{color:provider?.color}}>{item.type==='project'?<Folder size={18}/>:<MessageSquare size={18}/>}</span><span><strong>{item.title}</strong><small>{provider?.name} <span>·</span> {item.type==='project'?'Project':'Saved chat'}{item.note&&` · ${item.note}`}</small></span><ChevronRight size={16}/></button><button className={`icon-button ${item.pinned?'pinned':''}`} aria-label={`${item.pinned?'Unpin':'Pin'} ${item.title}`} onClick={()=>updateItems(items=>items.map(i=>i.id===item.id?{...i,pinned:!i.pinned}:i))}><Pin size={14}/></button><button className="icon-button delete" aria-label={`Delete ${item.title}`} onClick={()=>setRemove(item.id)}><Trash2 size={14}/></button></div>;
   };
   return <div className={`${native?`app native${compact?' compact':''}`:'app browser'}${data.settings.robot?'':' flat'}`}>
-    {!native&&<><header className="page-header"><a className="brand" href="#"><span className="brand-symbol">◉</span> orbit<span className="version">EARLY BUILD 01</span></a><span className="header-caption">Your AI workspace, within reach.</span><button className="outline-button" onClick={()=>navigate('settings')}><SettingsIcon size={15}/> Preferences</button></header><aside className="intro"><div className="eyebrow"><span/> DESKTOP COMPANION</div><h1>A small robot. <br/>A doorway to <br/><em>all your work.</em></h1><p>Start a conversation, pick up a thread,<br/>or return to your next big idea.</p><div className="intro-rule"/><div className="principles"><span><ShieldCheck size={16}/> Your accounts. Your subscriptions.</span><span><Folder size={16}/> Chats and projects, together.</span><span><Command size={16}/> One shortcut away.</span></div><div className="preview-label"><span className="status-dot"/> Interactive browser preview <small>The floating companion runs in the desktop app.</small></div></aside></>}
+    {!native&&<><header className="page-header"><a className="brand" href="#"><span className="brand-symbol">◉</span> orbit<span className="version">EARLY BUILD 01</span></a><span className="header-caption">Your AI workspace, within reach.</span><button className="outline-button" onClick={()=>navigate('settings')}><SettingsIcon size={15}/> Preferences</button></header><aside className="intro"><div className="eyebrow"><span/> DESKTOP COMPANION</div><h1>A small robot. <br/>A doorway to <br/><em>all your work.</em></h1><p>Start a conversation, pick up a thread,<br/>or return to your next big idea.</p><div className="intro-rule"/><div className="principles"><span><ShieldCheck size={16}/> Your accounts. Your subscriptions.</span><span><Folder size={16}/> Chats and projects, together.</span><span><Command size={16}/> One shortcut away.</span></div><div className="preview-label"><span className="status-dot"/> Interactive browser preview <small>{live?'Reading the workspace from Orbit on this computer.':'Orbit is not running, so this preview is using this browser only.'}</small></div></aside></>}
     <main className={`companion ${expanded?'expanded':'collapsed'}${placement.above?' above':''}`} style={{'--shift':`${placement.shift}px`,'--pill-shift':`${placement.pill}px`} as CSSProperties}>
       <div className="robot-stage" data-tauri-drag-region><div className="robot-halo"/><button className="robot-button" aria-label={expanded?'Collapse companion':'Open companion'} title={native?`Click to open or close.${caps?.tray?' Double-click to hide in the tray.':''} Drag to move.`:undefined} onMouseDown={e=>{if(native&&e.button===0)drag.current={x:e.screenX,y:e.screenY,moved:false};}} onMouseMove={e=>{const d=drag.current;if(!d||d.moved||Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)<5)return;d.moved=true;void getCurrentWindow().startDragging();}} onClick={e=>{const d=drag.current;drag.current=null;if(d?.moved)return;const tray=native&&!!caps?.tray;window.clearTimeout(clickTimer.current);if(tray&&e.detail>1){void getCurrentWindow().hide();return;}if(expanded){setExpanded(false);return;}clickTimer.current=window.setTimeout(()=>setExpanded(true),tray?DOUBLE_CLICK_MS:0);}}>{data.settings.robot?<Suspense fallback={<span className="robot-glyph" aria-hidden="true">◉</span>}><Robot active={expanded}/></Suspense>:<span className="robot-glyph" aria-hidden="true">◉</span>}</button><span className="robot-caption"><span/> ORBIT / 360</span></div>
       <nav className={`pill ${expanded?'open':''}`} aria-label="Companion actions">{([['new','New chat',Plus],['find','Find',Search],['projects','Projects',Folder]] as const).map(([id,label,Icon])=><button key={id} aria-label={label} className={view===id&&expanded?'selected':''} onClick={()=>view===id&&expanded&&!project?setExpanded(false):navigate(id)}><Icon size={17}/><span>{label}</span></button>)}</nav>
