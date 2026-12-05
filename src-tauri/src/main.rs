@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod clients;
+mod install_page;
 mod paths;
 mod providers;
 mod service;
