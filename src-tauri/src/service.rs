@@ -6,6 +6,7 @@
 //! out by `GET /pair` during a short window the user opens from Preferences, which keeps a web page
 //! that stumbles onto the port from doing anything with it.
 
+use crate::install_page;
 use crate::providers;
 use crate::Database;
 use rusqlite::{Connection, OptionalExtension};
@@ -249,6 +250,15 @@ fn json(status: u16, body: String, origin: Option<&str>) -> Reply {
     reply
 }
 
+fn html(body: String) -> Reply {
+    Response::from_string(body)
+        .with_status_code(200)
+        .with_header(header("Content-Type", "text/html; charset=utf-8"))
+        .with_header(header("Cache-Control", "no-store"))
+        // Any loopback caller may read this page. It has no token and no workspace content.
+        .with_header(header("Access-Control-Allow-Origin", "*"))
+}
+
 fn error(status: u16, message: &str, origin: Option<&str>) -> Reply {
     json(
         status,
@@ -298,6 +308,13 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
             ))
             .with_header(header("Access-Control-Max-Age", "600"))
             .with_header(header("Vary", "Origin")),
+        (Method::Get, "/") | (Method::Get, "") => {
+            let clients = paired_clients(app);
+            let paired = clients
+                .iter()
+                .any(|client| install_page::matches_paired_label(agent.as_deref(), &client.label));
+            html(install_page::render(agent.as_deref(), paired))
+        }
         (Method::Get, "/health") => json(
             200,
             serde_json::json!({ "orbit": true, "version": env!("CARGO_PKG_VERSION") }).to_string(),
