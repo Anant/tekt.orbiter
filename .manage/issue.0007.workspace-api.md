@@ -1,7 +1,7 @@
 ---
 issue: 7
 title: One workspace API, consumed by the desktop frontend itself
-state: open
+state: in-progress
 opened: 2026-10-23
 closed:
 github: https://github.com/Anant/orbit/issues/7

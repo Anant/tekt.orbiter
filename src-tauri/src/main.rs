@@ -5,8 +5,9 @@ mod paths;
 mod providers;
 mod service;
 mod terminal;
+mod workspace_api;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
@@ -77,14 +78,8 @@ fn capabilities(state: State<CapabilityState>) -> Result<Capabilities, String> {
 
 #[tauri::command]
 fn load_data(db: State<Database>) -> Result<String, String> {
-    db.0.lock()
-        .map_err(|e| e.to_string())?
-        .query_row("SELECT json FROM workspace WHERE id = 1", [], |row| {
-            row.get(0)
-        })
-        .optional()
-        .map(|value: Option<String>| value.unwrap_or_default())
-        .map_err(|e| e.to_string())
+    let db = db.0.lock().map_err(|e| e.to_string())?;
+    workspace_api::read_document(&db)
 }
 
 /// Saves the window's workspace without discarding what it has not seen.
@@ -95,69 +90,13 @@ fn load_data(db: State<Database>) -> Result<String, String> {
 /// neither sent nor says it removed are therefore kept.
 #[tauri::command]
 fn save_data(json: String, removed: Vec<String>, db: State<Database>) -> Result<(), String> {
-    if json.len() > 2_000_000 {
-        return Err("Workspace exceeds the 2 MB limit. Export and archive older entries.".into());
-    }
-    let mut value: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-    if !value["items"].is_array() {
-        return Err("Invalid workspace data".into());
-    }
     let db = db.0.lock().map_err(|e| e.to_string())?;
-    let stored: Option<String> = db
-        .query_row("SELECT json FROM workspace WHERE id = 1", [], |row| {
-            row.get(0)
-        })
-        .optional()
-        .unwrap_or(None);
-    let kept = unseen_items(&value, stored.as_deref(), &removed);
-    if !kept.is_empty() {
-        let items = value["items"].as_array_mut().expect("items array");
-        items.extend(kept);
-    }
-    let merged = value.to_string();
-    if merged.len() > 2_000_000 {
-        return Err("Workspace exceeds the 2 MB limit. Export and archive older entries.".into());
-    }
-    db.execute("INSERT INTO workspace (id, json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET json = excluded.json", [merged])
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    workspace_api::write_document(&db, &json, &removed)
 }
 
-/// Stored entries the incoming workspace does not mention and the window did not remove.
-fn unseen_items(
-    incoming: &serde_json::Value,
-    stored: Option<&str>,
-    removed: &[String],
-) -> Vec<serde_json::Value> {
-    let Some(previous) = stored
-        .filter(|raw| !raw.is_empty())
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-    else {
-        return Vec::new();
-    };
-    let sent: std::collections::HashSet<&str> = incoming["items"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item["id"].as_str())
-                .collect()
-        })
-        .unwrap_or_default();
-    previous["items"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| {
-                    item["id"].as_str().is_some_and(|id| {
-                        !sent.contains(id) && !removed.iter().any(|gone| gone == id)
-                    })
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
+#[tauri::command]
+fn workspace_port(api: State<Option<Arc<workspace_api::Api>>>) -> Option<u16> {
+    api.inner().as_ref().map(|api| api.port)
 }
 
 #[tauri::command]
@@ -494,6 +433,12 @@ fn main() {
                 }
             };
             app.manage(service);
+            // The preview and the window read the workspace here. A failure leaves the window on
+            // the direct connection, and the preview on this browser's own storage.
+            let workspace = workspace_api::start(&app.handle().clone())
+                .inspect_err(|error| eprintln!("Workspace service unavailable: {error}"))
+                .ok();
+            app.manage(workspace);
 
             let mut caps = base_capabilities();
             let modifier = if cfg!(target_os = "macos") { Modifiers::SUPER } else { Modifiers::CONTROL };
@@ -515,7 +460,7 @@ fn main() {
             app.manage(CapabilityState(Mutex::new(caps)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, unpair_browsers])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, unpair_browsers, workspace_port])
         .build(tauri::generate_context!())
         .expect("Could not start Orbit")
         .run(|_app, _event| {
@@ -524,38 +469,4 @@ fn main() {
                 reveal(_app);
             }
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::unseen_items;
-
-    fn workspace(ids: &[&str]) -> serde_json::Value {
-        serde_json::json!({
-            "items": ids.iter().map(|id| serde_json::json!({ "id": id })).collect::<Vec<_>>(),
-        })
-    }
-
-    #[test]
-    fn a_window_save_keeps_what_it_has_not_seen() {
-        let stored = workspace(&["a", "b", "imported-while-saving"]).to_string();
-        // The window sends what it knows and names nothing as deleted.
-        let kept = unseen_items(&workspace(&["a", "b"]), Some(&stored), &[]);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0]["id"], "imported-while-saving");
-    }
-
-    #[test]
-    fn a_deletion_is_not_mistaken_for_an_unseen_entry() {
-        let stored = workspace(&["a", "b"]).to_string();
-        let kept = unseen_items(&workspace(&["a"]), Some(&stored), &["b".to_string()]);
-        assert!(kept.is_empty());
-    }
-
-    #[test]
-    fn nothing_is_invented_from_empty_or_unreadable_storage() {
-        for stored in [None, Some(""), Some("not json")] {
-            assert!(unseen_items(&workspace(&["a"]), stored, &[]).is_empty());
-        }
-    }
 }
