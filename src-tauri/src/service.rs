@@ -28,7 +28,7 @@ const MAX_BODY: usize = 256 * 1024;
 
 pub struct Service {
     pub port: u16,
-    token: String,
+    token: Mutex<String>,
     pair_until: Mutex<Option<Instant>>,
 }
 
@@ -77,7 +77,7 @@ pub fn start(app: &AppHandle, token: String) -> Result<Arc<Service>, String> {
         .ok_or("Every port in the Orbit range is already in use.")?;
     let service = Arc::new(Service {
         port,
-        token,
+        token: Mutex::new(token),
         pair_until: Mutex::new(None),
     });
     let handle = app.clone();
@@ -163,6 +163,13 @@ pub fn rotate_token(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     db.execute("DELETE FROM paired", [])
         .map_err(|e| e.to_string())?;
+    drop(db);
+    // The token captured at startup would otherwise keep accepting the revoked value, including
+    // on the MCP and rename routes, until Orbit was quit.
+    let held: State<Option<Arc<Service>>> = app.state();
+    if let Some(service) = held.inner().as_ref() {
+        *service.token.lock().unwrap_or_else(PoisonError::into_inner) = token;
+    }
     Ok(())
 }
 
@@ -334,9 +341,14 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                 ),
                 ref caller => {
                     remember_paired(app, caller, agent.as_deref());
+                    let token = service
+                        .token
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
                     json(
                         200,
-                        serde_json::json!({ "token": service.token }).to_string(),
+                        serde_json::json!({ "token": token }).to_string(),
                         origin,
                     )
                 }
@@ -605,7 +617,8 @@ fn authorized(service: &Service, authorization: Option<&str>) -> bool {
         Some(value) => value.trim().as_bytes(),
         None => return false,
     };
-    let expected = service.token.as_bytes();
+    let expected = service.token.lock().unwrap_or_else(PoisonError::into_inner);
+    let expected = expected.as_bytes();
     // Compared without an early exit so a wrong token leaks nothing through timing.
     presented.len() == expected.len()
         && presented
@@ -945,24 +958,31 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
         .filter_map(|item| item["id"].as_str().map(str::to_string))
         .collect();
     let touched = !changed.is_empty() || !removed_ids.is_empty();
-    if touched {
-        if let Err(reason) = crate::store::save_import(&db, &changed, &removed_ids) {
-            return error(500, &reason, origin);
+    let persisted = if touched {
+        match crate::store::save_import(&db, &changed, &removed_ids) {
+            Ok(rows) => rows,
+            Err(reason) => return error(500, &reason, origin),
         }
-    }
+    } else {
+        Vec::new()
+    };
+    let kept = |item: &serde_json::Value| persisted.iter().any(|saved| saved["id"] == item["id"]);
+    let added = merged.added.iter().filter(|item| kept(item)).count();
+    let linked = merged.linked.iter().filter(|item| kept(item)).count();
+    let renamed = merged.renamed.iter().filter(|item| kept(item)).count();
     // Released before the window is told, so the UI's own read does not wait on this request.
     drop(db);
 
-    if touched {
-        // The window reloads the whole workspace on this, so a removal needs no event of its own.
-        let _ = app.emit("chats-added", &changed);
+    if !persisted.is_empty() {
+        // Only rows the store kept. A tombstone can refuse a scan that merge_chats accepted.
+        let _ = app.emit("chats-added", &persisted);
     }
     json(
         200,
         serde_json::json!({
-            "added": merged.added.len(),
-            "linked": merged.linked.len(),
-            "renamed": merged.renamed.len(),
+            "added": added,
+            "linked": linked,
+            "renamed": renamed,
             "removed": removed.len(),
             "refused": refused,
             "skipped": merged.skipped,
@@ -1053,7 +1073,7 @@ mod tests {
     fn only_the_exact_bearer_token_is_accepted() {
         let service = Service {
             port: 0,
-            token: "a".repeat(64),
+            token: Mutex::new("a".repeat(64)),
             pair_until: Mutex::new(None),
         };
         assert!(authorized(
@@ -1077,7 +1097,7 @@ mod tests {
     fn pairing_window_opens_and_closes() {
         let service = Service {
             port: 0,
-            token: String::new(),
+            token: Mutex::new(String::new()),
             pair_until: Mutex::new(None),
         };
         assert_eq!(pairing_seconds(&service), 0);
@@ -1493,7 +1513,7 @@ mod tests {
         assert!(install_page_url("https://claude.ai/new").is_none());
         let service = Service {
             port: 0,
-            token: "a".repeat(64),
+            token: Mutex::new("a".repeat(64)),
             pair_until: Mutex::new(None),
         };
         let token = format!("Bearer {}", "a".repeat(64));

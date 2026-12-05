@@ -119,7 +119,7 @@ HTTP: `POST /mcp` with one JSON-RPC object, same bearer token. There is no SSE s
 `limit` defaults to 50 and cannot exceed 200. An empty `propose_renames` list is an error, and
 one bad entry queues none of the batch.
 
-Each public item is only `id`, `type`, `title`, `provider`, `url`, `folder`, `note`, `pinned`,
+Each public item is only `id`, `type`, `title`, `provider`, `url`, `note`, `pinned`,
 `updated`, `projectId`, `tags`. Notes are the person's own notes. Tags live in `item_tags`, not
 in the note.
 

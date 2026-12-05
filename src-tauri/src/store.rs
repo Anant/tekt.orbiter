@@ -78,55 +78,75 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
     if version.as_deref() == Some("2") {
         return Ok(());
     }
-    let blob: Option<String> = conn
-        .query_row("SELECT json FROM workspace WHERE id = 1", [], |row| {
-            row.get(0)
-        })
-        .optional()
-        .map_err(|e| e.to_string())?
-        .filter(|raw: &String| !raw.is_empty());
-    let document = match &blob {
-        Some(raw) => serde_json::from_str::<Value>(raw).map_err(|e| {
-            format!("The saved workspace is not readable, so it was not migrated: {e}")
-        })?,
-        None => Value::Object(Map::new()),
-    };
-    if let Some(raw) = &blob {
-        let path = database_file(conn)?;
-        let backup = path.with_file_name(format!("workspace-backup-{}.json", now_ms()));
-        fs::write(&backup, raw)
-            .map_err(|e| format!("Could not write the workspace backup: {e}"))?;
-    }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    if let Some(items) = document.get("items").and_then(Value::as_array) {
-        for item in items {
-            let id = item["id"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| {
-                    "A saved entry has no id, so the workspace was not migrated.".to_string()
-                })?;
-            insert_item(&tx, item, id, "migrated")?;
-        }
-    }
-    if let Some(settings) = document.get("settings").and_then(Value::as_object) {
-        for (key, value) in settings {
-            tx.execute(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value.to_string()],
+    // Take the write lock before reading the old document. Otherwise the desktop and the stdio
+    // process can both copy it, and the slower one writes the old titles back over the first.
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    let locked = (|| {
+        let version: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'storage'",
+                [],
+                |row| row.get(0),
             )
+            .optional()
             .map_err(|e| e.to_string())?;
+        if version.as_deref() == Some("2") {
+            return Ok(());
         }
+        let blob: Option<String> = conn
+            .query_row("SELECT json FROM workspace WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|e| e.to_string())?
+            .filter(|raw: &String| !raw.is_empty());
+        let document = match &blob {
+            Some(raw) => serde_json::from_str::<Value>(raw).map_err(|e| {
+                format!("The saved workspace is not readable, so it was not migrated: {e}")
+            })?,
+            None => Value::Object(Map::new()),
+        };
+        if let Some(raw) = &blob {
+            let path = database_file(conn)?;
+            let backup = path.with_file_name(format!("workspace-backup-{}.json", now_ms()));
+            fs::write(&backup, raw)
+                .map_err(|e| format!("Could not write the workspace backup: {e}"))?;
+        }
+        if let Some(items) = document.get("items").and_then(Value::as_array) {
+            for item in items {
+                let id = item["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        "A saved entry has no id, so the workspace was not migrated.".to_string()
+                    })?;
+                insert_item(conn, item, id, "migrated")?;
+            }
+        }
+        if let Some(settings) = document.get("settings").and_then(Value::as_object) {
+            for (key, value) in settings {
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, value.to_string()],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('storage', '2')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(error) = locked {
+        let _ = conn.execute_batch("ROLLBACK");
+        return Err(error);
     }
-    tx.execute(
-        "INSERT INTO settings (key, value) VALUES ('storage', '2')
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [],
-    )
-    .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(())
+    conn.execute_batch("COMMIT").map_err(|e| e.to_string())
 }
 
 fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Result<(), String> {
@@ -290,13 +310,29 @@ fn write_window_item(conn: &Connection, item: &Value) -> Result<(), String> {
         .as_str()
         .filter(|origin| !origin.is_empty())
         .unwrap_or("window");
-    // A newer edit of the chat must not resurrect a project that has already been deleted.
+    // Opening a chat stamps `updated` without the window having seen a rename that landed
+    // since it loaded. The provider title stays unless this row is one the person edited.
     let mut item = item.clone();
+    if let Some((stored_title, edited)) = stored_title(conn, id)? {
+        if !edited {
+            item["title"] = Value::String(stored_title);
+        }
+    }
     let project = item["projectId"].as_str().unwrap_or("").to_string();
     if !project.is_empty() && !project_is_live(conn, &project)? {
         item["projectId"] = Value::String(String::new());
     }
     insert_item(conn, &item, id, origin)
+}
+
+fn stored_title(conn: &Connection, id: &str) -> Result<Option<(String, bool)>, String> {
+    conn.query_row(
+        "SELECT title, title_edited_by_user FROM items WHERE id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(|e| e.to_string())
 }
 
 fn project_is_live(conn: &Connection, id: &str) -> Result<bool, String> {
@@ -314,16 +350,16 @@ fn project_is_live(conn: &Connection, id: &str) -> Result<bool, String> {
 
 /// What an import is allowed to change on a row that already exists: the provider's title, and a
 /// project link the row does not have yet. A pin, a note and a folder belong to the person.
-fn write_import_item(conn: &Connection, item: &Value) -> Result<(), String> {
+fn write_import_item(conn: &Connection, item: &Value) -> Result<bool, String> {
     let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
-        return Ok(());
+        return Ok(false);
     };
     let updated = item["updated"]
         .as_i64()
         .filter(|value| *value > 0)
         .unwrap_or_else(now_ms);
     if tombstone_at(conn, id)?.is_some_and(|deleted| deleted > updated) {
-        return Ok(());
+        return Ok(false);
     }
     let existing = conn
         .query_row(
@@ -341,35 +377,40 @@ fn write_import_item(conn: &Connection, item: &Value) -> Result<(), String> {
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some((title, project_id, stored_updated, _pinned, edited)) = existing else {
+    let Some((stored_title, stored_project, stored_updated, _pinned, edited)) = existing else {
         conn.execute("DELETE FROM tombstones WHERE id = ?1", [id])
             .map_err(|e| e.to_string())?;
-        return insert_item(conn, item, id, "import");
+        insert_item(conn, item, id, "import")?;
+        return Ok(true);
     };
     // The row was written more recently than this import. Leave it, including a title the person
     // has, until a newer read of the provider arrives.
     if stored_updated > updated {
-        return Ok(());
+        return Ok(false);
     }
-    let incoming_title = item["title"].as_str().unwrap_or(&title);
+    let incoming_title = item["title"].as_str().unwrap_or(&stored_title);
     let incoming_project = item["projectId"].as_str().unwrap_or("");
     let title = if edited {
-        title
+        stored_title.clone()
     } else {
         incoming_title.to_string()
     };
-    let project_id = if project_id.is_empty() && !incoming_project.is_empty() {
+    let project_id = if stored_project.is_empty() && !incoming_project.is_empty() {
         incoming_project.to_string()
     } else {
-        project_id
+        stored_project.clone()
     };
     let updated = stored_updated.max(updated);
+    let changed = title != stored_title || project_id != stored_project;
+    if !changed {
+        return Ok(false);
+    }
     conn.execute(
         "UPDATE items SET title = ?1, project_id = ?2, updated = ?3 WHERE id = ?4",
         params![title, project_id, updated, id],
     )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 fn write_settings(conn: &Connection, settings: &Value) -> Result<(), String> {
@@ -410,16 +451,24 @@ pub fn save_window(conn: &Connection, document: &Value, removed: &[String]) -> R
 
 /// Applies an import. Only the entries the merge changed are written, so a row this import did
 /// not see is left as the window saved it. `removed` are the ids a sweep dropped.
-pub fn save_import(conn: &Connection, changed: &[Value], removed: &[String]) -> Result<(), String> {
+pub fn save_import(
+    conn: &Connection,
+    changed: &[Value],
+    removed: &[String],
+) -> Result<Vec<Value>, String> {
     migrate(conn)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut wrote = Vec::new();
     for item in changed {
-        write_import_item(&tx, item)?;
+        if write_import_item(&tx, item)? {
+            wrote.push(item.clone());
+        }
     }
     for id in removed {
         bury(&tx, id, "upstream", now_ms())?;
     }
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(wrote)
 }
 
 fn item_json(row: &rusqlite::Row) -> rusqlite::Result<Value> {
@@ -487,7 +536,10 @@ pub fn load_json(conn: &Connection) -> Result<String, String> {
 /// A newer tombstone wins: a deleted chat is not resurrected by a late result.
 pub fn set_provider_title(conn: &Connection, id: &str, title: &str) -> Result<Value, String> {
     migrate(conn)?;
-    let updated = now_ms();
+    let stored = row_updated(conn, id)?.unwrap_or(0);
+    // A clock behind the stored row must not move the revision backward, or the window's
+    // older snapshot of the previous title would pass the freshness check.
+    let updated = now_ms().max(stored.saturating_add(1));
     if tombstone_at(conn, id)?.is_some_and(|deleted| deleted >= updated) {
         return Err(format!(
             "'{id}' was deleted, so Orbit did not change its title."

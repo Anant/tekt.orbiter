@@ -208,21 +208,60 @@ fn copy_mode(_tmp: &Path, _dest: &Path) -> Result<(), String> {
 }
 
 fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("json.tmp");
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "claude_desktop_config.json".to_string());
+    let tmp = path.with_file_name(format!(
+        "{name}.{}.{}.tmp",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or(0)
+    ));
     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     // A fresh file from `fs::write` follows the umask, so a 0600 config would become 0644 and
     // other MCP servers' credentials in the same file would be readable by every local user.
-    copy_mode(&tmp, path)?;
-    match fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            // Windows will not rename onto a file that is already there.
-            if path.exists() {
-                fs::remove_file(path).map_err(|e| e.to_string())?;
-            }
-            fs::rename(&tmp, path).map_err(|e| e.to_string())
+    if let Err(error) = copy_mode(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    // Unix rename replaces the destination. It must not delete the live config first: if the
+    // rename then fails, every other MCP server in the file is gone.
+    if fs::rename(&tmp, path).is_err() {
+        if let Some(error) = replace_without_deleting(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "Could not replace {}. The previous file was left in place. {error}",
+                path.display()
+            ));
         }
     }
+    Ok(())
+}
+
+/// Windows will not rename onto a file that exists. Move the live file aside, move the new file
+/// in, and put the live file back if the second move fails.
+fn replace_without_deleting(tmp: &Path, path: &Path) -> Option<String> {
+    if !path.exists() {
+        return fs::rename(tmp, path).err().map(|error| error.to_string());
+    }
+    let aside = path.with_file_name(format!(
+        "{}.aside",
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "config".into())
+    ));
+    if let Err(error) = fs::rename(path, &aside) {
+        return Some(error.to_string());
+    }
+    if let Err(error) = fs::rename(tmp, path) {
+        let _ = fs::rename(&aside, path);
+        return Some(error.to_string());
+    }
+    let _ = fs::remove_file(&aside);
+    None
 }
 
 pub fn describe(report: &Report) -> String {
@@ -239,11 +278,20 @@ pub fn describe(report: &Report) -> String {
     }
 }
 
+fn current_program() -> Result<PathBuf, String> {
+    // An AppImage runs from a temporary mount. `current_exe` points inside that mount, which is
+    // gone after Orbit exits, so Claude Desktop would be left with a command that does not exist.
+    if let Some(path) = std::env::var_os("APPIMAGE").filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    std::env::current_exe().map_err(|e| {
+        format!("Orbit could not find its own program ({e}), so Claude Desktop was not changed.")
+    })
+}
+
 pub fn install_default() -> Result<String, String> {
     let config = default_config_path()?;
-    let command = std::env::current_exe().map_err(|e| {
-        format!("Orbit could not find its own program ({e}), so Claude Desktop was not changed.")
-    })?;
+    let command = current_program()?;
     let report = install(&config, &command)?;
     Ok(describe(&report))
 }
@@ -271,9 +319,7 @@ pub fn install_cli(args: &[String]) -> Result<String, String> {
         Some(path) => path,
         None => default_config_path()?,
     };
-    let command = std::env::current_exe().map_err(|e| {
-        format!("Orbit could not find its own program ({e}), so Claude Desktop was not changed.")
-    })?;
+    let command = current_program()?;
     let report = install(&config, &command)?;
     Ok(describe(&report))
 }

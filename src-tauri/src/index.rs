@@ -22,7 +22,6 @@ const PUBLIC_KEYS: &[&str] = &[
     "title",
     "provider",
     "url",
-    "folder",
     "note",
     "pinned",
     "updated",
@@ -129,12 +128,11 @@ fn haystack(item: &Value) -> String {
         })
         .unwrap_or_default();
     format!(
-        "{} {} {} {} {} {}",
+        "{} {} {} {} {}",
         item["title"].as_str().unwrap_or_default(),
         item["note"].as_str().unwrap_or_default(),
         item["url"].as_str().unwrap_or_default(),
         item["provider"].as_str().unwrap_or_default(),
-        item["folder"].as_str().unwrap_or_default(),
         tags
     )
     .to_lowercase()
@@ -268,7 +266,7 @@ mod tests {
                     "title": "Robot camera",
                     "provider": "claude",
                     "url": "https://claude.ai/chat/one",
-                    "folder": "",
+                    "folder": "/home/secret/checkout",
                     "note": "lens choice",
                     "pinned": false,
                     "updated": 10,
@@ -314,6 +312,7 @@ mod tests {
         ] {
             assert!(!keys.iter().any(|k| k == key), "{key} leaked");
         }
+        assert!(!keys.iter().any(|k| k == "folder"));
         assert_eq!(item["tags"][0], "later");
         assert_eq!(item["title"], "T");
     }
@@ -329,8 +328,12 @@ mod tests {
         assert!(search(&conn, "secret transcript", None, 10)
             .unwrap()
             .is_empty());
+        assert!(search(&conn, "secret/checkout", None, 10)
+            .unwrap()
+            .is_empty());
         let listed = list(&conn, Some("claude"), Some("chat"), 10).unwrap();
         assert_eq!(listed.len(), 1);
+        assert!(listed[0].get("folder").is_none());
         assert!(list(&conn, Some("chatgpt"), None, 10).unwrap().is_empty());
     }
 }
