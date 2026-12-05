@@ -751,16 +751,36 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                     // Orbit shows what is there now, not what was there: a title the provider has
                     // changed is the provider's to change, so the stored one follows it.
                     let renamed = items[at]["title"] != item["title"];
+                    let incoming_updated = item["updated"].as_i64().unwrap_or(0);
+                    let stored_updated = items[at]["updated"].as_i64().unwrap_or(0);
+                    // A read older than the row is not a change. Copying the stored timestamp onto
+                    // the result would make that stale title look fresh to the row store.
+                    if (renamed || fills_a_gap) && incoming_updated < stored_updated {
+                        merged.skipped += 1;
+                        continue;
+                    }
+                    if !renamed && !fills_a_gap {
+                        merged.skipped += 1;
+                        continue;
+                    }
                     if renamed {
                         items[at]["title"] = item["title"].clone();
                     }
                     if fills_a_gap {
                         items[at]["projectId"] = serde_json::json!(project);
                     }
-                    match (fills_a_gap, renamed) {
-                        (true, _) => merged.linked.push(items[at].clone()),
-                        (false, true) => merged.renamed.push(items[at].clone()),
-                        (false, false) => merged.skipped += 1,
+                    // Same revision as the row, but the title or link moved. Step past it so a
+                    // window still holding this revision cannot write the previous values back.
+                    let revision = if incoming_updated > stored_updated {
+                        incoming_updated
+                    } else {
+                        now_ms().max(stored_updated.saturating_add(1))
+                    };
+                    items[at]["updated"] = serde_json::json!(revision);
+                    if fills_a_gap {
+                        merged.linked.push(items[at].clone());
+                    } else {
+                        merged.renamed.push(items[at].clone());
                     }
                     continue;
                 }
@@ -1106,6 +1126,14 @@ mod tests {
             (merged.added.len(), merged.renamed.len(), merged.skipped),
             (0, 1, 0)
         );
+        assert_eq!(workspace["items"][0]["title"], "Renamed upstream");
+        assert!(workspace["items"][0]["updated"].as_i64().unwrap() > 0);
+
+        let mut older = chat("one", "https://claude.ai/chat/1");
+        older["title"] = serde_json::json!("Stale title");
+        older["updated"] = serde_json::json!(1);
+        let stale = merge_chats(&mut workspace, &[older]);
+        assert_eq!((stale.renamed.len(), stale.skipped), (0, 1));
         assert_eq!(workspace["items"][0]["title"], "Renamed upstream");
 
         // An unchanged title is not a rename, so a re-import of the same list reports nothing.

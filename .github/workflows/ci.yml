@@ -82,9 +82,10 @@ jobs:
           test -n "$bin"
           cp "$bin" "$stage/orbit"
           cp scripts/orbiter.sh "$stage/orbiter"
+          cp LICENSE NOTICE "$stage/"
           chmod +x "$stage/orbit" "$stage/orbiter"
           mkdir -p dist-release
-          tar -C "$stage" -czf "dist-release/Orbit_${version}_amd64.tar.gz" orbit orbiter
+          tar -C "$stage" -czf "dist-release/Orbit_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE
 
       - name: Test the curl installer and Claude Desktop config
         shell: bash

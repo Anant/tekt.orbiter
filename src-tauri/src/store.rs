@@ -163,8 +163,72 @@ fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Resul
             origin,
         ],
     )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    // Tags travel with a backup. A save that does not mention them keeps the ones already stored:
+    // the window may not have seen a tag added since it loaded.
+    sync_tags(conn, id, item)
+}
+
+const TAGS: &str = "
+CREATE TABLE IF NOT EXISTS item_tags (
+    item_id TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (item_id, tag)
+);
+";
+
+fn ensure_tags(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(TAGS).map_err(|e| e.to_string())
+}
+
+fn sync_tags(conn: &Connection, id: &str, item: &Value) -> Result<(), String> {
+    let Some(tags) = item.get("tags").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    ensure_tags(conn)?;
+    for tag in tags {
+        let Some(raw) = tag.as_str() else {
+            return Err(format!(
+                "A tag on '{id}' is not text, so the save was not written."
+            ));
+        };
+        let tag = raw.trim();
+        if tag.is_empty() {
+            continue;
+        }
+        if tag.chars().count() > 40 || tag.chars().any(|c| c.is_control()) {
+            return Err(format!("The tag '{tag}' on '{id}' cannot be saved."));
+        }
+        conn.execute(
+            "INSERT INTO item_tags (item_id, tag) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+            params![id, tag],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn attach_tags(conn: &Connection, items: &mut [Value]) -> Result<(), String> {
+    ensure_tags(conn)?;
+    let mut statement = conn
+        .prepare("SELECT item_id, tag FROM item_tags ORDER BY tag")
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut tags: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for row in rows {
+        let (id, tag) = row.map_err(|e| e.to_string())?;
+        tags.entry(id).or_default().push(tag);
+    }
+    for item in items.iter_mut() {
+        let id = item["id"].as_str().unwrap_or_default();
+        let mine = tags.get(id).cloned().unwrap_or_default();
+        item["tags"] = Value::from(mine);
+    }
+    Ok(())
 }
 
 fn tombstone_at(conn: &Connection, id: &str) -> Result<Option<i64>, String> {
@@ -187,9 +251,14 @@ fn bury(conn: &Connection, id: &str, reason: &str, at: i64) -> Result<(), String
     conn.execute("DELETE FROM items WHERE id = ?1", [id])
         .map_err(|e| e.to_string())?;
     // A chat filed under a project that has just gone would otherwise point at nothing.
+    // `updated` moves with the clear, so a window snapshot from before the deletion does not
+    // write the dead project id back on its next save.
+    ensure_tags(conn)?;
+    conn.execute("DELETE FROM item_tags WHERE item_id = ?1", [id])
+        .map_err(|e| e.to_string())?;
     conn.execute(
-        "UPDATE items SET project_id = '' WHERE project_id = ?1",
-        [id],
+        "UPDATE items SET project_id = '', updated = ?2 WHERE project_id = ?1",
+        params![id, at],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -221,7 +290,26 @@ fn write_window_item(conn: &Connection, item: &Value) -> Result<(), String> {
         .as_str()
         .filter(|origin| !origin.is_empty())
         .unwrap_or("window");
-    insert_item(conn, item, id, origin)
+    // A newer edit of the chat must not resurrect a project that has already been deleted.
+    let mut item = item.clone();
+    let project = item["projectId"].as_str().unwrap_or("").to_string();
+    if !project.is_empty() && !project_is_live(conn, &project)? {
+        item["projectId"] = Value::String(String::new());
+    }
+    insert_item(conn, &item, id, origin)
+}
+
+fn project_is_live(conn: &Connection, id: &str) -> Result<bool, String> {
+    if tombstone_at(conn, id)?.is_some() {
+        return Ok(false);
+    }
+    let kind: Option<String> = conn
+        .query_row("SELECT type FROM items WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(kind.as_deref() == Some("project"))
 }
 
 /// What an import is allowed to change on a row that already exists: the provider's title, and a
@@ -365,11 +453,12 @@ pub fn load_value(conn: &Connection) -> Result<Value, String> {
              FROM items ORDER BY updated DESC, id",
         )
         .map_err(|e| e.to_string())?;
-    let items = statement
+    let mut items = statement
         .query_map([], item_json)
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
+    attach_tags(conn, &mut items)?;
     let mut settings_statement = conn
         .prepare("SELECT key, value FROM settings WHERE key != 'storage'")
         .map_err(|e| e.to_string())?;
@@ -617,5 +706,82 @@ mod tests {
         assert_eq!(loaded["items"][0]["title"], "Named by the browser");
         let err = set_provider_title(&conn, "missing", "Nope").unwrap_err();
         assert!(err.contains("missing"), "{err}");
+    }
+
+    #[test]
+    fn deleting_a_project_clears_its_links_and_a_window_cannot_put_them_back() {
+        let (_dir, conn) = db();
+        save_window(
+            &conn,
+            &json!({
+                "items": [
+                    entry("p", "project", "", 10),
+                    entry("c", "chat", "p", 10)
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+        save_import(&conn, &[], &["p".to_string()]).unwrap();
+        let loaded = load_value(&conn).unwrap();
+        let chat = loaded["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "c")
+            .unwrap();
+        assert_eq!(chat["projectId"], "");
+        assert!(chat["updated"].as_i64().unwrap() > 10);
+        // The window still has the chat filed under the project, at the old revision.
+        save_window(
+            &conn,
+            &json!({ "items": [entry("c", "chat", "p", 10)] }),
+            &[],
+        )
+        .unwrap();
+        let loaded = load_value(&conn).unwrap();
+        let chat = loaded["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "c")
+            .unwrap();
+        assert_eq!(chat["projectId"], "");
+        // A newer edit of the chat still must not point at a project that is gone.
+        save_window(
+            &conn,
+            &json!({ "items": [entry("c", "chat", "p", 9_000_000_000_000)] }),
+            &[],
+        )
+        .unwrap();
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(
+            loaded["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == "c")
+                .unwrap()["projectId"],
+            ""
+        );
+    }
+
+    #[test]
+    fn tags_survive_a_backup_round_trip_and_an_unseen_save() {
+        let (_dir, conn) = db();
+        let mut item = entry("a", "chat", "", 10);
+        item["tags"] = json!(["finance"]);
+        save_window(&conn, &json!({ "items": [item] }), &[]).unwrap();
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(loaded["items"][0]["tags"][0], "finance");
+        // A save that never mentions tags keeps the ones it has not seen.
+        save_window(
+            &conn,
+            &json!({ "items": [entry("a", "chat", "", 20)] }),
+            &[],
+        )
+        .unwrap();
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(loaded["items"][0]["tags"][0], "finance");
     }
 }

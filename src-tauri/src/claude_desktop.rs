@@ -185,9 +185,34 @@ fn backup_file(config: &Path) -> Result<PathBuf, String> {
     ))
 }
 
+#[cfg(unix)]
+fn copy_mode(tmp: &Path, dest: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if dest.is_file() {
+        fs::metadata(dest)
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode()
+            & 0o777
+    } else {
+        0o600
+    };
+    let mut perms = fs::metadata(tmp).map_err(|e| e.to_string())?.permissions();
+    perms.set_mode(mode);
+    fs::set_permissions(tmp, perms).map_err(|e| e.to_string())
+}
+
+#[cfg(not(unix))]
+fn copy_mode(_tmp: &Path, _dest: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    // A fresh file from `fs::write` follows the umask, so a 0600 config would become 0644 and
+    // other MCP servers' credentials in the same file would be readable by every local user.
+    copy_mode(&tmp, path)?;
     match fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
         Err(_) => {
@@ -288,6 +313,16 @@ mod tests {
         assert!(!text.contains("sekret"));
         assert!(!text.contains("token"));
         assert!(written["mcpServers"]["Orbiter"].get("env").is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut locked = fs::metadata(&config).unwrap().permissions();
+            locked.set_mode(0o600);
+            fs::set_permissions(&config, locked).unwrap();
+            install(&config, &command).unwrap();
+            let mode = fs::metadata(&config).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "replacing the config widened its permissions");
+        }
     }
 
     #[test]

@@ -146,11 +146,12 @@ jobs:
           test -n "$bin"
           cp "$bin" "$stage/orbit"
           cp scripts/orbiter.sh "$stage/orbiter"
+          cp LICENSE NOTICE "$stage/"
           chmod +x "$stage/orbit" "$stage/orbiter"
-          tar -C "$stage" -czf "Orbit_${version}_amd64.tar.gz" orbit orbiter
-          sed "s/ORBIT_RELEASE_TAG_DEFAULT/${GITHUB_REF_NAME}/g" scripts/install.sh > install.sh
-          sed "s/ORBIT_RELEASE_TAG_DEFAULT/${GITHUB_REF_NAME}/g" scripts/install.ps1 > install.ps1
-          chmod +x install.sh
+          tar -C "$stage" -czf "Orbit_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE
+          # Only the default assignment. A global replace also rewrites the sentinel, and the
+          # published script then refuses the tag it was given.
+          sh scripts/bake-release-tag.sh "$GITHUB_REF_NAME" .
           gh release upload "$GITHUB_REF_NAME" "Orbit_${version}_amd64.tar.gz" install.sh install.ps1 --clobber
 
   extension:

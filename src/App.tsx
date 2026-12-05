@@ -274,7 +274,6 @@ export default function App() {
   const importData=async(file:File)=>{
     try{
       if(!ready)throw Error('Saved data has not loaded yet.');
-      if(file.size>2_000_000)throw Error('Choose a backup smaller than 2 MB.');
       const raw=JSON.parse(await file.text());if(!Array.isArray(raw.items))throw Error('Choose an Orbit backup.');
       const imported=sanitizeData(raw);if(raw.items.length&&imported.items.length===0)throw Error('No valid chat or project entries were found.');
       setData(current=>{

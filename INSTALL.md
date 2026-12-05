@@ -11,7 +11,7 @@ Orbit Link in the browser you already use. See [the rename queue](docs/rename-qu
 ## Download
 
 From the [prerelease](https://github.com/Anant/tekt.orbiter/releases) (a tag such as
-`v0.3.0-alpha.1`; prereleases are not marked Latest):
+`v0.3.0-alpha.2`; prereleases are not marked Latest):
 
 | Your computer | File |
 | --- | --- |
@@ -30,13 +30,13 @@ macOS or Linux, from the release you were given (the tag is baked into the copy 
 attached to that release):
 
 ```sh
-curl -fsSL https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.1/install.sh | sh
+curl -fsSL https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.2/install.sh | sh
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.1/install.ps1 | iex
+irm https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.2/install.ps1 | iex
 ```
 
 The script puts `orbit` and `orbiter` on `~/.local/bin` (macOS and Linux) or runs the NSIS

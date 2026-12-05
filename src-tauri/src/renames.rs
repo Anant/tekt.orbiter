@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS renames (
     created INTEGER NOT NULL,
     updated INTEGER NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS renames_one_open ON renames(item_id)
+    WHERE status IN ('queued', 'running', 'waiting_for_user');
 ";
 
 pub const STATUSES: &[&str] = &[
@@ -229,7 +231,19 @@ pub fn queue(conn: &Connection, requests: &[Request]) -> Result<Vec<Value>, Fail
              VALUES (?1, ?2, ?3, ?4, ?5, 'queued', '', ?6, ?6)",
             params![id, item_id, url, provider, title, at],
         )
-        .map_err(|e| Fail::bad(e.to_string()))?;
+        .map_err(|e| {
+            if matches!(
+                e,
+                rusqlite::Error::SqliteFailure(err, _)
+                    if err.code == rusqlite::ErrorCode::ConstraintViolation
+            ) {
+                Fail::conflict(format!(
+                    "A rename for '{item_id}' is already open, so this one was not queued."
+                ))
+            } else {
+                Fail::bad(e.to_string())
+            }
+        })?;
         queued.push(load_id(&tx, &id)?);
     }
     tx.commit().map_err(|e| Fail::bad(e.to_string()))?;
@@ -507,6 +521,17 @@ mod tests {
         assert_eq!(paused.rename["status"], "waiting_for_user");
         let done = report(&conn, &id, "skipped", "The person skipped it.").unwrap();
         assert_eq!(done.rename["status"], "skipped");
+        // The open-rename index lets another rename start once this one is finished.
+        queue(
+            &conn,
+            &[ask(
+                "k1",
+                "https://claude.ai/chat/k1",
+                "claude",
+                "A later name",
+            )],
+        )
+        .unwrap();
         assert!(done.item.is_none());
         let stored = store::load_value(&conn).unwrap();
         assert_eq!(

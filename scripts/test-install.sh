@@ -9,6 +9,13 @@ plan() {
   ORBIT_PRINT_PLAN=1 ORBIT_TAG=v0.3.0-alpha.1 ORBIT_INSTALL_OS="$1" ORBIT_INSTALL_ARCH="$2" sh scripts/install.sh
 }
 
+baked=$(mktemp -d)
+sh scripts/bake-release-tag.sh v0.3.0-alpha.1 "$baked"
+grep -q 'ORBIT_RELEASE_TAG_DEFAULT' "$baked/install.sh"
+grep -q 'ORBIT_RELEASE_TAG_DEFAULT' "$baked/install.ps1"
+# The baked default is a real tag, so the script must get past the sentinel.
+ORBIT_PRINT_PLAN=1 ORBIT_INSTALL_OS=linux ORBIT_INSTALL_ARCH=x86_64 sh "$baked/install.sh" | grep -q 'tag=v0.3.0-alpha.1'
+
 linux=$(plan linux x86_64)
 printf '%s\n' "$linux" | grep -q 'suffix=_amd64.tar.gz'
 mac=$(plan darwin arm64)

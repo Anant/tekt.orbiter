@@ -10,6 +10,14 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **The v0.3.0-alpha.1 install scripts rejected their own tag.** The release step replaced every
+  copy of the placeholder, including the check that refuses an unbaked script, so `curl | sh`
+  stopped before downloading. The tag is now written only into the default assignment. The Linux
+  tarball also carries `LICENSE` and `NOTICE`. Claude Desktop's config keeps the permissions it
+  had. A second open rename for the same chat is refused by the database. An import older than
+  the stored row does not change it, and deleting a project clears its links in a way a later
+  window save cannot undo. Tags travel with a backup. Restoring a backup is no longer stopped
+  at 2 MB.
 - **A local MCP server and a one-download install** ([#74](https://github.com/Anant/tekt.orbiter/issues/74),
   [#75](https://github.com/Anant/tekt.orbiter/issues/75)). Orbit speaks MCP on stdio (`orbiter mcp`)
   and on `127.0.0.1` only, using the Orbit Link pairing token. The tools are `index_list`,
