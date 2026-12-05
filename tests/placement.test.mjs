@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { anchorOf, place } from '../src/placement.mjs';
+import { anchorOf, place, positionFits, restorePosition } from '../src/placement.mjs';
 
 const area = { left: 0, top: 0, right: 1280, bottom: 680 };
 const open = { width: 330, height: 529, stage: 126, expanded: true, reach: 83 };
@@ -123,4 +123,23 @@ test('a robot dropped above the top edge keeps the same slice', () => {
 test('the whole stage still has to fit when no slice is named', () => {
   const p = place({ ...robot, keep: undefined, anchor: at(2255, 1250), area: screen });
   assert.equal(topOf(p), 1360 - 185);
+});
+
+const desk = { left: 0, top: 0, right: 1920, bottom: 1080 };
+const side = { left: 1920, top: 0, right: 3200, bottom: 1080 };
+
+test('a remembered position that still fits is used as it was', () => {
+  const back = restorePosition({ saved: { x: 40, y: 80 }, monitors: [desk], pointer: { x: 10, y: 10 }, width: 330, height: 180 });
+  assert.deepEqual(back, { x: 40, y: 80, centred: false });
+  assert.equal(positionFits([desk], 40, 80, 330, 180), true);
+});
+
+test('an off-screen memory, or none, centres on the monitor under the pointer', () => {
+  const lost = restorePosition({ saved: { x: -4000, y: 80 }, monitors: [desk, side], pointer: { x: 2000, y: 100 }, width: 330, height: 180 });
+  assert.equal(lost.centred, true);
+  assert.equal(lost.x, Math.round(1920 + (1280 - 330) / 2));
+  assert.equal(lost.y, Math.round((1080 - 180) / 2));
+  const first = restorePosition({ saved: null, monitors: [desk], pointer: null, width: 330, height: 180 });
+  assert.equal(first.centred, true);
+  assert.equal(first.x, Math.round((1920 - 330) / 2));
 });

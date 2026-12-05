@@ -1,7 +1,7 @@
 ---
 issue: 12
 title: Reappear where it was, or centred — never somewhere arbitrary
-state: open
+state: in-progress
 opened: 2026-10-23
 closed:
 github: https://github.com/Anant/orbit/issues/12
