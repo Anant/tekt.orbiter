@@ -3,7 +3,7 @@
 //! `chrome://` and `about:` addresses cannot be links. A browser refuses to navigate to them from
 //! a page, and the click fails with no error, so they are rendered as text with a copy button.
 
-const RELEASE: &str = "https://github.com/Anant/tekt.orbiter/releases/latest";
+const RELEASE: &str = "https://github.com/Anant/tekt.orbiter/releases";
 
 struct Guide {
     name: &'static str,
@@ -46,7 +46,7 @@ const GUIDES: &[Guide] = &[
     Guide {
         name: "Firefox",
         address: "about:debugging#/runtime/this-firefox",
-        then: "Choose Load Temporary Add-on and select the folder's manifest.json. Firefox drops a temporary add-on when it quits.",
+        then: "Choose Load Temporary Add-on and select Orbit-Link-<version>.xpi, or the unzipped folder's manifest.json. Firefox drops a temporary add-on when it quits. An unsigned add-on is not kept.",
         firefox: true,
     },
 ];
@@ -162,7 +162,7 @@ td,th{{text-align:left;vertical-align:top;padding:0.45rem 0.6rem 0.45rem 0;borde
 <main>
 <p class="muted">Orbit Link</p>
 <h1>{heading}</h1>
-<p>The extension is not in a browser store. Download <a href="{release}">the latest release</a> and unzip <code>Orbit-Link-&lt;version&gt;.zip</code> into a folder you keep. Every browser here loads that <strong>unzipped folder</strong>, not the zip. A checkout of the repository can load <code>browser-extension/</code> directly instead.</p>
+<p>The extension is not in a browser store, and Orbit does not install it for you. Download <a href="{release}">an Orbit release</a> and unzip <code>Orbit-Link-&lt;version&gt;.zip</code> into a folder you keep. The same archive is attached as <code>Orbit-Link-&lt;version&gt;.xpi</code> for Firefox. Chromium browsers load the <strong>unzipped folder</strong>, not the zip. A checkout of the repository can load <code>browser-extension/</code> directly instead.</p>
 {first}
 {pairing}
 {others}

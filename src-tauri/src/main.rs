@@ -1,9 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod claude_desktop;
 mod clients;
+mod index;
 mod install_page;
+mod mcp;
 mod paths;
 mod providers;
+mod renames;
 mod service;
 mod store;
 mod terminal;
@@ -138,8 +142,19 @@ fn unpair_browsers(
 
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    let parsed = providers::validate_official_url(&url)?;
-    open::that_detached(parsed.as_str()).map_err(|e| e.to_string())
+    // The install page is the one loopback address the window may open. Everything else stays
+    // on an official provider host, so this command cannot be pointed at an arbitrary local port.
+    let target = if let Some(page) = service::install_page_url(&url) {
+        page
+    } else {
+        providers::validate_official_url(&url)?.to_string()
+    };
+    open::that_detached(target).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn connect_claude_desktop() -> Result<String, String> {
+    claude_desktop::install_default()
 }
 
 #[tauri::command]
@@ -396,6 +411,16 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("mcp") {
+        // Before Tauri, so a second `orbit mcp` is the server rather than a focus of the window.
+        // Claude Desktop speaks to that process on stdin. It must not open the robot.
+        std::process::exit(mcp::cli(&args[1..]));
+    }
+    desktop();
+}
+
+fn desktop() {
     tauri::Builder::default()
         // Must be registered first: a second launch focuses the running companion instead of starting another.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| reveal(app)))
@@ -455,7 +480,7 @@ fn main() {
             app.manage(CapabilityState(Mutex::new(caps)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, unpair_browsers])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, unpair_browsers, connect_claude_desktop])
         .build(tauri::generate_context!())
         .expect("Could not start Orbit")
         .run(|_app, _event| {

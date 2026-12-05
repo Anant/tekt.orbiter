@@ -1,10 +1,11 @@
-//! Loopback companion service. The browser extension posts saved conversations straight into Orbit
-//! instead of exporting a file the user has to import by hand.
+//! Loopback companion service. The browser extension posts saved conversations straight into Orbit,
+//! and a local MCP client reads the index and queues renames on the same port.
 //!
-//! A service on loopback is reachable by every page the user visits and every local process, so each
-//! write needs two things: a bearer token *and* a browser-extension origin. The token is only handed
-//! out by `GET /pair` during a short window the user opens from Preferences, which keeps a web page
-//! that stumbles onto the port from doing anything with it.
+//! The process binds `127.0.0.1` only. Writes, MCP, and the rename queue need the pairing token.
+//! A web-page `Origin` is refused even with that token, so a page that discovers the port cannot
+//! use it. `GET /pair` hands the token out only during a short window the user opens from
+//! Preferences. Firefox's extension requests often arrive with no `Origin`; the token is what
+//! authorises them, which is also how Claude Desktop's HTTP client is authorised.
 
 use crate::install_page;
 use crate::providers;
@@ -19,6 +20,8 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 /// The first free port is used. The extension probes the same list, so the two stay in step.
 pub const PORTS: &[u16] = &[41479, 41480, 41481, 41482, 41483];
+/// Not `0.0.0.0` and not the LAN address. MCP and the rename queue are local.
+pub const BIND_HOST: &str = "127.0.0.1";
 /// How long `GET /pair` will hand out the token after the user asks for it.
 const PAIRING_WINDOW: Duration = Duration::from_secs(60);
 const MAX_BODY: usize = 256 * 1024;
@@ -70,7 +73,7 @@ pub fn prepare(db: &Connection) -> rusqlite::Result<String> {
 pub fn start(app: &AppHandle, token: String) -> Result<Arc<Service>, String> {
     let (server, port) = PORTS
         .iter()
-        .find_map(|port| Server::http(("127.0.0.1", *port)).ok().map(|s| (s, *port)))
+        .find_map(|port| Server::http((BIND_HOST, *port)).ok().map(|s| (s, *port)))
         .ok_or("Every port in the Orbit range is already in use.")?;
     let service = Arc::new(Service {
         port,
@@ -289,63 +292,312 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
     };
     let authorization = value_of("Authorization");
     let agent = value_of("User-Agent");
+    let host = value_of("Host");
     let caller = caller_of(value_of("Origin"));
     let allowed = caller.cors().map(str::to_string);
+    let origin = allowed.as_deref();
 
-    let reply = match (&method, path.as_str()) {
-        (Method::Options, _) => Response::from_string(String::new())
+    let reply = if method == Method::Options {
+        Response::from_string(String::new())
             .with_status_code(204)
             .with_header(header(
                 "Access-Control-Allow-Origin",
-                allowed.as_deref().unwrap_or("null"),
+                origin.unwrap_or("null"),
             ))
             .with_header(header("Access-Control-Allow-Methods", "GET, POST, OPTIONS"))
             .with_header(header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type",
+                "Authorization, Content-Type, Accept",
             ))
             .with_header(header("Access-Control-Max-Age", "600"))
-            .with_header(header("Vary", "Origin")),
-        (Method::Get, "/") | (Method::Get, "") => {
-            let clients = paired_clients(app);
-            let paired = clients
-                .iter()
-                .any(|client| install_page::matches_paired_label(agent.as_deref(), &client.label));
-            html(install_page::render(agent.as_deref(), paired))
-        }
-        (Method::Get, "/health") => json(
-            200,
-            serde_json::json!({ "orbit": true, "version": env!("CARGO_PKG_VERSION") }).to_string(),
-            allowed.as_deref(),
-        ),
-        (Method::Get, "/pair") => match caller {
-            Caller::Web => error(403, "A web page cannot pair with Orbit.", None),
-            _ if pairing_seconds(service) == 0 => error(
-                403,
-                "Open Orbit, go to Preferences and choose Pair a browser, then try again.",
-                allowed.as_deref(),
-            ),
-            ref caller => {
-                remember_paired(app, caller, agent.as_deref());
-                json(
-                    200,
-                    serde_json::json!({ "token": service.token }).to_string(),
-                    allowed.as_deref(),
-                )
+            .with_header(header("Vary", "Origin"))
+    } else {
+        match route_for(&method, &path) {
+            Route::Page => {
+                let clients = paired_clients(app);
+                let paired = clients.iter().any(|client| {
+                    install_page::matches_paired_label(agent.as_deref(), &client.label)
+                });
+                html(install_page::render(agent.as_deref(), paired))
             }
-        },
-        (Method::Post, "/chats") => match caller {
-            Caller::Web => error(403, "A web page cannot save to Orbit.", None),
-            _ if !authorized(service, authorization.as_deref()) => error(
-                401,
-                "Pair this browser with Orbit first.",
-                allowed.as_deref(),
+            Route::Health => json(
+                200,
+                serde_json::json!({ "orbit": true, "version": env!("CARGO_PKG_VERSION") }).to_string(),
+                origin,
             ),
-            _ => save_chats(app, &mut request, allowed.as_deref()),
-        },
-        _ => error(404, "Not found.", allowed.as_deref()),
+            Route::Pair => match caller {
+                Caller::Web => error(403, "A web page cannot pair with Orbit.", None),
+                _ if pairing_seconds(service) == 0 => error(
+                    403,
+                    "Open Orbit, go to Preferences and choose Pair a browser, then try again.",
+                    origin,
+                ),
+                ref caller => {
+                    remember_paired(app, caller, agent.as_deref());
+                    json(
+                        200,
+                        serde_json::json!({ "token": service.token }).to_string(),
+                        origin,
+                    )
+                }
+            },
+            Route::Chats => match caller {
+                Caller::Web => error(403, "A web page cannot save to Orbit.", None),
+                _ if !authorized(service, authorization.as_deref()) => {
+                    error(401, "Pair this browser with Orbit first.", origin)
+                }
+                _ => save_chats(app, &mut request, origin),
+            },
+            Route::McpGet => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+                Err(reply) => reply,
+                Ok(()) => error(
+                    405,
+                    "Orbiter MCP accepts one JSON-RPC object per POST on 127.0.0.1. There is no event stream. Claude Desktop should run `orbiter mcp`.",
+                    origin,
+                ),
+            },
+            Route::McpPost => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+                Err(reply) => reply,
+                Ok(()) => mcp_call(app, &mut request, origin),
+            },
+            Route::Renames => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+                Err(reply) => reply,
+                Ok(()) => list_renames(app, &request.url().to_string(), origin),
+            },
+            Route::RenamesClaim => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+                Err(reply) => reply,
+                Ok(()) => claim_rename(app, &mut request, origin),
+            },
+            Route::RenamesResult => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+                Err(reply) => reply,
+                Ok(()) => report_rename(app, &mut request, origin),
+            },
+            Route::Missing => error(404, "Not found.", origin),
+        }
     };
     let _ = request.respond(reply);
+}
+
+enum Route {
+    Page,
+    Health,
+    Pair,
+    Chats,
+    McpGet,
+    McpPost,
+    Renames,
+    RenamesClaim,
+    RenamesResult,
+    Missing,
+}
+
+fn route_for(method: &Method, path: &str) -> Route {
+    match (method, path) {
+        (Method::Get, "/") | (Method::Get, "") => Route::Page,
+        (Method::Get, "/health") => Route::Health,
+        (Method::Get, "/pair") => Route::Pair,
+        (Method::Post, "/chats") => Route::Chats,
+        (Method::Get, "/mcp") => Route::McpGet,
+        (Method::Post, "/mcp") => Route::McpPost,
+        (Method::Get, "/renames") => Route::Renames,
+        (Method::Post, "/renames/claim") => Route::RenamesClaim,
+        (Method::Post, "/renames/result") => Route::RenamesResult,
+        _ => Route::Missing,
+    }
+}
+
+/// A DNS name pointed at loopback still arrives with that name in `Host`. MCP and the rename
+/// queue refuse it. The install page and `/health` stay as they were: they carry no token.
+fn loopback_host(value: Option<&str>) -> bool {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    let host = match value.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => value,
+    };
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
+}
+
+fn gate(
+    caller: &Caller,
+    service: &Service,
+    authorization: Option<&str>,
+    host: Option<&str>,
+    origin: Option<&str>,
+) -> Result<(), Reply> {
+    if !loopback_host(host) {
+        return Err(error(
+            403,
+            "Orbit only answers MCP and the rename queue on 127.0.0.1.",
+            None,
+        ));
+    }
+    match caller {
+        Caller::Web => Err(error(
+            403,
+            "A web page cannot use Orbit's MCP or rename queue.",
+            None,
+        )),
+        _ if !authorized(service, authorization) => Err(error(
+            401,
+            "This call needs Orbit's pairing token. Pair a browser from Preferences, or use `orbiter mcp`, which reads the token locally.",
+            origin,
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The address Preferences may open for the install page, and no other loopback URL.
+pub fn install_page_url(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw).ok()?;
+    if parsed.scheme() != "http" || parsed.host_str() != Some(BIND_HOST) {
+        return None;
+    }
+    let port = parsed.port()?;
+    if !PORTS.contains(&port) || parsed.query().is_some() || parsed.fragment().is_some() {
+        return None;
+    }
+    if parsed.path() != "/" && parsed.path() != "" {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    Some(format!("http://{BIND_HOST}:{port}/"))
+}
+
+fn read_json(request: &mut Request, origin: Option<&str>) -> Result<serde_json::Value, Reply> {
+    if request.body_length().unwrap_or(0) > MAX_BODY {
+        return Err(error(413, "That is too much data for one request.", origin));
+    }
+    let mut body = String::new();
+    if request
+        .as_reader()
+        .take(MAX_BODY as u64 + 1)
+        .read_to_string(&mut body)
+        .is_err()
+        || body.len() > MAX_BODY
+    {
+        return Err(error(400, "Could not read that request.", origin));
+    }
+    serde_json::from_str(&body)
+        .map_err(|_| error(400, "Could not read that request as JSON.", origin))
+}
+
+fn with_db<T>(
+    app: &AppHandle,
+    origin: Option<&str>,
+    body: impl FnOnce(&rusqlite::Connection) -> Result<T, crate::renames::Fail>,
+) -> Result<T, Reply> {
+    let state: State<Database> = app.state();
+    let db = state
+        .0
+        .lock()
+        .map_err(|_| error(500, "Orbit could not reach its own storage.", origin))?;
+    body(&db).map_err(|fail| error(fail.status, &fail.message, origin))
+}
+
+fn mcp_call(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> Reply {
+    let message = match read_json(request, origin) {
+        Ok(message) => message,
+        Err(reply) => return reply,
+    };
+    if !message.is_object() {
+        return error(
+            400,
+            "Send one JSON-RPC object. Orbit does not accept a batch.",
+            origin,
+        );
+    }
+    let state: State<Database> = app.state();
+    let Ok(db) = state.0.lock() else {
+        return error(500, "Orbit could not reach its own storage.", origin);
+    };
+    match crate::mcp::handle(&db, &message) {
+        None => Response::from_string(String::new()).with_status_code(202),
+        Some(reply) => json(200, reply.to_string(), origin),
+    }
+}
+
+fn query_param(url: &str, name: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key == name {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn list_renames(app: &AppHandle, url: &str, origin: Option<&str>) -> Reply {
+    let status = query_param(url, "status").filter(|status| !status.is_empty());
+    match with_db(app, origin, |db| {
+        crate::renames::list(db, status.as_deref())
+            .map(|renames| serde_json::json!({ "renames": renames }))
+    }) {
+        Ok(body) => json(200, body.to_string(), origin),
+        Err(reply) => reply,
+    }
+}
+
+fn claim_rename(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> Reply {
+    let body = match read_json(request, origin) {
+        Ok(body) => body,
+        Err(reply) => return reply,
+    };
+    let Some(id) = body["id"].as_str().filter(|id| !id.is_empty()) else {
+        return error(400, "Claim needs the rename id.", origin);
+    };
+    let id = id.to_string();
+    match with_db(app, origin, |db| crate::renames::claim(db, &id)) {
+        Ok(rename) => json(
+            200,
+            serde_json::json!({ "rename": rename }).to_string(),
+            origin,
+        ),
+        Err(reply) => reply,
+    }
+}
+
+fn report_rename(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> Reply {
+    let body = match read_json(request, origin) {
+        Ok(body) => body,
+        Err(reply) => return reply,
+    };
+    let Some(id) = body["id"].as_str().filter(|id| !id.is_empty()) else {
+        return error(400, "A rename result needs the rename id.", origin);
+    };
+    let Some(status) = body["status"].as_str().filter(|status| !status.is_empty()) else {
+        return error(
+            400,
+            "A rename result needs a status: applied, skipped, failed, waiting_for_user, or stopped.",
+            origin,
+        );
+    };
+    let id = id.to_string();
+    let status = status.to_string();
+    let reason = body["reason"].as_str().unwrap_or("").to_string();
+    let state: State<Database> = app.state();
+    let reported = {
+        let Ok(db) = state.0.lock() else {
+            return error(500, "Orbit could not reach its own storage.", origin);
+        };
+        match crate::renames::report(&db, &id, &status, &reason) {
+            Ok(reported) => reported,
+            Err(fail) => return error(fail.status, &fail.message, origin),
+        }
+    };
+    if let Some(item) = &reported.item {
+        let _ = app.emit("chats-added", &vec![item.clone()]);
+    }
+    json(
+        200,
+        serde_json::json!({ "rename": reported.rename }).to_string(),
+        origin,
+    )
 }
 
 fn authorized(service: &Service, authorization: Option<&str>) -> bool {
@@ -1176,5 +1428,71 @@ mod tests {
         }))
         .expect("valid chat");
         assert!(generated["id"].as_str().unwrap().starts_with("ext-"));
+    }
+
+    #[test]
+    fn mcp_and_the_rename_queue_have_routes_and_the_install_page_is_the_only_loopback_url() {
+        assert!(matches!(route_for(&Method::Post, "/mcp"), Route::McpPost));
+        assert!(matches!(route_for(&Method::Get, "/mcp"), Route::McpGet));
+        assert!(matches!(
+            route_for(&Method::Get, "/renames"),
+            Route::Renames
+        ));
+        assert!(matches!(
+            route_for(&Method::Post, "/renames/claim"),
+            Route::RenamesClaim
+        ));
+        assert!(matches!(
+            route_for(&Method::Post, "/renames/result"),
+            Route::RenamesResult
+        ));
+        assert!(matches!(
+            route_for(&Method::Post, "/renames"),
+            Route::Missing
+        ));
+        assert_eq!(BIND_HOST, "127.0.0.1");
+        assert!(loopback_host(Some("127.0.0.1:41479")));
+        assert!(loopback_host(None));
+        assert!(!loopback_host(Some("evil.example")));
+        assert!(!loopback_host(Some("evil.example:41479")));
+        assert_eq!(
+            install_page_url("http://127.0.0.1:41479/").as_deref(),
+            Some("http://127.0.0.1:41479/")
+        );
+        assert!(install_page_url("http://127.0.0.1:41479/mcp").is_none());
+        assert!(install_page_url("http://127.0.0.1:80/").is_none());
+        assert!(install_page_url("http://localhost:41479/").is_none());
+        assert!(install_page_url("https://claude.ai/new").is_none());
+        let service = Service {
+            port: 0,
+            token: "a".repeat(64),
+            pair_until: Mutex::new(None),
+        };
+        let token = format!("Bearer {}", "a".repeat(64));
+        assert!(gate(
+            &Caller::Web,
+            &service,
+            Some(&token),
+            Some("127.0.0.1:41479"),
+            None
+        )
+        .is_err());
+        assert!(gate(
+            &Caller::Headless,
+            &service,
+            Some(&token),
+            Some("rebind.example"),
+            None
+        )
+        .is_err());
+        assert!(gate(
+            &Caller::Headless,
+            &service,
+            Some(&token),
+            Some("127.0.0.1:41479"),
+            None
+        )
+        .is_ok());
+        assert!(gate(&Caller::Headless, &service, None, Some("127.0.0.1"), None).is_err());
     }
 }

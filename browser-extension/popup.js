@@ -2,6 +2,7 @@
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, sendChats, stored } from './orbit.js';
 import { SCAN_ORIGINS } from './providers.js';
+import { queuedRenameCount, renameSummary } from './renames.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -155,6 +156,21 @@ async function connect() {
   setStatus('Connected to Orbit.', 'ok');
   renderImport((await stored('import')).import);
   await flush();
+  await showRenames();
+}
+
+/** Shows how many renames are waiting. This does not claim or apply them; that is issue #76. */
+async function showRenames() {
+  const hint = el('renames');
+  if (!hint || !port || !token) return;
+  try {
+    const summary = renameSummary(await queuedRenameCount(port, token));
+    hint.hidden = summary.length === 0;
+    hint.textContent = summary;
+  } catch (failure) {
+    hint.hidden = false;
+    hint.textContent = failure.message || 'Orbit could not list queued renames.';
+  }
 }
 
 connectButton.addEventListener('click', async () => {
@@ -183,6 +199,7 @@ pairButton.addEventListener('click', async () => {
     message.textContent = 'Paired with Orbit.';
     setStatus('Connected to Orbit.', 'ok');
     await flush();
+    await showRenames();
   } catch (failure) {
     message.textContent = failure.message || 'Could not pair with Orbit.';
   } finally {

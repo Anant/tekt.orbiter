@@ -391,6 +391,40 @@ pub fn load_json(conn: &Connection) -> Result<String, String> {
     Ok(load_value(conn)?.to_string())
 }
 
+/// The title on the provider changed because a queued rename was applied in the browser.
+///
+/// `updated` moves to now, and `title_edited_by_user` is cleared, so an older picture from the
+/// window does not put the previous title back, while a later read of the provider still can.
+/// A newer tombstone wins: a deleted chat is not resurrected by a late result.
+pub fn set_provider_title(conn: &Connection, id: &str, title: &str) -> Result<Value, String> {
+    migrate(conn)?;
+    let updated = now_ms();
+    if tombstone_at(conn, id)?.is_some_and(|deleted| deleted >= updated) {
+        return Err(format!(
+            "'{id}' was deleted, so Orbit did not change its title."
+        ));
+    }
+    let changed = conn
+        .execute(
+            "UPDATE items SET title = ?1, updated = ?2, title_edited_by_user = 0 WHERE id = ?3",
+            params![title, updated, id],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!(
+            "No saved chat has id '{id}', so Orbit did not change a title."
+        ));
+    }
+    conn.query_row(
+        "SELECT id, type, title, provider, url, folder, note, pinned, updated, project_id,
+                title_edited_by_user, missing_since, origin
+         FROM items WHERE id = ?1",
+        [id],
+        item_json,
+    )
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,5 +592,30 @@ mod tests {
         let loaded = load_value(&conn).unwrap();
         assert_eq!(loaded["items"][0]["updated"].as_i64().unwrap() >= 50, true);
         assert_eq!(loaded["items"][0]["title"], "Title a");
+    }
+
+    #[test]
+    fn an_applied_rename_survives_an_older_window_save() {
+        let (_dir, conn) = db();
+        save_window(
+            &conn,
+            &json!({ "items": [entry("a", "chat", "", 50)] }),
+            &[],
+        )
+        .unwrap();
+        let updated = set_provider_title(&conn, "a", "Named by the browser").unwrap();
+        assert_eq!(updated["title"], "Named by the browser");
+        assert_eq!(updated["titleEditedByUser"], false);
+        // The window still holds the picture from before the rename and saves it.
+        save_window(
+            &conn,
+            &json!({ "items": [entry("a", "chat", "", 50)] }),
+            &[],
+        )
+        .unwrap();
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(loaded["items"][0]["title"], "Named by the browser");
+        let err = set_provider_title(&conn, "missing", "Nope").unwrap_err();
+        assert!(err.contains("missing"), "{err}");
     }
 }

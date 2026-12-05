@@ -19,6 +19,10 @@ Never archived. Sequence and dependencies; the detail is in the issue file each 
 
 ## In progress
 
+- [ ] `issue.0074.local-mcp.md`, `issue.0075.installable-build.md` — local MCP (stdio and
+      loopback), Claude Desktop config, and a prerelease with DMG / EXE / MSI / tar.gz / curl.
+      The rename queue contract for `issue.0076.rename-queue.md` is documented; the browser does
+      not apply renames yet
 - [ ] `issue.0004.responsive-window.md` — shipped: 20% footprint, compact layout, dense list, lazy
       optional 3D robot. Left: the pill only on hover, double-click to the tray, tray double-click
       to open, and a panel that opens where there is room

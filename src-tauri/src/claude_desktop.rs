@@ -1,0 +1,314 @@
+//! Writes the Orbiter entry into Claude Desktop's MCP config, after copying the file aside.
+//!
+//! The entry is a command and an argument. The pairing token stays in Orbit's database: putting
+//! it in this file would copy a credential into a config the user may sync or paste into a chat.
+
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug)]
+pub struct Report {
+    pub path: PathBuf,
+    pub backup: Option<PathBuf>,
+    pub command: PathBuf,
+}
+
+pub fn default_config_path() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("ORBIT_CLAUDE_CONFIG").filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    let home = crate::paths::home_dir()
+        .ok_or("Could not find your home folder, so Orbit cannot find Claude Desktop's config.")?;
+    let path = if cfg!(target_os = "macos") {
+        home.join("Library")
+            .join("Application Support")
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"))
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    };
+    Ok(path)
+}
+
+pub fn install(config: &Path, command: &Path) -> Result<Report, String> {
+    if command.as_os_str().is_empty() {
+        return Err(
+            "Orbit could not find its own program, so Claude Desktop was not changed.".into(),
+        );
+    }
+    let command_text = command.to_string_lossy().to_string();
+    if command_text.contains('\n') {
+        return Err(
+            "Orbit's program path contains a newline, so Claude Desktop was not changed.".into(),
+        );
+    }
+    let existing = if config.exists() {
+        let raw = fs::read_to_string(config).map_err(|e| {
+            format!(
+                "Could not read {}: {e}. Claude Desktop was not changed.",
+                config.display()
+            )
+        })?;
+        Some(raw)
+    } else {
+        None
+    };
+    let mut root: Value = match &existing {
+        Some(raw) if raw.trim().is_empty() => json!({}),
+        Some(raw) => serde_json::from_str(raw).map_err(|e| {
+            format!(
+                "Could not read {} as JSON ({e}). Claude Desktop was not changed, and no backup was needed.",
+                config.display()
+            )
+        })?,
+        None => json!({}),
+    };
+    let Some(object) = root.as_object_mut() else {
+        return Err(format!(
+            "{} is not a JSON object, so Orbit left it alone.",
+            config.display()
+        ));
+    };
+    let servers = object.entry("mcpServers".to_string()).or_insert(json!({}));
+    if !servers.is_object() {
+        return Err(format!(
+            "mcpServers in {} is not a JSON object, so Orbit left the file alone.",
+            config.display()
+        ));
+    }
+    let entry = servers
+        .as_object_mut()
+        .expect("mcpServers object")
+        .entry("Orbiter".to_string())
+        .or_insert(json!({}));
+    if !entry.is_object() {
+        *entry = json!({});
+    }
+    let entry = entry.as_object_mut().expect("orbiter entry");
+    entry.insert("command".to_string(), Value::String(command_text));
+    entry.insert("args".to_string(), json!(["mcp"]));
+    // The pairing token must not live in this file. Drop a token left by an earlier draft,
+    // and any env var whose name says it is one, while leaving the rest of the entry alone.
+    entry.remove("token");
+    if let Some(map) = entry.get_mut("env").and_then(|value| value.as_object_mut()) {
+        map.retain(|key, _| {
+            let key = key.to_ascii_lowercase();
+            !key.contains("token")
+                && !key.contains("secret")
+                && !key.contains("password")
+                && key != "authorization"
+        });
+    }
+    if entry
+        .get("env")
+        .and_then(|value| value.as_object())
+        .is_some_and(|map| map.is_empty())
+    {
+        entry.remove("env");
+    }
+
+    let backup = if existing.is_some() {
+        Some(backup_file(config)?)
+    } else {
+        None
+    };
+    if let Some(parent) = config.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+        }
+    }
+    let text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())? + "\n";
+    if let Err(error) = replace_file(config, text.as_bytes()) {
+        let saved = match &backup {
+            Some(backup) => format!(" The previous file is still at {}.", backup.display()),
+            None => String::new(),
+        };
+        return Err(format!(
+            "Could not write {}.{saved} {error}",
+            config.display()
+        ));
+    }
+    Ok(Report {
+        path: config.to_path_buf(),
+        backup,
+        command: command.to_path_buf(),
+    })
+}
+
+fn backup_file(config: &Path) -> Result<PathBuf, String> {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_millis())
+        .unwrap_or(0);
+    let name = config
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("claude_desktop_config.json");
+    let dir = config.parent().unwrap_or_else(|| Path::new("."));
+    for suffix in 0..100 {
+        let extra = if suffix == 0 {
+            String::new()
+        } else {
+            format!("-{suffix}")
+        };
+        let path = dir.join(format!("{name}.bak-{millis}{extra}"));
+        if path.exists() {
+            continue;
+        }
+        fs::copy(config, &path).map_err(|e| {
+            format!(
+                "Could not copy {} to {}: {e}. Claude Desktop was not changed.",
+                config.display(),
+                path.display()
+            )
+        })?;
+        return Ok(path);
+    }
+    Err(format!(
+        "Could not choose a backup name beside {}. Claude Desktop was not changed.",
+        config.display()
+    ))
+}
+
+fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // Windows will not rename onto a file that is already there.
+            if path.exists() {
+                fs::remove_file(path).map_err(|e| e.to_string())?;
+            }
+            fs::rename(&tmp, path).map_err(|e| e.to_string())
+        }
+    }
+}
+
+pub fn describe(report: &Report) -> String {
+    let command = report.command.display();
+    match &report.backup {
+        Some(backup) => format!(
+            "Claude Desktop will use Orbiter ({command}). The previous config was copied to {}.",
+            backup.display()
+        ),
+        None => format!(
+            "Claude Desktop will use Orbiter ({command}). A new config was written to {}.",
+            report.path.display()
+        ),
+    }
+}
+
+pub fn install_default() -> Result<String, String> {
+    let config = default_config_path()?;
+    let command = std::env::current_exe().map_err(|e| {
+        format!("Orbit could not find its own program ({e}), so Claude Desktop was not changed.")
+    })?;
+    let report = install(&config, &command)?;
+    Ok(describe(&report))
+}
+
+pub fn install_cli(args: &[String]) -> Result<String, String> {
+    let mut config: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--config" => {
+                let path = args.get(index + 1).ok_or(
+                    "--config needs the path of claude_desktop_config.json. Claude Desktop was not changed.",
+                )?;
+                config = Some(PathBuf::from(path));
+                index += 2;
+            }
+            other => {
+                return Err(format!(
+                    "Unknown argument '{other}'. Use 'orbiter mcp install' or 'orbiter mcp install --config <file>'."
+                ));
+            }
+        }
+    }
+    let config = match config {
+        Some(path) => path,
+        None => default_config_path()?,
+    };
+    let command = std::env::current_exe().map_err(|e| {
+        format!("Orbit could not find its own program ({e}), so Claude Desktop was not changed.")
+    })?;
+    let report = install(&config, &command)?;
+    Ok(describe(&report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_existing_config_is_backed_up_and_other_servers_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("claude_desktop_config.json");
+        let original = json!({
+            "preferences": { "theme": "dark" },
+            "mcpServers": {
+                "Other": { "command": "keep-me", "args": ["--stay"] },
+                "Orbiter": { "command": "old", "args": ["nope"], "token": "sekret", "env": { "ORBIT_TOKEN": "sekret" } }
+            }
+        });
+        fs::write(&config, serde_json::to_string_pretty(&original).unwrap()).unwrap();
+        let command = dir.path().join("orbit");
+        let report = install(&config, &command).unwrap();
+        let backup = fs::read_to_string(report.backup.unwrap()).unwrap();
+        assert!(backup.contains("sekret"));
+        assert!(backup.contains("keep-me"));
+        let written: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(written["preferences"]["theme"], "dark");
+        assert_eq!(written["mcpServers"]["Other"]["command"], "keep-me");
+        assert_eq!(written["mcpServers"]["Other"]["args"][0], "--stay");
+        assert_eq!(
+            written["mcpServers"]["Orbiter"]["command"],
+            serde_json::Value::String(command.to_string_lossy().into_owned())
+        );
+        assert_eq!(written["mcpServers"]["Orbiter"]["args"][0], "mcp");
+        let text = serde_json::to_string(&written["mcpServers"]["Orbiter"]).unwrap();
+        assert!(!text.contains("sekret"));
+        assert!(!text.contains("token"));
+        assert!(written["mcpServers"]["Orbiter"].get("env").is_none());
+    }
+
+    #[test]
+    fn a_missing_file_is_created_and_broken_json_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("Claude").join("claude_desktop_config.json");
+        let command = PathBuf::from("/usr/local/bin/orbit");
+        let report = install(&config, &command).unwrap();
+        assert!(report.backup.is_none());
+        let written: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(written["mcpServers"]["Orbiter"]["args"][0], "mcp");
+
+        fs::write(&config, "{ this is not json").unwrap();
+        let err = install(&config, &command).unwrap_err();
+        assert!(err.contains("not changed"), "{err}");
+        assert_eq!(fs::read_to_string(&config).unwrap(), "{ this is not json");
+        let backups = fs::read_dir(config.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".bak-"))
+            .count();
+        assert_eq!(backups, 0);
+    }
+}

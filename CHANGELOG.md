@@ -10,6 +10,14 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **A local MCP server and a one-download install** ([#74](https://github.com/Anant/tekt.orbiter/issues/74),
+  [#75](https://github.com/Anant/tekt.orbiter/issues/75)). Orbit speaks MCP on stdio (`orbiter mcp`)
+  and on `127.0.0.1` only, using the Orbit Link pairing token. The tools are `index_list`,
+  `index_search`, `propose_renames` / `queue_renames`, `rename_status`, and `item_tag`. None of
+  them return chat content, cookies, or keys. `orbiter mcp install`, and Preferences → Claude
+  Desktop, add an Orbiter entry to `claude_desktop_config.json` after copying the old file.
+  Renames are queued for Orbit Link; the contract is `docs/rename-queue.md`. The browser half is
+  [#76](https://github.com/Anant/tekt.orbiter/issues/76) and is not applied by this build.
 - **The index mirrors the provider, rather than remembering what used to be there**
   ([#8](https://github.com/Anant/orbit/issues/8),
   [#9](https://github.com/Anant/orbit/issues/9)). A title the provider has changed replaces the
