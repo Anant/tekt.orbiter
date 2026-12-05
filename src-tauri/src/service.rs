@@ -21,8 +21,6 @@ pub const PORTS: &[u16] = &[41479, 41480, 41481, 41482, 41483];
 /// How long `GET /pair` will hand out the token after the user asks for it.
 const PAIRING_WINDOW: Duration = Duration::from_secs(60);
 const MAX_BODY: usize = 256 * 1024;
-/// Matches the ceiling `save_data` enforces for the window's own writes.
-const WORKSPACE_LIMIT: usize = 2_000_000;
 
 pub struct Service {
     pub port: u16,
@@ -632,19 +630,10 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     let Ok(db) = state.0.lock() else {
         return error(500, "Orbit could not reach its own storage.", origin);
     };
-    let stored: Option<String> = db
-        .query_row("SELECT json FROM workspace WHERE id = 1", [], |row| {
-            row.get(0)
-        })
-        .optional()
-        .unwrap_or(None);
-    let mut workspace: serde_json::Value = stored
-        .as_deref()
-        .filter(|raw| !raw.is_empty())
-        .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or_else(
-            || serde_json::json!({ "items": [], "settings": { "grok": false, "compact": false, "robot": true } }),
-        );
+    let mut workspace = match crate::store::load_value(&db) {
+        Ok(workspace) => workspace,
+        Err(reason) => return error(500, &reason, origin),
+    };
 
     let merged = merge_chats(&mut workspace, &incoming);
     let mut removed = Vec::new();
@@ -662,24 +651,14 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
         .chain(merged.renamed.iter())
         .cloned()
         .collect();
-    let touched = !changed.is_empty() || !removed.is_empty();
+    let removed_ids: Vec<String> = removed
+        .iter()
+        .filter_map(|item| item["id"].as_str().map(str::to_string))
+        .collect();
+    let touched = !changed.is_empty() || !removed_ids.is_empty();
     if touched {
-        let serialized = workspace.to_string();
-        if serialized.len() > WORKSPACE_LIMIT {
-            return error(
-                409,
-                "Orbit's saved work is at its 2 MB limit. Export a backup and remove older entries.",
-                origin,
-            );
-        }
-        if db
-            .execute(
-                "INSERT INTO workspace (id, json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
-                [&serialized],
-            )
-            .is_err()
-        {
-            return error(500, "Orbit could not save that conversation.", origin);
+        if let Err(reason) = crate::store::save_import(&db, &changed, &removed_ids) {
+            return error(500, &reason, origin);
         }
     }
     // Released before the window is told, so the UI's own read does not wait on this request.
