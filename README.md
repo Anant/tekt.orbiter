@@ -271,6 +271,6 @@ workspace between computers.
 Orbit is source-available under the [Business Source License 1.1](LICENSE). It is not an
 open-source license. Keep [LICENSE](LICENSE) and [NOTICE](NOTICE), and display the attribution in
 `NOTICE`, wherever you distribute it. You may run it for yourself and for customers as consulting
-or integration work. A hosted service whose main value is Orbit needs a commercial license from
-Anant Corporation. Versions convert to Apache 2.0 on 2030-10-30, or four years after first public
-release, whichever comes first. Plain-English summary: [LICENSING.md](LICENSING.md).
+or integration work. A commercial hosted service whose main value is Orbit needs a commercial
+license from Anant Corporation. Versions convert to Apache 2.0 on 2030-10-30, or four years after
+first public release, whichever comes first. Plain-English summary: [LICENSING.md](LICENSING.md).
