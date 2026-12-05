@@ -135,5 +135,7 @@ jobs:
         run: |
           version=$(node -p 'require("./browser-extension/manifest.json").version')
           file="Orbit-Link-$version.zip"
+          # The license requires LICENSE and NOTICE to travel with every copy.
           (cd browser-extension && zip -qr "../$file" . -x '.*')
+          zip -q "$file" LICENSE NOTICE
           gh release upload "$GITHUB_REF_NAME" "$file" --clobber
