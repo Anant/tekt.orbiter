@@ -4,7 +4,7 @@ title: Grok beyond opening the website — backlog, potential
 state: open
 opened: 2026-10-23
 closed:
-github: https://github.com/Anant/orbit/issues/20
+github: https://github.com/Anant/tekt.orbiter/issues/20
 owner: file
 arkitype: [03, 04]
 prerequisites: []

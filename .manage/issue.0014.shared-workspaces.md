@@ -4,7 +4,7 @@ title: A chosen server, and workspaces other people can join
 state: open
 opened: 2026-10-23
 closed:
-github: https://github.com/Anant/orbit/issues/14
+github: https://github.com/Anant/tekt.orbiter/issues/14
 owner: file
 arkitype: [01, 02, 03]
 prerequisites: [issue.0006.per-item-storage.md, issue.0007.workspace-api.md]

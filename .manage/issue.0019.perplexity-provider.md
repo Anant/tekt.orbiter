@@ -4,7 +4,7 @@ title: Perplexity as a provider — backlog, potential
 state: open
 opened: 2026-10-23
 closed:
-github: https://github.com/Anant/orbit/issues/19
+github: https://github.com/Anant/tekt.orbiter/issues/19
 owner: file
 arkitype: [03, 04]
 prerequisites: []

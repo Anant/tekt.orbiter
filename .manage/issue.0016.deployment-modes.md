@@ -4,7 +4,7 @@ title: Deployment modes — basic (local SQLite) and advanced (Postgres, hosted)
 state: open
 opened: 2026-10-23
 closed:
-github: https://github.com/Anant/orbit/issues/16
+github: https://github.com/Anant/tekt.orbiter/issues/16
 owner: file
 arkitype: [01, 02]
 prerequisites: [issue.0007.workspace-api.md]

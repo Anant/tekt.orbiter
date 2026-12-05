@@ -4,7 +4,7 @@ title: One workspace API, consumed by the desktop frontend itself
 state: open
 opened: 2026-10-23
 closed:
-github: https://github.com/Anant/orbit/issues/7
+github: https://github.com/Anant/tekt.orbiter/issues/7
 owner: file
 arkitype: [01, 03]
 prerequisites: [issue.0006.per-item-storage.md]

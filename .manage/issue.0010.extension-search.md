@@ -4,7 +4,7 @@ title: Search Orbit, and start a chat, from the extension popup
 state: in-progress
 opened: 2026-10-23
 closed:
-github: https://github.com/Anant/orbit/issues/10
+github: https://github.com/Anant/tekt.orbiter/issues/10
 owner: file
 arkitype: [03, 04]
 prerequisites: [issue.0007.workspace-api.md]

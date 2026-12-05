@@ -4,7 +4,7 @@ title: "Orbit Feature: After clicking find for folder or thread , the cursor sho
 state: in-progress
 opened: 2026-11-01
 closed:
-github: https://github.com/Anant/orbit/issues/32
+github: https://github.com/Anant/tekt.orbiter/issues/32
 owner: file
 arkitype: [04]
 prerequisites: []
