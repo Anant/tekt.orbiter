@@ -5,6 +5,7 @@ import { currentMonitor, getCurrentWindow, LogicalPosition, LogicalSize } from '
 import { listen } from '@tauri-apps/api/event';
 import { providers, searchItems, validateChatUrl } from './providers.mjs';
 import { anchorOf, place } from './placement.mjs';
+import { filterWantsFocus, focusFilter } from './focus.mjs';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, type Data } from './storage';
 import { UPDATE_ENDPOINT, UPDATE_INTERVAL_MS, extensionOffer, updateFailure } from './updates.mjs';
 import type { Item } from './types';
@@ -120,7 +121,7 @@ export default function App() {
   useEffect(()=>{if(native)void invoke<typeof caps>('capabilities').then(setCaps).catch(()=>{});},[]);
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{
-      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setExpanded(true);setView('find');setTimeout(()=>searchRef.current?.focus({preventScroll:true}),30);}
+      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setExpanded(true);setView('find');setTimeout(()=>focusFilter(searchRef.current),30);}
       if(e.key==='Escape'){if(modal)setModal(null);else if(remove)setRemove(null);else if(project)setProject(null);else setExpanded(false);}
     }; window.addEventListener('keydown',key); return()=>window.removeEventListener('keydown',key);
   },[modal,remove,project]);
@@ -189,7 +190,7 @@ export default function App() {
   },[]);
   useEffect(()=>{
     if(!native)return;
-    const subscription=listen('open-launcher',()=>{setExpanded(true);setView('find');setTimeout(()=>searchRef.current?.focus({preventScroll:true}),60);});
+    const subscription=listen('open-launcher',()=>{setExpanded(true);setView('find');setTimeout(()=>focusFilter(searchRef.current),60);});
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
   useEffect(()=>{
@@ -203,8 +204,7 @@ export default function App() {
     // The tray menu opens the companion straight onto a panel.
     const subscription=listen<View>('open-view',event=>{
       if(!['new','find','projects','settings'].includes(event.payload))return;
-      setExpanded(true);setView(event.payload);setProject(null);setQuery('');setFilter('all');
-      if(event.payload==='find')setTimeout(()=>searchRef.current?.focus({preventScroll:true}),60);
+      setExpanded(true);setView(event.payload);setProject(null);setFilter('all');
       if(event.payload==='settings')refreshService();
     });
     return()=>{void subscription.then(unlisten=>unlisten());};
@@ -282,7 +282,13 @@ export default function App() {
     return()=>clearInterval(timer);
   },[pairing>0]);
   const updateItems=(fn:(items:Item[])=>Item[])=>setData(current=>({...current,items:fn(current.items)}));
-  const navigate=(next:View)=>{setView(next);setExpanded(true);setProject(null);setQuery('');setFilter('all');};
+  const navigate=(next:View)=>{setView(next);setExpanded(true);setProject(null);setFilter('all');};
+  useEffect(()=>{
+    if(!filterWantsFocus({expanded,view,projectOpen:!!project,dialogOpen:!!(modal||remove)}))return;
+    // The box is rendered in this commit; focusing on the next frame avoids a layout scroll.
+    const timer=window.setTimeout(()=>focusFilter(searchRef.current),0);
+    return()=>window.clearTimeout(timer);
+  },[expanded,view,project,modal,remove]);
   const tryOpen=async(url:string)=>{try{await openDestination(url);}catch{setNotice('Could not open the link. Check your default browser.');}};
   const openLink=async(raw:string,provider:string)=>{
     const url=validateChatUrl(raw,provider);
