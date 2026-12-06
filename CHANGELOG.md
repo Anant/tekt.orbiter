@@ -10,6 +10,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Grok chats import from grok.com** ([#78](https://github.com/Anant/tekt.orbiter/issues/78)).
+  Orbit Link reads the conversation list and stores titles and `https://grok.com/c/…` links.
+  x.com/i/grok is not scanned. Orbit Link for this build is 0.3.1.
+- **In-app updates** ([#56](https://github.com/Anant/tekt.orbiter/issues/56)). Orbit checks a signed
+  manifest when it opens and every 6 hours, then asks before installing. Prereleases update to
+  newer prereleases. Orbit Link stays a zip or xpi; the app says when a newer one is published.
 - **The v0.3.0-alpha.1 install scripts rejected their own tag.** The release step replaced every
   copy of the placeholder, including the check that refuses an unbaked script, so `curl | sh`
   stopped before downloading. The tag is now written only into the default assignment. The Linux

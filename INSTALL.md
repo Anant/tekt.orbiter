@@ -11,7 +11,7 @@ Orbit Link in the browser you already use. See [the rename queue](docs/rename-qu
 ## Download
 
 From the [prerelease](https://github.com/Anant/tekt.orbiter/releases) (a tag such as
-`v0.3.0-alpha.2`; prereleases are not marked Latest):
+`v0.3.0-alpha.3`; prereleases are not marked Latest):
 
 | Your computer | File |
 | --- | --- |
@@ -30,13 +30,13 @@ macOS or Linux, from the release you were given (the tag is baked into the copy 
 attached to that release):
 
 ```sh
-curl -fsSL https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.2/install.sh | sh
+curl -fsSL https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.3/install.sh | sh
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.2/install.ps1 | iex
+irm https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.3/install.ps1 | iex
 ```
 
 The script puts `orbit` and `orbiter` on `~/.local/bin` (macOS and Linux) or runs the NSIS
@@ -91,6 +91,25 @@ are signed into. The first import asks for `claude.ai`, `chatgpt.com`, and `grok
 list is `https://grok.com/c/…`. x.com/i/grok is not scanned. Message content is never read.
 
 The install page has no pairing token and no workspace in it.
+
+## Updates
+
+Orbit checks `https://github.com/Anant/tekt.orbiter/releases/download/updater/latest.json` when it
+opens, and again every 6 hours while it stays open. That file is replaced on every release,
+including prereleases. GitHub's Latest release is not used, because it skips prereleases.
+
+When a newer version is signed with the key in the app, Orbit asks you to **Install and restart**
+or **Not now**. It does not install by itself. A signature or manifest that does not verify is
+shown. A missed network check stays quiet.
+
+Orbit Link is still the zip or xpi you load yourself. When the manifest names a newer extension
+than the one this app was built with (0.3.1 in this build), Orbit says so and points at
+Preferences → Install Orbit Link.
+
+The v0.3.0-alpha.2 install reports its version as 0.3.0. Semver treats that as newer than
+0.3.0-alpha.3, so that install will not offer this one. Install alpha.3 once. After that, a later
+prerelease is offered. The NSIS installer (`.exe`) is what the updater installs on Windows. The
+MSI, deb, and tarball stay manual downloads.
 
 ## Claude Desktop
 

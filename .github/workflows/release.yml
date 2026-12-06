@@ -58,17 +58,7 @@ jobs:
 
       - name: Use the tag as the app version
         shell: bash
-        run: |
-          node -e '
-            const fs = require("fs");
-            const full = process.env.GITHUB_REF_NAME.replace(/^v/, "");
-            // WiX and Debian want a numeric version. The git tag keeps the prerelease name.
-            const version = full.split("-")[0];
-            for (const file of ["src-tauri/tauri.conf.json", "package.json"]) {
-              const json = JSON.parse(fs.readFileSync(file, "utf8"));
-              json.version = version;
-              fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
-            }'
+        run: node scripts/stamp-release-version.mjs "$GITHUB_REF_NAME"
 
       # macOS signing and notarization switch on automatically once these repository secrets exist.
       - name: Enable macOS signing when configured
@@ -93,7 +83,11 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          # Each platform only sees its own signature. A later job writes one latest.json.
+          uploadUpdaterJson: false
           tagName: ${{ github.ref_name }}
           releaseName: Orbit ${{ github.ref_name }}
           releaseBody: |
@@ -129,6 +123,8 @@ jobs:
             2. Open `chrome://extensions` (Chrome) or `edge://extensions` (Edge), turn on **Developer mode**, click **Load unpacked** and choose that folder. Firefox: `about:debugging#/runtime/this-firefox` → Load Temporary Add-on → `Orbit-Link-*.xpi`.
             3. In Orbit, open **Preferences → Browser extension → Pair a browser**, then open Orbit Link in the browser and click **Pair with Orbit**.
 
+            Orbit checks for an update when it opens and every 6 hours after that. Install and restart, or Not now. Orbit Link stays a zip you load yourself; Orbit says when a newer one is on the release.
+
             Orbit uses your own Claude / ChatGPT sign-ins in your browser and never asks for API keys.
           releaseDraft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
@@ -154,6 +150,16 @@ jobs:
           sh scripts/bake-release-tag.sh "$GITHUB_REF_NAME" .
           gh release upload "$GITHUB_REF_NAME" "Orbit_${version}_amd64.tar.gz" install.sh install.ps1 --clobber
 
+      - name: Save this platform's updater signature
+        shell: bash
+        run: node scripts/updater-fragment.mjs "$GITHUB_REF_NAME" updater-fragment.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updater-${{ matrix.name }}
+          path: updater-fragment.json
+          if-no-files-found: error
+
   extension:
     name: Orbit Link extension
     needs: publish
@@ -172,3 +178,28 @@ jobs:
           zip -q "$file" LICENSE NOTICE
           cp "$file" "$xpi"
           gh release upload "$GITHUB_REF_NAME" "$file" "$xpi" --clobber
+
+  manifest:
+    name: Update manifest
+    needs: publish
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: updater-*
+          path: updater-fragments
+      - name: Install minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Publish the signed manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/assemble-update-manifest.mjs updater-fragments latest.json
+          node scripts/verify-update-signatures.mjs latest.json
+          gh release upload "$GITHUB_REF_NAME" latest.json --clobber
+          if gh release view updater >/dev/null 2>&1; then
+            gh release upload updater latest.json --clobber
+          else
+            gh release create updater latest.json --prerelease --title "Orbit update manifest" --notes "Stable address for Orbit's update check. Replaced on every release, including prereleases. This is not an installer."
+          fi

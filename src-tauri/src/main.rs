@@ -424,6 +424,8 @@ fn desktop() {
     tauri::Builder::default()
         // Must be registered first: a second launch focuses the running companion instead of starting another.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| reveal(app)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {

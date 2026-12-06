@@ -1,0 +1,39 @@
+// Writes this runner's updater fragment. The release job merges every platform into latest.json.
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { fragmentFromSignatures } from './updater-manifest.mjs';
+
+const tag = process.argv[2];
+const out = process.argv[3] ?? 'updater-fragment.json';
+if (!tag?.startsWith('v')) throw Error('Pass the release tag, for example v0.3.0-alpha.3.');
+
+function walk(dir, found = []) {
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return found;
+  }
+  for (const name of names) {
+    const path = join(dir, name);
+    const stat = statSync(path);
+    if (stat.isDirectory()) walk(path, found);
+    else if (name.endsWith('.sig')) found.push(path);
+  }
+  return found;
+}
+
+const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
+const files = walk('src-tauri/target').map(path => ({
+  path,
+  name: basename(path).slice(0, -'.sig'.length),
+  bytes: readFileSync(path),
+}));
+const fragment = fragmentFromSignatures({
+  version,
+  tag,
+  repo: process.env.GITHUB_REPOSITORY || 'Anant/tekt.orbiter',
+  files,
+});
+writeFileSync(out, `${JSON.stringify(fragment, null, 2)}\n`);
+console.log(`Updater fragment ${out}: ${Object.keys(fragment.platforms).join(', ')}`);

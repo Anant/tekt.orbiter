@@ -65,7 +65,14 @@ jobs:
 
       - name: Build installer (unsigned)
         shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY is not available to this job, so updater artifacts cannot be signed." >&2
+            exit 1
+          fi
           if [ -n "${{ matrix.target }}" ]; then
             pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
           else
