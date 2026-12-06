@@ -1,7 +1,7 @@
 ---
 issue: 32
 title: "Orbit Feature: After clicking find for folder or thread , the cursor should automatically be on the input to filter the moment the person starts typing"
-state: open
+state: in-progress
 opened: 2026-11-01
 closed:
 github: https://github.com/Anant/orbit/issues/32
