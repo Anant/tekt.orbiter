@@ -7,7 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, sendInBatches, stored } from './orbit.js';
-import { SCANNERS, asker, newContext } from './providers.js';
+import { SCANNERS, agreedChatSweep, asker, newContext } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -114,6 +114,33 @@ async function scan(scanner, onProgress, context) {
   return { found, trace };
 }
 
+/**
+ * Project lists are complete in one read. Chat lists are read twice, and Orbit is asked to remove
+ * what is missing only when both reads name the same ids. The row store is what that removal edits.
+ */
+async function readScanner(scanner, onProgress, context) {
+  const first = await scan(scanner, onProgress, context);
+  if (!scanner.confirm) return { ...first, sweep: scanner.sweeps ?? null, reason: null };
+  let second;
+  try {
+    second = await scan(scanner, onProgress, context);
+  } catch (failure) {
+    return {
+      found: first.found,
+      trace: [...first.trace, ...(failure.trace ?? [])],
+      sweep: null,
+      reason: `a second read failed (${failure.message}), so nothing was removed.`,
+    };
+  }
+  const decision = agreedChatSweep(scanner.confirm, first.found, second.found);
+  return {
+    found: decision.items,
+    trace: [...first.trace, ...second.trace],
+    sweep: decision.sweep,
+    reason: decision.reason,
+  };
+}
+
 async function runImport() {
   if (running) return;
   running = true;
@@ -140,8 +167,9 @@ async function runImport() {
         report({ running: true, provider: scanner.label, added, skipped, linked, renamed, removed, ...extra });
       await progress({ found: 0 });
       try {
-        const result = await scan(scanner, count => void progress({ found: count }), context);
+        const result = await readScanner(scanner, count => void progress({ found: count }), context);
         trace.push({ scanner: scanner.id, requests: result.trace });
+        if (result.reason) problems.push(`${scanner.label}: ${result.reason}`);
         if (!result.found.length) {
           // A zero is never silent: it is the one thing that cannot be told apart from a bug.
           problems.push(`${scanner.label}: nothing came back to import.`);
@@ -161,7 +189,7 @@ async function runImport() {
               linked: linked + batch.linked,
               renamed: renamed + batch.renamed,
             }),
-          scanner.sweeps,
+          result.sweep,
         );
         added += sent.added;
         skipped += sent.skipped;

@@ -28,6 +28,11 @@ it just read. The service removes its other entries of that provider and kind, a
 `removed`. A chat that was filed under a project the sweep removed has its `projectId` cleared, so
 the index keeps its invariant.
 
+Chat lists are not swept from one walk. Claude, ChatGPT and Grok chats are read twice. Orbit is
+asked to remove a chat only when both reads name the same ids. A second read that fails, comes
+back empty, or disagrees removes nothing. That removal is applied to the row store, the same
+sweep the project lists already use.
+
 The danger this had to survive is unchanged, and is still the reason for most of the design:
 
 > **Never reconcile on a partial sweep.** A 403 from one organization, a dropped page, a 429, an

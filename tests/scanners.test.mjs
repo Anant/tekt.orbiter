@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SCANNERS, SCAN_ORIGINS, rowsOf, asker as makeAsker, held, newContext } from '../browser-extension/providers.js';
+import { SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, held, newContext } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -403,6 +403,35 @@ test('Grok stops when the next page token repeats, and refuses a response that i
     },
   });
   await assert.rejects(() => scanner('grok-chats').scan(messages, nothing), /could not find a list/);
+});
+
+test('chat lists are swept only when two reads agree', () => {
+  assert.equal(scanner('claude-chats').sweeps, undefined);
+  assert.equal(scanner('chatgpt-chats').sweeps, undefined);
+  assert.equal(scanner('grok-chats').sweeps, undefined);
+  assert.equal(scanner('claude-chats').confirm, 'claude');
+  assert.equal(scanner('chatgpt-chats').confirm, 'chatgpt');
+  assert.equal(scanner('grok-chats').confirm, 'grok');
+  assert.deepEqual(scanner('claude-projects').sweeps, { provider: 'claude', type: 'project' });
+
+  const agreed = agreedChatSweep('grok', [{ id: 'b' }, { id: 'a' }], [{ id: 'a' }, { id: 'b' }]);
+  assert.deepEqual(agreed.sweep, { provider: 'grok', type: 'chat' });
+  assert.equal(agreed.reason, null);
+  assert.deepEqual(agreed.items.map(item => item.id), ['a', 'b']);
+
+  const shifted = agreedChatSweep('chatgpt', [{ id: 'a' }, { id: 'b' }], [{ id: 'a' }, { id: 'c' }]);
+  assert.equal(shifted.sweep, null);
+  assert.match(shifted.reason, /changed between two reads/);
+  assert.deepEqual(shifted.items.map(item => item.id), ['a', 'c']);
+
+  const short = agreedChatSweep('claude', [{ id: 'a' }], []);
+  assert.equal(short.sweep, null);
+  assert.match(short.reason, /empty/);
+  assert.deepEqual(short.items.map(item => item.id), ['a']);
+
+  const empty = agreedChatSweep('claude', [], []);
+  assert.equal(empty.sweep, null);
+  assert.equal(empty.reason, null);
 });
 
 test('a list is found wherever these services keep it', () => {
