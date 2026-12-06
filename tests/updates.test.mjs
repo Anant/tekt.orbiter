@@ -70,7 +70,9 @@ test('only the updater bundles become platforms, and the signature is the sig fi
   assert.equal(platformOf('src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Orbit.app.tar.gz.sig'), 'darwin-aarch64');
   assert.equal(platformOf('src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Orbit.app.tar.gz.sig'), 'darwin-x86_64');
   const bytes = Buffer.from('untrusted comment: signature\nABC=\n');
-  assert.equal(signatureField(bytes), bytes.toString('base64'));
+  assert.equal(signatureField(bytes), Buffer.from('untrusted comment: signature\nABC=\n').toString('base64'));
+  const already = Buffer.from(bytes).toString('base64');
+  assert.equal(signatureField(Buffer.from(already)), already);
   const fragment = fragmentFromSignatures({
     version: '0.3.0-alpha.3',
     tag: 'v0.3.0-alpha.3',

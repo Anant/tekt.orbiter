@@ -30,8 +30,15 @@ export function platformOf(filePath) {
   return '';
 }
 
+/** The updater decodes this once. A `.sig` file is sometimes already that base64 line. */
 export function signatureField(bytes) {
-  return Buffer.from(bytes).toString('base64');
+  const text = Buffer.from(bytes).toString('utf8').trim();
+  if (text.startsWith('untrusted comment:')) return Buffer.from(`${text}\n`).toString('base64');
+  const decoded = Buffer.from(text, 'base64').toString('utf8');
+  if (!decoded.startsWith('untrusted comment:')) {
+    throw Error('Updater signature is neither minisign text nor its base64.');
+  }
+  return text;
 }
 
 export function releaseAssetUrl(repo, tag, filename) {
