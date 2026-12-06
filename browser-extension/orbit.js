@@ -27,6 +27,34 @@ export async function findOrbit() {
   return null;
 }
 
+/** A query string for the read route. The extension asks for matches; it does not take the workspace. */
+export function searchPath(query) {
+  const params = new URLSearchParams({
+    q: query.q ?? '',
+    provider: query.provider ?? 'all',
+    type: query.type ?? 'all',
+  });
+  return `/search?${params}`;
+}
+
+export async function searchChats(port, token, query) {
+  const response = await fetch(`http://127.0.0.1:${port}${searchPath(query)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (response.status === 401) {
+    await api.storage.local.remove('token');
+    throw Error('Orbit no longer recognises this browser. Pair it again.');
+  }
+  if (response.status === 403) throw Error('Orbit refused this read.');
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw Error(body.error || 'Orbit could not search.');
+  }
+  const body = await response.json();
+  return Array.isArray(body.matches) ? body.matches : [];
+}
+
 /**
  * Posts conversations to Orbit. Throws with a readable reason; a 401 also clears the stored token
  * so the popup asks to pair again.

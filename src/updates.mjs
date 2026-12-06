@@ -12,7 +12,7 @@ export const UPDATE_ENDPOINT =
 export const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 /** Orbit Link version shipped beside this app. The manifest's extensionVersion is compared to it. */
-export const BUNDLED_EXTENSION_VERSION = '0.3.1';
+export const BUNDLED_EXTENSION_VERSION = '0.3.2';
 
 function parts(version) {
   const [core, pre = ''] = String(version).replace(/^v/, '').split('+')[0].split('-');
