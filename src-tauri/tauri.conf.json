@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Orbit",
-  "version": "0.3.0",
+  "version": "0.3.0-alpha.3",
   "identifier": "md.tekt.orbit",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -28,12 +28,13 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420; object-src 'none'; base-uri 'self'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420 https://github.com https://release-assets.githubusercontent.com; object-src 'none'; base-uri 'self'"
     },
     "macOSPrivateApi": true
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "category": "Productivity",
     "publisher": "Tekt",
@@ -55,6 +56,9 @@
       },
       "nsis": {
         "installMode": "currentUser"
+      },
+      "wix": {
+        "version": "0.3.0.3"
       }
     },
     "linux": {
@@ -63,6 +67,18 @@
       },
       "appimage": {
         "bundleMediaFramework": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI0NTM2QUIyRjMzQjU2Q0QKUldUTlZqdnpzbXBUSkp4ZmxWZHN5OXdxR2djZEVYb2o3NzM3UHpzdVlDZ25aTFNyRUdGWjA5b2QK",
+      "endpoints": [
+        "https://github.com/Anant/tekt.orbiter/releases/download/updater/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

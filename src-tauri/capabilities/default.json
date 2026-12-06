@@ -5,5 +5,5 @@
   "windows": ["main"],
   "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-set-size",
     "core:window:allow-set-position", "core:window:allow-hide",
-    "core:window:allow-unmaximize"]
+    "core:window:allow-unmaximize", "updater:default", "process:allow-restart"]
 }
