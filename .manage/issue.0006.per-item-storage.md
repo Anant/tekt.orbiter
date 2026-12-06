@@ -1,7 +1,7 @@
 ---
 issue: 6
 title: Per-item storage with timestamps and tombstones
-state: open
+state: in-progress
 opened: 2026-10-23
 closed:
 github: https://github.com/Anant/orbit/issues/6

@@ -50,7 +50,7 @@ export async function sendChats(port, token, items, sweep) {
 }
 
 /**
- * Orbit's workspace has a 2 MB ceiling, so a long history goes over in batches.
+ * One request is capped, so a long history goes over in batches.
  *
  * `sweep` names the provider and kind this whole list covers. It is sent once, after the last
  * batch, and tells Orbit it may drop its other entries of that kind — which is the only way a

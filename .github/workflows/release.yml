@@ -20,7 +20,7 @@ jobs:
             args: --bundles deb,appimage
           - name: Windows x64
             os: windows-latest
-            args: --bundles nsis
+            args: --bundles nsis,msi
           - name: macOS Apple Silicon
             os: macos-latest
             target: aarch64-apple-darwin
@@ -61,7 +61,9 @@ jobs:
         run: |
           node -e '
             const fs = require("fs");
-            const version = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            const full = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            // WiX and Debian want a numeric version. The git tag keeps the prerelease name.
+            const version = full.split("-")[0];
             for (const file of ["src-tauri/tauri.conf.json", "package.json"]) {
               const json = JSON.parse(fs.readFileSync(file, "utf8"));
               json.version = version;
@@ -102,26 +104,55 @@ jobs:
             | Windows 10 or 11 | `Orbit_*_x64-setup.exe` |
             | Mac with Apple chip (M1 or newer) | `Orbit_*_aarch64.dmg` |
             | Mac with Intel chip | `Orbit_*_x64.dmg` |
-            | Linux (any distro) | `Orbit_*_amd64.AppImage` |
+            | Linux (any distro) | `Orbit_*_amd64.AppImage` or `Orbit_*_amd64.tar.gz` |
             | Ubuntu / Debian | `Orbit_*_amd64.deb` |
-            | Browser extension (Chrome / Edge) | `Orbit-Link-*.zip` |
+            | One-line install | `install.sh` (macOS, Linux) or `install.ps1` (Windows) |
+            | Browser extension | `Orbit-Link-*.zip` and `Orbit-Link-*.xpi` |
 
             Not sure which Mac you have? Apple menu → **About This Mac** → look for "Chip: Apple" or "Processor: Intel".
 
             ### First launch
             - **Windows:** if "Windows protected your PC" appears, click **More info** → **Run anyway**.
             - **Mac:** open the .dmg, drag Orbit to Applications. If macOS says it can't be opened, open **System Settings → Privacy & Security** and click **Open Anyway** next to Orbit.
-            - **Linux AppImage:** right-click the file → Properties → allow running as a program, then double-click it.
+            - **Linux AppImage:** right-click the file → Properties → allow running as a program, then double-click it. The `.tar.gz` needs WebKitGTK 4.1 and is what `install.sh` uses.
+            - These builds are unsigned. macOS: System Settings → Privacy & Security → Open Anyway, or `xattr -dr com.apple.quarantine /Applications/Orbit.app`. Windows SmartScreen: More info → Run anyway.
+
+            ### One line
+            macOS or Linux: `curl -fsSL https://github.com/Anant/tekt.orbiter/releases/download/${{ github.ref_name }}/install.sh | sh`
+            Windows: `irm https://github.com/Anant/tekt.orbiter/releases/download/${{ github.ref_name }}/install.ps1 | iex`
+
+            ### Claude Desktop
+            After Orbit is running, Preferences → Claude Desktop → Connect, or run `orbiter mcp install`. Restart Claude Desktop. A copy of the previous config is saved beside it. Try: organize my chats and propose renames.
 
             ### Orbit Link, the browser extension
             1. Unzip `Orbit-Link-*.zip` into a folder you keep. The browser loads it from there, so deleting the folder removes the extension.
-            2. Open `chrome://extensions` (Chrome) or `edge://extensions` (Edge), turn on **Developer mode**, click **Load unpacked** and choose that folder.
+            2. Open `chrome://extensions` (Chrome) or `edge://extensions` (Edge), turn on **Developer mode**, click **Load unpacked** and choose that folder. Firefox: `about:debugging#/runtime/this-firefox` → Load Temporary Add-on → `Orbit-Link-*.xpi`.
             3. In Orbit, open **Preferences → Browser extension → Pair a browser**, then open Orbit Link in the browser and click **Pair with Orbit**.
 
             Orbit uses your own Claude / ChatGPT sign-ins in your browser and never asks for API keys.
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
           args: ${{ matrix.args }}
+
+      - name: Attach the Linux tarball and the install scripts
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          stage=$(mktemp -d)
+          bin=$(find src-tauri/target/release -maxdepth 1 -type f -name orbit | head -n 1)
+          test -n "$bin"
+          cp "$bin" "$stage/orbit"
+          cp scripts/orbiter.sh "$stage/orbiter"
+          cp LICENSE NOTICE "$stage/"
+          chmod +x "$stage/orbit" "$stage/orbiter"
+          tar -C "$stage" -czf "Orbit_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE
+          # Only the default assignment. A global replace also rewrites the sentinel, and the
+          # published script then refuses the tag it was given.
+          sh scripts/bake-release-tag.sh "$GITHUB_REF_NAME" .
+          gh release upload "$GITHUB_REF_NAME" "Orbit_${version}_amd64.tar.gz" install.sh install.ps1 --clobber
 
   extension:
     name: Orbit Link extension
@@ -135,5 +166,9 @@ jobs:
         run: |
           version=$(node -p 'require("./browser-extension/manifest.json").version')
           file="Orbit-Link-$version.zip"
+          xpi="Orbit-Link-$version.xpi"
+          # The license requires LICENSE and NOTICE to travel with every copy.
           (cd browser-extension && zip -qr "../$file" . -x '.*')
-          gh release upload "$GITHUB_REF_NAME" "$file" --clobber
+          zip -q "$file" LICENSE NOTICE
+          cp "$file" "$xpi"
+          gh release upload "$GITHUB_REF_NAME" "$file" "$xpi" --clobber

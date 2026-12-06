@@ -1,0 +1,33 @@
+// Reads the rename queue Orbit exposes on the paired loopback channel.
+// This file does not claim a rename and does not change a provider page.
+// Applying the queue is issue #76. The contract is docs/rename-queue.md.
+
+/**
+ * @param {number} count
+ * @returns {string}
+ */
+export function renameSummary(count) {
+  if (!count) return '';
+  if (count === 1) {
+    return '1 rename is queued for this browser. Nothing has been renamed yet.';
+  }
+  return `${count} renames are queued for this browser. Nothing has been renamed yet.`;
+}
+
+/**
+ * @param {number} port
+ * @param {string} token
+ */
+export async function queuedRenameCount(port, token) {
+  const response = await fetch(`http://127.0.0.1:${port}/renames?status=queued`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(body.error || `Orbit could not list renames (${response.status}).`);
+  }
+  if (!Array.isArray(body.renames)) {
+    throw new Error('Orbit returned a rename list Orbit Link could not read.');
+  }
+  return body.renames.length;
+}

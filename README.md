@@ -67,7 +67,9 @@ Grab the file for your computer from the **[latest release](https://github.com/A
 | 🍎 Mac with Intel chip | `Orbit_…_x64.dmg` |
 | 🐧 Linux (any distro) | `Orbit_…_amd64.AppImage` |
 | 🐧 Ubuntu / Debian | `Orbit_…_amd64.deb` |
-| 🔗 Browser extension (Chrome / Edge) | `Orbit-Link-….zip` — see [Orbit Link](#orbit-link-the-browser-extension) |
+| 🔗 Browser extension (Chrome / Edge / Firefox) | `Orbit-Link-….zip` and `Orbit-Link-….xpi` — see [Orbit Link](#orbit-link-the-browser-extension) |
+
+The installable prerelease (DMG, EXE, MSI, Linux tarball, and a one-line installer, plus the local MCP server) is described in [INSTALL.md](INSTALL.md).
 
 <details>
 <summary><b>Not sure which Mac you have?</b></summary>
@@ -265,3 +267,12 @@ browser. [Issue #5](https://github.com/Anant/orbit/issues/5) tracks supporting t
 
 Orbit's own **Workspace backup** export and **Import saved work** are unchanged, for moving a
 workspace between computers.
+
+## License
+
+Orbit is source-available under the [Business Source License 1.1](LICENSE). It is not an
+open-source license. Keep [LICENSE](LICENSE) and [NOTICE](NOTICE), and display the attribution in
+`NOTICE`, wherever you distribute it. You may run it for yourself and for customers as consulting
+or integration work. A commercial hosted service whose main value is Orbit needs a commercial
+license from Anant Corporation. Versions convert to Apache 2.0 on 2030-10-30, or four years after
+first public release, whichever comes first. Plain-English summary: [LICENSING.md](LICENSING.md).

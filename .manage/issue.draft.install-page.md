@@ -68,6 +68,11 @@ thing to do and it silently does not work.
 - **Replacing the README section.** The README is how someone decides to install Orbit at all; this
   page is for someone who already did. Both say the same thing on purpose.
 
+## State
+
+Built for GitHub #46 as the page on `GET /`, with Preferences linking to the port Orbit bound.
+Serving the zip from the app stays undecided, as below, so the page points at the GitHub release.
+
 ## Open question
 
 Whether the service should also **serve the zip itself** from the running app, so installing needs

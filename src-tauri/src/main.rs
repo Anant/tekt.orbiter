@@ -1,12 +1,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod claude_desktop;
 mod clients;
+mod index;
+mod install_page;
+mod mcp;
 mod paths;
 mod providers;
+mod renames;
 mod service;
+mod store;
 mod terminal;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
@@ -77,14 +83,8 @@ fn capabilities(state: State<CapabilityState>) -> Result<Capabilities, String> {
 
 #[tauri::command]
 fn load_data(db: State<Database>) -> Result<String, String> {
-    db.0.lock()
-        .map_err(|e| e.to_string())?
-        .query_row("SELECT json FROM workspace WHERE id = 1", [], |row| {
-            row.get(0)
-        })
-        .optional()
-        .map(|value: Option<String>| value.unwrap_or_default())
-        .map_err(|e| e.to_string())
+    let db = db.0.lock().map_err(|e| e.to_string())?;
+    store::load_json(&db)
 }
 
 /// Saves the window's workspace without discarding what it has not seen.
@@ -95,69 +95,13 @@ fn load_data(db: State<Database>) -> Result<String, String> {
 /// neither sent nor says it removed are therefore kept.
 #[tauri::command]
 fn save_data(json: String, removed: Vec<String>, db: State<Database>) -> Result<(), String> {
-    if json.len() > 2_000_000 {
-        return Err("Workspace exceeds the 2 MB limit. Export and archive older entries.".into());
-    }
-    let mut value: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    let value: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
     if !value["items"].is_array() {
         return Err("Invalid workspace data".into());
     }
     let db = db.0.lock().map_err(|e| e.to_string())?;
-    let stored: Option<String> = db
-        .query_row("SELECT json FROM workspace WHERE id = 1", [], |row| {
-            row.get(0)
-        })
-        .optional()
-        .unwrap_or(None);
-    let kept = unseen_items(&value, stored.as_deref(), &removed);
-    if !kept.is_empty() {
-        let items = value["items"].as_array_mut().expect("items array");
-        items.extend(kept);
-    }
-    let merged = value.to_string();
-    if merged.len() > 2_000_000 {
-        return Err("Workspace exceeds the 2 MB limit. Export and archive older entries.".into());
-    }
-    db.execute("INSERT INTO workspace (id, json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET json = excluded.json", [merged])
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
-/// Stored entries the incoming workspace does not mention and the window did not remove.
-fn unseen_items(
-    incoming: &serde_json::Value,
-    stored: Option<&str>,
-    removed: &[String],
-) -> Vec<serde_json::Value> {
-    let Some(previous) = stored
-        .filter(|raw| !raw.is_empty())
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-    else {
-        return Vec::new();
-    };
-    let sent: std::collections::HashSet<&str> = incoming["items"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item["id"].as_str())
-                .collect()
-        })
-        .unwrap_or_default();
-    previous["items"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| {
-                    item["id"].as_str().is_some_and(|id| {
-                        !sent.contains(id) && !removed.iter().any(|gone| gone == id)
-                    })
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
+    // Rows replace the single JSON cell, so the 2 MB ceiling on that cell is gone with it.
+    store::save_window(&db, &value, &removed)
 }
 
 #[tauri::command]
@@ -198,8 +142,19 @@ fn unpair_browsers(
 
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    let parsed = providers::validate_official_url(&url)?;
-    open::that_detached(parsed.as_str()).map_err(|e| e.to_string())
+    // The install page is the one loopback address the window may open. Everything else stays
+    // on an official provider host, so this command cannot be pointed at an arbitrary local port.
+    let target = if let Some(page) = service::install_page_url(&url) {
+        page
+    } else {
+        providers::validate_official_url(&url)?.to_string()
+    };
+    open::that_detached(target).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn connect_claude_desktop() -> Result<String, String> {
+    claude_desktop::install_default()
 }
 
 #[tauri::command]
@@ -456,6 +411,16 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("mcp") {
+        // Before Tauri, so a second `orbit mcp` is the server rather than a focus of the window.
+        // Claude Desktop speaks to that process on stdin. It must not open the robot.
+        std::process::exit(mcp::cli(&args[1..]));
+    }
+    desktop();
+}
+
+fn desktop() {
     tauri::Builder::default()
         // Must be registered first: a second launch focuses the running companion instead of starting another.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| reveal(app)))
@@ -515,7 +480,7 @@ fn main() {
             app.manage(CapabilityState(Mutex::new(caps)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, unpair_browsers])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, unpair_browsers, connect_claude_desktop])
         .build(tauri::generate_context!())
         .expect("Could not start Orbit")
         .run(|_app, _event| {
@@ -524,38 +489,4 @@ fn main() {
                 reveal(_app);
             }
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::unseen_items;
-
-    fn workspace(ids: &[&str]) -> serde_json::Value {
-        serde_json::json!({
-            "items": ids.iter().map(|id| serde_json::json!({ "id": id })).collect::<Vec<_>>(),
-        })
-    }
-
-    #[test]
-    fn a_window_save_keeps_what_it_has_not_seen() {
-        let stored = workspace(&["a", "b", "imported-while-saving"]).to_string();
-        // The window sends what it knows and names nothing as deleted.
-        let kept = unseen_items(&workspace(&["a", "b"]), Some(&stored), &[]);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0]["id"], "imported-while-saving");
-    }
-
-    #[test]
-    fn a_deletion_is_not_mistaken_for_an_unseen_entry() {
-        let stored = workspace(&["a", "b"]).to_string();
-        let kept = unseen_items(&workspace(&["a"]), Some(&stored), &["b".to_string()]);
-        assert!(kept.is_empty());
-    }
-
-    #[test]
-    fn nothing_is_invented_from_empty_or_unreadable_storage() {
-        for stored in [None, Some(""), Some("not json")] {
-            assert!(unseen_items(&workspace(&["a"]), stored, &[]).is_empty());
-        }
-    }
 }

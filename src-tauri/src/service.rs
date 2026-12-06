@@ -1,11 +1,13 @@
-//! Loopback companion service. The browser extension posts saved conversations straight into Orbit
-//! instead of exporting a file the user has to import by hand.
+//! Loopback companion service. The browser extension posts saved conversations straight into Orbit,
+//! and a local MCP client reads the index and queues renames on the same port.
 //!
-//! A service on loopback is reachable by every page the user visits and every local process, so each
-//! write needs two things: a bearer token *and* a browser-extension origin. The token is only handed
-//! out by `GET /pair` during a short window the user opens from Preferences, which keeps a web page
-//! that stumbles onto the port from doing anything with it.
+//! The process binds `127.0.0.1` only. Writes, MCP, and the rename queue need the pairing token.
+//! A web-page `Origin` is refused even with that token, so a page that discovers the port cannot
+//! use it. `GET /pair` hands the token out only during a short window the user opens from
+//! Preferences. Firefox's extension requests often arrive with no `Origin`; the token is what
+//! authorises them, which is also how Claude Desktop's HTTP client is authorised.
 
+use crate::install_page;
 use crate::providers;
 use crate::Database;
 use rusqlite::{Connection, OptionalExtension};
@@ -18,15 +20,15 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 /// The first free port is used. The extension probes the same list, so the two stay in step.
 pub const PORTS: &[u16] = &[41479, 41480, 41481, 41482, 41483];
+/// Not `0.0.0.0` and not the LAN address. MCP and the rename queue are local.
+pub const BIND_HOST: &str = "127.0.0.1";
 /// How long `GET /pair` will hand out the token after the user asks for it.
 const PAIRING_WINDOW: Duration = Duration::from_secs(60);
 const MAX_BODY: usize = 256 * 1024;
-/// Matches the ceiling `save_data` enforces for the window's own writes.
-const WORKSPACE_LIMIT: usize = 2_000_000;
 
 pub struct Service {
     pub port: u16,
-    token: String,
+    token: Mutex<String>,
     pair_until: Mutex<Option<Instant>>,
 }
 
@@ -71,11 +73,11 @@ pub fn prepare(db: &Connection) -> rusqlite::Result<String> {
 pub fn start(app: &AppHandle, token: String) -> Result<Arc<Service>, String> {
     let (server, port) = PORTS
         .iter()
-        .find_map(|port| Server::http(("127.0.0.1", *port)).ok().map(|s| (s, *port)))
+        .find_map(|port| Server::http((BIND_HOST, *port)).ok().map(|s| (s, *port)))
         .ok_or("Every port in the Orbit range is already in use.")?;
     let service = Arc::new(Service {
         port,
-        token,
+        token: Mutex::new(token),
         pair_until: Mutex::new(None),
     });
     let handle = app.clone();
@@ -152,6 +154,17 @@ fn paired_clients(app: &AppHandle) -> Vec<PairedClient> {
 /// Rotating the token is how a user revokes a browser they no longer trust: every paired
 /// extension stops being able to write until it pairs again.
 pub fn rotate_token(app: &AppHandle) -> Result<(), String> {
+    // The token lock is taken before the database, which is the same order pairing uses.
+    // Closing the window while the lock is held means a pairing request cannot observe an open
+    // window and then read the token this rotation is about to install.
+    let held: State<Option<Arc<Service>>> = app.state();
+    let service = held.inner().as_ref().cloned();
+    let mut token_guard = service
+        .as_ref()
+        .map(|service| service.token.lock().unwrap_or_else(PoisonError::into_inner));
+    if let Some(service) = service.as_ref() {
+        close_pairing(service);
+    }
     let state: State<Database> = app.state();
     let db = state.0.lock().map_err(|e| e.to_string())?;
     let token: String = db
@@ -161,6 +174,10 @@ pub fn rotate_token(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     db.execute("DELETE FROM paired", [])
         .map_err(|e| e.to_string())?;
+    drop(db);
+    if let Some(guard) = token_guard.as_mut() {
+        **guard = token;
+    }
     Ok(())
 }
 
@@ -249,6 +266,15 @@ fn json(status: u16, body: String, origin: Option<&str>) -> Reply {
     reply
 }
 
+fn html(body: String) -> Reply {
+    Response::from_string(body)
+        .with_status_code(200)
+        .with_header(header("Content-Type", "text/html; charset=utf-8"))
+        .with_header(header("Cache-Control", "no-store"))
+        // Any loopback caller may read this page. It has no token and no workspace content.
+        .with_header(header("Access-Control-Allow-Origin", "*"))
+}
+
 fn error(status: u16, message: &str, origin: Option<&str>) -> Reply {
     json(
         status,
@@ -281,56 +307,328 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
     };
     let authorization = value_of("Authorization");
     let agent = value_of("User-Agent");
+    let host = value_of("Host");
     let caller = caller_of(value_of("Origin"));
     let allowed = caller.cors().map(str::to_string);
+    let origin = allowed.as_deref();
 
-    let reply = match (&method, path.as_str()) {
-        (Method::Options, _) => Response::from_string(String::new())
+    let reply = if method == Method::Options {
+        Response::from_string(String::new())
             .with_status_code(204)
             .with_header(header(
                 "Access-Control-Allow-Origin",
-                allowed.as_deref().unwrap_or("null"),
+                origin.unwrap_or("null"),
             ))
             .with_header(header("Access-Control-Allow-Methods", "GET, POST, OPTIONS"))
             .with_header(header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type",
+                "Authorization, Content-Type, Accept",
             ))
             .with_header(header("Access-Control-Max-Age", "600"))
-            .with_header(header("Vary", "Origin")),
-        (Method::Get, "/health") => json(
-            200,
-            serde_json::json!({ "orbit": true, "version": env!("CARGO_PKG_VERSION") }).to_string(),
-            allowed.as_deref(),
-        ),
-        (Method::Get, "/pair") => match caller {
-            Caller::Web => error(403, "A web page cannot pair with Orbit.", None),
-            _ if pairing_seconds(service) == 0 => error(
-                403,
-                "Open Orbit, go to Preferences and choose Pair a browser, then try again.",
-                allowed.as_deref(),
-            ),
-            ref caller => {
-                remember_paired(app, caller, agent.as_deref());
-                json(
-                    200,
-                    serde_json::json!({ "token": service.token }).to_string(),
-                    allowed.as_deref(),
-                )
+            .with_header(header("Vary", "Origin"))
+    } else {
+        match route_for(&method, &path) {
+            Route::Page => {
+                let clients = paired_clients(app);
+                let paired = clients.iter().any(|client| {
+                    install_page::matches_paired_label(agent.as_deref(), &client.label)
+                });
+                html(install_page::render(agent.as_deref(), paired))
             }
-        },
-        (Method::Post, "/chats") => match caller {
-            Caller::Web => error(403, "A web page cannot save to Orbit.", None),
-            _ if !authorized(service, authorization.as_deref()) => error(
-                401,
-                "Pair this browser with Orbit first.",
-                allowed.as_deref(),
+            Route::Health => json(
+                200,
+                serde_json::json!({ "orbit": true, "version": env!("CARGO_PKG_VERSION") }).to_string(),
+                origin,
             ),
-            _ => save_chats(app, &mut request, allowed.as_deref()),
-        },
-        _ => error(404, "Not found.", allowed.as_deref()),
+            Route::Pair => match caller {
+                Caller::Web => error(403, "A web page cannot pair with Orbit.", None),
+                _ if pairing_seconds(service) == 0 => error(
+                    403,
+                    "Open Orbit, go to Preferences and choose Pair a browser, then try again.",
+                    origin,
+                ),
+                ref caller => {
+                    // Held across the window check and the token read. Unpairing takes the same
+                    // lock before it closes the window and rotates the token, so this request
+                    // either returns the token that rotation will revoke, or finds the window
+                    // already closed.
+                    let token = service
+                        .token
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if pairing_seconds(service) == 0 {
+                        error(
+                            403,
+                            "Open Orbit, go to Preferences and choose Pair a browser, then try again.",
+                            origin,
+                        )
+                    } else {
+                        remember_paired(app, caller, agent.as_deref());
+                        json(
+                            200,
+                            serde_json::json!({ "token": token.clone() }).to_string(),
+                            origin,
+                        )
+                    }
+                }
+            },
+            Route::Chats => match caller {
+                Caller::Web => error(403, "A web page cannot save to Orbit.", None),
+                _ if !authorized(service, authorization.as_deref()) => {
+                    error(401, "Pair this browser with Orbit first.", origin)
+                }
+                _ => save_chats(app, &mut request, origin),
+            },
+            Route::McpGet => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+                Err(reply) => reply,
+                Ok(()) => error(
+                    405,
+                    "Orbiter MCP accepts one JSON-RPC object per POST on 127.0.0.1. There is no event stream. Claude Desktop should run `orbiter mcp`.",
+                    origin,
+                ),
+            },
+            Route::McpPost => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+                Err(reply) => reply,
+                Ok(()) => mcp_call(app, &mut request, origin),
+            },
+            Route::Renames => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+                Err(reply) => reply,
+                Ok(()) => list_renames(app, &request.url().to_string(), origin),
+            },
+            Route::RenamesClaim => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+                Err(reply) => reply,
+                Ok(()) => claim_rename(app, &mut request, origin),
+            },
+            Route::RenamesResult => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+                Err(reply) => reply,
+                Ok(()) => report_rename(app, &mut request, origin),
+            },
+            Route::Missing => error(404, "Not found.", origin),
+        }
     };
     let _ = request.respond(reply);
+}
+
+enum Route {
+    Page,
+    Health,
+    Pair,
+    Chats,
+    McpGet,
+    McpPost,
+    Renames,
+    RenamesClaim,
+    RenamesResult,
+    Missing,
+}
+
+fn route_for(method: &Method, path: &str) -> Route {
+    match (method, path) {
+        (Method::Get, "/") | (Method::Get, "") => Route::Page,
+        (Method::Get, "/health") => Route::Health,
+        (Method::Get, "/pair") => Route::Pair,
+        (Method::Post, "/chats") => Route::Chats,
+        (Method::Get, "/mcp") => Route::McpGet,
+        (Method::Post, "/mcp") => Route::McpPost,
+        (Method::Get, "/renames") => Route::Renames,
+        (Method::Post, "/renames/claim") => Route::RenamesClaim,
+        (Method::Post, "/renames/result") => Route::RenamesResult,
+        _ => Route::Missing,
+    }
+}
+
+/// A DNS name pointed at loopback still arrives with that name in `Host`. MCP and the rename
+/// queue refuse it. The install page and `/health` stay as they were: they carry no token.
+fn loopback_host(value: Option<&str>) -> bool {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    let host = match value.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => value,
+    };
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
+}
+
+fn gate(
+    caller: &Caller,
+    service: &Service,
+    authorization: Option<&str>,
+    host: Option<&str>,
+    origin: Option<&str>,
+) -> Result<(), Reply> {
+    if !loopback_host(host) {
+        return Err(error(
+            403,
+            "Orbit only answers MCP and the rename queue on 127.0.0.1.",
+            None,
+        ));
+    }
+    match caller {
+        Caller::Web => Err(error(
+            403,
+            "A web page cannot use Orbit's MCP or rename queue.",
+            None,
+        )),
+        _ if !authorized(service, authorization) => Err(error(
+            401,
+            "This call needs Orbit's pairing token. Pair a browser from Preferences, or use `orbiter mcp`, which reads the token locally.",
+            origin,
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The address Preferences may open for the install page, and no other loopback URL.
+pub fn install_page_url(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw).ok()?;
+    if parsed.scheme() != "http" || parsed.host_str() != Some(BIND_HOST) {
+        return None;
+    }
+    let port = parsed.port()?;
+    if !PORTS.contains(&port) || parsed.query().is_some() || parsed.fragment().is_some() {
+        return None;
+    }
+    if parsed.path() != "/" && parsed.path() != "" {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    Some(format!("http://{BIND_HOST}:{port}/"))
+}
+
+fn read_json(request: &mut Request, origin: Option<&str>) -> Result<serde_json::Value, Reply> {
+    if request.body_length().unwrap_or(0) > MAX_BODY {
+        return Err(error(413, "That is too much data for one request.", origin));
+    }
+    let mut body = String::new();
+    if request
+        .as_reader()
+        .take(MAX_BODY as u64 + 1)
+        .read_to_string(&mut body)
+        .is_err()
+        || body.len() > MAX_BODY
+    {
+        return Err(error(400, "Could not read that request.", origin));
+    }
+    serde_json::from_str(&body)
+        .map_err(|_| error(400, "Could not read that request as JSON.", origin))
+}
+
+fn with_db<T>(
+    app: &AppHandle,
+    origin: Option<&str>,
+    body: impl FnOnce(&rusqlite::Connection) -> Result<T, crate::renames::Fail>,
+) -> Result<T, Reply> {
+    let state: State<Database> = app.state();
+    let db = state
+        .0
+        .lock()
+        .map_err(|_| error(500, "Orbit could not reach its own storage.", origin))?;
+    body(&db).map_err(|fail| error(fail.status, &fail.message, origin))
+}
+
+fn mcp_call(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> Reply {
+    let message = match read_json(request, origin) {
+        Ok(message) => message,
+        Err(reply) => return reply,
+    };
+    if !message.is_object() {
+        return error(
+            400,
+            "Send one JSON-RPC object. Orbit does not accept a batch.",
+            origin,
+        );
+    }
+    let state: State<Database> = app.state();
+    let Ok(db) = state.0.lock() else {
+        return error(500, "Orbit could not reach its own storage.", origin);
+    };
+    match crate::mcp::handle(&db, &message) {
+        None => Response::from_string(String::new()).with_status_code(202),
+        Some(reply) => json(200, reply.to_string(), origin),
+    }
+}
+
+fn query_param(url: &str, name: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key == name {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn list_renames(app: &AppHandle, url: &str, origin: Option<&str>) -> Reply {
+    let status = query_param(url, "status").filter(|status| !status.is_empty());
+    match with_db(app, origin, |db| {
+        crate::renames::list(db, status.as_deref())
+            .map(|renames| serde_json::json!({ "renames": renames }))
+    }) {
+        Ok(body) => json(200, body.to_string(), origin),
+        Err(reply) => reply,
+    }
+}
+
+fn claim_rename(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> Reply {
+    let body = match read_json(request, origin) {
+        Ok(body) => body,
+        Err(reply) => return reply,
+    };
+    let Some(id) = body["id"].as_str().filter(|id| !id.is_empty()) else {
+        return error(400, "Claim needs the rename id.", origin);
+    };
+    let id = id.to_string();
+    match with_db(app, origin, |db| crate::renames::claim(db, &id)) {
+        Ok(rename) => json(
+            200,
+            serde_json::json!({ "rename": rename }).to_string(),
+            origin,
+        ),
+        Err(reply) => reply,
+    }
+}
+
+fn report_rename(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> Reply {
+    let body = match read_json(request, origin) {
+        Ok(body) => body,
+        Err(reply) => return reply,
+    };
+    let Some(id) = body["id"].as_str().filter(|id| !id.is_empty()) else {
+        return error(400, "A rename result needs the rename id.", origin);
+    };
+    let Some(status) = body["status"].as_str().filter(|status| !status.is_empty()) else {
+        return error(
+            400,
+            "A rename result needs a status: applied, skipped, failed, waiting_for_user, or stopped.",
+            origin,
+        );
+    };
+    let id = id.to_string();
+    let status = status.to_string();
+    let reason = body["reason"].as_str().unwrap_or("").to_string();
+    let state: State<Database> = app.state();
+    let reported = {
+        let Ok(db) = state.0.lock() else {
+            return error(500, "Orbit could not reach its own storage.", origin);
+        };
+        match crate::renames::report(&db, &id, &status, &reason) {
+            Ok(reported) => reported,
+            Err(fail) => return error(fail.status, &fail.message, origin),
+        }
+    };
+    if let Some(item) = &reported.item {
+        let _ = app.emit("chats-added", &vec![item.clone()]);
+    }
+    json(
+        200,
+        serde_json::json!({ "rename": reported.rename }).to_string(),
+        origin,
+    )
 }
 
 fn authorized(service: &Service, authorization: Option<&str>) -> bool {
@@ -338,7 +636,8 @@ fn authorized(service: &Service, authorization: Option<&str>) -> bool {
         Some(value) => value.trim().as_bytes(),
         None => return false,
     };
-    let expected = service.token.as_bytes();
+    let expected = service.token.lock().unwrap_or_else(PoisonError::into_inner);
+    let expected = expected.as_bytes();
     // Compared without an early exit so a wrong token leaks nothing through timing.
     presented.len() == expected.len()
         && presented
@@ -484,16 +783,36 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                     // Orbit shows what is there now, not what was there: a title the provider has
                     // changed is the provider's to change, so the stored one follows it.
                     let renamed = items[at]["title"] != item["title"];
+                    let incoming_updated = item["updated"].as_i64().unwrap_or(0);
+                    let stored_updated = items[at]["updated"].as_i64().unwrap_or(0);
+                    // A read older than the row is not a change. Copying the stored timestamp onto
+                    // the result would make that stale title look fresh to the row store.
+                    if (renamed || fills_a_gap) && incoming_updated < stored_updated {
+                        merged.skipped += 1;
+                        continue;
+                    }
+                    if !renamed && !fills_a_gap {
+                        merged.skipped += 1;
+                        continue;
+                    }
                     if renamed {
                         items[at]["title"] = item["title"].clone();
                     }
                     if fills_a_gap {
                         items[at]["projectId"] = serde_json::json!(project);
                     }
-                    match (fills_a_gap, renamed) {
-                        (true, _) => merged.linked.push(items[at].clone()),
-                        (false, true) => merged.renamed.push(items[at].clone()),
-                        (false, false) => merged.skipped += 1,
+                    // Same revision as the row, but the title or link moved. Step past it so a
+                    // window still holding this revision cannot write the previous values back.
+                    let revision = if incoming_updated > stored_updated {
+                        incoming_updated
+                    } else {
+                        now_ms().max(stored_updated.saturating_add(1))
+                    };
+                    items[at]["updated"] = serde_json::json!(revision);
+                    if fills_a_gap {
+                        merged.linked.push(items[at].clone());
+                    } else {
+                        merged.renamed.push(items[at].clone());
                     }
                     continue;
                 }
@@ -632,19 +951,10 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     let Ok(db) = state.0.lock() else {
         return error(500, "Orbit could not reach its own storage.", origin);
     };
-    let stored: Option<String> = db
-        .query_row("SELECT json FROM workspace WHERE id = 1", [], |row| {
-            row.get(0)
-        })
-        .optional()
-        .unwrap_or(None);
-    let mut workspace: serde_json::Value = stored
-        .as_deref()
-        .filter(|raw| !raw.is_empty())
-        .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or_else(
-            || serde_json::json!({ "items": [], "settings": { "grok": false, "compact": false, "robot": true } }),
-        );
+    let mut workspace = match crate::store::load_value(&db) {
+        Ok(workspace) => workspace,
+        Err(reason) => return error(500, &reason, origin),
+    };
 
     let merged = merge_chats(&mut workspace, &incoming);
     let mut removed = Vec::new();
@@ -662,39 +972,36 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
         .chain(merged.renamed.iter())
         .cloned()
         .collect();
-    let touched = !changed.is_empty() || !removed.is_empty();
-    if touched {
-        let serialized = workspace.to_string();
-        if serialized.len() > WORKSPACE_LIMIT {
-            return error(
-                409,
-                "Orbit's saved work is at its 2 MB limit. Export a backup and remove older entries.",
-                origin,
-            );
+    let removed_ids: Vec<String> = removed
+        .iter()
+        .filter_map(|item| item["id"].as_str().map(str::to_string))
+        .collect();
+    let touched = !changed.is_empty() || !removed_ids.is_empty();
+    let persisted = if touched {
+        match crate::store::save_import(&db, &changed, &removed_ids) {
+            Ok(rows) => rows,
+            Err(reason) => return error(500, &reason, origin),
         }
-        if db
-            .execute(
-                "INSERT INTO workspace (id, json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
-                [&serialized],
-            )
-            .is_err()
-        {
-            return error(500, "Orbit could not save that conversation.", origin);
-        }
-    }
+    } else {
+        Vec::new()
+    };
+    let kept = |item: &serde_json::Value| persisted.iter().any(|saved| saved["id"] == item["id"]);
+    let added = merged.added.iter().filter(|item| kept(item)).count();
+    let linked = merged.linked.iter().filter(|item| kept(item)).count();
+    let renamed = merged.renamed.iter().filter(|item| kept(item)).count();
     // Released before the window is told, so the UI's own read does not wait on this request.
     drop(db);
 
-    if touched {
-        // The window reloads the whole workspace on this, so a removal needs no event of its own.
-        let _ = app.emit("chats-added", &changed);
+    if !persisted.is_empty() {
+        // Only rows the store kept. A tombstone can refuse a scan that merge_chats accepted.
+        let _ = app.emit("chats-added", &persisted);
     }
     json(
         200,
         serde_json::json!({
-            "added": merged.added.len(),
-            "linked": merged.linked.len(),
-            "renamed": merged.renamed.len(),
+            "added": added,
+            "linked": linked,
+            "renamed": renamed,
             "removed": removed.len(),
             "refused": refused,
             "skipped": merged.skipped,
@@ -785,7 +1092,7 @@ mod tests {
     fn only_the_exact_bearer_token_is_accepted() {
         let service = Service {
             port: 0,
-            token: "a".repeat(64),
+            token: Mutex::new("a".repeat(64)),
             pair_until: Mutex::new(None),
         };
         assert!(authorized(
@@ -809,7 +1116,7 @@ mod tests {
     fn pairing_window_opens_and_closes() {
         let service = Service {
             port: 0,
-            token: String::new(),
+            token: Mutex::new(String::new()),
             pair_until: Mutex::new(None),
         };
         assert_eq!(pairing_seconds(&service), 0);
@@ -858,6 +1165,14 @@ mod tests {
             (merged.added.len(), merged.renamed.len(), merged.skipped),
             (0, 1, 0)
         );
+        assert_eq!(workspace["items"][0]["title"], "Renamed upstream");
+        assert!(workspace["items"][0]["updated"].as_i64().unwrap() > 0);
+
+        let mut older = chat("one", "https://claude.ai/chat/1");
+        older["title"] = serde_json::json!("Stale title");
+        older["updated"] = serde_json::json!(1);
+        let stale = merge_chats(&mut workspace, &[older]);
+        assert_eq!((stale.renamed.len(), stale.skipped), (0, 1));
         assert_eq!(workspace["items"][0]["title"], "Renamed upstream");
 
         // An unchanged title is not a rename, so a re-import of the same list reports nothing.
@@ -1180,5 +1495,71 @@ mod tests {
         }))
         .expect("valid chat");
         assert!(generated["id"].as_str().unwrap().starts_with("ext-"));
+    }
+
+    #[test]
+    fn mcp_and_the_rename_queue_have_routes_and_the_install_page_is_the_only_loopback_url() {
+        assert!(matches!(route_for(&Method::Post, "/mcp"), Route::McpPost));
+        assert!(matches!(route_for(&Method::Get, "/mcp"), Route::McpGet));
+        assert!(matches!(
+            route_for(&Method::Get, "/renames"),
+            Route::Renames
+        ));
+        assert!(matches!(
+            route_for(&Method::Post, "/renames/claim"),
+            Route::RenamesClaim
+        ));
+        assert!(matches!(
+            route_for(&Method::Post, "/renames/result"),
+            Route::RenamesResult
+        ));
+        assert!(matches!(
+            route_for(&Method::Post, "/renames"),
+            Route::Missing
+        ));
+        assert_eq!(BIND_HOST, "127.0.0.1");
+        assert!(loopback_host(Some("127.0.0.1:41479")));
+        assert!(loopback_host(None));
+        assert!(!loopback_host(Some("evil.example")));
+        assert!(!loopback_host(Some("evil.example:41479")));
+        assert_eq!(
+            install_page_url("http://127.0.0.1:41479/").as_deref(),
+            Some("http://127.0.0.1:41479/")
+        );
+        assert!(install_page_url("http://127.0.0.1:41479/mcp").is_none());
+        assert!(install_page_url("http://127.0.0.1:80/").is_none());
+        assert!(install_page_url("http://localhost:41479/").is_none());
+        assert!(install_page_url("https://claude.ai/new").is_none());
+        let service = Service {
+            port: 0,
+            token: Mutex::new("a".repeat(64)),
+            pair_until: Mutex::new(None),
+        };
+        let token = format!("Bearer {}", "a".repeat(64));
+        assert!(gate(
+            &Caller::Web,
+            &service,
+            Some(&token),
+            Some("127.0.0.1:41479"),
+            None
+        )
+        .is_err());
+        assert!(gate(
+            &Caller::Headless,
+            &service,
+            Some(&token),
+            Some("rebind.example"),
+            None
+        )
+        .is_err());
+        assert!(gate(
+            &Caller::Headless,
+            &service,
+            Some(&token),
+            Some("127.0.0.1:41479"),
+            None
+        )
+        .is_ok());
+        assert!(gate(&Caller::Headless, &service, None, Some("127.0.0.1"), None).is_err());
     }
 }

@@ -1,7 +1,8 @@
 [package]
 name = "orbit"
-version = "0.1.0"
+version = "0.3.0-alpha.1"
 description = "Orbit: a local desktop robot launcher for AI chats and projects"
+license-file = "../LICENSE"
 edition = "2021"
 rust-version = "1.90"
 
