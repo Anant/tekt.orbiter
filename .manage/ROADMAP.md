@@ -1,5 +1,7 @@
 # Orbit roadmap
 
+Milestone grouping, proposed for review: [ROADMAP.md](../ROADMAP.md).
+
 Never archived. Sequence and dependencies; the detail is in the issue file each line names.
 
 ## Shipped

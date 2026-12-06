@@ -4,12 +4,14 @@
 
 # Orbit
 
+Repository: tekt.orbiter (formerly Anant/orbit). The app is still called Orbit.
+
 **A tiny robot on your desktop that starts, finds and organises your AI chats.**
 
-Claude · ChatGPT · Codex · Claude Code, with your own subscriptions. No API keys.
+Claude · ChatGPT · Codex · Claude Code. Bring your own subscription or API key. Orbit does not take one.
 
-[![Latest release](https://img.shields.io/github/v/release/Anant/orbit?label=download&color=2ea98f)](https://github.com/Anant/orbit/releases/latest)
-[![CI](https://github.com/Anant/orbit/actions/workflows/ci.yml/badge.svg)](https://github.com/Anant/orbit/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/Anant/tekt.orbiter?label=download&color=2ea98f)](https://github.com/Anant/tekt.orbiter/releases/latest)
+[![CI](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml/badge.svg)](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
 ![macOS](https://img.shields.io/badge/macOS-11%2B-111111?logo=apple&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-AppImage%20%7C%20deb-FCC624?logo=linux&logoColor=black)
@@ -17,7 +19,7 @@ Claude · ChatGPT · Codex · Claude Code, with your own subscriptions. No API k
 
 <img src="docs/screenshots/demo.gif" width="360" alt="Orbit: resting, finding and filtering 1081 saved chats, a project and its chats, and the robot turned off" />
 
-**[⬇ Download Orbit](https://github.com/Anant/orbit/releases/latest)**
+**[⬇ Download Orbit](https://github.com/Anant/tekt.orbiter/releases/latest)**
 
 </div>
 
@@ -32,7 +34,7 @@ Your AI conversations are scattered across browser tabs, apps and terminals. Orb
 | 💬 **New chat in one click** | Open Claude, ChatGPT or Grok on their official sites, already signed in as you. |
 | 🔎 **Find anything you saved** | Save a conversation link once, then search it by title, note, tool or project. Press **Ctrl/Cmd + K** to search. |
 | 📁 **Projects that remember** | Keep a folder and its related chats together. Open the folder or launch your coding tool right there. |
-| 🛡 **Your subscription, never an API bill** | Orbit never asks for API keys. Claude Code and Codex launch only when they are signed in with your plan. |
+| 🛡 **Your subscription or your own key** | Orbit does not take an API key. Claude Code and Codex launch when they are signed in with your plan, or with a key you already have. |
 | 🖥 **Everywhere you work** | Native app for Windows, macOS and Linux. Small, always on top, and out of the way. |
 | 🔒 **Local and private** | Everything is stored on your computer. No account, no cloud, no tracking. |
 
@@ -58,7 +60,7 @@ content, because what Orbit stores is the titles of someone's conversations.</su
 
 ## Download
 
-Grab the file for your computer from the **[latest release](https://github.com/Anant/orbit/releases/latest)**:
+Grab the file for your computer from the **[latest release](https://github.com/Anant/tekt.orbiter/releases/latest)**:
 
 | Your computer | File to download |
 | --- | --- |
@@ -95,12 +97,12 @@ The builds aren't code-signed yet, so your computer may warn you the first time:
 
 The launcher currently shows web chat only. The native subscription gate and terminal adapters
 below are built and tested, but are not offered in the UI while the browser extension and history
-import settle; [issue #5](https://github.com/Anant/orbit/issues/5) tracks bringing them back.
+import settle; [issue #5](https://github.com/Anant/tekt.orbiter/issues/5) tracks bringing them back.
 Projects saved with a coding tool keep their **Open coding tool** button.
 
 ## How Orbit protects your subscriptions
 
-Orbit opens the **official** websites and the **official** local tools. It never calls model APIs, never stores passwords or cookies, and never asks for API keys. The extension reads conversation and project *lists* when you ask it to import them, and never message content.
+Orbit opens the **official** websites and the **official** local tools. It does not call a model API with a key of its own, does not store passwords or cookies, and does not ask you to paste an API key into Orbit. A key, when a tool needs one, stays with that tool: bring your own. The extension reads conversation and project *lists* when you ask it to import them, and never message content.
 
 Before launching **Claude Code** or **Codex** in a project folder, Orbit asks the tool how it is signed in (`claude auth status`, `codex login status`):
 
@@ -173,6 +175,7 @@ macOS signing and notarization switch on automatically once the repo has the `AP
 
 The sequenced version, with dependencies and the reasoning behind each item, is
 [`.manage/ROADMAP.md`](.manage/ROADMAP.md).
+The milestone grouping, proposed for review, is [ROADMAP.md](ROADMAP.md).
 
 ## Good to know
 
@@ -245,7 +248,7 @@ worth knowing, because all three have bitten a real import:
   is enough to fix a mapping.
 
 Web chat only: Claude Code and Codex are launched from Orbit itself rather than saved from a
-browser. [Issue #5](https://github.com/Anant/orbit/issues/5) tracks supporting them.
+browser. [Issue #5](https://github.com/Anant/tekt.orbiter/issues/5) tracks supporting them.
 
 ### What the service will and will not do
 
