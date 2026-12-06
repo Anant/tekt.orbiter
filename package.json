@@ -1,11 +1,6 @@
 {
-<<<<<<< HEAD
   "name": "orbit-companion",
   "version": "0.3.0-alpha.3",
-=======
-  "name": "tekt-orbiter",
-  "version": "0.1.0",
->>>>>>> c58eb86 (Point repository links at Anant/tekt.orbiter and add the milestone roadmap.)
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
