@@ -18,9 +18,9 @@ A potential provider extension, held in the backlog. It is not scheduled: the fo
 Claude.
 
 Grok already opens from New chat behind the **Show Grok** setting, and its links validate. It
-cannot be imported: no list endpoint is known (`.knowledge/provider.web.endpoints.md`, Grok). This
-is the entry for the rest of it — Grok conversations in the history import and saved from the
-extension like Claude and ChatGPT chats.
+is imported from the grok.com conversation list recorded in
+`.knowledge/provider.web.endpoints.md` (issue 78). This file stays the backlog for everything
+beyond that list: a live confirmation on the owner's own session, and anything on x.com/i/grok.
 
 ## Why it matters
 

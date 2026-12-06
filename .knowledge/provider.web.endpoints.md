@@ -90,7 +90,22 @@ project_link_on_a_chat:
 
 ## Grok
 
-No list endpoint is known. Grok is launchable but not importable.
+```yaml
+chats:
+  path: /rest/app-chat/conversations?pageSize=60
+  paging: pageToken from the previous nextPageToken; stop when it is missing or repeats
+  status: documented (xAI grok-build and current browser clients), not yet confirmed on a live Orbit import
+  accepts: conversationId, title, modifyTime, createTime
+  link: https://grok.com/c/<conversationId>
+  note: >
+    Cookie session from a grok.com page. Do not call load-responses or response-node; those are
+    message bodies. Do not sweep: the list is cursor-paged. No project list is known.
+x.com/i/grok:
+  status: not used
+  note: >
+    Older Grok surface. No list endpoint was observed on x.com, so the importer does not request
+    that host. A chat that exists only there is still absent.
+```
 
 ## How this was learned
 
