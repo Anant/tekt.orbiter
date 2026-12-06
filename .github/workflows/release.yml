@@ -24,11 +24,11 @@ jobs:
           - name: macOS Apple Silicon
             os: macos-latest
             target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin --bundles dmg
+            args: --target aarch64-apple-darwin --bundles app,dmg
           - name: macOS Intel
             os: macos-latest
             target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin --bundles dmg
+            args: --target x86_64-apple-darwin --bundles app,dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -87,7 +87,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           # Each platform only sees its own signature. A later job writes one latest.json.
-          uploadUpdaterJson: false
+          # The input is includeUpdaterJson. uploadUpdaterJson is ignored, and the default then
+          # uploads a one-platform manifest.
+          includeUpdaterJson: false
           tagName: ${{ github.ref_name }}
           releaseName: Orbit ${{ github.ref_name }}
           releaseBody: |
