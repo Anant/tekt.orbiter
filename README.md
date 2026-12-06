@@ -8,7 +8,7 @@ Repository: tekt.orbiter (formerly Anant/orbit). The app is still called Orbit.
 
 **A tiny robot on your desktop that starts, finds and organises your AI chats.**
 
-Claude · ChatGPT · Codex · Claude Code, with your own subscriptions. No API keys.
+Claude · ChatGPT · Codex · Claude Code. Bring your own subscription or API key. Orbit does not take one.
 
 [![Latest release](https://img.shields.io/github/v/release/Anant/tekt.orbiter?label=download&color=2ea98f)](https://github.com/Anant/tekt.orbiter/releases/latest)
 [![CI](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml/badge.svg)](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml)
@@ -34,7 +34,7 @@ Your AI conversations are scattered across browser tabs, apps and terminals. Orb
 | 💬 **New chat in one click** | Open Claude, ChatGPT or Grok on their official sites, already signed in as you. |
 | 🔎 **Find anything you saved** | Save a conversation link once, then search it by title, note, tool or project. Press **Ctrl/Cmd + K** to search. |
 | 📁 **Projects that remember** | Keep a folder and its related chats together. Open the folder or launch your coding tool right there. |
-| 🛡 **Your subscription, never an API bill** | Orbit never asks for API keys. Claude Code and Codex launch only when they are signed in with your plan. |
+| 🛡 **Your subscription or your own key** | Orbit does not take an API key. Claude Code and Codex launch when they are signed in with your plan, or with a key you already have. |
 | 🖥 **Everywhere you work** | Native app for Windows, macOS and Linux. Small, always on top, and out of the way. |
 | 🔒 **Local and private** | Everything is stored on your computer. No account, no cloud, no tracking. |
 
@@ -102,7 +102,7 @@ Projects saved with a coding tool keep their **Open coding tool** button.
 
 ## How Orbit protects your subscriptions
 
-Orbit opens the **official** websites and the **official** local tools. It never calls model APIs, never stores passwords or cookies, and never asks for API keys. The extension reads conversation and project *lists* when you ask it to import them, and never message content.
+Orbit opens the **official** websites and the **official** local tools. It does not call a model API with a key of its own, does not store passwords or cookies, and does not ask you to paste an API key into Orbit. A key, when a tool needs one, stays with that tool: bring your own. The extension reads conversation and project *lists* when you ask it to import them, and never message content.
 
 Before launching **Claude Code** or **Codex** in a project folder, Orbit asks the tool how it is signed in (`claude auth status`, `codex login status`):
 
