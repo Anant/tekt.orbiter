@@ -411,10 +411,40 @@ async function grokChats(ask, onProgress) {
  *
  * `sweeps` says this list is complete enough to delete against: after it is sent, Orbit drops its
  * other entries of that provider and kind, so a project deleted or archived upstream stops showing.
- * Only the project lists carry it. Both come back in a single short read, while the chat lists are
- * walked by `offset` over a list the provider orders by *recency* — a chat updated mid-walk shifts
- * pages and is simply never seen, and sweeping on that would delete conversations that still exist.
+ * Project lists carry `sweeps` directly: both come back in one short read. Chat lists, including
+ * Grok, are walked by a cursor over a recency-ordered list, so they carry `confirm` instead and
+ * are swept only when two consecutive reads name the same ids. The companion applies that sweep
+ * to the row store, and refuses one that would take too much.
  */
+/**
+ * A chat list is only safe to delete against when two complete reads name the same ids.
+ * One walk of a recency-ordered list can miss a chat that moved pages while it was read.
+ */
+export function agreedChatSweep(provider, first, second) {
+  const ids = items => [...new Set((items ?? []).map(item => item?.id).filter(Boolean))].sort();
+  const left = ids(first);
+  const right = ids(second);
+  const items = right.length ? second : (first ?? []);
+  if (!left.length || !right.length) {
+    return {
+      items,
+      sweep: null,
+      reason: left.length || right.length
+        ? 'One of the two reads came back empty, so nothing was removed.'
+        : null,
+    };
+  }
+  const same = left.length === right.length && left.every((id, index) => id === right[index]);
+  if (!same) {
+    return {
+      items: second,
+      sweep: null,
+      reason: 'The chat list changed between two reads, so nothing was removed.',
+    };
+  }
+  return { items: second, sweep: { provider, type: 'chat' }, reason: null };
+}
+
 export const SCANNERS = [
   {
     id: 'claude-projects',
@@ -427,6 +457,7 @@ export const SCANNERS = [
   },
   {
     id: 'claude-chats',
+    confirm: 'claude',
     label: 'Claude chats',
     origin: 'https://claude.ai/*',
     home: 'https://claude.ai/recents',
@@ -444,6 +475,7 @@ export const SCANNERS = [
   },
   {
     id: 'chatgpt-chats',
+    confirm: 'chatgpt',
     label: 'ChatGPT chats',
     origin: 'https://chatgpt.com/*',
     home: 'https://chatgpt.com/',
@@ -452,6 +484,7 @@ export const SCANNERS = [
   },
   {
     id: 'grok-chats',
+    confirm: 'grok',
     label: 'Grok chats',
     origin: 'https://grok.com/*',
     home: 'https://grok.com/',
