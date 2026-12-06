@@ -29,6 +29,9 @@ const files = walk('src-tauri/target').map(path => ({
   name: basename(path).slice(0, -'.sig'.length),
   bytes: readFileSync(path),
 }));
+if (!files.length) {
+  throw Error('No .sig files under src-tauri/target. The updater bundle was not signed.');
+}
 const fragment = fragmentFromSignatures({
   version,
   tag,
