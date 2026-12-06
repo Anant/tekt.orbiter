@@ -192,7 +192,10 @@ jobs:
           pattern: updater-*
           path: updater-fragments
       - name: Install minisign
-        run: sudo apt-get update && sudo apt-get install -y minisign
+        run: |
+          curl -fsSL -o /tmp/minisign.tar.gz -L https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
+          tar -C /tmp -xzf /tmp/minisign.tar.gz
+          sudo install -m 755 /tmp/minisign-linux/x86_64/minisign /usr/local/bin/minisign
       - name: Publish the signed manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
