@@ -86,6 +86,10 @@ and the address to paste. Those `chrome://` and `about:` addresses cannot be lin
 4. In Orbit: Preferences → **Pair a browser**. In Orbit Link: **Allow Orbit access**, then
    **Pair with Orbit**.
 
+**Import existing chats** reads Claude, ChatGPT, and Grok titles and links from the browser you
+are signed into. The first import asks for `claude.ai`, `chatgpt.com`, and `grok.com`. Grok's
+list is `https://grok.com/c/…`. x.com/i/grok is not scanned. Message content is never read.
+
 The install page has no pairing token and no workspace in it.
 
 ## Claude Desktop

@@ -18,7 +18,7 @@ const MAX_PAGES = Math.ceil(MAX_THREADS / PAGE);
 /** A short wait between pages, to stay gentle on the provider. */
 const PAUSE_MS = 250;
 
-export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*'];
+export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*'];
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -357,6 +357,55 @@ async function chatgptProjects(ask, onProgress, context = newContext()) {
 }
 
 /**
+ * grok.com pages its history with `pageToken` / `nextPageToken`, not offset. The page size is the
+ * one the grok.com app itself asks for. Only the conversation id, title and timestamps are read;
+ * a response that is not that list fails here rather than being mined for some other array.
+ */
+const GROK_PAGE = 60;
+
+function grokConversationId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9-]{1,59}$/.test(value) ? value : '';
+}
+
+async function grokChats(ask, onProgress) {
+  const found = [];
+  const seen = new Set();
+  const used = new Set();
+  let token = '';
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const url = token
+      ? `https://grok.com/rest/app-chat/conversations?pageSize=${GROK_PAGE}&pageToken=${encodeURIComponent(token)}`
+      : `https://grok.com/rest/app-chat/conversations?pageSize=${GROK_PAGE}`;
+    const payload = await ask(url);
+    const rows = Array.isArray(payload?.conversations) ? payload.conversations : null;
+    if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
+    let fresh = 0;
+    for (const row of rows) {
+      const raw = grokConversationId(row?.conversationId);
+      if (!raw) continue;
+      const id = `grok-${raw}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      found.push({
+        id,
+        type: 'chat',
+        provider: 'grok',
+        title: title(row.title, 'Saved conversation'),
+        url: `https://grok.com/c/${raw}`,
+        updated: toMillis(row.modifyTime ?? row.createTime),
+      });
+      fresh += 1;
+    }
+    onProgress(found.length);
+    token = typeof payload?.nextPageToken === 'string' ? payload.nextPageToken : '';
+    if (!token || used.has(token) || !fresh || found.length >= MAX_THREADS) break;
+    used.add(token);
+    await wait(PAUSE_MS);
+  }
+  return found;
+}
+
+/**
  * Projects come before chats for each service, and Orbit saves them in that order, so a chat can be
  * filed under a project that is already there.
  *
@@ -400,5 +449,13 @@ export const SCANNERS = [
     home: 'https://chatgpt.com/',
     signIn: 'Open chatgpt.com, sign in, and try again.',
     scan: chatgptChats,
+  },
+  {
+    id: 'grok-chats',
+    label: 'Grok chats',
+    origin: 'https://grok.com/*',
+    home: 'https://grok.com/',
+    signIn: 'Open grok.com, sign in, and try again.',
+    scan: grokChats,
   },
 ];

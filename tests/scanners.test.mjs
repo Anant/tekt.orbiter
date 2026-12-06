@@ -3,7 +3,8 @@
 // without a list in it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SCANNERS, rowsOf, asker as makeAsker, held, newContext } from '../browser-extension/providers.js';
+import { readFileSync } from 'node:fs';
+import { SCANNERS, SCAN_ORIGINS, rowsOf, asker as makeAsker, held, newContext } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -218,11 +219,19 @@ test('a report names the shape of what came back', () => {
   assert.equal(held(null), 'null');
 });
 
+test('the extension can be granted every origin a scanner reads', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../browser-extension/manifest.json', import.meta.url), 'utf8'));
+  for (const origin of SCAN_ORIGINS) {
+    assert.ok(manifest.optional_host_permissions.includes(origin), origin);
+  }
+});
+
 test('each service reads its projects before its chats', () => {
   // A chat can only be filed under a project the service already has.
   assert.deepEqual(SCANNERS.map(entry => entry.id), [
-    'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats',
+    'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats', 'grok-chats',
   ]);
+  assert.equal(scanner('grok-chats').sweeps, undefined);
 });
 
 test('a Claude chat is filed under the project it belongs to', async () => {
@@ -323,6 +332,77 @@ test('a project that lists its own conversations files them', async () => {
     ['chatgpt-c9', 'chatgpt-g-p-9'],
     ['chatgpt-c11', ''],
   ]);
+});
+
+test('Grok chats page by token and keep only the link', async () => {
+  const ask = asker({
+    'https://grok.com/rest/app-chat/conversations': url => {
+      if (!url.includes('pageToken=')) {
+        return {
+          body: {
+            conversations: [
+              {
+                conversationId: '11111111-1111-1111-1111-111111111111',
+                title: 'First',
+                modifyTime: '2026-12-01T00:00:00.000Z',
+                // A message body on the row must not become part of the saved item.
+                response: 'the words of the chat',
+              },
+              { conversationId: 'not a valid id', title: 'Dropped' },
+            ],
+            nextPageToken: 'page-2',
+          },
+        };
+      }
+      return {
+        body: {
+          conversations: [
+            {
+              conversationId: '22222222-2222-2222-2222-222222222222',
+              title: '  ',
+              createTime: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+        },
+      };
+    },
+  });
+  const found = await scanner('grok-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => [item.id, item.title, item.url, item.provider, item.type]), [
+    ['grok-11111111-1111-1111-1111-111111111111', 'First', 'https://grok.com/c/11111111-1111-1111-1111-111111111111', 'grok', 'chat'],
+    ['grok-22222222-2222-2222-2222-222222222222', 'Saved conversation', 'https://grok.com/c/22222222-2222-2222-2222-222222222222', 'grok', 'chat'],
+  ]);
+  assert.equal(found[0].updated, Date.parse('2026-12-01T00:00:00.000Z'));
+  assert.equal('response' in found[0], false);
+  assert.deepEqual(Object.keys(found[0]).sort(), ['id', 'provider', 'title', 'type', 'updated', 'url']);
+  assert.equal(ask.seen.length, 2);
+  assert.match(ask.seen[0], /pageSize=60/);
+  assert.match(ask.seen[1], /pageToken=page-2/);
+});
+
+test('Grok stops when the next page token repeats, and refuses a response that is not the list', async () => {
+  let page = 0;
+  const looping = asker({
+    'https://grok.com/rest/app-chat/conversations': () => {
+      page += 1;
+      return {
+        body: {
+          conversations: [{ conversationId: `id-${page}`, title: 'Next' }],
+          nextPageToken: 'again',
+        },
+      };
+    },
+  });
+  const found = await scanner('grok-chats').scan(looping, nothing);
+  assert.deepEqual(found.map(item => item.id), ['grok-id-1', 'grok-id-2']);
+  assert.equal(looping.seen.length, 2);
+
+  const messages = asker({
+    'https://grok.com/rest/app-chat/conversations': {
+      body: { responses: [{ message: 'hello' }] },
+    },
+  });
+  await assert.rejects(() => scanner('grok-chats').scan(messages, nothing), /could not find a list/);
 });
 
 test('a list is found wherever these services keep it', () => {

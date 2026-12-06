@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Orbit Link",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Save chat titles and links straight into your Orbit companion. No login or chat content access.",
   "permissions": [
     "activeTab",
@@ -11,7 +11,8 @@
   "optional_host_permissions": [
     "http://127.0.0.1/*",
     "https://claude.ai/*",
-    "https://chatgpt.com/*"
+    "https://chatgpt.com/*",
+    "https://grok.com/*"
   ],
   "background": {
     "service_worker": "background.js",
