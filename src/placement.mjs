@@ -34,3 +34,28 @@ export function place({ anchor, width, height, minHeight = height, stage, expand
   const shift = Math.round(clamp(anchor.cx - (x + width / 2), -limit, limit));
   return { x, y, above, shift, height: tall };
 }
+
+/** The top of the window has to sit inside a work area. A remembered corner of a monitor that is
+ * gone does not. */
+export function positionFits(monitors, x, y, width, height) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !(width > 0) || !(height > 0)) return false;
+  const ax = x + width / 2;
+  const ay = y + Math.min(48, height);
+  return monitors.some(area => ax >= area.left && ax <= area.right && ay >= area.top && ay <= area.bottom);
+}
+
+/** Where the window should come back: the remembered place when it still lies on a monitor,
+ * otherwise the centre of the monitor under the pointer. */
+export function restorePosition({ saved, monitors, pointer, width, height }) {
+  if (!monitors?.length || !(width > 0) || !(height > 0)) return null;
+  if (saved && positionFits(monitors, saved.x, saved.y, width, height)) {
+    return { x: Math.round(saved.x), y: Math.round(saved.y), centred: false };
+  }
+  const point = pointer && Number.isFinite(pointer.x) && Number.isFinite(pointer.y) ? pointer : null;
+  const host = (point && monitors.find(area => point.x >= area.left && point.x < area.right && point.y >= area.top && point.y < area.bottom)) || monitors[0];
+  return {
+    x: Math.round(host.left + (host.right - host.left - width) / 2),
+    y: Math.round(host.top + (host.bottom - host.top - height) / 2),
+    centred: true,
+  };
+}

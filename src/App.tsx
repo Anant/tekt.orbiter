@@ -1,10 +1,10 @@
 import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { Search, Plus, Folder, ArrowUpRight, Pin, Trash2, X, Settings as SettingsIcon, Download, Upload, Command, ChevronRight, MessageSquare, ShieldCheck, Minimize2, Terminal, ArrowLeft } from 'lucide-react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { currentMonitor, getCurrentWindow, LogicalPosition, LogicalSize } from '@tauri-apps/api/window';
+import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, LogicalPosition, LogicalSize } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { providers, searchItems, validateChatUrl } from './providers.mjs';
-import { anchorOf, place } from './placement.mjs';
+import { anchorOf, place, positionFits, restorePosition } from './placement.mjs';
 import { filterWantsFocus, focusFilter } from './focus.mjs';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, type Data } from './storage';
 import { UPDATE_ENDPOINT, UPDATE_INTERVAL_MS, extensionOffer, updateFailure } from './updates.mjs';
@@ -87,6 +87,7 @@ export default function App() {
   /** Entries deleted here since the last successful save; everything else in storage is kept. */
   const removedIds=useRef<string[]>([]);
   const dataRef=useRef(data); dataRef.current=data;
+  const readyRef=useRef(ready); readyRef.current=ready;
   // Web chat only for now. The Claude Code and Codex launcher stays in the native code and in
   // saved projects; showing it again is tracked in issue #5.
   const available=providers.filter(p=>p.kind==='web'&&(p.id!=='grok'||data.settings.grok));
@@ -186,6 +187,10 @@ export default function App() {
           await w.setPosition(new LogicalPosition(next.x,next.y));
         }
         else{await w.setPosition(new LogicalPosition(next.x,next.y));await w.setSize(new LogicalSize(width,next.height));}
+        // Remember the collapsed robot, which is the place a later launch should come back to.
+        if(!expanded&&readyRef.current&&(dataRef.current.settings.windowX!==next.x||dataRef.current.settings.windowY!==next.y)){
+          setData(d=>d.settings.windowX===next.x&&d.settings.windowY===next.y?d:{...d,settings:{...d.settings,windowX:next.x,windowY:next.y}});
+        }
       }catch{setNotice('Could not resize the companion.');}
     })();
   },[expanded,data.settings.robot,settle]);
@@ -197,10 +202,60 @@ export default function App() {
     const moved=getCurrentWindow().onMoved(({payload})=>{window.clearTimeout(timer);timer=window.setTimeout(async()=>{
       if(expandedRef.current)return;
       const q=payload.toLogical(await getCurrentWindow().scaleFactor()),l=lastSet.current;
-      if(!l||Math.abs(q.x-l.x)>=2||Math.abs(q.y-l.y)>=2)setSettle(n=>n+1);
+      if(!l||Math.abs(q.x-l.x)>=2||Math.abs(q.y-l.y)>=2){setSettle(n=>n+1);setData(d=>({...d,settings:{...d.settings,windowX:q.x,windowY:q.y}}));}
     },250);});
     return()=>{window.clearTimeout(timer);void moved.then(stop=>stop());};
   },[]);
+  useEffect(()=>{
+    if(!native||!ready)return;
+    const w=getCurrentWindow();
+    let stopFocus:(()=>void)|undefined;
+    const monitors=async()=>{
+      const found=await availableMonitors();
+      return found.map(monitor=>{
+        const scale=monitor.scaleFactor||1;
+        const area=monitor.workArea;
+        return {left:area.position.x/scale,top:area.position.y/scale,right:(area.position.x+area.size.width)/scale,bottom:(area.position.y+area.size.height)/scale,scale};
+      });
+    };
+    // Launch uses a remembered place. A later show only moves the window when that place is no
+    // longer on a monitor — hide and show already keeps a position the window manager still has.
+    const moveTo=(x:number,y:number)=>w.setPosition(new LogicalPosition(x,y)).then(()=>{lastSet.current={x,y};});
+    const comeBack=async(saved:{x?:number;y?:number}|null)=>{
+      const list=await monitors();
+      if(!list.length)return;
+      const scale=await w.scaleFactor();
+      const size=(await w.outerSize()).toLogical(scale);
+      let pointer: {x:number;y:number}|null=null;
+      try{
+        const cursor=await cursorPosition();
+        const host=list.find(area=>cursor.x/area.scale>=area.left&&cursor.x/area.scale<area.right&&cursor.y/area.scale>=area.top&&cursor.y/area.scale<area.bottom)||list[0];
+        pointer={x:cursor.x/host.scale,y:cursor.y/host.scale};
+      }catch{pointer=null;}
+      const next=restorePosition({saved,monitors:list,pointer,width:size.width,height:size.height});
+      if(!next)return;
+      const at=(await w.outerPosition()).toLogical(scale);
+      if(Math.abs(at.x-next.x)<2&&Math.abs(at.y-next.y)<2)return;
+      await moveTo(next.x,next.y);
+    };
+    const savedNow=()=>{
+      const {windowX,windowY}=dataRef.current.settings;
+      return Number.isFinite(windowX)&&Number.isFinite(windowY)?{x:windowX,y:windowY}:null;
+    };
+    void comeBack(savedNow()).catch(()=>setNotice('Could not place the companion.'));
+    void w.onFocusChanged(({payload:focused})=>{
+      if(!focused)return;
+      void (async()=>{
+        const list=await monitors();
+        const scale=await w.scaleFactor();
+        const size=(await w.outerSize()).toLogical(scale);
+        const at=(await w.outerPosition()).toLogical(scale);
+        if(positionFits(list,at.x,at.y,size.width,size.height))return;
+        await comeBack(null);
+      })().catch(()=>setNotice('Could not place the companion.'));
+    }).then(unlisten=>{stopFocus=unlisten;});
+    return()=>{stopFocus?.();};
+  },[ready]);
   useEffect(()=>{
     if(!native)return;
     const subscription=listen('open-launcher',()=>{setExpanded(true);setView('find');setTimeout(()=>focusFilter(searchRef.current),60);});

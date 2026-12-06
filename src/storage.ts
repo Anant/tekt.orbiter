@@ -9,7 +9,8 @@ export function sanitizeData(raw: unknown): Data {
   const items = (Array.isArray(data.items) ? data.items : []).filter((item): item is Item => !!item && typeof item.id === 'string' && typeof item.title === 'string' && ['chat','project'].includes(item.type) && typeof item.provider === 'string' && typeof item.url === 'string' && (item.type === 'project' || !!validateChatUrl(item.url,item.provider)))
     .map(item => ({...item, folder: typeof item.folder === 'string' ? item.folder : '', note: typeof item.note === 'string' ? item.note : '', pinned: !!item.pinned, updated: Number.isFinite(item.updated) ? item.updated : 0}));
   // The robot is on unless it was turned off, so an older workspace keeps the look it had.
-  return { items, settings: { grok: data.settings?.grok === true, compact: data.settings?.compact === true, robot: data.settings?.robot !== false } };
+  const windowX = data.settings?.windowX, windowY = data.settings?.windowY;
+  return { items, settings: { grok: data.settings?.grok === true, compact: data.settings?.compact === true, robot: data.settings?.robot !== false, ...(Number.isFinite(windowX) && Number.isFinite(windowY) ? { windowX, windowY } : {}) } };
 }
 export async function loadData(): Promise<Data> {
   const raw = isTauri() ? await invoke<string>('load_data') : localStorage.getItem('orbit-v1');
