@@ -101,7 +101,7 @@ jobs:
             | Linux (any distro) | `Orbit_*_amd64.AppImage` or `Orbit_*_amd64.tar.gz` |
             | Ubuntu / Debian | `Orbit_*_amd64.deb` |
             | One-line install | `install.sh` (macOS, Linux) or `install.ps1` (Windows) |
-            | Browser extension | `Orbit-Link-*.zip` and `Orbit-Link-*.xpi` |
+            | Browser extension (Chrome, Edge, Firefox) | `Orbit-Link-*.zip` and `Orbit-Link-*.xpi` |
 
             Not sure which Mac you have? Apple menu → **About This Mac** → look for "Chip: Apple" or "Processor: Intel".
 
@@ -120,7 +120,7 @@ jobs:
 
             ### Orbit Link, the browser extension
             1. Unzip `Orbit-Link-*.zip` into a folder you keep. The browser loads it from there, so deleting the folder removes the extension.
-            2. Open `chrome://extensions` (Chrome) or `edge://extensions` (Edge), turn on **Developer mode**, click **Load unpacked** and choose that folder. Firefox: `about:debugging#/runtime/this-firefox` → Load Temporary Add-on → `Orbit-Link-*.xpi`.
+            2. Chrome or Edge: open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, click **Load unpacked**, and choose that folder. Firefox: open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `Orbit-Link-*.xpi` or the folder's `manifest.json`. Firefox removes a temporary add-on when it quits. Paste those addresses into the address bar; a browser will not follow them as links.
             3. In Orbit, open **Preferences → Browser extension → Pair a browser**, then open Orbit Link in the browser and click **Pair with Orbit**.
 
             Orbit checks for an update when it opens and every 6 hours after that. Install and restart, or Not now. Orbit Link stays a zip you load yourself; Orbit says when a newer one is on the release.
