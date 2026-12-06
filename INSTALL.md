@@ -103,7 +103,7 @@ or **Not now**. It does not install by itself. A signature or manifest that does
 shown. A missed network check stays quiet.
 
 Orbit Link is still the zip or xpi you load yourself. When the manifest names a newer extension
-than the one this app was built with (0.3.1 in this build), Orbit says so and points at
+than the one this app was built with (0.3.2 in this build), Orbit says so and points at
 Preferences → Install Orbit Link.
 
 The v0.3.0-alpha.2 install reports its version as 0.3.0. Semver treats that as newer than

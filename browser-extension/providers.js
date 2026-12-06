@@ -20,6 +20,13 @@ const PAUSE_MS = 250;
 
 export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*'];
 
+/** New-chat pages. The same urls as `src/providers.mjs`. A click opens the person's own browser. */
+export const NEW_CHATS = [
+  { id: 'claude', name: 'Claude', url: 'https://claude.ai/new' },
+  { id: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com/' },
+  { id: 'grok', name: 'Grok', url: 'https://grok.com/' },
+];
+
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /** Keys these services have been seen to hold their lists under, most likely first. */

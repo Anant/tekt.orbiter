@@ -1,7 +1,7 @@
 // Saves the current conversation into Orbit's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
-import { api, ORBIT_ORIGINS, findOrbit, sendChats, stored } from './orbit.js';
-import { SCAN_ORIGINS } from './providers.js';
+import { api, ORBIT_ORIGINS, findOrbit, searchChats, sendChats, stored } from './orbit.js';
+import { NEW_CHATS, SCAN_ORIGINS } from './providers.js';
 import { queuedRenameCount, renameSummary } from './renames.js';
 
 const el = id => document.querySelector(`#${id}`);
@@ -157,6 +157,7 @@ async function connect() {
   renderImport((await stored('import')).import);
   await flush();
   await showRenames();
+  await runFind();
 }
 
 /** Shows how many renames are waiting. This does not claim or apply them; that is issue #76. */
@@ -200,6 +201,7 @@ pairButton.addEventListener('click', async () => {
     setStatus('Connected to Orbit.', 'ok');
     await flush();
     await showRenames();
+    await runFind();
   } catch (failure) {
     message.textContent = failure.message || 'Could not pair with Orbit.';
   } finally {
@@ -278,5 +280,79 @@ try {
   title.disabled = true;
   message.textContent = failure.message || 'This page cannot be saved.';
 }
+
+const findInput = el('find');
+const findTools = el('find-tools');
+const results = el('results');
+const findHint = el('find-hint');
+const launch = el('launch');
+let findProvider = 'all';
+let findTimer = null;
+
+function toolButton(label, selected, onClick) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secondary';
+  button.textContent = label;
+  button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function drawTools() {
+  findTools.replaceChildren(
+    toolButton('All', findProvider === 'all', () => { findProvider = 'all'; drawTools(); void runFind(); }),
+    ...NEW_CHATS.map(provider => toolButton(provider.name, findProvider === provider.id, () => {
+      findProvider = provider.id;
+      drawTools();
+      void runFind();
+    })),
+  );
+  launch.replaceChildren(...NEW_CHATS.map(provider => {
+    const button = toolButton(provider.name, false, () => { void api.tabs.create({ url: provider.url }); });
+    button.textContent = `New ${provider.name}`;
+    return button;
+  }));
+}
+
+function drawMatches(matches) {
+  results.replaceChildren(...matches.map(item => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'result';
+    const name = document.createElement('span');
+    name.textContent = item.title || 'Saved';
+    const meta = document.createElement('small');
+    meta.textContent = `${item.provider || ''} · ${item.type === 'project' ? 'Project' : 'Chat'}`;
+    button.append(name, meta);
+    button.addEventListener('click', () => {
+      if (typeof item.url === 'string' && item.url.startsWith('https://')) void api.tabs.create({ url: item.url });
+    });
+    return button;
+  }));
+  findHint.textContent = matches.length ? '' : 'Nothing matches yet.';
+}
+
+async function runFind() {
+  if (!port || !token) {
+    findHint.textContent = 'Pair this browser to search what Orbit has saved.';
+    results.replaceChildren();
+    return;
+  }
+  try {
+    const matches = await searchChats(port, token, { q: findInput.value, provider: findProvider, type: 'all' });
+    token = (await stored('token')).token ?? token;
+    drawMatches(matches);
+  } catch (failure) {
+    findHint.textContent = failure.message;
+    if (!(await stored('token')).token) token = null;
+  }
+}
+
+findInput.addEventListener('input', () => {
+  clearTimeout(findTimer);
+  findTimer = setTimeout(() => void runFind(), 200);
+});
+drawTools();
 
 await connect();

@@ -117,6 +117,41 @@ pub fn search(
     Ok(rows)
 }
 
+/// Every word, on the public fields. Used by the extension popup. An empty query is the recent list.
+pub fn find(
+    conn: &Connection,
+    query: &str,
+    provider: Option<&str>,
+    kind: Option<&str>,
+    limit: usize,
+) -> Result<Vec<Value>, String> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let mut rows = items(conn)?;
+    if let Some(provider) = provider {
+        rows.retain(|item| item["provider"].as_str() == Some(provider));
+    }
+    if let Some(kind) = kind {
+        rows.retain(|item| item["type"].as_str() == Some(kind));
+    }
+    if !words.is_empty() {
+        rows.retain(|item| {
+            let hay = haystack(item);
+            words.iter().all(|word| hay.contains(word))
+        });
+    }
+    rows.sort_by(|a, b| {
+        let pinned = |item: &Value| item["pinned"].as_bool().unwrap_or(false);
+        pinned(b).cmp(&pinned(a)).then_with(|| {
+            b["updated"]
+                .as_i64()
+                .unwrap_or(0)
+                .cmp(&a["updated"].as_i64().unwrap_or(0))
+        })
+    });
+    rows.truncate(limit);
+    Ok(rows)
+}
+
 fn haystack(item: &Value) -> String {
     let tags = item["tags"]
         .as_array()
@@ -335,5 +370,35 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert!(listed[0].get("folder").is_none());
         assert!(list(&conn, Some("chatgpt"), None, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn find_matches_every_word_keeps_grok_and_drops_a_folder() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        store::save_window(
+            &conn,
+            &json!({
+                "items": [
+                    {"id":"a","type":"chat","title":"Robot arm","provider":"claude","url":"https://claude.ai/chat/a","note":"firmware","pinned":false,"updated":2,"folder":"/secret"},
+                    {"id":"b","type":"project","title":"Robot arm","provider":"chatgpt","url":"https://chatgpt.com/g/g-p-b/project","note":"","pinned":true,"updated":1},
+                    {"id":"g","type":"chat","title":"Grok sketch","provider":"grok","url":"https://grok.com/c/g","note":"","pinned":false,"updated":3,"messages":["do not leave"]}
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+        let found = find(&conn, "robot firmware", None, None, 30).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["id"], "a");
+        assert!(found[0].get("folder").is_none());
+        assert!(found[0].get("messages").is_none());
+        let grok = find(&conn, "", Some("grok"), Some("chat"), 30).unwrap();
+        assert_eq!(grok.len(), 1);
+        assert_eq!(grok[0]["url"], "https://grok.com/c/g");
+        let capped = find(&conn, "", None, None, 2).unwrap();
+        assert_eq!(capped.len(), 2);
+        assert_eq!(capped[0]["id"], "b");
     }
 }

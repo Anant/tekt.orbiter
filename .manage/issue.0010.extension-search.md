@@ -1,7 +1,7 @@
 ---
 issue: 10
 title: Search Orbit, and start a chat, from the extension popup
-state: open
+state: in-progress
 opened: 2026-10-23
 closed:
 github: https://github.com/Anant/orbit/issues/10
@@ -19,10 +19,10 @@ new chat. All three belong there — the browser is where the conversations are.
 
 ## Why the read half is the interesting half
 
-The companion service is **write-only**: `GET /health`, `GET /pair`, `POST /chats`. Searching from
-the extension means a read route, which is the first time Orbit's contents flow *outward* to a
-browser. Behind the same token-and-caller gate, with the same loopback binding, that is defensible
-— but it is a deliberate widening and should be reviewed as one, not slipped in.
+`GET /search` is the read. It uses the row store, the same public fields as the MCP index
+(title, link, note, tags — not a folder, a message, or a token), and the pairing token on
+127.0.0.1. A web-page Origin is refused. Grok is one of the providers the popup can filter and
+open. The extension does not download the workspace.
 
 Starting a new chat is trivial by comparison: the provider URLs are already in `providers.js`, and
 it is a link.

@@ -1,12 +1,13 @@
 //! Loopback companion service. The browser extension posts saved conversations straight into Orbit,
 //! and a local MCP client reads the index and queues renames on the same port.
 //!
-//! The process binds `127.0.0.1` only. Writes, MCP, and the rename queue need the pairing token.
+//! The process binds `127.0.0.1` only. Writes, search, MCP, and the rename queue need the pairing token.
 //! A web-page `Origin` is refused even with that token, so a page that discovers the port cannot
 //! use it. `GET /pair` hands the token out only during a short window the user opens from
 //! Preferences. Firefox's extension requests often arrive with no `Origin`; the token is what
 //! authorises them, which is also how Claude Desktop's HTTP client is authorised.
 
+use crate::index;
 use crate::install_page;
 use crate::providers;
 use crate::Database;
@@ -292,12 +293,11 @@ fn now_ms() -> i64 {
 
 fn respond(app: &AppHandle, service: &Service, mut request: Request) {
     let method = request.method().clone();
-    let path = request
-        .url()
-        .split('?')
-        .next()
-        .unwrap_or_default()
-        .to_string();
+    let raw_url = request.url().to_string();
+    let (path, query) = match raw_url.split_once('?') {
+        Some((path, query)) => (path.to_string(), query.to_string()),
+        None => (raw_url, String::new()),
+    };
     let value_of = |name: &'static str| {
         request
             .headers()
@@ -372,6 +372,19 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                     }
                 }
             },
+            Route::Search => {
+                if !loopback_host(host.as_deref()) {
+                    error(403, "Orbit only answers search on 127.0.0.1.", None)
+                } else {
+                    match caller {
+                        Caller::Web => error(403, "A web page cannot read Orbit.", None),
+                        _ if !authorized(service, authorization.as_deref()) => {
+                            error(401, "Pair this browser with Orbit first.", origin)
+                        }
+                        _ => search_chats(app, &query, origin),
+                    }
+                }
+            }
             Route::Chats => match caller {
                 Caller::Web => error(403, "A web page cannot save to Orbit.", None),
                 _ if !authorized(service, authorization.as_deref()) => {
@@ -414,6 +427,7 @@ enum Route {
     Health,
     Pair,
     Chats,
+    Search,
     McpGet,
     McpPost,
     Renames,
@@ -428,6 +442,7 @@ fn route_for(method: &Method, path: &str) -> Route {
         (Method::Get, "/health") => Route::Health,
         (Method::Get, "/pair") => Route::Pair,
         (Method::Post, "/chats") => Route::Chats,
+        (Method::Get, "/search") => Route::Search,
         (Method::Get, "/mcp") => Route::McpGet,
         (Method::Post, "/mcp") => Route::McpPost,
         (Method::Get, "/renames") => Route::Renames,
@@ -884,6 +899,71 @@ pub fn sweep_workspace(
         }
     }
     Ok(doomed)
+}
+
+fn form_value(query: &str, name: &str) -> String {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
+        .unwrap_or_default()
+}
+
+fn known_provider(provider: &str) -> bool {
+    provider.is_empty()
+        || provider == "all"
+        || providers::PROVIDER_HOSTS
+            .iter()
+            .any(|(id, _)| *id == provider)
+}
+
+/// Titles, links, notes and tags from the row store. A web page never reaches this.
+fn search_chats(app: &AppHandle, query: &str, origin: Option<&str>) -> Reply {
+    let text = form_value(query, "q");
+    let provider_name = form_value(query, "provider");
+    let kind_name = form_value(query, "type");
+    if !known_provider(&provider_name) {
+        return error(
+            400,
+            &format!(
+                "Unknown service '{provider_name}'. Orbit knows claude, chatgpt, codex, claude-code, and grok."
+            ),
+            origin,
+        );
+    }
+    if !kind_name.is_empty() && kind_name != "all" && kind_name != "chat" && kind_name != "project"
+    {
+        return error(
+            400,
+            &format!("Unknown type '{kind_name}'. Use chat or project."),
+            origin,
+        );
+    }
+    let limit = form_value(query, "limit")
+        .parse::<usize>()
+        .unwrap_or(30)
+        .clamp(1, 40);
+    let provider = if provider_name.is_empty() || provider_name == "all" {
+        None
+    } else {
+        Some(provider_name)
+    };
+    let kind = if kind_name.is_empty() || kind_name == "all" {
+        None
+    } else {
+        Some(kind_name)
+    };
+    let state: State<Database> = app.state();
+    let Ok(db) = state.0.lock() else {
+        return error(500, "Orbit could not reach its own storage.", origin);
+    };
+    match index::find(&db, &text, provider.as_deref(), kind.as_deref(), limit) {
+        Ok(matches) => json(
+            200,
+            serde_json::json!({ "matches": matches }).to_string(),
+            origin,
+        ),
+        Err(message) => error(500, &message, origin),
+    }
 }
 
 fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> Reply {
@@ -1499,6 +1579,7 @@ mod tests {
 
     #[test]
     fn mcp_and_the_rename_queue_have_routes_and_the_install_page_is_the_only_loopback_url() {
+        assert!(matches!(route_for(&Method::Get, "/search"), Route::Search));
         assert!(matches!(route_for(&Method::Post, "/mcp"), Route::McpPost));
         assert!(matches!(route_for(&Method::Get, "/mcp"), Route::McpGet));
         assert!(matches!(
