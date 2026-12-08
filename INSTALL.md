@@ -115,7 +115,7 @@ MSI, deb, and tarball stay manual downloads.
 
 Either:
 
-- Preferences → **Claude Desktop** → **Connect**, or
+- Preferences → **MCP** → **Connect with Claude** → **Connect**, or
 - `orbiter mcp install`
 
 Both write an `Orbiter` entry into Claude Desktop's config and, if the file already existed,
@@ -130,14 +130,136 @@ Orbit's own database, which is why Orbit has to have been opened once.
 | Linux | `~/.config/Claude/claude_desktop_config.json` |
 
 The entry runs the Orbit program with one argument, `mcp`, which speaks MCP on stdin. Restart
-Claude Desktop after connecting.
-
-Loopback HTTP is the other transport, for a client that connects by URL. It is bound to
-`127.0.0.1` only. Send `Authorization: Bearer <pairing token>` and `POST /mcp` with one JSON-RPC
-body. A web page is refused even if it has the token. `GET /mcp` is not an event stream.
+Claude Desktop after connecting. Do not paste the URL connection into this file: Claude Desktop
+rejects a `url` entry, and a bad entry can drop the other servers.
 
 `orbiter mcp install --config <file>` writes a different file. That is how the installer is tested
-without touching a real Claude Desktop config.
+without touching a real Claude Desktop config. The pairing token is not written there.
+
+## Local MCP by URL
+
+Preferences → **MCP** → **Copy MCP URL** copies `http://127.0.0.1:<port>/mcp`. `<port>` is the
+first free port of **41479, 41480, 41481, 41482, 41483**. The URL has no pairing token. Paste it
+into a client's URL field as it is.
+
+The transport is **Streamable HTTP**, loopback only. The process binds `127.0.0.1` and will not
+answer on the LAN or the internet. Send one JSON-RPC object per `POST /mcp` with
+`Accept: application/json, text/event-stream` and `Authorization: Bearer <pairing token>`. A
+request that carries an `id` is answered with one JSON object. A notification, such as
+`notifications/initialized`, is accepted with **202** and an empty body. There is no event
+stream. `GET /mcp` is **405**. A web page is refused even with the token. A token in the query
+string is ignored.
+
+**Copy connection JSON** is the explicit copy that includes the pairing token, inside
+`headers.Authorization`. Paste it into a client on this computer. Do not paste it into a chat,
+and do not put it in a file you sync or commit. A home-directory config is the place these
+clients read. A project file (`.cursor/mcp.json`, `.codex/config.toml`) is the one that gets
+shared. The snippets below use `<pairing token>` as a placeholder; the button fills in the real
+token. The copy action does not write that token into a client config or a project file.
+Orbiter keeps it in its own database, which is what `orbiter mcp` reads.
+
+The URL is the port Orbiter is listening on now. If a later launch uses another port in that
+list, copy the URL and the connection again. A client that keeps posting to the old port sends
+the pairing token to whatever process is listening there. Forget pairing replaces the token, so
+a connection copied earlier stops working until it is copied again.
+
+### Claude
+
+Claude Desktop uses the stdio entry from **Connect with Claude**, described above. It does not
+take the URL.
+
+Claude Code speaks Streamable HTTP. Add `"type": "http"` to the copied connection:
+
+```json
+{
+  "mcpServers": {
+    "Orbiter": {
+      "type": "http",
+      "url": "http://127.0.0.1:<port>/mcp",
+      "headers": { "Authorization": "Bearer <pairing token>" }
+    }
+  }
+}
+```
+
+### ChatGPT
+
+The ChatGPT desktop app, Codex CLI, and the IDE extension share `~/.codex/config.toml`.
+Settings → **MCP servers** → **Add server** → **Streamable HTTP**, and paste the MCP URL.
+The call still needs the bearer token, or it is refused:
+
+```toml
+[mcp_servers.Orbiter]
+url = "http://127.0.0.1:<port>/mcp"
+bearer_token_env_var = "ORBITER_MCP_TOKEN"
+```
+
+Set `ORBITER_MCP_TOKEN` to the token (the part after `Bearer ` in the copied connection) in the
+environment the app actually sees, then restart it. A header written into that same user-level
+file is the other form. Keep it out of a project `.codex/config.toml`:
+
+```toml
+[mcp_servers.Orbiter]
+url = "http://127.0.0.1:<port>/mcp"
+http_headers = { Authorization = "Bearer <pairing token>" }
+```
+
+ChatGPT on the web does not read this file and cannot open a loopback port.
+
+### Grok
+
+Grok Build reads `~/.cursor/mcp.json` (every project) or `.cursor/mcp.json` (one project).
+Paste the copied connection JSON into the home file. The same JSON is what **Copy connection
+JSON** puts on the clipboard:
+
+```json
+{
+  "mcpServers": {
+    "Orbiter": {
+      "url": "http://127.0.0.1:<port>/mcp",
+      "headers": { "Authorization": "Bearer <pairing token>" }
+    }
+  }
+}
+```
+
+The `grok` terminal takes the same URL:
+
+```sh
+grok mcp add --transport http Orbiter "http://127.0.0.1:<port>/mcp" --header "Authorization: Bearer <pairing token>"
+```
+
+That puts the token in shell history. The home-directory `mcp.json` does not. Restart Grok
+Build after saving the file. A project `.cursor/mcp.json` would be committed with the token in
+it; use the home file.
+
+### Grok Bot
+
+Grok Bot's connectors run on its computer, not on this one. `http://127.0.0.1` there is not
+Orbiter. Orbiter does not listen on the LAN or the internet, and this setup does not add a
+tunnel. Pasting the MCP URL into a Grok Bot custom connector will not connect. There is no
+connection JSON that reaches this machine from there.
+
+### Cursor
+
+Cursor reads the same `mcp.json` shape as Grok Build. Settings → **MCP** → add a server and
+paste the MCP URL, then add the `Authorization` header from the copied connection. Or paste the
+whole connection JSON into `~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "Orbiter": {
+      "url": "http://127.0.0.1:<port>/mcp",
+      "headers": { "Authorization": "Bearer <pairing token>" }
+    }
+  }
+}
+```
+
+Use the home file. A project `.cursor/mcp.json` is shared with the repository. Restart Cursor,
+then ask it to search saved chats. `index_search` and `index_list` are the read-only tools.
+They return titles, links, notes, and tags. They do not return a transcript.
 
 ## Sample prompt
 

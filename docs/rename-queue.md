@@ -104,8 +104,11 @@ existing `chats-added` event.
 ## MCP
 
 The same queue is how an assistant files work. stdio: run `orbiter mcp` (or `orbit mcp`).
-HTTP: `POST /mcp` with one JSON-RPC object, same bearer token. There is no SSE stream.
-`GET /mcp` is **405** and says so.
+HTTP: `POST /mcp` with one JSON-RPC object, same bearer token. That POST is Streamable HTTP.
+A request that carries an id is answered with JSON. A notification is **202** with an empty
+body. There is no SSE stream.
+`GET /mcp` is **405** and says so. Preferences copies the loopback URL and, separately, the
+connection JSON. The steps for each client are in [INSTALL.md](../INSTALL.md).
 
 | Tool | What it does |
 | --- | --- |

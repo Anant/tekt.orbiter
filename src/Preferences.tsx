@@ -1,0 +1,95 @@
+import { Download, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
+import { controlEnabled, copiedValue, groups, writeClipboard } from './preference-groups.mjs';
+
+type Paired = { origin: string; label: string; paired_at: number };
+type ServiceInfo = { port: number; pairing_seconds: number; paired: Paired[] } | null;
+type Caps = { shortcut_label: string; shortcut: boolean } | null;
+
+export default function Preferences({
+  native, ready, mac, caps, settings, service, pairing, extensionNotice,
+  onToggle, onExport, onImport, onOpen, onNotice, onPairing, onRefresh,
+}: {
+  native: boolean;
+  ready: boolean;
+  mac: boolean;
+  caps: Caps;
+  settings: { grok: boolean; robot: boolean };
+  service: ServiceInfo;
+  pairing: number;
+  extensionNotice: string;
+  onToggle: (key: 'grok' | 'robot') => void;
+  onExport: () => void;
+  onImport: () => void;
+  onOpen: (url: string) => void;
+  onNotice: (message: string) => void;
+  onPairing: (seconds: number) => void;
+  onRefresh: () => void;
+}) {
+  const state = { native, ready, service: !!service, paired: !!service?.paired.length };
+  const enabled = (id: string) => controlEnabled(id, state);
+  const copy = async (action: 'copy-url' | 'copy-connection') => {
+    const named = action === 'copy-url' ? 'MCP URL' : 'connection JSON';
+    try {
+      const link = await invoke<{ url: string; connection: string }>('mcp_link');
+      const text = copiedValue(link, action);
+      if (!text) {
+        onNotice(`The ${named} was not a loopback connection, so it was not copied.`);
+        return;
+      }
+      await writeClipboard(text);
+      onNotice(action === 'copy-url'
+        ? 'MCP URL copied. Paste it into a local client’s URL field. It has no pairing token.'
+        : 'Connection JSON copied. It contains the pairing token. Paste it into a client on this computer, not into a chat or a file you sync.');
+    } catch (error) {
+      onNotice(`Could not copy the ${named}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const detail = (id: string) => {
+    if (id === 'install-link') return service ? 'How to load the extension in this browser, and where the zip is. Orbit does not install it for you.' : 'The companion service is not running, so the steps page is unavailable.';
+    if (id === 'pair') {
+      if (!service) return 'The companion service is not running, so saving from a browser is unavailable.';
+      if (pairing > 0) return `Pairing is open for ${pairing}s. Open Orbit Link in your browser and choose Pair with Orbit.`;
+      if (service.paired.length) return `Paired: ${service.paired.map(client => client.label).join(', ')}. Chats you save in a browser appear here.`;
+      return 'Pair a browser once, then chats you save there appear here.';
+    }
+    if (id === 'forget-pairing') return 'Orbit takes a new token. Browsers have to pair again, and a copied MCP connection has to be copied again.';
+    if (id === 'connect-claude') return 'Adds Orbiter as a local MCP server. The previous config file is copied beside it. Restart Claude Desktop after.';
+    if (id === 'copy-connection') return 'Streamable HTTP for a local client. It contains the pairing token, so paste it into a client on this computer, not into a chat or a file you sync.';
+    if (id === 'copy-url') return service ? `${mcpUrl(service.port)} No pairing token. Paste it into the client’s URL field.` : 'The companion service is not running, so there is no URL yet.';
+    if (id === 'backup') return 'Export your saved links and projects.';
+    if (id === 'sync') return 'Coming soon.';
+    if (id === 'restore') return 'Merge an Orbit backup.';
+    return '';
+  };
+  const action = (id: string) => {
+    if (id === 'install-link') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => service && onOpen(`http://127.0.0.1:${service.port}/`)}>Open steps</button>;
+    if (id === 'pair' && pairing > 0) return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); onRefresh(); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>;
+    if (id === 'pair') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); onRefresh(); onNotice('Pairing is open for 60 seconds. Open Orbit Link in your browser and choose Pair with Orbit.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>;
+    if (id === 'forget-pairing') return <button type="button" className="icon-button" aria-label="Forget pairing" disabled={!enabled(id)} onClick={() => { void invoke('unpair_browsers').then(() => { onPairing(0); onRefresh(); onNotice('The pairing token was replaced. Browsers have to pair again, and a copied MCP connection has to be copied again.'); }).catch(() => onNotice('Could not forget the paired browsers.')); }}><Trash2 size={18} /></button>;
+    if (id === 'connect-claude') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<string>('connect_claude_desktop').then(message => onNotice(message)).catch(() => onNotice('Could not connect Claude Desktop.')); }}>Connect</button>;
+    if (id === 'copy-connection') return <button type="button" className="outline-button" aria-label="Copy connection JSON" disabled={!enabled(id)} onClick={() => void copy(id)}>Copy</button>;
+    if (id === 'copy-url') return <button type="button" className="outline-button" aria-label="Copy MCP URL" disabled={!enabled(id)} onClick={() => void copy(id)}>Copy</button>;
+    if (id === 'backup') return <button type="button" className="icon-button" aria-label="Backup" onClick={onExport}><Download size={18} /></button>;
+    if (id === 'restore') return <button type="button" className="icon-button" aria-label="Restore" disabled={!enabled(id)} onClick={onImport}><Upload size={18} /></button>;
+    // Sync is visible and has no handler. `disabled` is what keeps it from being activated.
+    if (id === 'sync') return <button type="button" className="outline-button" disabled aria-disabled="true">Coming soon</button>;
+    return null;
+  };
+  return <div className="preferences">
+    <div className="setting"><span><strong>Show Grok</strong><small>Add Grok to the launcher.</small></span><button type="button" role="switch" aria-checked={settings.grok} aria-label="Show Grok" disabled={!ready} className={`toggle ${settings.grok ? 'on' : ''}`} onClick={() => onToggle('grok')}><span /></button></div>
+    <div className="setting"><span><strong>3D robot</strong><small>The animated robot. Off leaves a flat mark and never loads the 3D renderer.</small></span><button type="button" role="switch" aria-checked={settings.robot} aria-label="3D robot" disabled={!ready} className={`toggle ${settings.robot ? 'on' : ''}`} onClick={() => onToggle('robot')}><span /></button></div>
+    {groups.map(group => <section className="preference-group" key={group.id} aria-labelledby={`pref-${group.id}`}>
+      <h3 id={`pref-${group.id}`}>{group.title}</h3>
+      {group.controls.map(control => <div className="setting" key={control.id}><span><strong>{control.label}</strong><small>{detail(control.id)}</small></span>{action(control.id)}</div>)}
+      {group.id === 'connect-link' && extensionNotice && <div className="setting"><span><strong>Orbit Link {extensionNotice}</strong><small>A newer extension is on this release. Load the new zip or xpi. Orbit does not install it for you.</small></span></div>}
+    </section>)}
+    <div className="settings-note"><ShieldCheck size={20} /><p>Orbit opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
+    <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
+    <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbit removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
+  </div>;
+}
+
+function mcpUrl(port: number) {
+  return `http://127.0.0.1:${port}/mcp`;
+}

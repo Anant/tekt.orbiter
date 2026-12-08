@@ -157,6 +157,17 @@ fn connect_claude_desktop() -> Result<String, String> {
     claude_desktop::install_default()
 }
 
+/// The copyable MCP URL and connection JSON. The token stays out of every file: it is only
+/// returned here, for the Preferences action that copies the connection.
+#[tauri::command]
+fn mcp_link(service: State<Option<Arc<service::Service>>>) -> Result<service::McpLink, String> {
+    let service = service
+        .inner()
+        .as_ref()
+        .ok_or_else(|| "The companion service is not running.".to_string())?;
+    service::mcp_link(service)
+}
+
 #[tauri::command]
 fn open_folder(folder: String) -> Result<(), String> {
     open::that_detached(paths::project_folder(&folder)?).map_err(|e| e.to_string())
@@ -482,7 +493,7 @@ fn desktop() {
             app.manage(CapabilityState(Mutex::new(caps)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, unpair_browsers, connect_claude_desktop])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, unpair_browsers, connect_claude_desktop, mcp_link])
         .build(tauri::generate_context!())
         .expect("Could not start Orbit")
         .run(|_app, _event| {

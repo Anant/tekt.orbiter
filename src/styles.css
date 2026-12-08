@@ -55,3 +55,5 @@ html:has(.native),body:has(.native){overflow:hidden}
 .flat .robot-caption{display:none}
 .native .robot-stage{transform:translateX(var(--shift,0px))}.native .pill{transform:translateX(var(--pill-shift,0px))}.native .companion.above{flex-direction:column-reverse}.native .companion.above .pill{margin:12px auto 4px}.native .companion.collapsed .pill{opacity:0;pointer-events:none;transition:opacity .18s ease}.native .companion.collapsed:hover .pill,.native .companion.collapsed .pill:has(:focus-visible){opacity:1;pointer-events:auto}
 .native .companion.collapsed{justify-content:flex-start}.native .companion.collapsed .robot-stage{flex:0 0 auto}
+.preference-group h3{font-family:'Manrope',sans-serif;font-size:13px;font-weight:500;letter-spacing:-.2px;color:#d5e4e2;margin:16px 0 0}
+.outline-button:disabled{cursor:not-allowed}
