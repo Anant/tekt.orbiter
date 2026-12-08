@@ -1,6 +1,9 @@
 //! Loopback companion service. The browser extension posts saved conversations straight into Orbit,
 //! and a local MCP client reads the index and queues renames on the same port.
 //!
+//! URL clients speak Streamable HTTP: one JSON-RPC object per `POST /mcp`, answered as JSON.
+//! `GET /mcp` is 405. There is no event stream. The address is `http://127.0.0.1:<port>/mcp`.
+//!
 //! The process binds `127.0.0.1` only. Writes, search, MCP, and the rename queue need the pairing token.
 //! A web-page `Origin` is refused even with that token, so a page that discovers the port cannot
 //! use it. `GET /pair` hands the token out only during a short window the user opens from
@@ -129,6 +132,61 @@ pub fn info(app: &AppHandle, service: &Service) -> ServiceInfo {
         pairing_seconds: pairing_seconds(service),
         paired: paired_clients(app),
     }
+}
+
+/// The loopback MCP address a URL client pastes. The pairing token is not part of it.
+pub fn mcp_url(port: u16) -> Result<String, String> {
+    if !PORTS.contains(&port) {
+        return Err(format!(
+            "Orbit has no companion on port {port}, so there is no MCP URL to copy."
+        ));
+    }
+    Ok(format!("http://{BIND_HOST}:{port}/mcp"))
+}
+
+#[derive(Serialize)]
+pub struct McpLink {
+    url: String,
+    /// `mcpServers` JSON for a Streamable HTTP client. The pairing token is in the
+    /// `Authorization` header because the user asked to copy the connection. Nothing writes this
+    /// string to a file.
+    connection: String,
+}
+
+/// What Preferences copies. The URL has no token. The connection JSON has the bearer token,
+/// and only because this is the explicit copy.
+pub fn mcp_link(service: &Service) -> Result<McpLink, String> {
+    let url = mcp_url(service.port)?;
+    let token = service
+        .token
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    Ok(McpLink {
+        url: url.clone(),
+        connection: connection_json(&url, &token)?,
+    })
+}
+
+fn connection_json(url: &str, token: &str) -> Result<String, String> {
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Orbit's pairing token is missing, so the connection was not copied.".into());
+    }
+    if url.contains(token) {
+        return Err(
+            "The MCP URL would have contained the pairing token, so it was not copied.".into(),
+        );
+    }
+    let value = serde_json::json!({
+        "mcpServers": {
+            "Orbiter": {
+                "url": url,
+                "headers": { "Authorization": format!("Bearer {token}") }
+            }
+        }
+    });
+    serde_json::to_string_pretty(&value)
+        .map_err(|error| format!("Could not build the MCP connection: {error}"))
 }
 
 fn paired_clients(app: &AppHandle) -> Vec<PairedClient> {
@@ -337,7 +395,8 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
             }
             Route::Health => json(
                 200,
-                serde_json::json!({ "orbit": true, "version": env!("CARGO_PKG_VERSION") }).to_string(),
+                serde_json::json!({ "orbit": true, "version": env!("CARGO_PKG_VERSION") })
+                    .to_string(),
                 origin,
             ),
             Route::Pair => match caller {
@@ -352,10 +411,7 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                     // lock before it closes the window and rotates the token, so this request
                     // either returns the token that rotation will revoke, or finds the window
                     // already closed.
-                    let token = service
-                        .token
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
+                    let token = service.token.lock().unwrap_or_else(PoisonError::into_inner);
                     if pairing_seconds(service) == 0 {
                         error(
                             403,
@@ -392,27 +448,41 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                 }
                 _ => save_chats(app, &mut request, origin),
             },
-            Route::McpGet => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
-                Err(reply) => reply,
-                Ok(()) => error(
-                    405,
-                    "Orbiter MCP accepts one JSON-RPC object per POST on 127.0.0.1. There is no event stream. Claude Desktop should run `orbiter mcp`.",
-                    origin,
-                ),
-            },
-            Route::McpPost => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
-                Err(reply) => reply,
-                Ok(()) => mcp_call(app, &mut request, origin),
-            },
-            Route::Renames => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+            Route::McpGet | Route::McpPost => {
+                let state: State<Database> = app.state();
+                let reply = match state.0.lock() {
+                    Ok(db) => answer_mcp(service, &db, &mut request),
+                    Err(_) => error(500, "Orbit could not reach its own storage.", origin),
+                };
+                reply
+            }
+            Route::Renames => match gate(
+                &caller,
+                service,
+                authorization.as_deref(),
+                host.as_deref(),
+                origin,
+            ) {
                 Err(reply) => reply,
                 Ok(()) => list_renames(app, &request.url().to_string(), origin),
             },
-            Route::RenamesClaim => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+            Route::RenamesClaim => match gate(
+                &caller,
+                service,
+                authorization.as_deref(),
+                host.as_deref(),
+                origin,
+            ) {
                 Err(reply) => reply,
                 Ok(()) => claim_rename(app, &mut request, origin),
             },
-            Route::RenamesResult => match gate(&caller, service, authorization.as_deref(), host.as_deref(), origin) {
+            Route::RenamesResult => match gate(
+                &caller,
+                service,
+                authorization.as_deref(),
+                host.as_deref(),
+                origin,
+            ) {
                 Err(reply) => reply,
                 Ok(()) => report_rename(app, &mut request, origin),
             },
@@ -545,7 +615,55 @@ fn with_db<T>(
     body(&db).map_err(|fail| error(fail.status, &fail.message, origin))
 }
 
-fn mcp_call(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> Reply {
+/// Streamable HTTP for `/mcp`. A URL client (Cursor, ChatGPT desktop, Grok Build) POSTs one
+/// JSON-RPC object and reads a JSON body. The same function serves the running app and the
+/// loopback test, so the two cannot drift.
+fn answer_mcp(service: &Service, db: &rusqlite::Connection, request: &mut Request) -> Reply {
+    let method = request.method().clone();
+    let raw_url = request.url().to_string();
+    let path = raw_url
+        .split_once('?')
+        .map(|(path, _)| path.to_string())
+        .unwrap_or(raw_url);
+    let value_of = |name: &'static str| {
+        request
+            .headers()
+            .iter()
+            .find(|header| header.field.equiv(name))
+            .map(|header| header.value.as_str().to_string())
+    };
+    let host = value_of("Host");
+    let authorization = value_of("Authorization");
+    let accept = value_of("Accept");
+    let protocol = value_of("MCP-Protocol-Version");
+    let caller = caller_of(value_of("Origin"));
+    let origin = caller.cors().map(str::to_string);
+    let origin = origin.as_deref();
+    if path != "/mcp" {
+        return error(404, "Not found.", origin);
+    }
+    if let Err(reply) = gate(
+        &caller,
+        service,
+        authorization.as_deref(),
+        host.as_deref(),
+        origin,
+    ) {
+        return reply;
+    }
+    if method == Method::Get {
+        return mcp_method_not_allowed(origin);
+    }
+    if method != Method::Post {
+        return mcp_method_not_allowed(origin);
+    }
+    if !accepts_mcp_json(accept.as_deref()) {
+        return error(
+            406,
+            "Orbiter answers MCP as one JSON object. It does not open an event stream. Send Accept: application/json, text/event-stream.",
+            origin,
+        );
+    }
     let message = match read_json(request, origin) {
         Ok(message) => message,
         Err(reply) => return reply,
@@ -557,14 +675,55 @@ fn mcp_call(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> Rep
             origin,
         );
     }
-    let state: State<Database> = app.state();
-    let Ok(db) = state.0.lock() else {
-        return error(500, "Orbit could not reach its own storage.", origin);
-    };
-    match crate::mcp::handle(&db, &message) {
-        None => Response::from_string(String::new()).with_status_code(202),
-        Some(reply) => json(200, reply.to_string(), origin),
+    let protocol = protocol.as_deref();
+    match crate::mcp::handle(db, &message) {
+        None => mcp_accepted(protocol),
+        Some(reply) => mcp_json(200, reply.to_string(), origin, protocol),
     }
+}
+
+fn accepts_mcp_json(accept: Option<&str>) -> bool {
+    let Some(accept) = accept.map(str::trim).filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    accept.split(',').any(|part| {
+        let media = part.split(';').next().unwrap_or("").trim();
+        media.eq_ignore_ascii_case("application/json")
+            || media.eq_ignore_ascii_case("*/*")
+            || media.eq_ignore_ascii_case("application/*")
+    })
+}
+
+fn mcp_method_not_allowed(origin: Option<&str>) -> Reply {
+    error(
+        405,
+        "Orbiter MCP accepts one JSON-RPC object per POST on 127.0.0.1. There is no event stream. Paste the MCP URL into a Streamable HTTP client, or run `orbiter mcp` for Claude Desktop.",
+        origin,
+    )
+    .with_header(header("Allow", "POST"))
+}
+
+fn mcp_accepted(protocol: Option<&str>) -> Reply {
+    let mut reply = Response::from_string(String::new()).with_status_code(202);
+    if let Some(header) = protocol_header(protocol) {
+        reply = reply.with_header(header);
+    }
+    reply
+}
+
+fn mcp_json(status: u16, body: String, origin: Option<&str>, protocol: Option<&str>) -> Reply {
+    let mut reply = json(status, body, origin);
+    if let Some(header) = protocol_header(protocol) {
+        reply = reply.with_header(header);
+    }
+    reply
+}
+
+fn protocol_header(version: Option<&str>) -> Option<Header> {
+    let version = version
+        .map(str::trim)
+        .filter(|version| crate::mcp::PROTOCOL_VERSIONS.contains(version))?;
+    Some(header("MCP-Protocol-Version", version))
 }
 
 fn query_param(url: &str, name: &str) -> Option<String> {
@@ -1642,5 +1801,334 @@ mod tests {
         )
         .is_ok());
         assert!(gate(&Caller::Headless, &service, None, Some("127.0.0.1"), None).is_err());
+    }
+
+    #[test]
+    fn the_copied_mcp_link_keeps_the_token_out_of_the_url() {
+        let token = "ab".repeat(32);
+        let service = Service {
+            port: 41479,
+            token: Mutex::new(token.clone()),
+            pair_until: Mutex::new(None),
+        };
+        let link = mcp_link(&service).expect("link");
+        assert_eq!(link.url, "http://127.0.0.1:41479/mcp");
+        assert!(!link.url.contains(&token));
+        assert!(!link.url.contains('?'));
+        let parsed: serde_json::Value = serde_json::from_str(&link.connection).unwrap();
+        assert_eq!(parsed["mcpServers"]["Orbiter"]["url"], link.url);
+        assert_eq!(
+            parsed["mcpServers"]["Orbiter"]["headers"]["Authorization"],
+            format!("Bearer {token}")
+        );
+        assert!(parsed["mcpServers"]["Orbiter"].get("command").is_none());
+        assert!(mcp_url(80).is_err());
+        let broken = Service {
+            port: 41479,
+            token: Mutex::new("not-a-token".into()),
+            pair_until: Mutex::new(None),
+        };
+        assert!(mcp_link(&broken).is_err());
+    }
+
+    /// A Streamable HTTP client — the transport Cursor, ChatGPT desktop, and Grok Build use —
+    /// completes a read-only index search on 127.0.0.1, and the same socket still refuses a web
+    /// page, a non-loopback Host, a missing token, and a token stuffed into the query string.
+    #[test]
+    fn a_url_client_searches_the_index_on_loopback() {
+        let token = "cd".repeat(32);
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        crate::store::save_window(
+            &conn,
+            &serde_json::json!({
+                "items": [{
+                    "id": "c1",
+                    "type": "chat",
+                    "title": "Budget draft",
+                    "provider": "chatgpt",
+                    "url": "https://chatgpt.com/c/c1",
+                    "note": "q3",
+                    "updated": 4
+                }]
+            }),
+            &[],
+        )
+        .unwrap();
+        let service = Service {
+            port: 41479,
+            token: Mutex::new(token.clone()),
+            pair_until: Mutex::new(None),
+        };
+        let server = tiny_http::Server::http(format!("{BIND_HOST}:0")).expect("bind");
+        let bound = server.server_addr().to_ip().expect("loopback address");
+        assert!(bound.ip().is_loopback(), "{bound}");
+        let port = bound.port();
+        assert_ne!(port, 0);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            ready_tx.send(port).unwrap();
+            for _ in 0..9 {
+                let mut request = server
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("recv")
+                    .expect("a client request");
+                let reply = answer_mcp(&service, &conn, &mut request);
+                let _ = request.respond(reply);
+            }
+        });
+        assert_eq!(ready_rx.recv_timeout(Duration::from_secs(5)).unwrap(), port);
+
+        let accept = "application/json, text/event-stream";
+        let init = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "url-client", "version": "1" }
+            }
+        })
+        .to_string();
+        let (status, headers, body) = exchange(
+            port,
+            "POST",
+            "/mcp",
+            Some(&token),
+            None,
+            None,
+            Some(accept),
+            Some("2025-06-18"),
+            Some(&init),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(headers
+            .to_ascii_lowercase()
+            .contains("mcp-protocol-version: 2025-06-18"));
+        let init: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "Orbiter");
+        assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+
+        let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        let (status, _, body) = exchange(
+            port,
+            "POST",
+            "/mcp",
+            Some(&token),
+            None,
+            None,
+            Some(accept),
+            Some("2025-06-18"),
+            Some(note),
+        );
+        assert_eq!(status, 202, "{body}");
+        assert!(body.is_empty());
+
+        let search = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "index_search", "arguments": { "query": "budget" } }
+        })
+        .to_string();
+        let (status, _, body) = exchange(
+            port,
+            "POST",
+            "/mcp",
+            Some(&token),
+            None,
+            None,
+            Some(accept),
+            Some("2025-06-18"),
+            Some(&search),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(
+            !body.contains(&token),
+            "the index reply must not carry the pairing token"
+        );
+        let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(reply["result"]["isError"], false);
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        let found: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(found["items"][0]["title"], "Budget draft");
+        assert!(found["items"][0].get("messages").is_none());
+
+        let (status, _, body) = exchange(
+            port,
+            "POST",
+            "/mcp",
+            None,
+            None,
+            None,
+            Some(accept),
+            None,
+            Some(&search),
+        );
+        assert_eq!(status, 401, "{body}");
+
+        let (status, _, body) = exchange(
+            port,
+            "POST",
+            &format!("/mcp?token={token}"),
+            None,
+            None,
+            None,
+            Some(accept),
+            None,
+            Some(&search),
+        );
+        assert_eq!(status, 401, "{body}");
+
+        let (status, _, body) = exchange(
+            port,
+            "POST",
+            "/mcp",
+            Some(&token),
+            Some("https://example.com"),
+            None,
+            Some(accept),
+            None,
+            Some(&search),
+        );
+        assert_eq!(status, 403, "{body}");
+
+        let (status, _, body) = exchange(
+            port,
+            "POST",
+            "/mcp",
+            Some(&token),
+            None,
+            Some("evil.example"),
+            Some(accept),
+            None,
+            Some(&search),
+        );
+        assert_eq!(status, 403, "{body}");
+
+        let (status, _, body) = exchange(
+            port,
+            "GET",
+            "/mcp",
+            Some(&token),
+            None,
+            None,
+            Some(accept),
+            None,
+            None,
+        );
+        assert_eq!(status, 405, "{body}");
+        assert!(body.contains("event stream"), "{body}");
+
+        let (status, _, body) = exchange(
+            port,
+            "POST",
+            "/mcp",
+            Some(&token),
+            None,
+            None,
+            Some("text/event-stream"),
+            None,
+            Some(&search),
+        );
+        assert_eq!(status, 406, "{body}");
+
+        thread.join().unwrap();
+    }
+
+    fn exchange(
+        port: u16,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        origin: Option<&str>,
+        host: Option<&str>,
+        accept: Option<&str>,
+        protocol: Option<&str>,
+        body: Option<&str>,
+    ) -> (u16, String, String) {
+        use std::io::Write;
+        let body = body.unwrap_or("");
+        let host = host
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("127.0.0.1:{port}"));
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if let Some(token) = token {
+            head.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        if let Some(origin) = origin {
+            head.push_str(&format!("Origin: {origin}\r\n"));
+        }
+        if let Some(accept) = accept {
+            head.push_str(&format!("Accept: {accept}\r\n"));
+        }
+        if let Some(protocol) = protocol {
+            head.push_str(&format!("MCP-Protocol-Version: {protocol}\r\n"));
+        }
+        if method == "POST" {
+            head.push_str("Content-Type: application/json\r\n");
+        }
+        head.push_str("\r\n");
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(body.as_bytes()).unwrap();
+        read_http(stream)
+    }
+
+    fn read_http(mut stream: std::net::TcpStream) -> (u16, String, String) {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 2048];
+        let mut header_end = None;
+        while header_end.is_none() {
+            let read = stream.read(&mut tmp).expect("read headers");
+            assert_ne!(read, 0, "the server closed before the headers");
+            buf.extend_from_slice(&tmp[..read]);
+            header_end = buf
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .map(|pos| pos + 4);
+        }
+        let header_end = header_end.unwrap();
+        let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let status: u16 = headers
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let length = headers.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.eq_ignore_ascii_case("content-length") {
+                value.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        });
+        if let Some(length) = length {
+            while buf.len() < header_end + length {
+                let read = stream.read(&mut tmp).expect("read body");
+                if read == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..read]);
+            }
+        }
+        let body = String::from_utf8_lossy(&buf[header_end..]).to_string();
+        (status, headers, body)
     }
 }

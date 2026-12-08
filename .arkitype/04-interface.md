@@ -60,10 +60,16 @@ project_detail_actions: [Add related chat, Open project, Open coding tool (code 
 preferences:
   - { id: grok,       control: switch, label: Show Grok }
   - { id: robot,      control: switch, label: 3D robot }
-  - { id: backup,     control: button, label: Workspace backup }
-  - { id: import,     control: button, label: Import saved work }
-  - { id: extension,  control: button, label: Pair a browser, shows: service state and paired browsers }
-  - { id: unpair,     control: button, label: Forget paired browsers }
+  groups:
+    - id: connect-link
+      title: Connect Link
+      controls: [Install Orbit Link, Pair a browser, Forget pairing]
+    - id: mcp
+      title: MCP
+      controls: [Connect with Claude, Copy connection JSON, Copy MCP URL]
+    - id: save
+      title: Save
+      controls: [Backup, "Sync (visible, disabled, Coming soon)", Restore]
 notices: one toast, naming what happened — "Saved 3 chats from your browser",
          "Filed 7 chats under their projects"
 accessibility:

@@ -25,6 +25,13 @@ commands:
   start_pairing:    { returns: seconds, behaviour: open the pairing window }
   stop_pairing:     {}
   unpair_browsers:  { behaviour: new token, every browser must pair again }
+  connect_claude_desktop: { behaviour: stdio MCP entry in Claude Desktop's config; the pairing token is not written }
+  mcp_link:
+    returns: "{ url, connection }"
+    behaviour: >
+      The loopback MCP URL (`http://127.0.0.1:<port>/mcp`, no token) and the Streamable HTTP
+      connection JSON. The token is only in `connection`, and only because Preferences copies it.
+      The command does not write a file.
 
 events_emitted:
   open-launcher: shortcut or tray asked for the finder

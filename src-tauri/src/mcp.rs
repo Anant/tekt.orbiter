@@ -25,6 +25,13 @@ const BANNED_KEYS: &[&str] = &[
     "secret",
 ];
 
+/// Protocol versions this server will speak. A client that asks for one of these gets it back.
+/// Anything else is answered with [`LATEST_PROTOCOL`], which is the newest version implemented
+/// here — the specification says to answer with the latest supported version, not the oldest.
+pub const PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+
+pub const LATEST_PROTOCOL: &str = "2025-11-25";
+
 const INSTRUCTIONS: &str =
     "Orbit stores titles, links, notes and tags for the person's own chats. \
 It never returns chat messages, cookies, or keys. \
@@ -66,10 +73,13 @@ pub fn handle(conn: &Connection, message: &Value) -> Option<Value> {
 }
 
 fn initialize(params: &Value) -> Value {
-    let requested = params["protocolVersion"].as_str().unwrap_or("2024-11-05");
-    let version = match requested {
-        "2024-11-05" | "2025-03-26" | "2025-06-18" => requested,
-        _ => "2024-11-05",
+    let requested = params["protocolVersion"]
+        .as_str()
+        .unwrap_or(LATEST_PROTOCOL);
+    let version = if PROTOCOL_VERSIONS.contains(&requested) {
+        requested
+    } else {
+        LATEST_PROTOCOL
     };
     json!({
         "protocolVersion": version,
@@ -598,7 +608,14 @@ mod tests {
             &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}),
         )
         .unwrap();
+        assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
         assert_eq!(init["result"]["serverInfo"]["name"], "Orbiter");
+        let newest = handle(
+            &conn,
+            &json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2099-01-01","clientInfo":{"name":"url-client","version":"1"}}}),
+        )
+        .unwrap();
+        assert_eq!(newest["result"]["protocolVersion"], LATEST_PROTOCOL);
         assert!(init["result"]["instructions"]
             .as_str()
             .unwrap()
