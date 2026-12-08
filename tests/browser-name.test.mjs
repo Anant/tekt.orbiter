@@ -28,8 +28,9 @@ test('a newer draft survives the saved label coming back', () => {
   assert.equal(nextBrowserDraft({ draft: 'Chrome or Edge', saved: 'Chrome or Edge', previousSaved: 'Chrome or Edge', submitted: null }), 'Chrome or Edge');
   assert.equal(nextBrowserDraft({ draft: 'Work', saved: 'Chrome or Edge', previousSaved: 'Chrome or Edge', submitted: null }), 'Work');
   assert.equal(nextBrowserDraft({ draft: 'Work', saved: 'Work', previousSaved: 'Chrome or Edge', submitted: 'Work' }), 'Work');
-  assert.equal(nextBrowserDraft({ draft: 'Work laptop', saved: 'Work', previousSaved: 'Chrome or Edge', submitted: 'Work' }), 'Work laptop');
+  assert.equal(nextBrowserDraft({ draft: 'Work laptop', saved: 'Work', previousSaved: 'Chrome or Edge', submitted: 'Work', editedAfterSubmit: true }), 'Work laptop');
   assert.equal(nextBrowserDraft({ draft: '  Work  ', saved: 'Work', previousSaved: 'Chrome or Edge', submitted: '  Work  ' }), 'Work');
+  assert.equal(nextBrowserDraft({ draft: 'Chrome or Edge', saved: 'Work', previousSaved: 'Chrome or Edge', submitted: 'Work', editedAfterSubmit: true }), 'Chrome or Edge');
 });
 
 test('each rename form is keyed by origin and shows that origin', () => {

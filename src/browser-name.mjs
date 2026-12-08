@@ -29,10 +29,14 @@ export function renameNotice(failure) {
   return 'Could not rename that browser.';
 }
 
-/** The saved label replaces the field only when the person has not typed past it.
- *  `submitted` is the field's text at the moment Rename was pressed. */
-export function nextBrowserDraft({ draft, saved, previousSaved, submitted }) {
-  if (submitted !== null && draft === submitted) return saved;
+/** The saved label replaces the field only when the person has not typed past the
+ *  submission. Typing the old label again after pressing Rename is still a newer
+ *  draft. An untouched submission is replaced by the trimmed name the service saved. */
+export function nextBrowserDraft({ draft, saved, previousSaved, submitted, editedAfterSubmit = false }) {
+  if (submitted !== null) {
+    if (!editedAfterSubmit && draft === submitted) return saved;
+    return draft;
+  }
   if (draft === previousSaved) return saved;
   return draft;
 }

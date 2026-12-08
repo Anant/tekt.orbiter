@@ -26,7 +26,7 @@ export default function Preferences({
   onOpen: (url: string) => void;
   onNotice: (message: string) => void;
   onPairing: (seconds: number) => void;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
 }) {
   const state = { native, ready, service: !!service, paired: !!service?.paired.length };
   const enabled = (id: string) => controlEnabled(id, state);
@@ -99,37 +99,52 @@ function mcpUrl(port: number) {
 
 function BrowserNameForm({ client, onRefresh, onNotice }: {
   client: Paired;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
   onNotice: (message: string) => void;
 }) {
   const [draft, setDraft] = useState(client.label);
+  const [saving, setSaving] = useState(false);
   const previousSaved = useRef(client.label);
   const submitted = useRef<string | null>(null);
+  const editedAfterSubmit = useRef(false);
   useEffect(() => {
     setDraft(current => {
-      const next = nextBrowserDraft({ draft: current, saved: client.label, previousSaved: previousSaved.current, submitted: submitted.current });
-      if (next === client.label) submitted.current = null;
+      const next = nextBrowserDraft({
+        draft: current,
+        saved: client.label,
+        previousSaved: previousSaved.current,
+        submitted: submitted.current,
+        editedAfterSubmit: editedAfterSubmit.current,
+      });
+      if (submitted.current !== null) {
+        submitted.current = null;
+        editedAfterSubmit.current = false;
+      }
       previousSaved.current = client.label;
       return next;
     });
   }, [client.origin, client.label]);
   return <form onSubmit={event => {
     event.preventDefault();
+    if (saving) return;
     const problem = browserNameError(draft);
     if (problem) { onNotice(problem); return; }
-    submitted.current = draft;
-    void invoke('rename_browser', { origin: client.origin, label: draft.trim() }).then(() => {
-      onRefresh();
+    const sent = draft;
+    submitted.current = sent;
+    editedAfterSubmit.current = false;
+    setSaving(true);
+    void invoke('rename_browser', { origin: client.origin, label: draft.trim() }).then(() => onRefresh()).then(() => {
       onNotice('Browser name saved.');
     }).catch(failure => {
       submitted.current = null;
+      editedAfterSubmit.current = false;
       onNotice(renameNotice(failure));
-    });
+    }).finally(() => setSaving(false));
   }}>
     <label>
       <span className="browser-origin" title={client.origin}>{client.origin}</span>
-      <input aria-label={`Name for ${client.origin}`} value={draft} onChange={event => setDraft(clampBrowserName(event.target.value))} required />
+      <input aria-label={`Name for ${client.origin}`} value={draft} onChange={event => { if (submitted.current !== null) editedAfterSubmit.current = true; setDraft(clampBrowserName(event.target.value)); }} required />
     </label>
-    <button className="outline-button" type="submit">Rename</button>
+    <button className="outline-button" type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Saving…' : 'Rename'}</button>
   </form>;
 }

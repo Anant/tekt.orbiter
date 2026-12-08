@@ -298,7 +298,7 @@ export default function App() {
     });
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
-  const refreshService=()=>{void invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setPairing(info?.pairing_seconds??0);}).catch(()=>setService(null));};
+  const refreshService=()=>invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setPairing(info?.pairing_seconds??0);}).catch(()=>setService(null));
   useEffect(()=>{
     if(!native)return;
     let stopped=false;
