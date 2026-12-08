@@ -1,7 +1,7 @@
 // Saves the current conversation into Orbit's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, searchChats, sendChats, stored } from './orbit.js';
-import { NEW_CHATS, SCAN_ORIGINS } from './providers.js';
+import { NEW_CHATS, SCAN_ORIGINS, importSummary } from './providers.js';
 import { queuedRenameCount, renameSummary } from './renames.js';
 
 const el = id => document.querySelector(`#${id}`);
@@ -82,6 +82,8 @@ function reportText(state) {
     `Orbit import ${new Date(state.at ?? Date.now()).toISOString()}`,
     `added ${state.added ?? 0}, already saved ${state.skipped ?? 0}, filed ${state.linked ?? 0}`,
   ];
+  const listed = importSummary(state.counts);
+  if (listed) lines.push(`listed ${listed}`);
   if (state.error) lines.push(`stopped: ${state.error}`);
   lines.push(`renamed ${state.renamed ?? 0}, removed ${state.removed ?? 0}`);
   for (const problem of state.problems ?? []) lines.push(`problem: ${problem}`);
@@ -109,6 +111,7 @@ function renderImport(state) {
   if (state.error) {
     progress.textContent = `Import stopped: ${state.error}`;
   } else {
+    const listed = importSummary(state.counts);
     const problems = state.problems?.length ? ` ${state.problems.join(' ')}` : '';
     const filed = state.linked ? ` Filed ${state.linked} under their projects.` : '';
     // Orbit shows what is there now, so a rename and a removal are results, not footnotes.
@@ -116,7 +119,7 @@ function renderImport(state) {
     const removed = state.removed ? ` Removed ${state.removed} no longer on the service.` : '';
     progress.textContent =
       `Imported ${state.added} chats and projects, ${state.skipped} already saved.`
-      + `${filed}${renamed}${removed}${problems}`;
+      + `${listed ? ` Listed ${listed}.` : ''}${filed}${renamed}${removed}${problems}`;
   }
   // Offered only when something went wrong, since that is when the detail is worth having.
   reportButton.hidden = !(state.error || state.problems?.length);

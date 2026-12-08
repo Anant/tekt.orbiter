@@ -7,7 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, sendInBatches, stored } from './orbit.js';
-import { SCANNERS, agreedChatSweep, asker, newContext } from './providers.js';
+import { SCANNERS, agreedChatSweep, asker, newContext, notesOf } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -118,15 +118,29 @@ async function scan(scanner, onProgress, context) {
  * Project lists are complete in one read. Chat lists are read twice, and Orbit is asked to remove
  * what is missing only when both reads name the same ids. The row store is what that removal edits.
  */
+function scanNotes(...lists) {
+  const seen = new Set();
+  const notes = [];
+  for (const list of lists) {
+    for (const note of notesOf(list)) {
+      if (seen.has(note)) continue;
+      seen.add(note);
+      notes.push(note);
+    }
+  }
+  return notes;
+}
+
 async function readScanner(scanner, onProgress, context) {
   const first = await scan(scanner, onProgress, context);
-  if (!scanner.confirm) return { ...first, sweep: scanner.sweeps ?? null, reason: null };
+  if (!scanner.confirm) return { ...first, notes: scanNotes(first.found), sweep: scanner.sweeps ?? null, reason: null };
   let second;
   try {
     second = await scan(scanner, onProgress, context);
   } catch (failure) {
     return {
       found: first.found,
+      notes: scanNotes(first.found),
       trace: [...first.trace, ...(failure.trace ?? [])],
       sweep: null,
       reason: `a second read failed (${failure.message}), so nothing was removed.`,
@@ -135,6 +149,7 @@ async function readScanner(scanner, onProgress, context) {
   const decision = agreedChatSweep(scanner.confirm, first.found, second.found);
   return {
     found: decision.items,
+    notes: scanNotes(first.found, decision.items),
     trace: [...first.trace, ...second.trace],
     sweep: decision.sweep,
     reason: decision.reason,
@@ -159,6 +174,7 @@ async function runImport() {
     let renamed = 0;
     let removed = 0;
     const problems = [];
+    const counts = [];
     const trace = [];
     // Shared across the lists of one import: a project list often knows which chats belong to it.
     const context = newContext();
@@ -169,7 +185,9 @@ async function runImport() {
       try {
         const result = await readScanner(scanner, count => void progress({ found: count }), context);
         trace.push({ scanner: scanner.id, requests: result.trace });
+        counts.push({ label: scanner.label, found: result.found.length });
         if (result.reason) problems.push(`${scanner.label}: ${result.reason}`);
+        for (const note of result.notes ?? []) problems.push(`${scanner.label}: ${note}`);
         if (!result.found.length) {
           // A zero is never silent: it is the one thing that cannot be told apart from a bug.
           problems.push(`${scanner.label}: nothing came back to import.`);
@@ -204,7 +222,7 @@ async function runImport() {
         problems.push(`${scanner.label}: ${failure.message}`);
       }
     }
-    await report({ running: false, added, skipped, linked, renamed, removed, problems, trace });
+    await report({ running: false, added, skipped, linked, renamed, removed, counts, problems, trace });
   } catch (failure) {
     await report({ running: false, error: failure.message });
   } finally {

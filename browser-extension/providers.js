@@ -12,11 +12,38 @@
 
 /** ChatGPT rejects a limit above 100, so this is the largest page both services accept. */
 const PAGE = 100;
-/** A stop so a runaway or unexpected response cannot loop forever. */
-const MAX_THREADS = 3000;
-const MAX_PAGES = Math.ceil(MAX_THREADS / PAGE);
-/** A short wait between pages, to stay gentle on the provider. */
+/**
+ * A stop so a runaway response cannot loop forever. Paging otherwise continues until the provider
+ * says the list is finished: a short page, or a cursor that is missing or repeated. Stopping at a
+ * fixed 3,000 chats (30 pages) left anything past that unindexed and still reported success.
+ */
+const SAFETY_PAGES = 200;
+/** A short wait between pages, to stay gentle on the provider. The test runner does not wait. */
 const PAUSE_MS = 250;
+
+function pause() {
+  if (globalThis.process?.env?.NODE_TEST_CONTEXT) return Promise.resolve();
+  return wait(PAUSE_MS);
+}
+
+/** A note about what a scan could not finish. Kept off the item list so it is never saved. */
+export function annotate(list, note) {
+  if (!note) return list;
+  const notes = Array.isArray(list.notes) ? list.notes : [];
+  notes.push(note);
+  Object.defineProperty(list, 'notes', { value: notes, writable: true, configurable: true });
+  return list;
+}
+
+export function notesOf(list) {
+  return Array.isArray(list?.notes) ? [...list.notes] : [];
+}
+
+/** "Claude chats 12, Grok chats 3", for the import report. */
+export function importSummary(counts) {
+  if (!Array.isArray(counts) || !counts.length) return '';
+  return counts.map(row => `${row.label} ${row.found}`).join(', ');
+}
 
 export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*'];
 
@@ -145,13 +172,14 @@ function title(value, fallback) {
 }
 
 /**
- * Walks an offset-paged list. It stops at the end of the list, at the safety cap, or as soon as a
- * page brings nothing new — an endpoint that ignores `offset` would otherwise repeat its first
- * page until the cap.
+ * Walks an offset-paged list until the provider returns a short page. A full page of nothing new
+ * means the endpoint ignored `offset` and is repeating itself. Hitting the safety cap while the
+ * page was still full is reported; those later entries were not indexed.
  */
 async function pages(ask, url, map, onProgress, into, seen) {
   const joiner = url.includes('?') ? '&' : '?';
-  for (let offset = 0; offset < MAX_THREADS; offset += PAGE) {
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
+    const offset = page * PAGE;
     const payload = await ask(`${url}${joiner}limit=${PAGE}&offset=${offset}`);
     const rows = rowsOf(payload);
     if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
@@ -164,10 +192,13 @@ async function pages(ask, url, map, onProgress, into, seen) {
       fresh += 1;
     }
     onProgress(into.length);
-    if (rows.length < PAGE || !fresh) break;
-    await wait(PAUSE_MS);
+    if (rows.length < PAGE || !fresh) return into;
+    await pause();
   }
-  return into;
+  return annotate(
+    into,
+    `listed ${into.length} and stopped while the service still returned a full page, so later entries were not indexed`,
+  );
 }
 
 /**
@@ -182,6 +213,7 @@ async function organisations(ask) {
     .filter(row => typeof row?.uuid === 'string')
     .map(row => ({
       uuid: row.uuid,
+      name: title(row.name, 'a workspace'),
       capabilities: Array.isArray(row.capabilities) ? row.capabilities : [],
     }));
   if (!all.length) throw Error('could not read your Claude account. Open claude.ai and try again.');
@@ -198,15 +230,21 @@ async function eachOrganisation(ask, onProgress, read) {
   const found = [];
   const seen = new Set();
   const refusals = [];
-  for (const { uuid } of await organisations(ask)) {
+  for (const org of await organisations(ask)) {
     try {
-      await read(uuid, found, seen);
+      await read(org.uuid, found, seen);
       onProgress(found.length);
     } catch (failure) {
-      refusals.push(failure);
+      refusals.push({ name: org.name, failure });
     }
   }
-  if (!found.length && refusals.length) throw refusals[0];
+  if (!found.length && refusals.length) throw refusals[0].failure;
+  if (refusals.length) {
+    const names = refusals.map(entry => entry.name).filter(Boolean);
+    const which = names.length > 3 ? `${names.length} workspaces` : names.join(', ');
+    const why = refusals[0].failure?.message ? ` (${refusals[0].failure.message})` : '';
+    annotate(found, `could not read ${which}${why}, so what they hold was not indexed`);
+  }
   return found;
 }
 
@@ -332,27 +370,38 @@ async function chatgptProjects(ask, onProgress, context = newContext()) {
   for (const path of PROJECT_PATHS) {
     try {
       // This list is cursor-paged, not offset-paged: reading only the first page is why an earlier
-      // import found five projects and stopped. A cursor that is missing, repeated, or brings
-      // nothing new is the end of the list.
+      // import found five projects and stopped. A cursor that is missing or repeated is the end.
+      // A new cursor is another page, even when this page added nothing.
       let cursor = '';
       const used = new Set();
-      for (let page = 0; page < MAX_PAGES; page += 1) {
+      let more = false;
+      for (let page = 0; page < SAFETY_PAGES; page += 1) {
         const joiner = path.includes('?') ? '&' : '?';
         const payload = await ask(cursor ? `${path}${joiner}cursor=${encodeURIComponent(cursor)}` : path, headers);
-        let fresh = 0;
         for (const row of rowsOf(payload) ?? []) {
           const item = chatgptProject(row);
           if (!item || seen.has(item.id)) continue;
           seen.add(item.id);
           found.push(item);
-          fresh += 1;
           rememberLinks(context, item.id, row);
         }
         onProgress(found.length);
-        cursor = typeof payload?.cursor === 'string' ? payload.cursor : '';
-        if (!cursor || used.has(cursor) || !fresh) break;
-        used.add(cursor);
-        await wait(PAUSE_MS);
+        // A new cursor means the list is not finished, even when this page added no projects.
+        const next = typeof payload?.cursor === 'string' ? payload.cursor : '';
+        if (!next || used.has(next)) {
+          more = false;
+          break;
+        }
+        used.add(next);
+        cursor = next;
+        more = true;
+        await pause();
+      }
+      if (more) {
+        annotate(
+          found,
+          `listed ${found.length} and stopped while ChatGPT still had another page, so later projects were not indexed`,
+        );
       }
       if (found.length) return found;
     } catch (failure) {
@@ -379,14 +428,14 @@ async function grokChats(ask, onProgress) {
   const seen = new Set();
   const used = new Set();
   let token = '';
-  for (let page = 0; page < MAX_PAGES; page += 1) {
+  let more = false;
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
     const url = token
       ? `https://grok.com/rest/app-chat/conversations?pageSize=${GROK_PAGE}&pageToken=${encodeURIComponent(token)}`
       : `https://grok.com/rest/app-chat/conversations?pageSize=${GROK_PAGE}`;
     const payload = await ask(url);
     const rows = Array.isArray(payload?.conversations) ? payload.conversations : null;
     if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
-    let fresh = 0;
     for (const row of rows) {
       const raw = grokConversationId(row?.conversationId);
       if (!raw) continue;
@@ -401,13 +450,24 @@ async function grokChats(ask, onProgress) {
         url: `https://grok.com/c/${raw}`,
         updated: toMillis(row.modifyTime ?? row.createTime),
       });
-      fresh += 1;
     }
     onProgress(found.length);
-    token = typeof payload?.nextPageToken === 'string' ? payload.nextPageToken : '';
-    if (!token || used.has(token) || !fresh || found.length >= MAX_THREADS) break;
-    used.add(token);
-    await wait(PAUSE_MS);
+    // An advancing token is another page, even when this one was only duplicates or filtered rows.
+    const next = typeof payload?.nextPageToken === 'string' ? payload.nextPageToken : '';
+    if (!next || used.has(next)) {
+      more = false;
+      break;
+    }
+    used.add(next);
+    token = next;
+    more = true;
+    await pause();
+  }
+  if (more) {
+    annotate(
+      found,
+      `listed ${found.length} and stopped while grok.com still had another page, so later chats were not indexed`,
+    );
   }
   return found;
 }
