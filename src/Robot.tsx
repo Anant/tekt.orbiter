@@ -72,8 +72,10 @@ export default function Robot({ active = false }: { active?: boolean }) {
       frame=requestAnimationFrame(animate);
       if(!visible) return;
       const t=clock.getElapsedTime();
-      robot.rotation.y=media.matches?-.15:Math.sin(t*.35)*.12-.15;
-      head.rotation.y=media.matches?0:Math.sin(t*(activeRef.current?.9:.25))*.25;
+      // Idle used to be sin(t*0.25): a full glance about every 25s, which read as a stuck head.
+      // Reduced motion stays still. Active is a quicker look, still a sine so it does not snap.
+      robot.rotation.y=media.matches?-.15:Math.sin(t*.7)*.1-.15;
+      head.rotation.y=media.matches?0:Math.sin(t*(activeRef.current?1.6:.9))*.22;
       renderer.render(scene,camera);
     }; animate();
     return ()=>{ cancelAnimationFrame(frame); observer.disconnect(); document.removeEventListener('visibilitychange',visibility); scene.traverse(o=>{if(o instanceof THREE.Mesh)o.geometry.dispose();}); [metal,dark,rubber,glass,cyan].forEach(m=>m.dispose()); renderer.dispose(); container.replaceChildren(); };

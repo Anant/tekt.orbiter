@@ -3,6 +3,32 @@
 // taskbar or Dock is already excluded.
 const clamp = (value, low, high) => Math.max(low, Math.min(value, Math.max(low, high)));
 
+/**
+ * Open size for the companion. It scales down from the design size so it stays within `footprint`
+ * of the work area, and it never asks for less than the window minimum — a smaller request is
+ * refused and a pass that waits for that size never settles.
+ */
+export function fittedOpenSize({
+  workWidth,
+  workHeight,
+  designWidth,
+  designHeight,
+  footprint,
+  minWidth,
+  minHeight,
+  margin = 24,
+}) {
+  const area = workWidth > 0 && workHeight > 0 ? workWidth * workHeight : 0;
+  const design = designWidth * designHeight;
+  const ratio = area && design ? Math.min(1, Math.sqrt((area * footprint) / design)) : 1;
+  const capWidth = workWidth ? Math.min(designWidth, workWidth - margin) : designWidth;
+  const capHeight = workHeight ? Math.min(designHeight, workHeight - margin) : designHeight;
+  return {
+    width: Math.round(clamp(designWidth * ratio, minWidth, Math.max(minWidth, capWidth))),
+    height: Math.round(clamp(designHeight * ratio, minHeight, Math.max(minHeight, capHeight))),
+  };
+}
+
 // The robot's on-screen anchor — horizontal centre and top of its stage — from the window as laid out now.
 // `pad` is the window's own vertical padding, which sits between its edge and the robot's stage.
 export function anchorOf({ x, y, width, height, stage, shift = 0, above = false, pad = 0 }) {
