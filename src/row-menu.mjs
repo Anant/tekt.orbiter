@@ -9,6 +9,20 @@ export function rowMenu(item) {
   ];
 }
 
+/** The next enabled action. `active` is -1 when the menu has just opened and nothing in it is focused. */
+export function nextMenuIndex(actions, active, key) {
+  const enabled = [];
+  actions.forEach((action, index) => { if (!action?.disabled) enabled.push(index); });
+  if (!enabled.length) return null;
+  if (key === 'Home') return enabled[0];
+  if (key === 'End') return enabled[enabled.length - 1];
+  if (key !== 'ArrowDown' && key !== 'ArrowUp') return null;
+  const at = enabled.indexOf(active);
+  if (at < 0) return key === 'ArrowUp' ? enabled[enabled.length - 1] : enabled[0];
+  const step = key === 'ArrowDown' ? 1 : -1;
+  return enabled[(at + step + enabled.length) % enabled.length];
+}
+
 /** Keep the menu inside the window. A click at the right or bottom edge must not hang off it. */
 export function menuPosition(x, y, width, height, menuWidth = 180, menuHeight = 168) {
   const maxX = Math.max(8, width - menuWidth - 8);
