@@ -310,15 +310,25 @@ fn current_program() -> Result<PathBuf, String> {
     })
 }
 
-/// True when `command` is the alpha.3 program path: a folder named `Orbit`, or `Orbit.app`.
-/// `Orbiter` and `Orbiter.app` are the new locations and are not retired.
+/// True when `command` is the alpha.3 program path.
+///
+/// The default NSIS and MSI installs lived in a folder named `Orbit`
+/// (`…\Orbit\Orbit.exe`, including `Program Files\Orbit`). A custom MSI
+/// directory still installed the program as `Orbit.exe`, because alpha.3 had
+/// no `mainBinaryName`. `Orbit.app` is the old Mac bundle. `Orbiter` and
+/// `Orbiter.app` are the new locations and are not retired.
 pub fn retired_orbit_program(command: &str) -> bool {
-    let normalized = command.replace('\\', "/");
-    let lower = normalized.to_ascii_lowercase();
-    if lower.ends_with("/orbit/orbit.exe") {
+    let lower = command.replace('\\', "/").to_ascii_lowercase();
+    if lower
+        .split('/')
+        .any(|segment| segment == "orbiter" || segment == "orbiter.app")
+    {
+        return false;
+    }
+    if lower.ends_with("/orbit/orbit.exe") || lower.ends_with("/orbit.exe") {
         return true;
     }
-    normalized.contains("/Orbit.app/") && lower.ends_with("/orbit")
+    lower.contains("/orbit.app/") && lower.ends_with("/orbit")
 }
 
 /// If Claude Desktop still points at the alpha.3 program and that file is gone, point it at
@@ -463,11 +473,19 @@ mod tests {
             r"C:\Users\a\AppData\Local\Orbit\orbit.exe"
         ));
         assert!(retired_orbit_program(r"C:\Program Files\Orbit\Orbit.exe"));
+        assert!(retired_orbit_program(r"D:\Tools\Orbit.exe"));
         assert!(!retired_orbit_program(
             r"C:\Users\a\AppData\Local\Orbiter\orbit.exe"
         ));
+        assert!(!retired_orbit_program(
+            r"C:\Program Files\Orbiter\orbit.exe"
+        ));
+        assert!(!retired_orbit_program("/usr/local/bin/orbit"));
         assert!(retired_orbit_program(
             "/Applications/Orbit.app/Contents/MacOS/orbit"
+        ));
+        assert!(retired_orbit_program(
+            "/applications/orbit.app/Contents/MacOS/orbit"
         ));
         assert!(!retired_orbit_program(
             "/Applications/Orbiter.app/Contents/MacOS/orbit"
@@ -496,6 +514,42 @@ mod tests {
         assert_eq!(
             written["mcpServers"]["Orbiter"]["command"],
             serde_json::Value::String(current.to_string_lossy().into_owned())
+        );
+
+        let msi = json!({
+            "mcpServers": {
+                "Other": { "command": "keep-me" },
+                "Orbiter": { "command": r"C:\Program Files\Orbit\Orbit.exe", "args": ["mcp"] }
+            }
+        });
+        fs::write(&config, serde_json::to_string_pretty(&msi).unwrap()).unwrap();
+        assert!(retarget_retired_command(&config, &current).unwrap());
+        let moved: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(moved["mcpServers"]["Other"]["command"], "keep-me");
+        assert_eq!(
+            moved["mcpServers"]["Orbiter"]["command"],
+            serde_json::Value::String(current.to_string_lossy().into_owned())
+        );
+
+        let custom = json!({
+            "mcpServers": { "Orbiter": { "command": r"D:\Tools\Orbit.exe", "args": ["mcp"] } }
+        });
+        fs::write(&config, serde_json::to_string_pretty(&custom).unwrap()).unwrap();
+        assert!(retarget_retired_command(&config, &current).unwrap());
+
+        let current_name = json!({
+            "mcpServers": { "Orbiter": { "command": r"C:\Program Files\Orbiter\orbit.exe", "args": ["mcp"] } }
+        });
+        fs::write(
+            &config,
+            serde_json::to_string_pretty(&current_name).unwrap(),
+        )
+        .unwrap();
+        assert!(!retarget_retired_command(&config, &current).unwrap());
+        let kept_new: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(
+            kept_new["mcpServers"]["Orbiter"]["command"],
+            current_name["mcpServers"]["Orbiter"]["command"]
         );
 
         fs::write(&config, serde_json::to_string_pretty(&original).unwrap()).unwrap();

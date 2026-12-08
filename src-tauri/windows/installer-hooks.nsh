@@ -8,6 +8,20 @@ Var MigratingOrbitInstall
   StrCpy $MigratingOrbitInstall 0
 
   ; The stock reinstall page only matches a WiX product named Orbiter.
+  ; Alpha.3's UninstallString is "MsiExec.exe /I{ProductCode}", which opens
+  ; maintenance mode: Finish can repair the old product and still return 0.
+  ; Uninstall by product code instead. A cancel or any other failure must
+  ; not continue, or the old MSI stays installed beside this one.
+  ${If} ${RunningX64}
+    StrCmp "${ARCH}" "x64" orbit_regview_64
+    StrCmp "${ARCH}" "arm64" orbit_regview_64
+    SetRegView 32
+    Goto orbit_regview_done
+    orbit_regview_64:
+      SetRegView 64
+    orbit_regview_done:
+  ${EndIf}
+
   StrCpy $R7 0
   orbit_wix_loop:
     EnumRegKey $R6 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" $R7
@@ -16,21 +30,29 @@ Var MigratingOrbitInstall
     ReadRegStr $R4 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$R6" "DisplayName"
     ReadRegStr $R5 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$R6" "Publisher"
     StrCmp "$R4$R5" "Orbit${MANUFACTURER}" 0 orbit_wix_loop
-    ReadRegStr $R4 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$R6" "UninstallString"
-    ${StrCase} $R5 $R4 "L"
-    ${StrLoc} $R3 $R5 "msiexec" ">"
-    StrCmp $R3 0 0 orbit_wix_loop
     ClearErrors
-    ExecWait '$R4' $R3
-    ; 0 is removed. 3010 and 1641 are removed and a reboot is required.
-    ; Anything else, including a cancelled prompt, would leave the old MSI beside the new install.
+    ReadRegDWORD $R4 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$R6" "WindowsInstaller"
+    ${If} ${Errors}
+    ${OrIf} $R4 != 1
+      Goto orbit_wix_loop
+    ${EndIf}
+    ; $R6 is the product code ({GUID}). /norestart keeps 1641 from rebooting
+    ; in the middle of this install; 3010 still means Windows wants a reboot.
+    StrCpy $R1 "/passive"
+    ${If} $PassiveMode = 1
+    ${OrIf} ${Silent}
+      StrCpy $R1 "/quiet"
+    ${EndIf}
+    ClearErrors
+    ExecWait 'msiexec.exe /x "$R6" $R1 /norestart' $R3
     ${If} ${Errors}
       Abort "The previous Orbit install could not be removed, so Orbiter was not installed beside it."
     ${EndIf}
-    ${If} $R3 != 0
-    ${AndIf} $R3 != 3010
-    ${AndIf} $R3 != 1641
-      Abort "The previous Orbit install was not removed, so Orbiter was not installed beside it."
+    ${If} $R3 = 3010
+    ${OrIf} $R3 = 1641
+      SetRebootFlag true
+    ${ElseIf} $R3 != 0
+      Abort "The previous Orbit install was not removed (msiexec $R3), so Orbiter was not installed beside it."
     ${EndIf}
     Goto orbit_wix_done
   orbit_wix_done:
@@ -42,7 +64,11 @@ Var MigratingOrbitInstall
       ${If} ${FileExists} "$R8\${MAINBINARYNAME}.exe"
       ${OrIf} ${FileExists} "$R8\Orbit.exe"
         StrCpy $INSTDIR $R8
+        ; Files extract to $OUTDIR. The process directory must not stay on
+        ; that folder: Windows will not rename a directory the installer is
+        ; still using as its working directory.
         SetOutPath $INSTDIR
+        System::Call 'kernel32::SetCurrentDirectory(t "$PLUGINSDIR")'
         StrCpy $MigratingOrbitInstall 1
       ${EndIf}
     ${EndIf}
@@ -53,26 +79,33 @@ Var MigratingOrbitInstall
   ${If} $MigratingOrbitInstall = 1
     ; Only the default alpha.3 folder is renamed. A directory the person chose
     ; stays where it is; the new registry key still points at it.
-    ; SetOutPath also sets the process directory. Windows will not rename a
-    ; directory the installer is still using, so leave it before the move.
     ; orbit.exe and Orbit.exe are the same file on a case-insensitive volume,
     ; so the installed program is not deleted under the old spelling.
     ${If} $INSTDIR == "$LOCALAPPDATA\Orbit"
       ; The template calls SetOutPath on $LOCALAPPDATA\Orbiter before this hook
       ; runs, which creates that folder. *.* matches "." and ".." there, so an
       ; empty folder must not be treated as an existing install. Remove it,
-      ; then leave this process's directory before the rename.
+      ; then leave both the output path and the working directory before the rename.
       ${IfNot} ${FileExists} "$LOCALAPPDATA\Orbiter\${MAINBINARYNAME}.exe"
         RMDir "$LOCALAPPDATA\Orbiter"
-        SetOutPath $TEMP
+        SetOutPath $PLUGINSDIR
+        System::Call 'kernel32::SetCurrentDirectory(t "$PLUGINSDIR")'
         ClearErrors
         Rename "$INSTDIR" "$LOCALAPPDATA\Orbiter"
+        ${If} ${Errors}
+          ; $PLUGINSDIR can still be held. $WINDIR is never the install folder.
+          System::Call 'kernel32::SetCurrentDirectory(t "$WINDIR")'
+          ClearErrors
+          Rename "$INSTDIR" "$LOCALAPPDATA\Orbiter"
+        ${EndIf}
         ${IfNot} ${Errors}
           StrCpy $INSTDIR "$LOCALAPPDATA\Orbiter"
           WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
           WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
           WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
           WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+        ${Else}
+          DetailPrint "Could not rename $INSTDIR to $LOCALAPPDATA\Orbiter. Orbiter stays in that folder."
         ${EndIf}
         SetOutPath $INSTDIR
       ${EndIf}
