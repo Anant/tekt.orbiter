@@ -47,6 +47,8 @@ html:has(.native),body:has(.native){overflow:hidden}
 .native.compact .result-main strong{font-size:11px}
 .native.compact .item-icon{width:20px;height:20px}
 .native.compact .result-row{margin-bottom:2px}
+/* Hover labels on a narrow pill. The full 90px label overflows a 330-wide window. */
+.native.compact .pill:hover button span,.native.compact .pill:has(:focus-visible) button span{max-width:64px}
 /* Robot off: a flat mark in place of the renderer, and the stage gives its height back. */
 .robot-glyph{display:flex;align-items:center;justify-content:center;width:100%;height:100%;font-size:56px;line-height:1;color:var(--cyan);text-shadow:0 0 26px #8cf9d04d}
 .flat .robot-stage,.native.flat .robot-stage,.native.compact.flat .robot-stage{height:84px}

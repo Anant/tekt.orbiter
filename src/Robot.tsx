@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { advanceGlance, glanceAngle } from './glance.mjs';
 
 export default function Robot({ active = false }: { active?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
@@ -68,12 +69,20 @@ export default function Robot({ active = false }: { active?: boolean }) {
     let frame=0; const clock=new THREE.Clock();
     const media=matchMedia('(prefers-reduced-motion: reduce)');
     let visible=true; const visibility=()=>{visible=!document.hidden;}; document.addEventListener('visibilitychange',visibility);
+    // Idle used to be sin(t*0.25): a full glance about every 25s, which read as a stuck head.
+    // The phase is accumulated so opening the panel speeds the head up without snapping it.
+    let headPhase=0, last=0;
     const animate=()=>{
       frame=requestAnimationFrame(animate);
+      const now=clock.getElapsedTime();
+      const dt=now-last; last=now;
       if(!visible) return;
-      const t=clock.getElapsedTime();
-      robot.rotation.y=media.matches?-.15:Math.sin(t*.35)*.12-.15;
-      head.rotation.y=media.matches?0:Math.sin(t*(activeRef.current?.9:.25))*.25;
+      if(media.matches){robot.rotation.y=-.15;head.rotation.y=0;}
+      else {
+        headPhase=advanceGlance(headPhase,dt,activeRef.current?1.6:.9);
+        robot.rotation.y=Math.sin(now*.7)*.1-.15;
+        head.rotation.y=glanceAngle(headPhase,.22);
+      }
       renderer.render(scene,camera);
     }; animate();
     return ()=>{ cancelAnimationFrame(frame); observer.disconnect(); document.removeEventListener('visibilitychange',visibility); scene.traverse(o=>{if(o instanceof THREE.Mesh)o.geometry.dispose();}); [metal,dark,rubber,glass,cyan].forEach(m=>m.dispose()); renderer.dispose(); container.replaceChildren(); };

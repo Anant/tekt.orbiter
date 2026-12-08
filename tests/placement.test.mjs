@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { anchorOf, place, positionFits, restorePosition } from '../src/placement.mjs';
+import { anchorOf, fittedOpenSize, place, positionFits, restorePosition } from '../src/placement.mjs';
 
 const area = { left: 0, top: 0, right: 1280, bottom: 680 };
 const open = { width: 330, height: 529, stage: 126, expanded: true, reach: 83 };
@@ -132,6 +132,43 @@ test('a remembered position that still fits is used as it was', () => {
   const back = restorePosition({ saved: { x: 40, y: 80 }, monitors: [desk], pointer: { x: 10, y: 10 }, width: 330, height: 180 });
   assert.deepEqual(back, { x: 40, y: 80, centred: false });
   assert.equal(positionFits([desk], 40, 80, 330, 180), true);
+});
+
+const design = { designWidth: 510, designHeight: 820, footprint: 0.12, minWidth: 330, minHeight: 430 };
+
+test('a work area that cannot hold the floor rectangle uses both floors', () => {
+  const fitted = fittedOpenSize({ ...design, workWidth: 1440, workHeight: 768 });
+  assert.deepEqual(fitted, { width: 330, height: 430 });
+  assert.deepEqual(fittedOpenSize({ ...design, workWidth: 0, workHeight: 0 }), { width: 510, height: 820 });
+});
+
+test('a low work area stays at the window floor and inside the screen', () => {
+  const fitted = fittedOpenSize({ ...design, workWidth: 1280, workHeight: 680 });
+  assert.deepEqual(fitted, { width: 330, height: 430 });
+  assert.ok(fitted.width <= 1280 - 24);
+  assert.ok(fitted.height <= 680);
+  assert.ok(fitted.width * fitted.height > 1280 * 680 * design.footprint);
+});
+
+test('a mid-sized work area gives the spare area back after one side hits its floor', () => {
+  const fitted = fittedOpenSize({ ...design, workWidth: 1440, workHeight: 860 });
+  assert.deepEqual(fitted, { width: 330, height: 450 });
+  assert.ok(fitted.height > design.minHeight);
+  assert.ok(fitted.width * fitted.height <= 1440 * 860 * design.footprint);
+  const tall = fittedOpenSize({ designWidth: 800, designHeight: 400, footprint: 0.12, minWidth: 200, minHeight: 300, workWidth: 1000, workHeight: 900 });
+  assert.deepEqual(tall, { width: 360, height: 300 });
+  assert.ok(tall.width > 200);
+  assert.ok(tall.width * tall.height <= 1000 * 900 * 0.12);
+});
+
+test('a 1080p work area is smaller than the design size', () => {
+  const fitted = fittedOpenSize({ ...design, workWidth: 1920, workHeight: 1080 });
+  assert.deepEqual(fitted, { width: 393, height: 633 });
+  assert.ok(fitted.width < 510 && fitted.height < 820);
+});
+
+test('a large work area keeps the design size', () => {
+  assert.deepEqual(fittedOpenSize({ ...design, workWidth: 3200, workHeight: 2400 }), { width: 510, height: 820 });
 });
 
 test('an off-screen memory, or none, centres on the monitor under the pointer', () => {

@@ -4,7 +4,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, LogicalPosition, LogicalSize } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { providers, searchItems, validateChatUrl } from './providers.mjs';
-import { anchorOf, place, positionFits, restorePosition } from './placement.mjs';
+import { anchorOf, fittedOpenSize, place, positionFits, restorePosition } from './placement.mjs';
 import { filterWantsFocus, focusFilter } from './focus.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, type Data } from './storage';
@@ -21,7 +21,7 @@ const blank = { title: '', provider: 'claude', url: '', folder: '', note: '', pr
 /** The size the panel was designed at; it scales down from here, never up. */
 const DESIGN = { width: 510, height: 820, collapsed: 270 };
 /** Share of the monitor's work area the open companion may occupy. */
-const FOOTPRINT = 0.2;
+const FOOTPRINT = 0.12;
 // Half the pill with its labels showing: it follows the robot sideways only as far as it still fits.
 const PILL_HALF = { normal: 165, tight: 150 };
 // Long enough to tell a double-click from a click; only a collapsed robot waits this long.
@@ -34,11 +34,10 @@ const MIN = { width: 330, height: 430 };
 /** The window's own floor, paired with minWidth/minHeight in tauri.conf.json. A smaller size is
  *  refused, so `outerSize` never reports it back and a pass that waits for it never settles. */
 const WINDOW_MIN = { width: 300, height: 180 };
-/** Below this width the panel switches to its tighter layout. */
-const COMPACT_WIDTH = 430;
+/** Below this width the panel switches to its tighter layout. A 1080p window at FOOTPRINT is under it. */
+const COMPACT_WIDTH = 480;
 /** Robot stage heights, paired with .robot-stage in styles.css. `flat` is the mark on its own. */
 const STAGE = { normal: 185, tight: 126, flat: 84 };
-const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), Math.max(low, high));
 /** Two entries are the same when they share an id, or the same link as the same kind of entry. */
 const same = (a: Item, b: Item) => a.id === b.id || (!!b.url && a.type === b.type && a.url === b.url);
 /** "3 chats and 2 projects", for a notice that may carry either. */
@@ -142,11 +141,11 @@ export default function App() {
         const m=await currentMonitor();
         const s=m?.scaleFactor??1;
         const area=m?{width:m.workArea.size.width/s,height:m.workArea.size.height/s}:null;
-        // A companion should not take over a small screen. Keep the open widget inside a fifth of
+        // A companion should not take over a small screen. Keep the open widget inside FOOTPRINT of
         // the work area, holding the design's proportions until it no longer fits.
-        const ratio=area?Math.min(1,Math.sqrt(area.width*area.height*FOOTPRINT/(DESIGN.width*DESIGN.height))):1;
-        const width=Math.round(clamp(DESIGN.width*ratio,MIN.width,area?Math.min(DESIGN.width,area.width-24):DESIGN.width));
-        const open=Math.round(clamp(DESIGN.height*ratio,MIN.height,area?Math.min(DESIGN.height,area.height-24):DESIGN.height));
+        const fitted=fittedOpenSize({workWidth:area?.width??0,workHeight:area?.height??0,designWidth:DESIGN.width,designHeight:DESIGN.height,footprint:FOOTPRINT,minWidth:MIN.width,minHeight:MIN.height});
+        const width=fitted.width;
+        const open=fitted.height;
         const tight=width<COMPACT_WIDTH;
         // Collapsed, only the robot and pill show, so the window shrinks to their height. With the
         // robot off the stage is a flat mark, and the window gives that height back.
