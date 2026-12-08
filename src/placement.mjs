@@ -28,9 +28,13 @@ export function fittedOpenSize({
   let height = Math.min(designHeight * ratio, capHeight);
   // Raising one side to its floor spends area the proportion had left for the other,
   // so that side gives the area back. When the floor rectangle itself is over the
-  // budget, both floors stand: a smaller request is refused.
-  const floorsFit = !(budget > 0) || minWidth * minHeight <= budget;
-  if (floorsFit && budget > 0) {
+  // budget, both floors stand: a smaller request is refused. A zero work area has
+  // no budget and keeps the design size.
+  const floorOver = budget > 0 && minWidth * minHeight > budget;
+  if (floorOver) {
+    width = minWidth;
+    height = minHeight;
+  } else if (budget > 0) {
     if (width < minWidth) {
       width = minWidth;
       height = Math.min(height, budget / width);
@@ -43,7 +47,7 @@ export function fittedOpenSize({
   width = clamp(width, minWidth, Math.max(minWidth, capWidth));
   height = clamp(height, minHeight, Math.max(minHeight, capHeight));
   const fitted = { width: Math.round(width), height: Math.round(height) };
-  if (floorsFit && budget > 0 && fitted.width * fitted.height > budget) {
+  if (!floorOver && budget > 0 && fitted.width * fitted.height > budget) {
     if (fitted.height > minHeight && fitted.width <= minWidth) fitted.height = Math.max(minHeight, Math.floor(budget / fitted.width));
     else if (fitted.width > minWidth && fitted.height <= minHeight) fitted.width = Math.max(minWidth, Math.floor(budget / fitted.height));
   }

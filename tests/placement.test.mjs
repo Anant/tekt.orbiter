@@ -136,6 +136,12 @@ test('a remembered position that still fits is used as it was', () => {
 
 const design = { designWidth: 510, designHeight: 820, footprint: 0.12, minWidth: 330, minHeight: 430 };
 
+test('a work area that cannot hold the floor rectangle uses both floors', () => {
+  const fitted = fittedOpenSize({ ...design, workWidth: 1440, workHeight: 768 });
+  assert.deepEqual(fitted, { width: 330, height: 430 });
+  assert.deepEqual(fittedOpenSize({ ...design, workWidth: 0, workHeight: 0 }), { width: 510, height: 820 });
+});
+
 test('a low work area stays at the window floor and inside the screen', () => {
   const fitted = fittedOpenSize({ ...design, workWidth: 1280, workHeight: 680 });
   assert.deepEqual(fitted, { width: 330, height: 430 });
