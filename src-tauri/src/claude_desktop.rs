@@ -478,7 +478,10 @@ mod tests {
     fn a_missing_retired_command_is_pointed_at_the_new_program() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("claude_desktop_config.json");
-        let current = dir.path().join("orbit");
+        // `orbit` and `Orbit` are the same path on a case-insensitive disk, so the
+        // new program and the still-installed alpha.3 folder stay in different directories.
+        let current = dir.path().join("new").join("orbit.exe");
+        fs::create_dir_all(current.parent().unwrap()).unwrap();
         fs::write(&current, b"bin").unwrap();
         let original = json!({
             "mcpServers": {
@@ -496,7 +499,7 @@ mod tests {
         );
 
         fs::write(&config, serde_json::to_string_pretty(&original).unwrap()).unwrap();
-        let live = dir.path().join("Orbit").join("orbit.exe");
+        let live = dir.path().join("old").join("Orbit").join("orbit.exe");
         fs::create_dir_all(live.parent().unwrap()).unwrap();
         fs::write(&live, b"old").unwrap();
         let still_there = json!({

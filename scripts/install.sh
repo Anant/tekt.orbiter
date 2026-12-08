@@ -134,8 +134,12 @@ else
   fi
   app=$(find "$mnt" -maxdepth 2 -name 'Orbiter.app' -print -quit || true)
   if [ -z "$app" ]; then
+    # An older tag, such as v0.3.0-alpha.3, still ships Orbit.app.
+    app=$(find "$mnt" -maxdepth 2 -name 'Orbit.app' -print -quit || true)
+  fi
+  if [ -z "$app" ]; then
     hdiutil detach "$mnt" >/dev/null 2>&1 || true
-    echo "The disk image did not contain Orbiter.app." >&2
+    echo "The disk image did not contain Orbiter.app or Orbit.app." >&2
     exit 1
   fi
   mkdir -p "$APP_DIR" "$BIN_DIR"

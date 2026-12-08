@@ -20,7 +20,18 @@ Var MigratingOrbitInstall
     ${StrCase} $R5 $R4 "L"
     ${StrLoc} $R3 $R5 "msiexec" ">"
     StrCmp $R3 0 0 orbit_wix_loop
+    ClearErrors
     ExecWait '$R4' $R3
+    ; 0 is removed. 3010 and 1641 are removed and a reboot is required.
+    ; Anything else, including a cancelled prompt, would leave the old MSI beside the new install.
+    ${If} ${Errors}
+      Abort "The previous Orbit install could not be removed, so Orbiter was not installed beside it."
+    ${EndIf}
+    ${If} $R3 != 0
+    ${AndIf} $R3 != 3010
+    ${AndIf} $R3 != 1641
+      Abort "The previous Orbit install was not removed, so Orbiter was not installed beside it."
+    ${EndIf}
     Goto orbit_wix_done
   orbit_wix_done:
 
