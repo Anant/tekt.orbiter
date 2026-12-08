@@ -1,5 +1,7 @@
+import { useEffect, useRef, useState } from 'react';
 import { Download, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
 import { controlEnabled, copiedValue, groups, writeClipboard } from './preference-groups.mjs';
 
 type Paired = { origin: string; label: string; paired_at: number };
@@ -83,6 +85,7 @@ export default function Preferences({
       <h3 id={`pref-${group.id}`}>{group.title}</h3>
       {group.controls.map(control => <div className="setting" key={control.id}><span><strong>{control.label}</strong><small>{detail(control.id)}</small></span>{action(control.id)}</div>)}
       {group.id === 'connect-link' && extensionNotice && <div className="setting"><span><strong>Orbiter Link {extensionNotice}</strong><small>A newer extension is on this release. Load the new zip or xpi. Orbiter does not install it for you.</small></span></div>}
+      {group.id === 'connect-link' && native && !!service?.paired.length && <div className="setting browser-names"><span><strong>Browser names</strong><small>Rename a browser after it connects. The name is only a label in Orbiter.</small></span><div>{service.paired.map(client => <BrowserNameForm key={client.origin} client={client} onRefresh={onRefresh} onNotice={onNotice} />)}</div></div>}
     </section>)}
     <div className="settings-note"><ShieldCheck size={20} /><p>Orbiter opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
     <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
@@ -92,4 +95,41 @@ export default function Preferences({
 
 function mcpUrl(port: number) {
   return `http://127.0.0.1:${port}/mcp`;
+}
+
+function BrowserNameForm({ client, onRefresh, onNotice }: {
+  client: Paired;
+  onRefresh: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const [draft, setDraft] = useState(client.label);
+  const previousSaved = useRef(client.label);
+  const submitted = useRef<string | null>(null);
+  useEffect(() => {
+    setDraft(current => {
+      const next = nextBrowserDraft({ draft: current, saved: client.label, previousSaved: previousSaved.current, submitted: submitted.current });
+      if (next === client.label) submitted.current = null;
+      previousSaved.current = client.label;
+      return next;
+    });
+  }, [client.origin, client.label]);
+  return <form onSubmit={event => {
+    event.preventDefault();
+    const problem = browserNameError(draft);
+    if (problem) { onNotice(problem); return; }
+    submitted.current = draft;
+    void invoke('rename_browser', { origin: client.origin, label: draft.trim() }).then(() => {
+      onRefresh();
+      onNotice('Browser name saved.');
+    }).catch(failure => {
+      submitted.current = null;
+      onNotice(renameNotice(failure));
+    });
+  }}>
+    <label>
+      <span className="browser-origin" title={client.origin}>{client.origin}</span>
+      <input aria-label={`Name for ${client.origin}`} value={draft} onChange={event => setDraft(clampBrowserName(event.target.value))} required />
+    </label>
+    <button className="outline-button" type="submit">Rename</button>
+  </form>;
 }

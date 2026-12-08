@@ -62,5 +62,7 @@ html:has(.native),body:has(.native){overflow:hidden}
 .browser-names{flex-wrap:wrap;align-items:flex-start;gap:10px}
 .browser-names>div{display:flex;flex-direction:column;gap:8px;flex:1 1 180px;min-width:0}
 .browser-names form{display:flex;gap:8px;align-items:center}
+.browser-names label{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+.browser-names .browser-origin{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .browser-names input{flex:1;min-width:0;background:#10171c;color:inherit;border:1px solid var(--line);border-radius:8px;padding:6px 8px}
 .browser-names .outline-button{width:auto;padding:6px 10px}
