@@ -9,6 +9,15 @@ export function rowMenu(item) {
   ];
 }
 
+/** The control Tab should land on once the menu has closed. The menu's own items are not in `elements`. */
+export function tabNeighbor(current, elements, backward) {
+  const at = elements.indexOf(current);
+  if (at < 0) return null;
+  const next = backward ? at - 1 : at + 1;
+  if (next < 0 || next >= elements.length) return null;
+  return elements[next];
+}
+
 /** The next enabled action. `active` is -1 when the menu has just opened and nothing in it is focused. */
 export function nextMenuIndex(actions, active, key) {
   const enabled = [];

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { menuPosition, nextMenuIndex, rowMenu } from '../src/row-menu.mjs';
+import { menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from '../src/row-menu.mjs';
 
 test('a chat offers copy name, copy link, go to source, and pin', () => {
   const actions = rowMenu({ title: 'Robot arm', url: 'https://claude.ai/chat/abc', pinned: false });
@@ -29,6 +29,17 @@ test('a menu opened in a wide window is pulled back when the window shrinks', ()
   const shrunk = menuPosition(opened.x, opened.y, 330, 700);
   assert.equal(shrunk.x, 142);
   assert.ok(shrunk.x + 180 <= 330 - 8);
+});
+
+test('tab moves from the row to the next control and does not land on a menu item', () => {
+  const row = { id: 'row' };
+  const pin = { id: 'pin' };
+  const settings = { id: 'settings' };
+  const order = [row, pin, settings];
+  assert.equal(tabNeighbor(row, order, false), pin);
+  assert.equal(tabNeighbor(pin, order, true), row);
+  assert.equal(tabNeighbor(settings, order, false), null);
+  assert.equal(tabNeighbor({ id: 'copy' }, order, false), null);
 });
 
 test('arrow keys move among enabled actions and skip a missing link', () => {
