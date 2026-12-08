@@ -492,6 +492,11 @@ fn desktop() {
                 }
             }
             app.manage(CapabilityState(Mutex::new(caps)));
+            // An alpha.3 install recorded the old program path. A rename of that folder
+            // would otherwise leave Claude Desktop starting a file that is no longer there.
+            if let Err(error) = claude_desktop::retarget_retired_install() {
+                eprintln!("Claude Desktop config was left as it is: {error}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, unpair_browsers, connect_claude_desktop, mcp_link])

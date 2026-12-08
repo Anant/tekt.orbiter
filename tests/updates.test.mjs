@@ -114,6 +114,9 @@ test('an alpha.3 install still matches this build: same identity, same binary, r
   const hooks = readFileSync(new URL('../src-tauri/windows/installer-hooks.nsh', import.meta.url), 'utf8');
   assert.match(hooks, /Software\\\$\{MANUFACTURER\}\\Orbit/);
   assert.match(hooks, /LOCALAPPDATA\\Orbiter/);
+  assert.match(hooks, /SetOutPath \$TEMP/);
+  assert.match(hooks, /Orbit\$\{MANUFACTURER\}/);
+  assert.doesNotMatch(hooks, /Delete "\$INSTDIR\\Orbit\.exe"/);
   const sh = readFileSync(new URL('../scripts/install.sh', import.meta.url), 'utf8');
   const ps1 = readFileSync(new URL('../scripts/install.ps1', import.meta.url), 'utf8');
   assert.match(sh, /Orbiter\.app/);
