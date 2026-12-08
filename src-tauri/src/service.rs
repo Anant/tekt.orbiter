@@ -86,10 +86,11 @@ pub fn prepare(db: &Connection) -> rusqlite::Result<String> {
 fn ensure_paired_kind(db: &Connection) -> rusqlite::Result<()> {
     let has_kind = {
         let mut statement = db.prepare("PRAGMA table_info(paired)")?;
-        statement
-            .query_map([], |row| row.get::<_, String>(1))?
+        let names: Vec<String> = statement
+            .query_map([], |row| row.get(1))?
             .filter_map(Result::ok)
-            .any(|name| name == "kind")
+            .collect();
+        names.iter().any(|name| name == "kind")
     };
     if !has_kind {
         db.execute(
