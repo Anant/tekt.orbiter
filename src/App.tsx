@@ -7,6 +7,7 @@ import { providers, searchItems, validateChatUrl } from './providers.mjs';
 import { anchorOf, fittedOpenSize, place, positionFits, restorePosition } from './placement.mjs';
 import { filterWantsFocus, focusFilter } from './focus.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
+import { menuPosition, rowMenu } from './row-menu.mjs';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, type Data } from './storage';
 import Preferences from './Preferences';
 import { UPDATE_ENDPOINT, UPDATE_INTERVAL_MS, extensionOffer, updateFailure } from './updates.mjs';
@@ -74,6 +75,7 @@ export default function App() {
   const declinedExtension=useRef('');
   const [project,setProject]=useState<Item|null>(null);
   const [remove,setRemove]=useState<string|null>(null);
+  const [menu,setMenu]=useState<{x:number;y:number;id:string}|null>(null);
   const [loadingError,setLoadingError]=useState(false);
   const [busy,setBusy]=useState(false);
   const [fallback,setFallback]=useState('');
@@ -107,6 +109,14 @@ export default function App() {
     document.addEventListener('keydown',trap);
     return()=>{document.removeEventListener('keydown',trap);previous?.focus();};
   },[modal,remove]);
+  useEffect(()=>{
+    if(!menu)return;
+    const close=()=>setMenu(null);
+    const onKey=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setMenu(null);}};
+    window.addEventListener('mousedown',close);
+    window.addEventListener('keydown',onKey,true);
+    return()=>{window.removeEventListener('mousedown',close);window.removeEventListener('keydown',onKey,true);};
+  },[menu]);
   useEffect(()=>{loadData().then(value=>{setData(value);setReady(true);}).catch(()=>{setLoadingError(true);setNotice('Could not read saved data. Reload to try again; saving is paused.');});},[]);
   useEffect(()=>{
     if(!ready) return;
@@ -413,7 +423,7 @@ export default function App() {
   const linked=data.items.filter(i=>i.type==='chat'&&i.projectId===project?.id);
   const Row=({item}:{item:Item})=>{
     const provider=providers.find(p=>p.id===item.provider);
-    return <div className="result-row"><button className="result-main" onClick={()=>void openItem(item)}><span className={`item-icon ${item.type}`} style={{color:provider?.color}}>{item.type==='project'?<Folder size={18}/>:<MessageSquare size={18}/>}</span><span><strong>{item.title}</strong><small>{provider?.name} <span>·</span> {item.type==='project'?'Project':'Saved chat'}{item.note&&` · ${item.note}`}</small></span><ChevronRight size={16}/></button><button className={`icon-button ${item.pinned?'pinned':''}`} aria-label={`${item.pinned?'Unpin':'Pin'} ${item.title}`} onClick={()=>updateItems(items=>items.map(i=>i.id===item.id?{...i,pinned:!i.pinned}:i))}><Pin size={14}/></button><button className="icon-button delete" aria-label={`Delete ${item.title}`} onClick={()=>setRemove(item.id)}><Trash2 size={14}/></button></div>;
+    return <div className="result-row" onContextMenu={event=>{event.preventDefault();const at=menuPosition(event.clientX,event.clientY,window.innerWidth,window.innerHeight);setMenu({...at,id:item.id});}}><button className="result-main" onClick={()=>void openItem(item)}><span className={`item-icon ${item.type}`} style={{color:provider?.color}}>{item.type==='project'?<Folder size={18}/>:<MessageSquare size={18}/>}</span><span><strong>{item.title}</strong><small>{provider?.name} <span>·</span> {item.type==='project'?'Project':'Saved chat'}{item.note&&` · ${item.note}`}</small></span><ChevronRight size={16}/></button><button className={`icon-button ${item.pinned?'pinned':''}`} aria-label={`${item.pinned?'Unpin':'Pin'} ${item.title}`} onClick={()=>updateItems(items=>items.map(i=>i.id===item.id?{...i,pinned:!i.pinned}:i))}><Pin size={14}/></button><button className="icon-button delete" aria-label={`Delete ${item.title}`} onClick={()=>setRemove(item.id)}><Trash2 size={14}/></button></div>;
   };
   return <div className={`${native?`app native${compact?' compact':''}`:'app browser'}${data.settings.robot?'':' flat'}`}>
     {!native&&<><header className="page-header"><a className="brand" href="#"><span className="brand-symbol">◉</span> Orbiter<span className="version">EARLY BUILD 01</span></a><span className="header-caption">Your AI workspace, within reach.</span><button className="outline-button" onClick={()=>navigate('settings')}><SettingsIcon size={15}/> Preferences</button></header><aside className="intro"><div className="eyebrow"><span/> DESKTOP COMPANION</div><h1>A small robot. <br/>A doorway to <br/><em>all your work.</em></h1><p>Start a conversation, pick up a thread,<br/>or return to your next big idea.</p><div className="intro-rule"/><div className="principles"><span><ShieldCheck size={16}/> Your accounts. Your subscriptions.</span><span><Folder size={16}/> Chats and projects, together.</span><span><Command size={16}/> One shortcut away.</span></div><div className="preview-label"><span className="status-dot"/> Interactive browser preview <small>The floating companion runs in the desktop app.</small></div></aside></>}
@@ -432,6 +442,7 @@ export default function App() {
         <footer className="panel-footer"><span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span><span>{data.items.length} saved <span className="footer-divider">/</span> <button onClick={()=>navigate('settings')}>Settings</button></span></footer>
       </section>}
       {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. <button className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
+      {menu&&(()=>{const item=data.items.find(entry=>entry.id===menu.id);if(!item)return null;return <div className="row-menu" role="menu" style={{left:menu.x,top:menu.y}} onMouseDown={event=>event.stopPropagation()}>{rowMenu(item).map(action=><button key={action.id} type="button" role="menuitem" disabled={!!action.disabled} onClick={()=>{setMenu(null);if(action.id==='copy-name'||action.id==='copy-link'){void navigator.clipboard.writeText(action.text||'').then(()=>setNotice('Copied.')).catch(()=>setNotice('Could not copy that.'));}else if(action.id==='open'){void openLink(item.url,item.provider);}else if(action.id==='pin'){updateItems(items=>items.map(entry=>entry.id===item.id?{...entry,pinned:!entry.pinned}:entry));}}}>{action.label}</button>)}</div>;})()}
       {notice&&<div className="toast" role="status"><span>{notice}{fallback&&<> <button className="text-button" onClick={()=>{void tryOpen(fallback);setNotice('');setFallback('');}}>Open web version <ArrowUpRight size={12}/></button></>}</span><button className="icon-button" aria-label="Dismiss message" onClick={()=>{setNotice('');setFallback('');}}><X size={14}/></button></div>}
     </main>
     {!native&&<footer className="page-footer"><span>Built to stay out of your way.</span><span>LOCAL FIRST <span>·</span> SUBSCRIPTION FRIENDLY</span></footer>}
