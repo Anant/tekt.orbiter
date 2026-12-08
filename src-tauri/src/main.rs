@@ -338,14 +338,44 @@ fn show_view(app: &tauri::AppHandle, view: &str) {
     }
 }
 
+/// What Ctrl/Cmd+Shift+Space does. A hidden or minimised window is summoned onto All.
+/// While the window is focused, the chord is the All search scope, so it stays up. A visible
+/// window that does not have focus is the second press of the summon, so it hides.
+#[derive(PartialEq, Debug)]
+enum Summon {
+    Reveal,
+    OpenAll,
+    Hide,
+}
+
+fn summon(visible: bool, minimized: bool, focused: bool) -> Summon {
+    if visible && !minimized {
+        if focused {
+            Summon::OpenAll
+        } else {
+            Summon::Hide
+        }
+    } else {
+        Summon::Reveal
+    }
+}
+
 fn toggle(app: &tauri::AppHandle) {
-    match app.get_webview_window("main") {
-        Some(window)
-            if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) =>
-        {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    match summon(
+        window.is_visible().unwrap_or(false),
+        window.is_minimized().unwrap_or(false),
+        window.is_focused().unwrap_or(false),
+    ) {
+        Summon::Hide => {
             let _ = window.hide();
         }
-        _ => reveal(app),
+        Summon::OpenAll => {
+            let _ = window.emit("open-launcher", ());
+        }
+        Summon::Reveal => reveal(app),
     }
 }
 
@@ -514,4 +544,17 @@ fn desktop() {
                 reveal(_app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{summon, Summon};
+
+    #[test]
+    fn the_summon_opens_all_when_focused_and_hides_when_it_is_only_visible() {
+        assert_eq!(summon(false, false, false), Summon::Reveal);
+        assert_eq!(summon(true, true, false), Summon::Reveal);
+        assert_eq!(summon(true, false, true), Summon::OpenAll);
+        assert_eq!(summon(true, false, false), Summon::Hide);
+    }
 }
