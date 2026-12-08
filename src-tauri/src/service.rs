@@ -1,4 +1,4 @@
-//! Loopback companion service. The browser extension posts saved conversations straight into Orbit,
+//! Loopback companion service. The browser extension posts saved conversations straight into Orbiter,
 //! and a local MCP client reads the index and queues renames on the same port.
 //!
 //! URL clients speak Streamable HTTP: one JSON-RPC object per `POST /mcp`, answered as JSON.
@@ -82,7 +82,7 @@ pub fn start(app: &AppHandle, token: String) -> Result<Arc<Service>, String> {
     let (server, port) = PORTS
         .iter()
         .find_map(|port| Server::http((BIND_HOST, *port)).ok().map(|s| (s, *port)))
-        .ok_or("Every port in the Orbit range is already in use.")?;
+        .ok_or("Every port in the Orbiter range is already in use.")?;
     let service = Arc::new(Service {
         port,
         token: Mutex::new(token),
@@ -142,7 +142,7 @@ pub fn info(app: &AppHandle, service: &Service) -> ServiceInfo {
 pub fn mcp_url(port: u16) -> Result<String, String> {
     if !PORTS.contains(&port) {
         return Err(format!(
-            "Orbit has no companion on port {port}, so there is no MCP URL to copy."
+            "Orbiter has no companion on port {port}, so there is no MCP URL to copy."
         ));
     }
     Ok(format!("http://{BIND_HOST}:{port}/mcp"))
@@ -174,7 +174,7 @@ pub fn mcp_link(service: &Service) -> Result<McpLink, String> {
 
 fn connection_json(url: &str, token: &str) -> Result<String, String> {
     if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("Orbit's pairing token is missing, so the connection was not copied.".into());
+        return Err("Orbiter's pairing token is missing, so the connection was not copied.".into());
     }
     if url.contains(token) {
         return Err(
@@ -182,7 +182,7 @@ fn connection_json(url: &str, token: &str) -> Result<String, String> {
         );
     }
     // The port is whichever companion is listening now. A client that keeps this JSON after
-    // Orbit moves to another port sends the token to whatever answers the old one. The URL is
+    // Orbiter moves to another port sends the token to whatever answers the old one. The URL is
     // copied again from Preferences; it is not stored here.
     let value = serde_json::json!({
         "mcpServers": {
@@ -408,10 +408,10 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                 origin,
             ),
             Route::Pair => match caller {
-                Caller::Web => error(403, "A web page cannot pair with Orbit.", None),
+                Caller::Web => error(403, "A web page cannot pair with Orbiter.", None),
                 _ if pairing_seconds(service) == 0 => error(
                     403,
-                    "Open Orbit, go to Preferences and choose Pair a browser, then try again.",
+                    "Open Orbiter, go to Preferences and choose Pair a browser, then try again.",
                     origin,
                 ),
                 ref caller => {
@@ -423,7 +423,7 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                     if pairing_seconds(service) == 0 {
                         error(
                             403,
-                            "Open Orbit, go to Preferences and choose Pair a browser, then try again.",
+                            "Open Orbiter, go to Preferences and choose Pair a browser, then try again.",
                             origin,
                         )
                     } else {
@@ -438,21 +438,21 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
             },
             Route::Search => {
                 if !loopback_host(host.as_deref()) {
-                    error(403, "Orbit only answers search on 127.0.0.1.", None)
+                    error(403, "Orbiter only answers search on 127.0.0.1.", None)
                 } else {
                     match caller {
-                        Caller::Web => error(403, "A web page cannot read Orbit.", None),
+                        Caller::Web => error(403, "A web page cannot read Orbiter.", None),
                         _ if !authorized(service, authorization.as_deref()) => {
-                            error(401, "Pair this browser with Orbit first.", origin)
+                            error(401, "Pair this browser with Orbiter first.", origin)
                         }
                         _ => search_chats(app, &query, origin),
                     }
                 }
             }
             Route::Chats => match caller {
-                Caller::Web => error(403, "A web page cannot save to Orbit.", None),
+                Caller::Web => error(403, "A web page cannot save to Orbiter.", None),
                 _ if !authorized(service, authorization.as_deref()) => {
-                    error(401, "Pair this browser with Orbit first.", origin)
+                    error(401, "Pair this browser with Orbiter first.", origin)
                 }
                 _ => save_chats(app, &mut request, origin),
             },
@@ -552,19 +552,19 @@ fn gate(
     if !loopback_host(host) {
         return Err(error(
             403,
-            "Orbit only answers MCP and the rename queue on 127.0.0.1.",
+            "Orbiter only answers MCP and the rename queue on 127.0.0.1.",
             None,
         ));
     }
     match caller {
         Caller::Web => Err(error(
             403,
-            "A web page cannot use Orbit's MCP or rename queue.",
+            "A web page cannot use Orbiter's MCP or rename queue.",
             None,
         )),
         _ if !authorized(service, authorization) => Err(error(
             401,
-            "This call needs Orbit's pairing token. Pair a browser from Preferences, or use `orbiter mcp`, which reads the token locally.",
+            "This call needs Orbiter's pairing token. Pair a browser from Preferences, or use `orbiter mcp`, which reads the token locally.",
             origin,
         )),
         _ => Ok(()),
@@ -617,7 +617,7 @@ fn with_db<T>(
     let db = state
         .0
         .lock()
-        .map_err(|_| error(500, "Orbit could not reach its own storage.", origin))?;
+        .map_err(|_| error(500, "Orbiter could not reach its own storage.", origin))?;
     body(&db).map_err(|fail| error(fail.status, &fail.message, origin))
 }
 
@@ -683,7 +683,7 @@ fn prepare_mcp(service: &Service, request: &mut Request) -> PreparedMcp {
     if !message.is_object() {
         return PreparedMcp::Done(error(
             400,
-            "Send one JSON-RPC object. Orbit does not accept a batch.",
+            "Send one JSON-RPC object. Orbiter does not accept a batch.",
             origin_ref,
         ));
     }
@@ -727,7 +727,7 @@ fn respond_mcp(
             let Ok(guard) = db.lock() else {
                 return error(
                     500,
-                    "Orbit could not reach its own storage.",
+                    "Orbiter could not reach its own storage.",
                     origin.as_deref(),
                 );
             };
@@ -842,7 +842,7 @@ fn report_rename(app: &AppHandle, request: &mut Request, origin: Option<&str>) -
     let state: State<Database> = app.state();
     let reported = {
         let Ok(db) = state.0.lock() else {
-            return error(500, "Orbit could not reach its own storage.", origin);
+            return error(500, "Orbiter could not reach its own storage.", origin);
         };
         match crate::renames::report(&db, &id, &status, &reason) {
             Ok(reported) => reported,
@@ -934,7 +934,7 @@ fn workspace_item(raw: &serde_json::Value) -> Result<serde_json::Value, String> 
     }))
 }
 
-/// An id Orbit will store: short, and only the characters its own ids use.
+/// An id Orbiter will store: short, and only the characters its own ids use.
 fn identifier(value: &serde_json::Value) -> Option<String> {
     value
         .as_str()
@@ -1008,7 +1008,7 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                             .as_str()
                             .unwrap_or_default()
                             .is_empty();
-                    // Orbit shows what is there now, not what was there: a title the provider has
+                    // Orbiter shows what is there now, not what was there: a title the provider has
                     // changed is the provider's to change, so the stored one follows it.
                     let renamed = items[at]["title"] != item["title"];
                     let incoming_updated = item["updated"].as_i64().unwrap_or(0);
@@ -1138,7 +1138,7 @@ fn search_chats(app: &AppHandle, query: &str, origin: Option<&str>) -> Reply {
         return error(
             400,
             &format!(
-                "Unknown service '{provider_name}'. Orbit knows claude, chatgpt, codex, claude-code, and grok."
+                "Unknown service '{provider_name}'. Orbiter knows claude, chatgpt, codex, claude-code, and grok."
             ),
             origin,
         );
@@ -1167,7 +1167,7 @@ fn search_chats(app: &AppHandle, query: &str, origin: Option<&str>) -> Reply {
     };
     let state: State<Database> = app.state();
     let Ok(db) = state.0.lock() else {
-        return error(500, "Orbit could not reach its own storage.", origin);
+        return error(500, "Orbiter could not reach its own storage.", origin);
     };
     match index::find(&db, &text, provider.as_deref(), kind.as_deref(), limit) {
         Ok(matches) => json(
@@ -1198,7 +1198,7 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
         Err(_) => return error(400, "Could not read that request.", origin),
     };
     // A sweep arrives on its own, after the batches it belongs to: the complete set of ids one
-    // provider just listed for one kind of entry, which is what lets Orbit drop the rest.
+    // provider just listed for one kind of entry, which is what lets Orbiter drop the rest.
     let sweep = parsed["sweep"].as_object().map(|request| {
         (
             request["provider"].as_str().unwrap_or_default().to_string(),
@@ -1228,7 +1228,7 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
                 .iter()
                 .any(|(id, _)| *id == provider)
         {
-            return error(400, "That is not a list Orbit can sweep.", origin);
+            return error(400, "That is not a list Orbiter can sweep.", origin);
         }
         if ids.is_empty() {
             // A sweep with nothing in it is the shape a failed read takes, never a real empty list.
@@ -1242,7 +1242,7 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
 
     let state: State<Database> = app.state();
     let Ok(db) = state.0.lock() else {
-        return error(500, "Orbit could not reach its own storage.", origin);
+        return error(500, "Orbiter could not reach its own storage.", origin);
     };
     let mut workspace = match crate::store::load_value(&db) {
         Ok(workspace) => workspace,

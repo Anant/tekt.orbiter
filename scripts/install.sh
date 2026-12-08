@@ -1,6 +1,6 @@
 #!/bin/sh
-# Install Orbit on Linux or macOS from a GitHub release.
-# Orbit does not install a browser, and it does not load the extension. Those steps are printed.
+# Install Orbiter on Linux or macOS from a GitHub release.
+# Orbiter does not install a browser, and it does not load the extension. Those steps are printed.
 set -eu
 
 TAG="${ORBIT_TAG:-ORBIT_RELEASE_TAG_DEFAULT}"
@@ -24,7 +24,7 @@ case "$OS" in
   Linux|linux) OS=linux ;;
   Darwin|darwin) OS=darwin ;;
   *)
-    echo "This script installs Orbit on Linux and macOS. On Windows, run install.ps1." >&2
+    echo "This script installs Orbiter on Linux and macOS. On Windows, run install.ps1." >&2
     exit 1
     ;;
 esac
@@ -32,7 +32,7 @@ case "$ARCH" in
   x86_64|amd64) ARCH=x64 ;;
   aarch64|arm64) ARCH=arm64 ;;
   *)
-    echo "Orbit has no build for $ARCH." >&2
+    echo "Orbiter has no build for $ARCH." >&2
     exit 1
     ;;
 esac
@@ -102,7 +102,7 @@ if [ "$OS" = linux ]; then
   if [ -n "${ORBIT_LOCAL_TGZ:-}" ]; then
     archive="$ORBIT_LOCAL_TGZ"
   else
-    archive="$TMP/Orbit.tar.gz"
+    archive="$TMP/Orbiter.tar.gz"
     download "$(asset_url)" "$archive"
   fi
   mkdir -p "$BIN_DIR"
@@ -123,29 +123,31 @@ else
   if [ -n "${ORBIT_LOCAL_DMG:-}" ]; then
     dmg="$ORBIT_LOCAL_DMG"
   else
-    dmg="$TMP/Orbit.dmg"
+    dmg="$TMP/Orbiter.dmg"
     download "$(asset_url)" "$dmg"
   fi
   mnt="$TMP/mnt"
   mkdir -p "$mnt"
   if ! hdiutil attach "$dmg" -nobrowse -mountpoint "$mnt"; then
-    echo "Could not open the disk image. On a Mac, open the .dmg and drag Orbit to Applications. If Gatekeeper blocks it: System Settings → Privacy & Security → Open Anyway. Or run: xattr -dr com.apple.quarantine /Applications/Orbit.app" >&2
+    echo "Could not open the disk image. On a Mac, open the .dmg and drag Orbiter to Applications. If Gatekeeper blocks it: System Settings → Privacy & Security → Open Anyway. Or run: xattr -dr com.apple.quarantine /Applications/Orbiter.app" >&2
     exit 1
   fi
-  app=$(find "$mnt" -maxdepth 2 -name 'Orbit.app' -print -quit || true)
+  app=$(find "$mnt" -maxdepth 2 -name 'Orbiter.app' -print -quit || true)
   if [ -z "$app" ]; then
     hdiutil detach "$mnt" >/dev/null 2>&1 || true
-    echo "The disk image did not contain Orbit.app." >&2
+    echo "The disk image did not contain Orbiter.app." >&2
     exit 1
   fi
   mkdir -p "$APP_DIR" "$BIN_DIR"
-  rm -rf "$APP_DIR/Orbit.app"
-  cp -R "$app" "$APP_DIR/Orbit.app"
+  # An alpha.3 install is still named Orbit.app. The in-app updater replaces that
+  # bundle in place; this script is a fresh copy, so the old bundle must not remain.
+  rm -rf "$APP_DIR/Orbit.app" "$APP_DIR/Orbiter.app"
+  cp -R "$app" "$APP_DIR/Orbiter.app"
   hdiutil detach "$mnt" >/dev/null 2>&1 || true
-  xattr -dr com.apple.quarantine "$APP_DIR/Orbit.app" 2>/dev/null || true
-  ln -sfn "$APP_DIR/Orbit.app/Contents/MacOS/orbit" "$BIN_DIR/orbit"
+  xattr -dr com.apple.quarantine "$APP_DIR/Orbiter.app" 2>/dev/null || true
+  ln -sfn "$APP_DIR/Orbiter.app/Contents/MacOS/orbit" "$BIN_DIR/orbit"
   ln -sfn orbit "$BIN_DIR/orbiter"
-  APP="$APP_DIR/Orbit.app"
+  APP="$APP_DIR/Orbiter.app"
 fi
 
 orbit_up() {
@@ -161,11 +163,11 @@ orbit_up() {
 
 if [ "${ORBIT_NO_START:-}" != 1 ]; then
   if orbit_up; then
-    echo "Orbit is already running."
+    echo "Orbiter is already running."
   else
-    # The app, not a browser. Orbit never launches Chrome, Edge, or Firefox.
+    # The app, not a browser. Orbiter never launches Chrome, Edge, or Firefox.
     nohup "$BIN_DIR/orbit" >/dev/null 2>&1 &
-    echo "Started Orbit."
+    echo "Started Orbiter."
   fi
 fi
 
@@ -178,17 +180,17 @@ if [ "${ORBIT_SKIP_CLAUDE:-}" != 1 ]; then
 fi
 
 echo ""
-echo "Orbit is installed."
+echo "Orbiter is installed."
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) echo "Add $BIN_DIR to PATH so 'orbiter mcp install' works in a new terminal." ;;
 esac
 if [ -n "$APP" ]; then
-  echo "macOS Gatekeeper: if Orbit is blocked, open System Settings → Privacy & Security and choose Open Anyway."
+  echo "macOS Gatekeeper: if Orbiter is blocked, open System Settings → Privacy & Security and choose Open Anyway."
   echo "Or run: xattr -dr com.apple.quarantine \"$APP\""
 fi
 echo "Linux: the tarball needs WebKitGTK (libwebkit2gtk-4.1). The .deb and AppImage on the same release are the other choices."
-echo "Orbit Link is not installed for you. Open Orbit → Preferences → Install Orbit Link, and follow that page."
-echo "Chrome or Edge: unzip Orbit-Link-<version>.zip, then Load unpacked. Firefox: Load Temporary Add-on on the .xpi."
+echo "Orbiter Link is not installed for you. Open Orbiter → Preferences → Install Orbiter Link, and follow that page."
+echo "Chrome or Edge: unzip Orbiter-Link-<version>.zip, then Load unpacked. Firefox: Load Temporary Add-on on the .xpi."
 echo "Restart Claude Desktop, then try: organize my chats and propose renames"
-echo "Orbit only queues that work. Your own browser applies a rename. Orbit does not drive a browser."
+echo "Orbiter only queues that work. Your own browser applies a rename. Orbiter does not drive a browser."

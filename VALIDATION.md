@@ -34,7 +34,7 @@
 
 ### History import, after a real run (October 19, 2026)
 
-Evidence from the user's own machine, read out of the extension's `storage.local` and Orbit's
+Evidence from the user's own machine, read out of the extension's `storage.local` and Orbiter's
 SQLite rather than inferred:
 
 - **ChatGPT chat import works.** 616 conversations were read from
@@ -60,7 +60,7 @@ SQLite rather than inferred:
 
 ### Project links and ChatGPT paging (October 19, 2026)
 
-Read out of the user's own extension storage and Orbit's SQLite after a real import of 437 Claude
+Read out of the user's own extension storage and Orbiter's SQLite after a real import of 437 Claude
 chats, 21 Claude projects, 618 ChatGPT chats and 5 ChatGPT projects:
 
 - **Nothing was related to anything.** Every imported chat had `projectId: ""`, because no scanner
@@ -99,7 +99,7 @@ Found while testing the link work, by posting four batches back to back the way 
 ### Project links, on real data (October 28, 2026)
 
 The extension was reinstalled into the user's own Firefox profile and the import re-run, driven
-headlessly over Marionette. Read out of Orbit's SQLite and the extension's import trace afterwards:
+headlessly over Marionette. Read out of Orbiter's SQLite and the extension's import trace afterwards:
 
 - **Every chat that has a project now has one.** The workspace went from 1081 entries with **0**
   project links to 1135 entries with **817** of 1071 chats filed — 411 of 448 Claude chats and 406
@@ -121,13 +121,13 @@ headlessly over Marionette. Read out of Orbit's SQLite and the extension's impor
 ## Not verified
 
 - Windows and macOS: the tray, global shortcut, transparent window, folder picker, terminal launching and the companion service were exercised on Linux only. Rust now compiles and its tests pass in this environment.
-- Actual provider account/subscription authentication, usage entitlements, and billing. Orbit opens official surfaces; the user signs in there.
+- Actual provider account/subscription authentication, usage entitlements, and billing. Orbiter opens official surfaces; the user signs in there.
 - The in-page fallback (`scripting.executeScript` inside a provider tab) has not run in a browser
   here. It is the second attempt only: the direct fetch, which is the path that imported 616
   ChatGPT chats, still runs first.
 - Grok has no scanner. Only the two services with reachable list endpoints are imported.
 - The Firefox host-permission prompt as clicked. The state that raises it was reached on 2026-10-31
-  — a freshly installed Orbit Link reports "Orbit needs your permission to reach this computer" —
+  — a freshly installed Orbiter Link reports "Orbiter needs your permission to reach this computer" —
   but **Allow** has never been pressed here; the imports ran on origins granted earlier by the user.
   Chrome's service worker is likewise unexercised. Firefox's event page is **no longer** unverified:
   the background script ran three full imports under it.

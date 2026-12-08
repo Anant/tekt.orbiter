@@ -1,6 +1,6 @@
-# Orbit devcontainer
+# Orbiter devcontainer
 
-What a developer needs to build Orbit, run it, and verify a change — without installing a Tauri
+What a developer needs to build Orbiter, run it, and verify a change — without installing a Tauri
 toolchain on their own machine, and matching what CI builds on (Ubuntu 24.04, Node 22, Rust
 stable).
 
@@ -13,17 +13,17 @@ The first build compiles the Rust dependency graph and takes a while. After that
 registry, the `src-tauri/target` directory and the pnpm store live in named volumes, so a rebuild
 of the container does not repeat it.
 
-## It has a desktop, because Orbit is a window
+## It has a desktop, because Orbiter is a window
 
-Orbit is not a web page, so there is a real X session at **http://localhost:6080** (password
+Orbiter is not a web page, so there is a real X session at **http://localhost:6080** (password
 `vscode`). `pnpm tauri dev` opens the widget there. `DISPLAY` already points at it, so nothing
 needs exporting.
 
 That is also what makes a change checkable without a monitor:
 
 ```sh
-xwininfo -root -tree | grep Orbit          # find the window
-xdotool search --name '^Orbit$'            # drive it
+xwininfo -root -tree | grep Orbiter          # find the window
+xdotool search --name '^Orbiter$'            # drive it
 xwd -id <id> -out shot.xwd                 # capture it
 ```
 

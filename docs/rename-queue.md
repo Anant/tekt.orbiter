@@ -1,7 +1,7 @@
 # Rename queue
 
-Orbit queues a rename. Orbit Link, in the person's own signed-in browser, applies it and reports
-what happened. Orbit does not open a browser, does not click a provider page, and does not hold
+Orbiter queues a rename. Orbiter Link, in the person's own signed-in browser, applies it and reports
+what happened. Orbiter does not open a browser, does not click a provider page, and does not hold
 cookies. This is the contract for [issue #76](https://github.com/Anant/tekt.orbiter/issues/76).
 
 The channel is the companion that is already paired: `http://127.0.0.1:<port>` where `<port>` is
@@ -65,7 +65,7 @@ the same row. A different final status is **409**.
 ### `GET /renames`
 
 Optional `?status=queued` (or any status above). Unknown status is **400**, and the body names
-the statuses Orbit knows.
+the statuses Orbiter knows.
 
 ```json
 { "renames": [ /* records */ ] }
@@ -93,7 +93,7 @@ Two callers cannot both claim it: the update is conditional.
 The row must already be `running` or `waiting_for_user`. A `queued` row is **409** telling the
 caller to claim it first.
 
-When `status` is `applied`, Orbit sets the saved title to `title` and moves `updated` forward,
+When `status` is `applied`, Orbiter sets the saved title to `title` and moves `updated` forward,
 so a window that still has the old title does not write it back. The window is told with the
 existing `chats-added` event.
 
@@ -138,7 +138,7 @@ A rename is rejected, and nothing is queued, when:
 
 ## What #76 implements
 
-A consumer in Orbit Link, not in Orbit:
+A consumer in Orbiter Link, not in Orbiter:
 
 1. Poll `GET /renames?status=queued` while the person is present.
 2. Show the planned titles. **Approve all** or approve one at a time. Do not claim a row the
@@ -158,7 +158,7 @@ consumer above; do not keep the stub as the thing that applies renames.
 
 ## Ruled out
 
-- Orbit launching or attaching to a browser to perform the rename.
+- Orbiter launching or attaching to a browser to perform the rename.
 - A bundled browser, a remote browser, or a saved cookie.
 - Returning or storing message content.
 - Binding this port on anything but `127.0.0.1`.

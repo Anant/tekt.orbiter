@@ -91,43 +91,43 @@ jobs:
           # uploads a one-platform manifest.
           includeUpdaterJson: false
           tagName: ${{ github.ref_name }}
-          releaseName: Orbit ${{ github.ref_name }}
+          releaseName: Orbiter ${{ github.ref_name }}
           releaseBody: |
-            ## Download Orbit
+            ## Download Orbiter
 
             | Your computer | Download |
             | --- | --- |
-            | Windows 10 or 11 | `Orbit_*_x64-setup.exe` |
-            | Mac with Apple chip (M1 or newer) | `Orbit_*_aarch64.dmg` |
-            | Mac with Intel chip | `Orbit_*_x64.dmg` |
-            | Linux (any distro) | `Orbit_*_amd64.AppImage` or `Orbit_*_amd64.tar.gz` |
-            | Ubuntu / Debian | `Orbit_*_amd64.deb` |
+            | Windows 10 or 11 | `Orbiter_*_x64-setup.exe` |
+            | Mac with Apple chip (M1 or newer) | `Orbiter_*_aarch64.dmg` |
+            | Mac with Intel chip | `Orbiter_*_x64.dmg` |
+            | Linux (any distro) | `Orbiter_*_amd64.AppImage` or `Orbiter_*_amd64.tar.gz` |
+            | Ubuntu / Debian | `Orbiter_*_amd64.deb` |
             | One-line install | `install.sh` (macOS, Linux) or `install.ps1` (Windows) |
-            | Browser extension (Chrome, Edge, Firefox) | `Orbit-Link-*.zip` and `Orbit-Link-*.xpi` |
+            | Browser extension (Chrome, Edge, Firefox) | `Orbiter-Link-*.zip` and `Orbiter-Link-*.xpi` |
 
             Not sure which Mac you have? Apple menu → **About This Mac** → look for "Chip: Apple" or "Processor: Intel".
 
             ### First launch
             - **Windows:** if "Windows protected your PC" appears, click **More info** → **Run anyway**.
-            - **Mac:** open the .dmg, drag Orbit to Applications. If macOS says it can't be opened, open **System Settings → Privacy & Security** and click **Open Anyway** next to Orbit.
+            - **Mac:** open the .dmg, drag Orbiter to Applications. If macOS says it can't be opened, open **System Settings → Privacy & Security** and click **Open Anyway** next to Orbiter.
             - **Linux AppImage:** right-click the file → Properties → allow running as a program, then double-click it. The `.tar.gz` needs WebKitGTK 4.1 and is what `install.sh` uses.
-            - These builds are unsigned. macOS: System Settings → Privacy & Security → Open Anyway, or `xattr -dr com.apple.quarantine /Applications/Orbit.app`. Windows SmartScreen: More info → Run anyway.
+            - These builds are unsigned. macOS: System Settings → Privacy & Security → Open Anyway, or `xattr -dr com.apple.quarantine /Applications/Orbiter.app`. Windows SmartScreen: More info → Run anyway.
 
             ### One line
             macOS or Linux: `curl -fsSL https://github.com/Anant/tekt.orbiter/releases/download/${{ github.ref_name }}/install.sh | sh`
             Windows: `irm https://github.com/Anant/tekt.orbiter/releases/download/${{ github.ref_name }}/install.ps1 | iex`
 
             ### Claude Desktop
-            After Orbit is running, Preferences → Claude Desktop → Connect, or run `orbiter mcp install`. Restart Claude Desktop. A copy of the previous config is saved beside it. Try: organize my chats and propose renames.
+            After Orbiter is running, Preferences → Claude Desktop → Connect, or run `orbiter mcp install`. Restart Claude Desktop. A copy of the previous config is saved beside it. Try: organize my chats and propose renames.
 
-            ### Orbit Link, the browser extension
-            1. Unzip `Orbit-Link-*.zip` into a folder you keep. The browser loads it from there, so deleting the folder removes the extension.
-            2. Chrome or Edge: open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, click **Load unpacked**, and choose that folder. Firefox: open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `Orbit-Link-*.xpi` or the folder's `manifest.json`. Firefox removes a temporary add-on when it quits. Paste those addresses into the address bar; a browser will not follow them as links.
-            3. In Orbit, open **Preferences → Browser extension → Pair a browser**, then open Orbit Link in the browser and click **Pair with Orbit**.
+            ### Orbiter Link, the browser extension
+            1. Unzip `Orbiter-Link-*.zip` into a folder you keep. The browser loads it from there, so deleting the folder removes the extension.
+            2. Chrome or Edge: open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, click **Load unpacked**, and choose that folder. Firefox: open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `Orbiter-Link-*.xpi` or the folder's `manifest.json`. Firefox removes a temporary add-on when it quits. Paste those addresses into the address bar; a browser will not follow them as links.
+            3. In Orbiter, open **Preferences → Browser extension → Pair a browser**, then open Orbiter Link in the browser and click **Pair with Orbiter**.
 
-            Orbit checks for an update when it opens and every 6 hours after that. Install and restart, or Not now. Orbit Link stays a zip you load yourself; Orbit says when a newer one is on the release.
+            Orbiter checks for an update when it opens and every 6 hours after that. Install and restart, or Not now. Orbiter Link stays a zip you load yourself; Orbiter says when a newer one is on the release.
 
-            Orbit uses your own Claude / ChatGPT sign-ins in your browser and never asks for API keys.
+            Orbiter uses your own Claude / ChatGPT sign-ins in your browser and never asks for API keys.
           releaseDraft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           args: ${{ matrix.args }}
@@ -146,11 +146,11 @@ jobs:
           cp scripts/orbiter.sh "$stage/orbiter"
           cp LICENSE NOTICE "$stage/"
           chmod +x "$stage/orbit" "$stage/orbiter"
-          tar -C "$stage" -czf "Orbit_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE
+          tar -C "$stage" -czf "Orbiter_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE
           # Only the default assignment. A global replace also rewrites the sentinel, and the
           # published script then refuses the tag it was given.
           sh scripts/bake-release-tag.sh "$GITHUB_REF_NAME" .
-          gh release upload "$GITHUB_REF_NAME" "Orbit_${version}_amd64.tar.gz" install.sh install.ps1 --clobber
+          gh release upload "$GITHUB_REF_NAME" "Orbiter_${version}_amd64.tar.gz" install.sh install.ps1 --clobber
 
       - name: Save this platform's updater signature
         shell: bash
@@ -163,7 +163,7 @@ jobs:
           if-no-files-found: error
 
   extension:
-    name: Orbit Link extension
+    name: Orbiter Link extension
     needs: publish
     runs-on: ubuntu-22.04
     steps:
@@ -173,8 +173,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           version=$(node -p 'require("./browser-extension/manifest.json").version')
-          file="Orbit-Link-$version.zip"
-          xpi="Orbit-Link-$version.xpi"
+          file="Orbiter-Link-$version.zip"
+          xpi="Orbiter-Link-$version.xpi"
           # The license requires LICENSE and NOTICE to travel with every copy.
           (cd browser-extension && zip -qr "../$file" . -x '.*')
           zip -q "$file" LICENSE NOTICE
@@ -206,5 +206,5 @@ jobs:
           if gh release view updater >/dev/null 2>&1; then
             gh release upload updater latest.json --clobber
           else
-            gh release create updater latest.json --prerelease --title "Orbit update manifest" --notes "Stable address for Orbit's update check. Replaced on every release, including prereleases. This is not an installer."
+            gh release create updater latest.json --prerelease --title "Orbiter update manifest" --notes "Stable address for Orbiter's update check. Replaced on every release, including prereleases. This is not an installer."
           fi

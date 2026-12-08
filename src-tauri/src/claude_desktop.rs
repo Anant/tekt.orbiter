@@ -1,6 +1,6 @@
 //! Writes the Orbiter entry into Claude Desktop's MCP config, after copying the file aside.
 //!
-//! The entry is a command and an argument. The pairing token stays in Orbit's database: putting
+//! The entry is a command and an argument. The pairing token stays in Orbiter's database: putting
 //! it in this file would copy a credential into a config the user may sync or paste into a chat.
 
 use serde_json::{json, Value};
@@ -19,8 +19,9 @@ pub fn default_config_path() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("ORBIT_CLAUDE_CONFIG").filter(|path| !path.is_empty()) {
         return Ok(PathBuf::from(path));
     }
-    let home = crate::paths::home_dir()
-        .ok_or("Could not find your home folder, so Orbit cannot find Claude Desktop's config.")?;
+    let home = crate::paths::home_dir().ok_or(
+        "Could not find your home folder, so Orbiter cannot find Claude Desktop's config.",
+    )?;
     let path = if cfg!(target_os = "macos") {
         home.join("Library")
             .join("Application Support")
@@ -47,13 +48,13 @@ pub fn default_config_path() -> Result<PathBuf, String> {
 pub fn install(config: &Path, command: &Path) -> Result<Report, String> {
     if command.as_os_str().is_empty() {
         return Err(
-            "Orbit could not find its own program, so Claude Desktop was not changed.".into(),
+            "Orbiter could not find its own program, so Claude Desktop was not changed.".into(),
         );
     }
     let command_text = command.to_string_lossy().to_string();
     if command_text.contains('\n') {
         return Err(
-            "Orbit's program path contains a newline, so Claude Desktop was not changed.".into(),
+            "Orbiter's program path contains a newline, so Claude Desktop was not changed.".into(),
         );
     }
     let existing = if config.exists() {
@@ -79,14 +80,14 @@ pub fn install(config: &Path, command: &Path) -> Result<Report, String> {
     };
     let Some(object) = root.as_object_mut() else {
         return Err(format!(
-            "{} is not a JSON object, so Orbit left it alone.",
+            "{} is not a JSON object, so Orbiter left it alone.",
             config.display()
         ));
     };
     let servers = object.entry("mcpServers".to_string()).or_insert(json!({}));
     if !servers.is_object() {
         return Err(format!(
-            "mcpServers in {} is not a JSON object, so Orbit left the file alone.",
+            "mcpServers in {} is not a JSON object, so Orbiter left the file alone.",
             config.display()
         ));
     }
@@ -300,12 +301,12 @@ pub fn describe(report: &Report) -> String {
 
 fn current_program() -> Result<PathBuf, String> {
     // An AppImage runs from a temporary mount. `current_exe` points inside that mount, which is
-    // gone after Orbit exits, so Claude Desktop would be left with a command that does not exist.
+    // gone after Orbiter exits, so Claude Desktop would be left with a command that does not exist.
     if let Some(path) = std::env::var_os("APPIMAGE").filter(|path| !path.is_empty()) {
         return Ok(PathBuf::from(path));
     }
     std::env::current_exe().map_err(|e| {
-        format!("Orbit could not find its own program ({e}), so Claude Desktop was not changed.")
+        format!("Orbiter could not find its own program ({e}), so Claude Desktop was not changed.")
     })
 }
 

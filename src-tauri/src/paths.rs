@@ -31,7 +31,7 @@ pub fn orbit_database() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(dir).join("orbit.sqlite"));
     }
     let home =
-        home_dir().ok_or("Could not find your home folder, so Orbit cannot find its index.")?;
+        home_dir().ok_or("Could not find your home folder, so Orbiter cannot find its index.")?;
     let dir = if cfg!(windows) {
         std::env::var_os("APPDATA")
             .filter(|dir| !dir.is_empty())
@@ -58,7 +58,7 @@ pub fn open_orbit_database() -> Result<rusqlite::Connection, String> {
     let path = orbit_database()?;
     if !path.is_file() {
         return Err(format!(
-            "Orbit has no index at {}. Open Orbit once so it can create its data, then try again.",
+            "Orbiter has no index at {}. Open Orbiter once so it can create its data, then try again.",
             path.display()
         ));
     }

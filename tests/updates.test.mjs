@@ -64,11 +64,11 @@ test('MSI gets a numeric build and the app version keeps the prerelease', () => 
 });
 
 test('only the updater bundles become platforms, and the signature is the sig file in base64', () => {
-  assert.equal(platformOf('src-tauri/target/release/bundle/appimage/Orbit.AppImage.sig'), 'linux-x86_64');
-  assert.equal(platformOf('src-tauri/target/release/bundle/nsis/Orbit-setup.exe.sig'), 'windows-x86_64');
-  assert.equal(platformOf('src-tauri/target/release/bundle/msi/Orbit.msi.sig'), '');
-  assert.equal(platformOf('src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Orbit.app.tar.gz.sig'), 'darwin-aarch64');
-  assert.equal(platformOf('src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Orbit.app.tar.gz.sig'), 'darwin-x86_64');
+  assert.equal(platformOf('src-tauri/target/release/bundle/appimage/Orbiter.AppImage.sig'), 'linux-x86_64');
+  assert.equal(platformOf('src-tauri/target/release/bundle/nsis/Orbiter-setup.exe.sig'), 'windows-x86_64');
+  assert.equal(platformOf('src-tauri/target/release/bundle/msi/Orbiter.msi.sig'), '');
+  assert.equal(platformOf('src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Orbiter.app.tar.gz.sig'), 'darwin-aarch64');
+  assert.equal(platformOf('src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Orbiter.app.tar.gz.sig'), 'darwin-x86_64');
   const bytes = Buffer.from('untrusted comment: signature\nABC=\n');
   assert.equal(signatureField(bytes), Buffer.from('untrusted comment: signature\nABC=\n').toString('base64'));
   const already = Buffer.from(bytes).toString('base64');
@@ -78,15 +78,59 @@ test('only the updater bundles become platforms, and the signature is the sig fi
     tag: 'v0.3.0-alpha.3',
     repo: 'Anant/tekt.orbiter',
     files: [
-      { path: 'bundle/nsis/Orbit-setup.exe.sig', name: 'Orbit-setup.exe', bytes },
-      { path: 'bundle/msi/Orbit.msi.sig', name: 'Orbit.msi', bytes },
+      { path: 'bundle/nsis/Orbiter-setup.exe.sig', name: 'Orbiter-setup.exe', bytes },
+      { path: 'bundle/msi/Orbiter.msi.sig', name: 'Orbiter.msi', bytes },
     ],
   });
   assert.deepEqual(Object.keys(fragment.platforms), ['windows-x86_64']);
   assert.equal(
     fragment.platforms['windows-x86_64'].url,
-    'https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.3/Orbit-setup.exe',
+    'https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.3/Orbiter-setup.exe',
   );
+});
+
+test('an alpha.3 install still matches this build: same identity, same binary, renamed packages', () => {
+  assert.equal(tauri.productName, 'Orbiter');
+  assert.equal(tauri.mainBinaryName, 'orbit');
+  assert.equal(tauri.identifier, 'md.tekt.orbit');
+  assert.equal(tauri.app.windows[0].title, 'Orbiter');
+  assert.equal(tauri.plugins.updater.endpoints[0], UPDATE_ENDPOINT);
+  assert.equal(tauri.bundle.windows.wix.upgradeCode, 'e565e6a7-7e49-592e-a3b5-ba31cc409281');
+  assert.deepEqual(tauri.bundle.linux.deb.replaces, ['orbit']);
+  assert.deepEqual(tauri.bundle.linux.deb.conflicts, ['orbit']);
+  assert.equal(extension.browser_specific_settings.gecko.id, 'orbit@anant.us');
+  assert.equal(extension.name, 'Orbiter Link');
+  // The updater classifies a signature by its bundle directory, not the product prefix,
+  // so an alpha.3 Orbit.app.tar.gz and the renamed Orbiter.app.tar.gz are the same platform.
+  assert.equal(platformOf('target/aarch64-apple-darwin/release/bundle/macos/Orbit.app.tar.gz.sig'), 'darwin-aarch64');
+  assert.equal(platformOf('target/aarch64-apple-darwin/release/bundle/macos/Orbiter.app.tar.gz.sig'), 'darwin-aarch64');
+  assert.equal(platformOf('target/release/bundle/nsis/Orbit_0.3.0-alpha.3_x64-setup.exe.sig'), 'windows-x86_64');
+  assert.equal(platformOf('target/release/bundle/nsis/Orbiter_0.3.0-alpha.4_x64-setup.exe.sig'), 'windows-x86_64');
+  const notes = assembleManifest(UPDATE_PLATFORMS.map(platform => ({
+    version: '0.3.0-alpha.4',
+    platforms: { [platform]: { signature: 'c2ln', url: `https://example.invalid/${platform}` } },
+  })), { extensionVersion: '0.3.2', pubDate: '2026-12-08T00:00:00Z' }).notes;
+  assert.equal(notes, 'Orbiter 0.3.0-alpha.4. Orbiter Link 0.3.2.');
+  const hooks = readFileSync(new URL('../src-tauri/windows/installer-hooks.nsh', import.meta.url), 'utf8');
+  assert.match(hooks, /Software\\\$\{MANUFACTURER\}\\Orbit/);
+  assert.match(hooks, /LOCALAPPDATA\\Orbiter/);
+  const sh = readFileSync(new URL('../scripts/install.sh', import.meta.url), 'utf8');
+  const ps1 = readFileSync(new URL('../scripts/install.ps1', import.meta.url), 'utf8');
+  assert.match(sh, /Orbiter\.app/);
+  assert.match(sh, /Orbit\.app/);
+  assert.match(sh, /Contents\/MacOS\/orbit/);
+  assert.match(ps1, /LOCALAPPDATA\\Orbiter\\orbit\.exe/);
+  assert.match(ps1, /LOCALAPPDATA\\Orbit\\orbit\.exe/);
+  const service = readFileSync(new URL('../src-tauri/src/service.rs', import.meta.url), 'utf8');
+  const probe = readFileSync(new URL('../browser-extension/orbit.js', import.meta.url), 'utf8');
+  assert.match(service, /"orbit": true/);
+  assert.match(probe, /orbit === true/);
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const main = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
+  assert.match(app, /orbiter-backup\.json/);
+  assert.match(app, /orbit-backup\.json/);
+  assert.match(main, /orbiter-backup\.json/);
+  assert.match(main, /orbit-backup\.json/);
 });
 
 test('the manifest is refused until every platform has signed', () => {

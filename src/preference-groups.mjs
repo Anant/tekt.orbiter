@@ -6,7 +6,7 @@ export const groups = [
     id: 'connect-link',
     title: 'Connect Link',
     controls: [
-      { id: 'install-link', label: 'Install Orbit Link' },
+      { id: 'install-link', label: 'Install Orbiter Link' },
       { id: 'pair', label: 'Pair a browser' },
       { id: 'forget-pairing', label: 'Forget pairing' },
     ],

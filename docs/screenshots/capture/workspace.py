@@ -2,7 +2,7 @@
 
 The counts match a real import (437 Claude chats, 618 ChatGPT chats, 21 Claude projects,
 5 ChatGPT projects = 1081 entries) so the screenshots show honestly how the app behaves when
-it is full. The titles are synthetic: README images are published, and what Orbit stores is
+it is full. The titles are synthetic: README images are published, and what Orbiter stores is
 exactly the titles of someone's conversations.
 """
 import json, random

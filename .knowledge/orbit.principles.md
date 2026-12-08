@@ -1,27 +1,27 @@
-# Orbit — principles
+# Orbiter — principles
 
-The rules Orbit is not allowed to break. Each one has a reason; an agent or a person changing
-Orbit should be able to read the reason and decide whether the rule still applies, rather than
+The rules Orbiter is not allowed to break. Each one has a reason; an agent or a person changing
+Orbiter should be able to read the reason and decide whether the rule still applies, rather than
 rediscovering the constraint by breaking something.
 
 ## 1. The user's subscription, never an API bill
 
-Orbit never asks for an API key and never calls a model API. It opens the official site, or the
+Orbiter never asks for an API key and never calls a model API. It opens the official site, or the
 official local tool, signed in as the user already is.
 
 *Why:* the product's whole value is that it costs nothing beyond what the user already pays. The
-moment a key is involved, Orbit owns a bill and a secret, and it becomes a different product.
+moment a key is involved, Orbiter owns a bill and a secret, and it becomes a different product.
 
-*Consequence:* anything Orbit "does" inside a provider must happen in the user's own browser
+*Consequence:* anything Orbiter "does" inside a provider must happen in the user's own browser
 session. There is no headless path. Features that need one are not available at any price.
 
 ## 2. Titles and links, never message content
 
-Orbit stores a conversation's title, its id, its link, its dates, and the user's own note. It never
+Orbiter stores a conversation's title, its id, its link, its dates, and the user's own note. It never
 reads, requests or stores the body of a conversation.
 
 *Why:* this is what keeps the blast radius of a leak, a sync bug or a shared workspace small. A
-leaked Orbit entry exposes the fact that a conversation exists and what it is called. A leaked
+leaked Orbiter entry exposes the fact that a conversation exists and what it is called. A leaked
 transcript exposes everything.
 
 *Consequence:* the import report records response **field names only, never values**, so the
@@ -33,7 +33,7 @@ A provider link only opens for whoever owns that session, so sharing an entry gr
 ## 3. Local by default, and local stays sufficient
 
 Everything lives in the user's own app data. No account, no cloud, no telemetry. A remote server
-may be chosen later, but Orbit without one is a complete product, not a trial.
+may be chosen later, but Orbiter without one is a complete product, not a trial.
 
 *Why:* it is the reason to trust it, and it is the reason it works on a plane.
 
@@ -48,9 +48,9 @@ browser-extension caller. A web page that discovers the port can do nothing.
 different program with per-user credentials and TLS, not a flag on this one. See
 `.manage/issue.0014.shared-workspaces.md`.
 
-## 5. Orbit does not act as the user without being asked
+## 5. Orbiter does not act as the user without being asked
 
-Orbit may open a page, and may fill in a composer. It does not submit on the user's behalf.
+Orbiter may open a page, and may fill in a composer. It does not submit on the user's behalf.
 
 *Why:* submitting spends a message from the user's quota, in a window they may not be looking at,
 in a conversation they may not have chosen. And the send control is the part of a provider's page
@@ -61,7 +61,7 @@ run, maybe if it primes it and stays put that could be useful".
 
 ## 6. Degrade loudly
 
-When Orbit cannot do something, it says which thing and why, and leaves the user somewhere useful.
+When Orbiter cannot do something, it says which thing and why, and leaves the user somewhere useful.
 A silent zero is a bug. An import that reads nothing reports that it read nothing. A provider page
 whose composer cannot be found leaves the text in the composer unsent and says so.
 

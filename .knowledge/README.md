@@ -1,6 +1,6 @@
 # Knowledge
 
-What is true about Orbit regardless of what is currently built or planned. Principles, the
+What is true about Orbiter regardless of what is currently built or planned. Principles, the
 vocabulary, and reference material that outlives any one release.
 
 If a statement here stops being true, it was never knowledge — move it to `.arkitype/` (how this
@@ -8,13 +8,13 @@ system is constituted) or `.manage/` (what we intend to do about it).
 
 | Note | What it holds |
 | --- | --- |
-| [orbit.principles.md](orbit.principles.md) | The rules Orbit is not allowed to break, and why each exists |
+| [orbit.principles.md](orbit.principles.md) | The rules Orbiter is not allowed to break, and why each exists |
 | [provider.web.endpoints.md](provider.web.endpoints.md) | What is known about Claude's and ChatGPT's own list endpoints, how it was learned, and what remains a guess |
 | [import.reconciliation.md](import.reconciliation.md) | What a re-import must mean: duplicates, upstream renames, upstream deletes |
 
 ## Related
 
-- `.arkitype/` — how Orbit is constituted, in layers, built in reverse order (infrastructure first)
+- `.arkitype/` — how Orbiter is constituted, in layers, built in reverse order (infrastructure first)
 - `.manage/` — what is to be done, one file per GitHub issue
 - `.archive/` — what was done, and superseded material kept for the record
 - `docs/PRD.md` — the original v1.1 handoff. Superseded by `.arkitype/` and kept for provenance.

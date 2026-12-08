@@ -1,6 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Orbit",
+  "productName": "Orbiter",
+  "mainBinaryName": "orbit",
   "version": "0.3.0-alpha.3",
   "identifier": "md.tekt.orbit",
   "build": {
@@ -13,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Orbit",
+        "title": "Orbiter",
         "width": 510,
         "height": 270,
         "decorations": false,
@@ -39,7 +40,7 @@
     "category": "Productivity",
     "publisher": "Tekt",
     "shortDescription": "A small desktop robot for starting and finding your AI chats and projects.",
-    "longDescription": "Orbit is a local desktop companion that opens Claude, ChatGPT, Codex and Claude Code with your own subscriptions, keeps saved conversation links searchable, and reopens project folders. It never asks for API keys.",
+    "longDescription": "Orbiter is a local desktop companion that opens Claude, ChatGPT, Codex and Claude Code with your own subscriptions, keeps saved conversation links searchable, and reopens project folders. It never asks for API keys.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -55,15 +56,20 @@
         "type": "downloadBootstrapper"
       },
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "windows/installer-hooks.nsh"
       },
       "wix": {
-        "version": "0.3.0.3"
+        "version": "0.3.0.3",
+        "upgradeCode": "e565e6a7-7e49-592e-a3b5-ba31cc409281"
       }
     },
     "linux": {
       "deb": {
-        "depends": []
+        "depends": [],
+        "provides": ["orbit"],
+        "replaces": ["orbit"],
+        "conflicts": ["orbit"]
       },
       "appimage": {
         "bundleMediaFramework": false

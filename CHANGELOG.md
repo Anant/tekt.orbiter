@@ -1,6 +1,6 @@
 # Changelog
 
-Notable changes to Orbit. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+Notable changes to Orbiter. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project aims at [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Each entry names the issue it came from where there is one. The reasoning behind a change — what
@@ -8,14 +8,21 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ## [Unreleased]
 
+### Changed
+
+- **The desktop app is Orbiter and the extension is Orbiter Link** ([#99](https://github.com/Anant/tekt.orbiter/issues/99)).
+  Installers, the window and tray, and the extension package use those names. The program stays
+  `orbit`. An alpha.3 install updates in place and keeps its saved index and its paired browser.
+  A backup saved as `orbit-backup.json` still imports.
+
 ### Added
 
 - **Grok chats import from grok.com** ([#78](https://github.com/Anant/tekt.orbiter/issues/78)).
-  Orbit Link reads the conversation list and stores titles and `https://grok.com/c/…` links.
-  x.com/i/grok is not scanned. Orbit Link for this build is 0.3.1.
-- **In-app updates** ([#56](https://github.com/Anant/tekt.orbiter/issues/56)). Orbit checks a signed
+  Orbiter Link reads the conversation list and stores titles and `https://grok.com/c/…` links.
+  x.com/i/grok is not scanned. Orbiter Link for this build is 0.3.1.
+- **In-app updates** ([#56](https://github.com/Anant/tekt.orbiter/issues/56)). Orbiter checks a signed
   manifest when it opens and every 6 hours, then asks before installing. Prereleases update to
-  newer prereleases. Orbit Link stays a zip or xpi; the app says when a newer one is published.
+  newer prereleases. Orbiter Link stays a zip or xpi; the app says when a newer one is published.
 - **The v0.3.0-alpha.1 install scripts rejected their own tag.** The release step replaced every
   copy of the placeholder, including the check that refuses an unbaked script, so `curl | sh`
   stopped before downloading. The tag is now written only into the default assignment. The Linux
@@ -25,12 +32,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   window save cannot undo. Tags travel with a backup. Restoring a backup is no longer stopped
   at 2 MB.
 - **A local MCP server and a one-download install** ([#74](https://github.com/Anant/tekt.orbiter/issues/74),
-  [#75](https://github.com/Anant/tekt.orbiter/issues/75)). Orbit speaks MCP on stdio (`orbiter mcp`)
-  and on `127.0.0.1` only, using the Orbit Link pairing token. The tools are `index_list`,
+  [#75](https://github.com/Anant/tekt.orbiter/issues/75)). Orbiter speaks MCP on stdio (`orbiter mcp`)
+  and on `127.0.0.1` only, using the Orbiter Link pairing token. The tools are `index_list`,
   `index_search`, `propose_renames` / `queue_renames`, `rename_status`, and `item_tag`. None of
   them return chat content, cookies, or keys. `orbiter mcp install`, and Preferences → Claude
   Desktop, add an Orbiter entry to `claude_desktop_config.json` after copying the old file.
-  Renames are queued for Orbit Link; the contract is `docs/rename-queue.md`. The browser half is
+  Renames are queued for Orbiter Link; the contract is `docs/rename-queue.md`. The browser half is
   [#76](https://github.com/Anant/tekt.orbiter/issues/76) and is not applied by this build.
 - **The index mirrors the provider, rather than remembering what used to be there**
   ([#8](https://github.com/Anant/tekt.orbiter/issues/8),
@@ -41,16 +48,16 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 - **A sweep that looks like a short read is refused whole.** Removing on absence is how an index
   gets emptied by a 403 or a dropped page, so a sweep names one provider and one kind, must carry
   at least one id, and is refused outright — with the reason surfaced in the popup — when it would
-  take more than a third of what Orbit can see. Only the project lists sweep: the chat lists are
+  take more than a third of what Orbiter can see. Only the project lists sweep: the chat lists are
   walked by `offset` over a list ordered by recency, where a chat updated mid-walk shifts pages and
   is never seen.
-- **The extension is Orbit Link** ([#28](https://github.com/Anant/tekt.orbiter/issues/28)), and every
-  release attaches it as `Orbit-Link-<version>.zip` beside the installers, with per-browser
+- **The extension is Orbiter Link** ([#28](https://github.com/Anant/tekt.orbiter/issues/28)), and every
+  release attaches it as `Orbiter-Link-<version>.zip` beside the installers, with per-browser
   instructions for loading it.
 - **The panel opens where there is room** ([#4](https://github.com/Anant/tekt.orbiter/issues/4)). Below
   the robot when it fits, above it near the bottom of the screen, and diagonally away from a corner,
   with the robot left exactly where it was put.
-- **The pill shows only on hover** (or keyboard focus), so a resting Orbit is just the robot.
+- **The pill shows only on hover** (or keyboard focus), so a resting Orbiter is just the robot.
 - **Double-click the robot to hide it in the tray**; on Windows, double-click the tray icon to
   bring it back open.
 - **Projects are imported, and chats are filed under them.** Each service's projects are read
@@ -67,7 +74,7 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 - **Copy import report** in the extension popup: each request, its status, and the field *names*
   of the first row it held. Never values — the report is meant to be pasted into an issue.
 - **The project's own context lives in the repository**, in the [Arkitype](https://github.com/Anant/arkitype)
-  layout: `.knowledge/` (what is true), `.arkitype/` (how Orbit is constituted, in layers),
+  layout: `.knowledge/` (what is true), `.arkitype/` (how Orbiter is constituted, in layers),
   `.manage/` (one file per GitHub issue, plus the roadmap), `.archive/` (what was done), and a
   `manage` script to move work between them.
 - **Reproducible screenshots.** `docs/screenshots/capture/capture.py` runs the real build in
@@ -75,7 +82,7 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   assembles the README animation — from a synthetic workspace of the same shape as a real one.
 - **A devcontainer** (`.devcontainer/`). Tauri's Linux prerequisites, Node 22, Rust stable, the
   GitHub CLI and Firefox, on the Ubuntu 24.04 that CI builds on — plus a real desktop over noVNC,
-  because Orbit is a window and `pnpm tauri dev` needs somewhere to open it. Xvfb, xdotool and xwd
+  because Orbiter is a window and `pnpm tauri dev` needs somewhere to open it. Xvfb, xdotool and xwd
   come with it, so a layout change can be checked without a monitor.
 
 ### Changed

@@ -32,7 +32,7 @@ html:has(.native),body:has(.native){overflow:hidden}
 /* Restore the hr the popup uses, and keep the list dense. */
 .native .result-row{margin-bottom:3px;border-radius:7px}
 /* A saved chat is one line: icon, title, and its service only when there is room. Claude and
-   ChatGPT fit about ten rows in this space, and so should Orbit. */
+   ChatGPT fit about ten rows in this space, and so should Orbiter. */
 .native .result-main{padding:6px 8px;gap:8px}
 .native .result-main strong{font-size:11.5px;line-height:1.35}
 .native .result-main small{font-size:9px;margin-top:2px}

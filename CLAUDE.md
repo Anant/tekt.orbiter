@@ -1,4 +1,4 @@
-# Orbit — working conventions
+# Orbiter — working conventions
 
 A Tauri 2 desktop companion that launches AI chat sites and keeps a local, searchable index of
 saved conversations and projects. React/TypeScript in `src/`, Rust in `src-tauri/`, an MV3 browser
@@ -13,7 +13,7 @@ people**; these folders are the project's memory, and they travel with the check
 | Folder | What belongs there |
 | --- | --- |
 | `.knowledge/` | What is true regardless of what is built. Principles, vocabulary, hard-won reference material. Start with `orbit.principles.md`. |
-| `.arkitype/` | How Orbit is constituted, in layers: `00` identity and profile, `01` infrastructure, `02` database, `03` software, `04` interface, plus `agent.local.md` — what was actually verified and what was not. |
+| `.arkitype/` | How Orbiter is constituted, in layers: `00` identity and profile, `01` infrastructure, `02` database, `03` software, `04` interface, plus `agent.local.md` — what was actually verified and what was not. |
 | `.manage/` | What is to be done. One file per GitHub issue, named `issue.NNNN.slug.md`. `ROADMAP.md` holds the sequence. Conventions in `.manage/README.md`. |
 | `.archive/` | What was done, and superseded material kept for the record. |
 

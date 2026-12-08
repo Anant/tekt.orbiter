@@ -230,7 +230,7 @@ pub fn mac_script(job: &Job, script_path: &Path) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join(" ");
     Ok(format!(
-        "#!/bin/sh\nrm -f -- {script}\ncd -- {dir} || exit 1\necho 'Orbit: using your subscription sign-in in this tool.'\nexec /usr/bin/env {unset} PATH={path} {tool} {args}\n",
+        "#!/bin/sh\nrm -f -- {script}\ncd -- {dir} || exit 1\necho 'Orbiter: using your subscription sign-in in this tool.'\nexec /usr/bin/env {unset} PATH={path} {tool} {args}\n",
         script = sh_quote(&script),
         dir = sh_quote(&dir),
         path = sh_quote(path_env),
@@ -257,7 +257,7 @@ pub fn mac_plan(term: Terminal, job: &Job, script_dir: &Path, nonce: &str) -> Re
     })
 }
 
-pub const WINDOWS_PS_COMMAND: &str = "Set-Location -LiteralPath $env:ORBIT_PROJECT_DIR; Write-Host 'Orbit: using your subscription sign-in in this tool.'; & $env:ORBIT_CODE_TOOL";
+pub const WINDOWS_PS_COMMAND: &str = "Set-Location -LiteralPath $env:ORBIT_PROJECT_DIR; Write-Host 'Orbiter: using your subscription sign-in in this tool.'; & $env:ORBIT_CODE_TOOL";
 
 /// PowerShell receives the folder and client through environment variables only. Client arguments are not
 /// supported here because PowerShell would have to re-split them from text.

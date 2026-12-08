@@ -189,8 +189,9 @@ async fn export_backup(
         .map_err(|_| "The backup is not valid JSON.".to_string())?;
     let dialog = rfd::AsyncFileDialog::new()
         .set_parent(&window)
-        .set_file_name("orbit-backup.json")
-        .add_filter("Orbit backup", &["json"]);
+        // The name in the dialog is new. Import accepts the same JSON under the older orbit-backup.json name.
+        .set_file_name("orbiter-backup.json")
+        .add_filter("Orbiter backup", &["json"]);
     let Some(handle) = above_companion(&window, dialog.save_file()).await else {
         return Ok(None);
     };
@@ -252,13 +253,13 @@ fn launch_blocking(
     match &report.auth {
         clients::AuthState::Subscription { .. } => {}
         clients::AuthState::ApiBilling { .. } => {
-            return Ok(needs_setup(report, format!("{name} is signed in with an API key or another billed provider. Orbit only launches it on a subscription sign-in. Sign out and sign in with your subscription, or use the web version.")))
+            return Ok(needs_setup(report, format!("{name} is signed in with an API key or another billed provider. Orbiter only launches it on a subscription sign-in. Sign out and sign in with your subscription, or use the web version.")))
         }
         clients::AuthState::SignedOut => {
             return Ok(needs_setup(report, format!("{name} is installed but not signed in. Sign in with your subscription in the tool, then try again.")))
         }
         clients::AuthState::Unknown { .. } => {
-            return Ok(needs_setup(report, format!("Orbit could not confirm that {name} uses your subscription, so it did not start it. Check its sign-in status, or use the web version.")))
+            return Ok(needs_setup(report, format!("Orbiter could not confirm that {name} uses your subscription, so it did not start it. Check its sign-in status, or use the web version.")))
         }
     }
     let job = terminal::Job {
@@ -345,14 +346,14 @@ fn toggle(app: &tauri::AppHandle) {
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{MenuItem, PredefinedMenuItem};
     let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
-    let show = item("show", "Open Orbit")?;
+    let show = item("show", "Open Orbiter")?;
     let new_chat = item("view:new", "New chat…")?;
     let find = item("view:find", "Find saved work…")?;
     let projects = item("view:projects", "Projects…")?;
     let preferences = item("view:settings", "Preferences…")?;
     let pair = item("pair", "Pair a browser…")?;
-    let hide = item("hide", "Hide Orbit")?;
-    let quit = item("quit", "Quit Orbit")?;
+    let hide = item("hide", "Hide Orbiter")?;
+    let quit = item("quit", "Quit Orbiter")?;
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = tauri::menu::Menu::with_items(
         app,
@@ -371,7 +372,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         ],
     )?;
     let mut tray = tauri::tray::TrayIconBuilder::with_id("orbit")
-        .tooltip("Orbit")
+        .tooltip("Orbiter")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => reveal(app),
@@ -399,7 +400,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         // Windows and macOS report icon clicks; a Linux AppIndicator tray reports none, so there the
-        // menu's Open Orbit stays the way in.
+        // menu's Open Orbiter stays the way in.
         .on_tray_icon_event(|tray, event| {
             if let tauri::tray::TrayIconEvent::DoubleClick {
                 button: tauri::tray::MouseButton::Left,
@@ -456,7 +457,7 @@ fn desktop() {
             db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")?;
             app.manage(Database(Mutex::new(db)));
 
-            // The extension can only reach Orbit while it is running; a failure here must not stop
+            // The extension can only reach Orbiter while it is running; a failure here must not stop
             // the window from opening, so it is reported and the service is simply absent.
             let service = {
                 let state: State<Database> = app.state();
@@ -495,7 +496,7 @@ fn desktop() {
         })
         .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, unpair_browsers, connect_claude_desktop, mcp_link])
         .build(tauri::generate_context!())
-        .expect("Could not start Orbit")
+        .expect("Could not start Orbiter")
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = _event {

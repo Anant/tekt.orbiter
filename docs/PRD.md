@@ -1,4 +1,4 @@
-# Orbit: cross-platform desktop robot companion
+# Orbiter: cross-platform desktop robot companion
 
 **Version:** 1.1 · **Date:** October 9, 2026 · **Status:** Implementation-ready specification
 
@@ -6,7 +6,7 @@
 
 ## 1. Product decision
 
-Build a local desktop companion that lets Rahul start an AI conversation, find saved conversations, and reopen projects from one small floating robot. Support Claude, Claude Code, ChatGPT, and Codex; Grok is optional. Use the user's existing accounts and eligible subscriptions through official websites and local clients. No model API key is required by Orbit.
+Build a local desktop companion that lets Rahul start an AI conversation, find saved conversations, and reopen projects from one small floating robot. Support Claude, Claude Code, ChatGPT, and Codex; Grok is optional. Use the user's existing accounts and eligible subscriptions through official websites and local clients. No model API key is required by Orbiter.
 
 The visual character is a miniature mechanical 3D robot with an omnidirectional camera ring. It should resemble an engineered miniature bot, with metal surfaces and practical proportions. The camera ring is decorative; this application does not capture a webcam or screen.
 
@@ -28,9 +28,9 @@ These are release targets, not measurements already achieved:
 | Recover saved work | Locate a known entry within 5 seconds in a collection of 1,000 items | Local benchmark plus task test |
 | Keep the desktop usable | Drag, collapse, hide, and restore the companion without losing access | Native desktop test |
 | Preserve work | Saved chats, projects, preferences, and pins survive restarts and backup/import | Automated storage and migration tests |
-| Respect subscriptions | Orbit makes zero model API requests and never silently substitutes API-key billing | Network and launch-policy tests |
+| Respect subscriptions | Orbiter makes zero model API requests and never silently substitutes API-key billing | Network and launch-policy tests |
 
-Leading indicators: completion of new-chat, save/find, and project-reopen tasks; activation failures; search latency. Lagging indicators: during a seven-day personal trial, use Orbit on at least five days and reopen saved work on at least three days. Track these through a local test log and user review; do not add remote analytics.
+Leading indicators: completion of new-chat, save/find, and project-reopen tasks; activation failures; search latency. Lagging indicators: during a seven-day personal trial, use Orbiter on at least five days and reopen saved work on at least three days. Track these through a local test log and user review; do not add remote analytics.
 
 ## 4. User stories
 
@@ -73,7 +73,7 @@ Leading indicators: completion of new-chat, save/find, and project-reopen tasks;
 - Automatic access to every historical conversation: the initial index contains saved/imported metadata, not all provider history.
 - Scraping private service APIs, copying authentication cookies/tokens, or using a subscription credential as an unofficial model API key.
 - Autonomous cross-service prompt dispatch, automatic message sending, webcam capture, screen recording, and voice input.
-- Cloud sync, team features, billing, telemetry, and model inference inside Orbit.
+- Cloud sync, team features, billing, telemetry, and model inference inside Orbiter.
 
 ## 6. Experience and visual requirements
 
@@ -104,7 +104,7 @@ Provide a drag handle, collapse button, hide control, and clear Quit action. Tra
 
 **Preferences:** optional Grok, animation/reduced-motion behavior, tested desktop capabilities, restore/shortcut status, terminal selection, backup/import, and basic local diagnostics. Do not display unverified “Connected,” subscription, billing, or usage status.
 
-Support keyboard navigation, visible focus, accessible names, dialog focus trapping/restoration, Enter to submit/open the focused item, and Escape to close a dialog before collapsing the panel. Ctrl+K opens Find on Windows/Linux and Cmd+K on macOS while Orbit is focused. Aim for WCAG AA text contrast.
+Support keyboard navigation, visible focus, accessible names, dialog focus trapping/restoration, Enter to submit/open the focused item, and Escape to close a dialog before collapsing the panel. Ctrl+K opens Find on Windows/Linux and Cmd+K on macOS while Orbiter is focused. Aim for WCAG AA text contrast.
 
 ## 7. Provider and subscription contract
 
@@ -122,7 +122,7 @@ Claude Code documents subscription authentication and credential precedence. Cod
 
 ### Subscription-only launch policy
 
-Orbit must not ask for, store, or use model API keys. Open web services in the user's normal external browser; do not embed login pages and assume they share its sessions.
+Orbiter must not ask for, store, or use model API keys. Open web services in the user's normal external browser; do not embed login pages and assume they share its sessions.
 
 For coding clients:
 
@@ -133,13 +133,13 @@ For coding clients:
 5. The setup action opens the official interactive login/status flow. If evidence remains unavailable, keep web launching available and label local subscription status unknown. Do not infer successful subscription use from environment-variable removal alone.
 6. Respect enterprise-managed client policies. Report a conflict rather than overriding those policies.
 
-Acceptance: absent clients produce actionable messages; clean subscription-authenticated clients launch normally; simulated API credentials/configurations trigger the setup/conflict path; Orbit itself issues no model API requests. Real-account validation requires the owner's interactive sign-in and is reported separately from mocked tests.
+Acceptance: absent clients produce actionable messages; clean subscription-authenticated clients launch normally; simulated API credentials/configurations trigger the setup/conflict path; Orbiter itself issues no model API requests. Real-account validation requires the owner's interactive sign-in and is reported separately from mocked tests.
 
 ## 8. Functional requirements and acceptance criteria
 
 ### R1. Start and restore the companion
 
-Given any supported Windows, macOS, or Linux desktop, launching Orbit displays the robot and usable controls. Starting a second instance activates the existing one. Closing, hiding, or losing tray support must never leave an inaccessible process; a desktop launcher or terminal command can restore it. Missing shortcut/tray capabilities do not crash startup.
+Given any supported Windows, macOS, or Linux desktop, launching Orbiter displays the robot and usable controls. Starting a second instance activates the existing one. Closing, hiding, or losing tray support must never leave an inaccessible process; a desktop launcher or terminal command can restore it. Missing shortcut/tray capabilities do not crash startup.
 
 ### R2. Start a conversation
 
@@ -155,7 +155,7 @@ Search title, provider, note, and project/folder metadata with case-insensitive 
 
 ### R5. Organize projects
 
-Create/edit title, note, preferred provider, and optional folder. Folder picker and typed paths must accept valid native absolute paths, spaces, and Unicode on each platform, including Windows drive paths and appropriate UNC handling. Resolve and validate paths through OS APIs rather than POSIX-only string rules. Missing folders produce an error and an edit/reselect action. Link/unlink chats. Deleting a project preserves related chats and clears their association; deleting an Orbit entry never deletes files or the original provider conversation.
+Create/edit title, note, preferred provider, and optional folder. Folder picker and typed paths must accept valid native absolute paths, spaces, and Unicode on each platform, including Windows drive paths and appropriate UNC handling. Resolve and validate paths through OS APIs rather than POSIX-only string rules. Missing folders produce an error and an edit/reselect action. Link/unlink chats. Deleting a project preserves related chats and clears their association; deleting an Orbiter entry never deletes files or the original provider conversation.
 
 ### R6. Launch a local coding client
 

@@ -1,4 +1,4 @@
-//! The page a browser gets from `GET /` on the companion service: how to load Orbit Link.
+//! The page a browser gets from `GET /` on the companion service: how to load Orbiter Link.
 //!
 //! `chrome://` and `about:` addresses cannot be links. A browser refuses to navigate to them from
 //! a page, and the click fails with no error, so they are rendered as text with a copy button.
@@ -46,7 +46,7 @@ const GUIDES: &[Guide] = &[
     Guide {
         name: "Firefox",
         address: "about:debugging#/runtime/this-firefox",
-        then: "Choose Load Temporary Add-on and select Orbit-Link-<version>.xpi, or the unzipped folder's manifest.json. Firefox drops a temporary add-on when it quits. An unsigned add-on is not kept.",
+        then: "Choose Load Temporary Add-on and select Orbiter-Link-<version>.xpi, or the unzipped folder's manifest.json. Firefox drops a temporary add-on when it quits. An unsigned add-on is not kept.",
         firefox: true,
     },
 ];
@@ -116,7 +116,7 @@ pub fn render(agent: Option<&str>, paired: bool) -> String {
     let named = identify(agent).and_then(guide);
     let (heading, first) = match named {
         Some(guide) => (
-            format!("Install Orbit Link in {}", esc(guide.name)),
+            format!("Install Orbiter Link in {}", esc(guide.name)),
             format!(
                 "<p>You are reading this in {}.</p>\n{}",
                 esc(guide.name),
@@ -124,15 +124,15 @@ pub fn render(agent: Option<&str>, paired: bool) -> String {
             ),
         ),
         None => (
-            "Install Orbit Link".to_string(),
+            "Install Orbiter Link".to_string(),
             "<p>This browser was not recognised, so the steps for each one are below.</p>"
                 .to_string(),
         ),
     };
     let pairing = if paired {
-        "<p><strong>This browser is already paired with Orbit.</strong> Saving a chat from the extension will put it in the app.</p>"
+        "<p><strong>This browser is already paired with Orbiter.</strong> Saving a chat from the extension will put it in the app.</p>"
     } else {
-        "<h2>Pair it</h2><ol><li>In Orbit, open Preferences and choose Pair a browser.</li><li>Open Orbit Link and choose Allow Orbit access, then Pair with Orbit.</li></ol>"
+        "<h2>Pair it</h2><ol><li>In Orbiter, open Preferences and choose Pair a browser.</li><li>Open Orbiter Link and choose Allow Orbiter access, then Pair with Orbiter.</li></ol>"
     };
     let others = match named {
         Some(_) => format!("<h2>Other browsers</h2>{}", table()),
@@ -144,7 +144,7 @@ pub fn render(agent: Option<&str>, paired: bool) -> String {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Install Orbit Link</title>
+<title>Install Orbiter Link</title>
 <style>
 body{{margin:0;background:#10171c;color:#e8eeef;font:16px/1.55 'Segoe UI',sans-serif}}
 main{{max-width:40rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}}
@@ -160,13 +160,13 @@ td,th{{text-align:left;vertical-align:top;padding:0.45rem 0.6rem 0.45rem 0;borde
 </head>
 <body>
 <main>
-<p class="muted">Orbit Link</p>
+<p class="muted">Orbiter Link</p>
 <h1>{heading}</h1>
-<p>The extension is not in a browser store, and Orbit does not install it for you. Download <a href="{release}">an Orbit release</a> and unzip <code>Orbit-Link-&lt;version&gt;.zip</code> into a folder you keep. The same archive is attached as <code>Orbit-Link-&lt;version&gt;.xpi</code> for Firefox. Chromium browsers load the <strong>unzipped folder</strong>, not the zip. A checkout of the repository can load <code>browser-extension/</code> directly instead.</p>
+<p>The extension is not in a browser store, and Orbiter does not install it for you. Download <a href="{release}">an Orbiter release</a> and unzip <code>Orbiter-Link-&lt;version&gt;.zip</code> into a folder you keep. The same archive is attached as <code>Orbiter-Link-&lt;version&gt;.xpi</code> for Firefox. Chromium browsers load the <strong>unzipped folder</strong>, not the zip. A checkout of the repository can load <code>browser-extension/</code> directly instead.</p>
 {first}
 {pairing}
 {others}
-<p class="muted">Orbit stores titles and links. It does not read message content, and this page has no pairing token.</p>
+<p class="muted">Orbiter stores titles and links. It does not read message content, and this page has no pairing token.</p>
 </main>
 <script>
 document.querySelectorAll('[data-copy]').forEach(function (button) {{
@@ -210,7 +210,7 @@ mod tests {
         let chrome = render(Some("Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36"), false);
         let firefox = render(Some("Mozilla/5.0 Firefox/128.0"), false);
         assert!(
-            chrome.find("Install Orbit Link in Chrome").unwrap()
+            chrome.find("Install Orbiter Link in Chrome").unwrap()
                 < chrome.find("Other browsers").unwrap()
         );
         assert!(chrome.contains("<code>chrome://extensions</code>"));
@@ -236,7 +236,7 @@ mod tests {
             Some("Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0"),
             true,
         );
-        assert!(edge.contains("Install Orbit Link in Edge"));
+        assert!(edge.contains("Install Orbiter Link in Edge"));
         assert!(edge.contains("already paired"));
         assert!(!edge.contains("Choose Pair a browser"));
         assert!(matches_paired_label(

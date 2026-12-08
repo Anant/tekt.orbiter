@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture the Orbit widget's real UI and assemble the README animation.
+"""Capture the Orbiter widget's real UI and assemble the README animation.
 
 Runs the built bundle in Firefox on a virtual display, with Tauri's bridge stubbed (see stub.js)
 so the NATIVE widget layout renders rather than the browser page. Drives it through Marionette —
@@ -9,7 +9,7 @@ sent to the real desktop and the whole run is repeatable.
     pnpm build && python3 docs/screenshots/capture/capture.py [--real] [--keep]
 
 --real uses the live workspace from SQLite instead of the demo one. Only for looking at locally:
-the demo data exists because a README is published and Orbit stores conversation titles.
+the demo data exists because a README is published and Orbiter stores conversation titles.
 """
 import argparse, base64, functools, io, json, os, pathlib, shutil, signal, socket, subprocess, sys, time
 
