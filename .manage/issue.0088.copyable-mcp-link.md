@@ -21,7 +21,8 @@ explicit copy. Nothing writes either string to disk. Claude Desktop stays on std
 Claude still runs `orbiter mcp install`, which does not put the token in
 `claude_desktop_config.json`.
 
-The transport is Streamable HTTP. `POST /mcp` takes one JSON-RPC object and answers JSON.
+The transport is Streamable HTTP. `POST /mcp` takes one JSON-RPC object. A request that carries
+an id is answered with JSON. A notification is **202** with an empty body.
 `GET /mcp` stays **405**. There is no event stream. The bind stays `127.0.0.1`. A web origin is
 still refused with a correct token. A token in the query string is not a credential.
 

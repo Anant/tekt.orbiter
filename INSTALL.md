@@ -115,7 +115,7 @@ MSI, deb, and tarball stay manual downloads.
 
 Either:
 
-- Preferences → **Claude Desktop** → **Connect**, or
+- Preferences → **MCP** → **Connect with Claude** → **Connect**, or
 - `orbiter mcp install`
 
 Both write an `Orbiter` entry into Claude Desktop's config and, if the file already existed,
@@ -144,9 +144,11 @@ into a client's URL field as it is.
 
 The transport is **Streamable HTTP**, loopback only. The process binds `127.0.0.1` and will not
 answer on the LAN or the internet. Send one JSON-RPC object per `POST /mcp` with
-`Accept: application/json, text/event-stream` and `Authorization: Bearer <pairing token>`. The
-reply is a single JSON object. There is no event stream. `GET /mcp` is **405**. A web page is
-refused even with the token. A token in the query string is ignored.
+`Accept: application/json, text/event-stream` and `Authorization: Bearer <pairing token>`. A
+request that carries an `id` is answered with one JSON object. A notification, such as
+`notifications/initialized`, is accepted with **202** and an empty body. There is no event
+stream. `GET /mcp` is **405**. A web page is refused even with the token. A token in the query
+string is ignored.
 
 **Copy connection JSON** is the explicit copy that includes the pairing token, inside
 `headers.Authorization`. Paste it into a client on this computer. Do not paste it into a chat,
