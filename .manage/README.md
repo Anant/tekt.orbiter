@@ -31,6 +31,11 @@ in `.manage/.sync-state.json` (local, not committed). Compared with that record:
 - Both changed, or they differ and there is no record yet: a diff is printed and sync stops with
   a non-zero status. Resolve one side, then run it again.
 
+The record belongs to the branch that wrote it. On another branch it does not count, so checking
+out an older copy stops instead of being pushed over the issue. Detached HEAD is recorded by
+commit, for the same reason. A note added on GitHub after the generated footer is part of the
+issue body, not discarded with the footer.
+
 `./manage sync --dry-run` prints push, pull, or stop, and does not write the file, the state, or
 the issue. `owner: github` files are still skipped.
 
@@ -77,7 +82,7 @@ Use `./manage` for the mechanics:
 ./manage status              # repository health, and what is open here
 ./manage new 7 some-slug     # start an issue file from the template (or: new draft some-slug)
 ./manage done 4              # close it out and move it to .archive/
-./manage sync [n] [--dry-run]# push a file, pull a GitHub-only edit, or stop if both changed
+./manage sync [n] [--dry-run]  # push a file, pull a GitHub-only edit, or stop if both changed
 ./manage archive "message"   # snapshot everything but ROADMAP.md into .archive/.manage.<stamp>/
 ./manage clean [--dry-run]   # temporary files and caches
 ```

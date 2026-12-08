@@ -2,28 +2,30 @@
 // only when GitHub still holds what we last synced. A GitHub-only edit is pulled back; both
 // sides changing is a stop, because a blind `gh issue edit` would erase the GitHub side.
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export function normalize(text) {
   return String(text ?? '').replace(/\r\n/g, '\n').trim();
 }
 
-/** The footer `manage sync` appends so a GitHub issue can be read on its own. */
+// The block `issueBody` appends. Only this block is removed, so a note written after it on
+// GitHub stays part of the body and can still conflict with a file edit.
+const FOOTER_BLOCK =
+  /\n\n---\n\nKept in the repository at `[^`\n]+`, which is the source of truth — edit it there and run `\.\/manage sync [0-9]+`\.\n?/g;
+
+/** Drop the generated sync footer, and keep any note someone wrote after it. */
 export function stripFooter(body) {
   const text = String(body ?? '').replace(/\r\n/g, '\n');
-  const marker = '\n---\n\nKept in the repository at `';
-  const at = text.lastIndexOf(marker);
-  if (at === -1) return normalize(text);
-  const tail = text.slice(at);
-  if (tail.includes('which is the source of truth') && tail.includes('./manage sync')) {
-    return normalize(text.slice(0, at));
-  }
-  return normalize(text);
+  const matches = [...text.matchAll(FOOTER_BLOCK)];
+  if (matches.length === 0) return normalize(text);
+  const last = matches[matches.length - 1];
+  let after = text.slice(last.index + last[0].length);
+  if (after && !after.startsWith('\n')) after = `\n${after}`;
+  return normalize(text.slice(0, last.index) + after);
 }
 
 export function digest(text) {
@@ -52,7 +54,8 @@ export function readIssueFile(text) {
 export function setFrontTitle(front, title) {
   if (/[\r\n]/.test(title)) throw new Error('a title cannot contain a newline');
   if (!/^title:.*$/m.test(front)) throw new Error('front matter has no title');
-  return front.replace(/^title:.*$/m, `title: ${title}`);
+  // A replacement string would treat `$&` and `$$` in a GitHub title as patterns.
+  return front.replace(/^title:.*$/m, () => `title: ${title}`);
 }
 
 export function renderFile(front, body) {
@@ -61,15 +64,23 @@ export function renderFile(front, body) {
 }
 
 /**
- * `last` is `{ title, body }` where `body` is the sha256 of the body last pushed or pulled.
- * Missing `last` plus any difference is a conflict: there is no baseline, so neither side wins.
+ * A baseline is `{ title, body, branch }` where `body` is the sha256 of the body last pushed
+ * or pulled, and `branch` is the checkout that wrote it. Another branch's baseline does not
+ * apply: checking out an older file must not look like a new local edit. Missing baseline
+ * plus any difference is a conflict, so neither side wins.
  */
-export function planSync({ localTitle, localBody, remoteTitle, remoteBody, last }) {
+export function baselineApplies(last, branch) {
+  if (!last || typeof last.body !== 'string' || typeof last.title !== 'string') return false;
+  // No branch (a record written before baselines were scoped) does not apply. A match still
+  // records the current checkout; a difference stops instead of being pushed.
+  return last.branch === branch;
+}
+
+export function planSync({ localTitle, localBody, remoteTitle, remoteBody, last, branch = '' }) {
   const local = normalize(localBody);
   const remote = stripFooter(remoteBody);
   if (local === remote && localTitle === remoteTitle) return { action: 'same' };
-  const known = last && typeof last.body === 'string' && typeof last.title === 'string';
-  if (!known) {
+  if (!baselineApplies(last, branch)) {
     return {
       action: 'conflict',
       reason: 'no record of the last sync, and the file and the GitHub issue differ',
@@ -86,8 +97,8 @@ export function planSync({ localTitle, localBody, remoteTitle, remoteBody, last 
   };
 }
 
-export function remember(state, number, title, body) {
-  return { ...state, [String(number)]: { title, body: digest(body) } };
+export function remember(state, number, title, body, branch = '') {
+  return { ...state, [String(number)]: { title, body: digest(body), branch } };
 }
 
 export function unifiedDiff(fileBody, githubBody, fileName) {
@@ -117,15 +128,35 @@ function readState(path) {
 }
 
 function writeState(path, state) {
-  writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`);
+  // A crash mid-write must not leave partial JSON, or every later sync dies parsing it.
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`);
+  try {
+    renameSync(temporary, path);
+  } catch (error) {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // The rename error is the one to report.
+    }
+    throw error;
+  }
 }
 
 function arg(name) {
   const index = process.argv.indexOf(name);
-  if (index === -1 || !process.argv[index + 1]) {
+  if (index === -1 || process.argv[index + 1] === undefined || process.argv[index + 1] === '') {
     throw new Error(`missing ${name}`);
   }
   return process.argv[index + 1];
+}
+
+function optionalArg(name) {
+  const index = process.argv.indexOf(name);
+  if (index === -1) return '';
+  const value = process.argv[index + 1];
+  if (value === undefined || value.startsWith('--')) return '';
+  return value;
 }
 
 function remoteOf(path) {
@@ -136,6 +167,22 @@ function remoteOf(path) {
   };
 }
 
+function writeSnapshot(path, issue, filePath) {
+  writeFileSync(path, `${JSON.stringify({
+    title: issue.title,
+    body: issue.body,
+    fileName: basename(filePath),
+  })}\n`);
+}
+
+function readSnapshot(path) {
+  const parsed = JSON.parse(readFileSync(path, 'utf8'));
+  if (typeof parsed.title !== 'string' || typeof parsed.body !== 'string' || typeof parsed.fileName !== 'string') {
+    throw new Error(`${path} is not a sync snapshot`);
+  }
+  return parsed;
+}
+
 function main() {
   const command = process.argv[2];
   if (command === 'plan') {
@@ -144,46 +191,64 @@ function main() {
     const remote = remoteOf(arg('--remote'));
     const state = readState(arg('--state'));
     const number = arg('--number');
+    const branch = optionalArg('--branch');
+    // The snapshot is the title and body this decision compared. Later steps use it instead
+    // of reading the file again, which may have been saved while GitHub was in flight.
+    writeSnapshot(arg('--snapshot'), issue, filePath);
     const decision = planSync({
       localTitle: issue.title,
       localBody: issue.body,
       remoteTitle: remote.title,
       remoteBody: remote.body,
       last: state[String(number)] ?? null,
+      branch,
     });
     if (decision.action === 'conflict') {
       process.stderr.write(`${decision.reason}\n`);
+      process.stderr.write(`file title: ${issue.title}\n`);
+      process.stderr.write(`GitHub title: ${remote.title}\n`);
       process.stderr.write(unifiedDiff(issue.body, remote.body, filePath));
     }
     process.stdout.write(decision.action);
     return;
   }
+  if (command === 'title') {
+    process.stdout.write(readSnapshot(arg('--snapshot')).title);
+    return;
+  }
   if (command === 'body') {
-    const filePath = arg('--file');
-    const issue = readIssueFile(readFileSync(filePath, 'utf8'));
+    const snapshot = readSnapshot(arg('--snapshot'));
     const number = arg('--number');
-    process.stdout.write(issueBody(filePath.split('/').pop(), number, issue.body));
+    process.stdout.write(issueBody(snapshot.fileName, number, snapshot.body));
     return;
   }
   if (command === 'record') {
-    const filePath = arg('--file');
-    const issue = readIssueFile(readFileSync(filePath, 'utf8'));
+    const snapshot = readSnapshot(arg('--snapshot'));
     const statePath = arg('--state');
     const number = arg('--number');
-    writeState(statePath, remember(readState(statePath), number, issue.title, issue.body));
+    writeState(statePath, remember(
+      readState(statePath),
+      number,
+      snapshot.title,
+      snapshot.body,
+      optionalArg('--branch'),
+    ));
     return;
   }
   if (command === 'pull') {
     const filePath = arg('--file');
-    const current = readFileSync(filePath, 'utf8');
+    const snapshot = readSnapshot(arg('--snapshot'));
+    const current = readIssueFile(readFileSync(filePath, 'utf8'));
+    if (!current.front) throw new Error(`${filePath} has no front matter`);
+    if (current.title !== snapshot.title || normalize(current.body) !== normalize(snapshot.body)) {
+      throw new Error('the file changed while sync was reading GitHub; nothing was written');
+    }
     const remote = remoteOf(arg('--remote'));
-    const { front } = splitFrontMatter(current);
-    if (!front) throw new Error(`${filePath} has no front matter`);
-    writeFileSync(filePath, renderFile(setFrontTitle(front, remote.title), stripFooter(remote.body)));
-    const issue = readIssueFile(readFileSync(filePath, 'utf8'));
+    const body = stripFooter(remote.body);
+    writeFileSync(filePath, renderFile(setFrontTitle(current.front, remote.title), body));
     const statePath = arg('--state');
     const number = arg('--number');
-    writeState(statePath, remember(readState(statePath), number, issue.title, issue.body));
+    writeState(statePath, remember(readState(statePath), number, remote.title, body, optionalArg('--branch')));
     return;
   }
   throw new Error(`unknown command ${command}`);

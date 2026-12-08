@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { digest, issueBody, planSync, stripFooter } from '../scripts/manage-sync.mjs';
+import { digest, issueBody, planSync, setFrontTitle, stripFooter } from '../scripts/manage-sync.mjs';
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL('..', import.meta.url));
@@ -46,6 +46,20 @@ if [ "$1" = issue ] && [ "$2" = view ]; then
   exit 0
 fi
 if [ "$1" = issue ] && [ "$2" = edit ]; then
+  title=""
+  file=""
+  shift 2
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -t) title="$2"; shift 2 ;;
+      -F) file="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  if [ -n "$GH_ON_EDIT" ]; then
+    "$GH_ON_EDIT"
+  fi
+  GH_TITLE="$title" GH_BODY_FILE="$file" node -e "const fs=require('fs'); const body=fs.readFileSync(process.env.GH_BODY_FILE,'utf8'); fs.writeFileSync(process.env.GH_VIEW, JSON.stringify({title:process.env.GH_TITLE, body}));"
   exit 0
 fi
 echo "unexpected: $*" >&2
@@ -75,8 +89,53 @@ test('the footer manage adds is not part of the compared body', () => {
   assert.equal(stripFooter('# Sample\n\nHello'), '# Sample\n\nHello');
 });
 
+test('a note appended after the footer stays in the body', () => {
+  const appended = `${footer('# Sample\n\nHello')}\nNew requirement`;
+  assert.equal(stripFooter(appended), '# Sample\n\nHello\nNew requirement');
+  const last = { title: 'Sample', body: digest('# Sample\n\nHello'), branch: '' };
+  assert.equal(planSync({
+    localTitle: 'Sample',
+    localBody: '# Sample\n\nHello',
+    remoteTitle: 'Sample',
+    remoteBody: appended,
+    last,
+  }).action, 'pull');
+  assert.equal(planSync({
+    localTitle: 'Sample',
+    localBody: '# Sample\n\nFile edit',
+    remoteTitle: 'Sample',
+    remoteBody: appended,
+    last,
+  }).action, 'conflict');
+});
+
+test('a title is copied literally, including replacement tokens', () => {
+  const front = '---\ntitle: Old\n---\n';
+  assert.equal(setFrontTitle(front, 'Use $& $$ $\''), '---\ntitle: Use $& $$ $\'\n---\n');
+});
+
+test('a baseline recorded on another branch is not a local edit', () => {
+  const last = { title: 'Sample', body: digest('# Sample\n\nHello'), branch: 'work' };
+  assert.equal(planSync({
+    localTitle: 'Sample',
+    localBody: '# Sample\n\nOlder',
+    remoteTitle: 'Sample',
+    remoteBody: footer('# Sample\n\nHello'),
+    last,
+    branch: 'main',
+  }).action, 'conflict');
+  assert.equal(planSync({
+    localTitle: 'Sample',
+    localBody: '# Sample\n\nOlder',
+    remoteTitle: 'Sample',
+    remoteBody: footer('# Sample\n\nHello'),
+    last,
+    branch: 'work',
+  }).action, 'push');
+});
+
 test('a GitHub-only edit is a pull, a file-only edit is a push, and both is a stop', () => {
-  const last = { title: 'Sample', body: digest('# Sample\n\nHello') };
+  const last = { title: 'Sample', body: digest('# Sample\n\nHello'), branch: '' };
   assert.equal(planSync({
     localTitle: 'Sample',
     localBody: '# Sample\n\nHello',
@@ -177,6 +236,130 @@ test('dry-run prints a push and does not edit GitHub or the file', async () => {
     assert.notEqual(readFileSync(fixture.file, 'utf8'), before);
     const state = readFileSync(join(fixture.root, '.manage', '.sync-state.json'), 'utf8');
     assert.equal(JSON.parse(state)['10'].body, digest(body));
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('an edit saved during the push is not recorded as what GitHub received', async () => {
+  const body = '# Sample\n\nHello';
+  const fixture = layout(body, footer(body));
+  try {
+    await sync(fixture.env);
+    writeFileSync(fixture.file, sample('# Sample\n\nB'));
+    const hook = join(fixture.root, 'during-edit.sh');
+    writeFileSync(hook, `#!/bin/sh\ncat > '${fixture.file}' <<'END'\n${sample('# Sample\n\nC')}END`);
+    chmodSync(hook, 0o755);
+    writeFileSync(fixture.log, '');
+    const pushed = await sync({ ...fixture.env, GH_ON_EDIT: hook });
+    assert.match(pushed.stdout, /synced/);
+    assert.match(readFileSync(fixture.file, 'utf8'), /\nC\n/);
+    const state = JSON.parse(readFileSync(join(fixture.root, '.manage', '.sync-state.json'), 'utf8'));
+    assert.equal(state['10'].body, digest('# Sample\n\nB'));
+    writeFileSync(fixture.log, '');
+    const again = await sync(fixture.env);
+    assert.match(again.stdout, /synced/);
+    assert.equal(calls(fixture.log).some(line => line.startsWith('issue edit')), true);
+    assert.match(readFileSync(fixture.file, 'utf8'), /\nC\n/);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('pull leaves a file that changed after the plan', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-sync-'));
+  const file = join(root, 'issue.0010.sample.md');
+  const remote = join(root, 'remote.json');
+  const snap = join(root, 'snap.json');
+  const state = join(root, 'state.json');
+  writeFileSync(file, sample('# Sample\n\nNewer local'));
+  writeFileSync(remote, JSON.stringify({ title: 'From GitHub', body: footer('# Sample\n\nFrom GitHub') }));
+  writeFileSync(snap, JSON.stringify({
+    title: 'Sample',
+    body: '# Sample\n\nHello',
+    fileName: 'issue.0010.sample.md',
+  }));
+  try {
+    await assert.rejects(() => run('node', [
+      join(repo, 'scripts/manage-sync.mjs'), 'pull',
+      '--file', file,
+      '--remote', remote,
+      '--state', state,
+      '--number', '10',
+      '--snapshot', snap,
+      '--branch', 'main',
+    ]), error => {
+      assert.match(error.stderr, /nothing was written/);
+      return true;
+    });
+    assert.match(readFileSync(file, 'utf8'), /Newer local/);
+    assert.throws(() => readFileSync(state, 'utf8'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a note after the footer is pulled, and a conflict names both titles', async () => {
+  const body = '# Sample\n\nHello';
+  const fixture = layout(body, footer(body));
+  try {
+    await sync(fixture.env);
+    writeFileSync(fixture.view, JSON.stringify({ title: 'Use $&', body: `${footer(body)}\nNew requirement` }));
+    const pulled = await sync(fixture.env);
+    assert.match(pulled.stdout, /pulled/);
+    const pulledFile = readFileSync(fixture.file, 'utf8');
+    assert.match(pulledFile, /title: Use \$&$/m);
+    assert.match(pulledFile, /New requirement/);
+    assert.doesNotMatch(pulledFile, /source of truth/);
+
+    writeFileSync(fixture.file, sample('# Sample\n\nFile edit', 'Use $&'));
+    writeFileSync(fixture.view, JSON.stringify({
+      title: 'GitHub title',
+      body: `${footer('# Sample\n\nHello\nNew requirement')}\nAnother note`,
+    }));
+    writeFileSync(fixture.log, '');
+    await assert.rejects(() => sync(fixture.env), error => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /file title: Use \$&/);
+      assert.match(error.stderr, /GitHub title: GitHub title/);
+      assert.match(error.stderr, /Another note/);
+      assert.doesNotMatch(error.stderr, /source of truth/);
+      return true;
+    });
+    assert.match(readFileSync(fixture.file, 'utf8'), /File edit/);
+    assert.equal(calls(fixture.log).some(line => line.includes('edit')), false);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+async function git(root, args) {
+  await run('git', ['-C', root, '-c', 'user.email=orbit@example.com', '-c', 'user.name=Orbit', ...args]);
+}
+
+test('checking out another branch does not push its older file over a pulled edit', async () => {
+  const body = '# Sample\n\nHello';
+  const fixture = layout(body, footer(body));
+  try {
+    await git(fixture.root, ['init', '-b', 'work']);
+    await git(fixture.root, ['add', '.manage/issue.0010.sample.md']);
+    await git(fixture.root, ['commit', '-m', 'base']);
+    await sync(fixture.env);
+    writeFileSync(fixture.view, JSON.stringify({ title: 'Sample', body: footer('# Sample\n\nFrom GitHub') }));
+    await sync(fixture.env);
+    await git(fixture.root, ['add', '.manage/issue.0010.sample.md']);
+    await git(fixture.root, ['commit', '-m', 'pulled']);
+    await git(fixture.root, ['checkout', '-b', 'main', 'HEAD~1']);
+    writeFileSync(fixture.log, '');
+    await assert.rejects(() => sync(fixture.env), error => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /no record of the last sync/);
+      return true;
+    });
+    const file = readFileSync(fixture.file, 'utf8');
+    assert.match(file, /Hello/);
+    assert.doesNotMatch(file, /From GitHub/);
+    assert.equal(calls(fixture.log).some(line => line.includes('edit')), false);
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
   }
