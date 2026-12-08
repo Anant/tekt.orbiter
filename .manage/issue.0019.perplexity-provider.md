@@ -47,3 +47,12 @@ work. Launch alone is small and useful; import is where the cost and the fragili
 Launch: Perplexity appears in New chat behind a setting, its links validate on both sides, and the
 tests cover it. Import: only once a list endpoint has been observed and recorded, and the scanner
 fails loudly when it moves.
+
+---
+
+**Scope update Dec 7, 2026 (Rahul): cross-provider per #90**
+
+The original intent stays: Perplexity launch in New chat, and import once a list endpoint is observed and recorded. The providers that must work first are now Claude, ChatGPT, Grok and Grok Bot, all first-class. Perplexity is the next provider after those four, so it no longer comes "in place of deeper Grok work".
+
+- Build Perplexity on the same provider model used for the four, so it gets the same import, indexing, search, organize/rename and open-in-provider behavior.
+- Track its gaps the same way, on the #90 checklist.

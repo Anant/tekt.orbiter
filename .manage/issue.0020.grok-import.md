@@ -38,3 +38,14 @@ them. It matters only to someone who uses Grok heavily, which is why it waits.
 
 A list endpoint has been observed from the user's own session and recorded, the scanner reads it
 with the same loud failures as the others, and Grok chats import with working links.
+
+---
+
+**Scope update Dec 7, 2026 (Rahul): cross-provider per #90**
+
+The original intent stays: Grok conversations imported and saved like Claude and ChatGPT chats. Grok is no longer backlog. Claude, ChatGPT, Grok and Grok Bot are all first-class providers.
+
+- Grok chat import shipped in v0.3.0-alpha.3 (PR #79, issue #78 closed).
+- Still open here: Grok projects (#83) and Grok Bot, which #83 tracks as a project with a `bot:` prefix or a bot icon.
+- The ruled-out line about scheduling Grok ahead of ChatGPT and Claude no longer applies: Grok is scheduled alongside them in roadmap chunk C.
+- Check progress against the #90 provider × feature checklist.
