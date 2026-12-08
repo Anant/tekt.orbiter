@@ -35,3 +35,13 @@ cookies, or keys leave the browser.
 - The stub reporting `skipped` just to empty the queue. A waiting row stays `queued` until #76
   claims it.
 - Applying a rename the person has not been shown.
+
+---
+
+**Scope update Dec 7, 2026 (Rahul): cross-provider per #90**
+
+The original intent stays: queued renames are approved by the person and applied by Orbit Link in their own browser. The scope now covers Claude, ChatGPT, Grok and Grok Bot as first-class providers:
+
+- grok.com joins chatgpt.com and claude.ai in the official-host allowlist; Grok Bot is covered when it has a rename surface, otherwise the gap is documented on #90.
+- The rename instructions can be queued by any connected assistant over the local MCP server, not only Claude Desktop (#88).
+- Per-provider results follow the #90 checklist (organize/rename row).
