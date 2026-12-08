@@ -1,6 +1,6 @@
 //! Writes the Orbiter entry into Claude Desktop's MCP config, after copying the file aside.
 //!
-//! The entry is a command and an argument. The pairing token stays in Orbit's database: putting
+//! The entry is a command and an argument. The pairing token stays in Orbiter's database: putting
 //! it in this file would copy a credential into a config the user may sync or paste into a chat.
 
 use serde_json::{json, Value};
@@ -19,8 +19,9 @@ pub fn default_config_path() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("ORBIT_CLAUDE_CONFIG").filter(|path| !path.is_empty()) {
         return Ok(PathBuf::from(path));
     }
-    let home = crate::paths::home_dir()
-        .ok_or("Could not find your home folder, so Orbit cannot find Claude Desktop's config.")?;
+    let home = crate::paths::home_dir().ok_or(
+        "Could not find your home folder, so Orbiter cannot find Claude Desktop's config.",
+    )?;
     let path = if cfg!(target_os = "macos") {
         home.join("Library")
             .join("Application Support")
@@ -47,13 +48,13 @@ pub fn default_config_path() -> Result<PathBuf, String> {
 pub fn install(config: &Path, command: &Path) -> Result<Report, String> {
     if command.as_os_str().is_empty() {
         return Err(
-            "Orbit could not find its own program, so Claude Desktop was not changed.".into(),
+            "Orbiter could not find its own program, so Claude Desktop was not changed.".into(),
         );
     }
     let command_text = command.to_string_lossy().to_string();
     if command_text.contains('\n') {
         return Err(
-            "Orbit's program path contains a newline, so Claude Desktop was not changed.".into(),
+            "Orbiter's program path contains a newline, so Claude Desktop was not changed.".into(),
         );
     }
     let existing = if config.exists() {
@@ -79,14 +80,14 @@ pub fn install(config: &Path, command: &Path) -> Result<Report, String> {
     };
     let Some(object) = root.as_object_mut() else {
         return Err(format!(
-            "{} is not a JSON object, so Orbit left it alone.",
+            "{} is not a JSON object, so Orbiter left it alone.",
             config.display()
         ));
     };
     let servers = object.entry("mcpServers".to_string()).or_insert(json!({}));
     if !servers.is_object() {
         return Err(format!(
-            "mcpServers in {} is not a JSON object, so Orbit left the file alone.",
+            "mcpServers in {} is not a JSON object, so Orbiter left the file alone.",
             config.display()
         ));
     }
@@ -300,13 +301,66 @@ pub fn describe(report: &Report) -> String {
 
 fn current_program() -> Result<PathBuf, String> {
     // An AppImage runs from a temporary mount. `current_exe` points inside that mount, which is
-    // gone after Orbit exits, so Claude Desktop would be left with a command that does not exist.
+    // gone after Orbiter exits, so Claude Desktop would be left with a command that does not exist.
     if let Some(path) = std::env::var_os("APPIMAGE").filter(|path| !path.is_empty()) {
         return Ok(PathBuf::from(path));
     }
     std::env::current_exe().map_err(|e| {
-        format!("Orbit could not find its own program ({e}), so Claude Desktop was not changed.")
+        format!("Orbiter could not find its own program ({e}), so Claude Desktop was not changed.")
     })
+}
+
+/// True when `command` is the alpha.3 program path.
+///
+/// The default NSIS and MSI installs lived in a folder named `Orbit`
+/// (`…\Orbit\Orbit.exe`, including `Program Files\Orbit`). A custom MSI
+/// directory still installed the program as `Orbit.exe`, because alpha.3 had
+/// no `mainBinaryName`. `Orbit.app` is the old Mac bundle. `Orbiter` and
+/// `Orbiter.app` are the new locations and are not retired.
+pub fn retired_orbit_program(command: &str) -> bool {
+    let lower = command.replace('\\', "/").to_ascii_lowercase();
+    if lower
+        .split('/')
+        .any(|segment| segment == "orbiter" || segment == "orbiter.app")
+    {
+        return false;
+    }
+    if lower.ends_with("/orbit/orbit.exe") || lower.ends_with("/orbit.exe") {
+        return true;
+    }
+    lower.contains("/orbit.app/") && lower.ends_with("/orbit")
+}
+
+/// If Claude Desktop still points at the alpha.3 program and that file is gone, point it at
+/// `current`. A missing config, a command that still exists, or any other path is left alone.
+pub fn retarget_retired_command(config: &Path, current: &Path) -> Result<bool, String> {
+    if !config.is_file() || !current.is_file() {
+        return Ok(false);
+    }
+    let raw = match fs::read_to_string(config) {
+        Ok(raw) => raw,
+        Err(_) => return Ok(false),
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(false);
+    };
+    let Some(command) = root
+        .get("mcpServers")
+        .and_then(|servers| servers.get("Orbiter"))
+        .and_then(|entry| entry.get("command"))
+        .and_then(|value| value.as_str())
+    else {
+        return Ok(false);
+    };
+    if !retired_orbit_program(command) || Path::new(command).exists() {
+        return Ok(false);
+    }
+    install(config, current)?;
+    Ok(true)
+}
+
+pub fn retarget_retired_install() -> Result<bool, String> {
+    retarget_retired_command(&default_config_path()?, &current_program()?)
 }
 
 pub fn install_default() -> Result<String, String> {
@@ -411,5 +465,106 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".bak-"))
             .count();
         assert_eq!(backups, 0);
+    }
+
+    #[test]
+    fn a_retired_orbit_program_is_the_old_install_folder_only() {
+        assert!(retired_orbit_program(
+            r"C:\Users\a\AppData\Local\Orbit\orbit.exe"
+        ));
+        assert!(retired_orbit_program(r"C:\Program Files\Orbit\Orbit.exe"));
+        assert!(retired_orbit_program(r"D:\Tools\Orbit.exe"));
+        assert!(!retired_orbit_program(
+            r"C:\Users\a\AppData\Local\Orbiter\orbit.exe"
+        ));
+        assert!(!retired_orbit_program(
+            r"C:\Program Files\Orbiter\orbit.exe"
+        ));
+        assert!(!retired_orbit_program("/usr/local/bin/orbit"));
+        assert!(retired_orbit_program(
+            "/Applications/Orbit.app/Contents/MacOS/orbit"
+        ));
+        assert!(retired_orbit_program(
+            "/applications/orbit.app/Contents/MacOS/orbit"
+        ));
+        assert!(!retired_orbit_program(
+            "/Applications/Orbiter.app/Contents/MacOS/orbit"
+        ));
+    }
+
+    #[test]
+    fn a_missing_retired_command_is_pointed_at_the_new_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("claude_desktop_config.json");
+        // `orbit` and `Orbit` are the same path on a case-insensitive disk, so the
+        // new program and the still-installed alpha.3 folder stay in different directories.
+        let current = dir.path().join("new").join("orbit.exe");
+        fs::create_dir_all(current.parent().unwrap()).unwrap();
+        fs::write(&current, b"bin").unwrap();
+        let original = json!({
+            "mcpServers": {
+                "Other": { "command": "keep-me" },
+                "Orbiter": { "command": r"C:\Users\a\AppData\Local\Orbit\orbit.exe", "args": ["mcp"] }
+            }
+        });
+        fs::write(&config, serde_json::to_string_pretty(&original).unwrap()).unwrap();
+        assert!(retarget_retired_command(&config, &current).unwrap());
+        let written: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(written["mcpServers"]["Other"]["command"], "keep-me");
+        assert_eq!(
+            written["mcpServers"]["Orbiter"]["command"],
+            serde_json::Value::String(current.to_string_lossy().into_owned())
+        );
+
+        let msi = json!({
+            "mcpServers": {
+                "Other": { "command": "keep-me" },
+                "Orbiter": { "command": r"C:\Program Files\Orbit\Orbit.exe", "args": ["mcp"] }
+            }
+        });
+        fs::write(&config, serde_json::to_string_pretty(&msi).unwrap()).unwrap();
+        assert!(retarget_retired_command(&config, &current).unwrap());
+        let moved: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(moved["mcpServers"]["Other"]["command"], "keep-me");
+        assert_eq!(
+            moved["mcpServers"]["Orbiter"]["command"],
+            serde_json::Value::String(current.to_string_lossy().into_owned())
+        );
+
+        let custom = json!({
+            "mcpServers": { "Orbiter": { "command": r"D:\Tools\Orbit.exe", "args": ["mcp"] } }
+        });
+        fs::write(&config, serde_json::to_string_pretty(&custom).unwrap()).unwrap();
+        assert!(retarget_retired_command(&config, &current).unwrap());
+
+        let current_name = json!({
+            "mcpServers": { "Orbiter": { "command": r"C:\Program Files\Orbiter\orbit.exe", "args": ["mcp"] } }
+        });
+        fs::write(
+            &config,
+            serde_json::to_string_pretty(&current_name).unwrap(),
+        )
+        .unwrap();
+        assert!(!retarget_retired_command(&config, &current).unwrap());
+        let kept_new: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(
+            kept_new["mcpServers"]["Orbiter"]["command"],
+            current_name["mcpServers"]["Orbiter"]["command"]
+        );
+
+        fs::write(&config, serde_json::to_string_pretty(&original).unwrap()).unwrap();
+        let live = dir.path().join("old").join("Orbit").join("orbit.exe");
+        fs::create_dir_all(live.parent().unwrap()).unwrap();
+        fs::write(&live, b"old").unwrap();
+        let still_there = json!({
+            "mcpServers": { "Orbiter": { "command": live.to_string_lossy(), "args": ["mcp"] } }
+        });
+        fs::write(&config, serde_json::to_string_pretty(&still_there).unwrap()).unwrap();
+        assert!(!retarget_retired_command(&config, &current).unwrap());
+        let kept: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(
+            kept["mcpServers"]["Orbiter"]["command"],
+            still_there["mcpServers"]["Orbiter"]["command"]
+        );
     }
 }

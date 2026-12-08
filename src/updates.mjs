@@ -1,4 +1,4 @@
-// How Orbit notices a newer build, and a newer Orbit Link, without installing either by itself.
+// How Orbiter notices a newer build, and a newer Orbiter Link, without installing either by itself.
 //
 // GitHub's /releases/latest skips prereleases, so a check there would never offer alpha.4 to
 // someone on alpha.3. The endpoint is a release named `updater` whose latest.json is replaced
@@ -11,7 +11,7 @@ export const UPDATE_ENDPOINT =
 /** Launch checks once. A running app checks again on this interval. */
 export const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-/** Orbit Link version shipped beside this app. The manifest's extensionVersion is compared to it. */
+/** Orbiter Link version shipped beside this app. The manifest's extensionVersion is compared to it. */
 export const BUNDLED_EXTENSION_VERSION = '0.3.2';
 
 function parts(version) {

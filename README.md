@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="src-tauri/icons/128x128@2x.png" width="112" alt="Orbit robot icon" />
+<img src="src-tauri/icons/128x128@2x.png" width="112" alt="Orbiter robot icon" />
 
-# Orbit
+# Orbiter
 
-Repository: tekt.orbiter (formerly Anant/orbit). The app is still called Orbit.
+Repository: tekt.orbiter (formerly Anant/orbit). The app is still called Orbiter.
 
 **A tiny robot on your desktop that starts, finds and organises your AI chats.**
 
-Claude · ChatGPT · Codex · Claude Code. Bring your own subscription or API key. Orbit does not take one.
+Claude · ChatGPT · Codex · Claude Code. Bring your own subscription or API key. Orbiter does not take one.
 
 [![Latest release](https://img.shields.io/github/v/release/Anant/tekt.orbiter?label=download&color=2ea98f)](https://github.com/Anant/tekt.orbiter/releases/latest)
 [![CI](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml/badge.svg)](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml)
@@ -17,24 +17,24 @@ Claude · ChatGPT · Codex · Claude Code. Bring your own subscription or API ke
 ![Linux](https://img.shields.io/badge/Linux-AppImage%20%7C%20deb-FCC624?logo=linux&logoColor=black)
 ![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-24C8DB?logo=tauri&logoColor=white)
 
-<img src="docs/screenshots/demo.gif" width="360" alt="Orbit: resting, finding and filtering 1081 saved chats, a project and its chats, and the robot turned off" />
+<img src="docs/screenshots/demo.gif" width="360" alt="Orbiter: resting, finding and filtering 1081 saved chats, a project and its chats, and the robot turned off" />
 
-**[⬇ Download Orbit](https://github.com/Anant/tekt.orbiter/releases/latest)**
+**[⬇ Download Orbiter](https://github.com/Anant/tekt.orbiter/releases/latest)**
 
 </div>
 
 ---
 
-## Why Orbit?
+## Why Orbiter?
 
-Your AI conversations are scattered across browser tabs, apps and terminals. Orbit sits quietly in a corner of your screen and keeps them one click away.
+Your AI conversations are scattered across browser tabs, apps and terminals. Orbiter sits quietly in a corner of your screen and keeps them one click away.
 
 | | |
 | --- | --- |
 | 💬 **New chat in one click** | Open Claude, ChatGPT or Grok on their official sites, already signed in as you. |
 | 🔎 **Find anything you saved** | Save a conversation link once, then search it by title, note, tool or project. Press **Ctrl/Cmd + K** to search. |
 | 📁 **Projects that remember** | Keep a folder and its related chats together. Open the folder or launch your coding tool right there. |
-| 🛡 **Your subscription or your own key** | Orbit does not take an API key. Claude Code and Codex launch when they are signed in with your plan, or with a key you already have. |
+| 🛡 **Your subscription or your own key** | Orbiter does not take an API key. Claude Code and Codex launch when they are signed in with your plan, or with a key you already have. |
 | 🖥 **Everywhere you work** | Native app for Windows, macOS and Linux. Small, always on top, and out of the way. |
 | 🔒 **Local and private** | Everything is stored on your computer. No account, no cloud, no tracking. |
 
@@ -56,7 +56,7 @@ holding 1081 saved chats and projects.
 <code>docs/screenshots/capture/capture.py</code> runs it in Firefox on a virtual display with Tauri's
 bridge stubbed, and drives it through Marionette. The workspace in the pictures is synthetic — it
 has the same shape as a real one (1081 entries, the same split between tools) and none of its
-content, because what Orbit stores is the titles of someone's conversations.</sub>
+content, because what Orbiter stores is the titles of someone's conversations.</sub>
 
 ## Download
 
@@ -64,12 +64,12 @@ Grab the file for your computer from the **[latest release](https://github.com/A
 
 | Your computer | File to download |
 | --- | --- |
-| 🪟 Windows 10 or 11 | `Orbit_…_x64-setup.exe` |
-| 🍎 Mac with Apple chip (M1 or newer) | `Orbit_…_aarch64.dmg` |
-| 🍎 Mac with Intel chip | `Orbit_…_x64.dmg` |
-| 🐧 Linux (any distro) | `Orbit_…_amd64.AppImage` |
-| 🐧 Ubuntu / Debian | `Orbit_…_amd64.deb` |
-| 🔗 Browser extension (Chrome / Edge / Firefox) | `Orbit-Link-….zip` and `Orbit-Link-….xpi` — see [Orbit Link](#orbit-link-the-browser-extension) |
+| 🪟 Windows 10 or 11 | `Orbiter_…_x64-setup.exe` |
+| 🍎 Mac with Apple chip (M1 or newer) | `Orbiter_…_aarch64.dmg` |
+| 🍎 Mac with Intel chip | `Orbiter_…_x64.dmg` |
+| 🐧 Linux (any distro) | `Orbiter_…_amd64.AppImage` |
+| 🐧 Ubuntu / Debian | `Orbiter_…_amd64.deb` |
+| 🔗 Browser extension (Chrome / Edge / Firefox) | `Orbiter-Link-….zip` and `Orbiter-Link-….xpi` — see [Orbiter Link](#orbiter-link-the-browser-extension) |
 
 The installable prerelease (DMG, EXE, MSI, Linux tarball, and a one-line installer, plus the local MCP server) is described in [INSTALL.md](INSTALL.md).
 
@@ -84,14 +84,14 @@ Apple menu → **About This Mac**. "Chip: Apple M…" means Apple chip; "Process
 The builds aren't code-signed yet, so your computer may warn you the first time:
 
 - **Windows:** "Windows protected your PC" → **More info** → **Run anyway**.
-- **Mac:** drag Orbit into **Applications** and open it. If macOS blocks it, open **System Settings → Privacy & Security** and click **Open Anyway**.
+- **Mac:** drag Orbiter into **Applications** and open it. If macOS blocks it, open **System Settings → Privacy & Security** and click **Open Anyway**.
 - **Linux AppImage:** right-click → **Properties** → allow running as a program, then double-click.
 
 ### Everyday use
 
 - **Hover** the pill to see the labels, and **click** one to open its panel. Click it again, or click the robot, to tuck it away.
-- **Drag** the robot, or any empty spot on the open panel, to move Orbit anywhere on screen. A quick click on the robot still opens and closes the panel.
-- **Ctrl + Shift + Space** (**Cmd + Shift + Space** on Mac) shows or hides Orbit from anywhere. It is also in the tray / menu bar.
+- **Drag** the robot, or any empty spot on the open panel, to move Orbiter anywhere on screen. A quick click on the robot still opens and closes the panel.
+- **Ctrl + Shift + Space** (**Cmd + Shift + Space** on Mac) shows or hides Orbiter from anywhere. It is also in the tray / menu bar.
 
 ## Claude Code and Codex
 
@@ -100,30 +100,30 @@ below are built and tested, but are not offered in the UI while the browser exte
 import settle; [issue #5](https://github.com/Anant/tekt.orbiter/issues/5) tracks bringing them back.
 Projects saved with a coding tool keep their **Open coding tool** button.
 
-## How Orbit protects your subscriptions
+## How Orbiter protects your subscriptions
 
-Orbit opens the **official** websites and the **official** local tools. It does not call a model API with a key of its own, does not store passwords or cookies, and does not ask you to paste an API key into Orbit. A key, when a tool needs one, stays with that tool: bring your own. The extension reads conversation and project *lists* when you ask it to import them, and never message content.
+Orbiter opens the **official** websites and the **official** local tools. It does not call a model API with a key of its own, does not store passwords or cookies, and does not ask you to paste an API key into Orbiter. A key, when a tool needs one, stays with that tool: bring your own. The extension reads conversation and project *lists* when you ask it to import them, and never message content.
 
-Before launching **Claude Code** or **Codex** in a project folder, Orbit asks the tool how it is signed in (`claude auth status`, `codex login status`):
+Before launching **Claude Code** or **Codex** in a project folder, Orbiter asks the tool how it is signed in (`claude auth status`, `codex login status`):
 
-| Tool reports | Orbit does |
+| Tool reports | Orbiter does |
 | --- | --- |
 | Signed in with your Claude / ChatGPT plan | Opens a terminal in the project folder and starts the tool |
 | Signed in with an API key | Doesn't launch. Explains how to switch, and offers the web version |
 | Signed out, or not installed | Doesn't launch. Shows how to sign in or install |
 | Anything unclear | Doesn't launch. Offers the web version |
 
-API-key environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) are removed from anything Orbit starts.
+API-key environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) are removed from anything Orbiter starts.
 
 ## Project context
 
-Orbit keeps its own context in the repository, in the [Arkitype](https://github.com/Anant/arkitype)
+Orbiter keeps its own context in the repository, in the [Arkitype](https://github.com/Anant/arkitype)
 layout, so the thinking travels with the source even though GitHub is where work is taken in:
 
 | Folder | What is in it |
 | --- | --- |
 | `.knowledge/` | What is true regardless of what is built — principles, and hard-won reference material about the providers' own endpoints |
-| `.arkitype/` | How Orbit is constituted, in layers: `00` identity, `01` infrastructure, `02` database, `03` software, `04` interface |
+| `.arkitype/` | How Orbiter is constituted, in layers: `00` identity, `01` infrastructure, `02` database, `03` software, `04` interface |
 | `.manage/` | What is to be done, one file per GitHub issue, plus `ROADMAP.md` |
 | `.archive/` | What was done |
 
@@ -144,7 +144,7 @@ pnpm build && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 
 Or open the repository in the devcontainer and skip installing any of it — **Reopen in Container**
 in VS Code, or a GitHub Codespace. It matches what CI builds on and brings its own desktop, since
-Orbit is a window rather than a web page: the app opens at <http://localhost:6080>. See
+Orbiter is a window rather than a web page: the app opens at <http://localhost:6080>. See
 [`.devcontainer/README.md`](.devcontainer/README.md).
 
 Built with React, TypeScript, Three.js, Tauri 2 (Rust) and SQLite. Saved work lives in your per-user app data folder (`md.tekt.orbit`).
@@ -179,14 +179,14 @@ The milestone grouping, proposed for review, is [ROADMAP.md](ROADMAP.md).
 
 ## Good to know
 
-- Find searches the links you saved in Orbit, not every past conversation in each service.
-- The robot's "camera" is decoration. Orbit never uses your webcam or screen.
+- Find searches the links you saved in Orbiter, not every past conversation in each service.
+- The robot's "camera" is decoration. Orbiter never uses your webcam or screen.
 - Each provider's own plan limits still apply.
 
-## Orbit Link, the browser extension
+## Orbiter Link, the browser extension
 
-Orbit runs a small service on `127.0.0.1` while it is open, and Orbit Link saves straight into it.
-Every release has it as `Orbit-Link-<version>.zip`; it is not in the browser stores yet.
+Orbiter runs a small service on `127.0.0.1` while it is open, and Orbiter Link saves straight into it.
+Every release has it as `Orbiter-Link-<version>.zip`; it is not in the browser stores yet.
 
 Unzip it into a folder you will keep — every browser here loads the **unzipped folder**, not the
 zip, and deleting the folder uninstalls the extension.
@@ -211,26 +211,26 @@ From a checkout, load the `browser-extension` folder the same way; on Firefox ch
 
 Then pair the browser once:
 
-1. In Orbit, open **Preferences → Browser extension → Pair a browser**. Pairing stays open for 60 seconds.
-2. In the browser, open Orbit Link. The first time, click **Allow Orbit access** so it may reach `127.0.0.1`, then click **Pair with Orbit**.
+1. In Orbiter, open **Preferences → Browser extension → Pair a browser**. Pairing stays open for 60 seconds.
+2. In the browser, open Orbiter Link. The first time, click **Allow Orbiter access** so it may reach `127.0.0.1`, then click **Pair with Orbiter**.
 
-After that, **Save this chat** sends the title and link to Orbit and it appears in **Find** straight away.
-If Orbit is closed, the chat waits in the extension and is sent the next time you open the popup with
-Orbit running.
+After that, **Save this chat** sends the title and link to Orbiter and it appears in **Find** straight away.
+If Orbiter is closed, the chat waits in the extension and is sent the next time you open the popup with
+Orbiter running.
 
 ### Importing the chats and projects you already have
 
 **Import existing chats and projects** reads your Claude and ChatGPT conversation *and* project
-lists and sends every title and link to Orbit in one pass. The browser asks for access to those two
+lists and sends every title and link to Orbiter in one pass. The browser asks for access to those two
 sites the first time, and the import runs in the background, so you can close the popup while it
-works. Anything Orbit already has is skipped, so running it again is safe and costs nothing.
+works. Anything Orbiter already has is skipped, so running it again is safe and costs nothing.
 
 It reads only the lists — titles, ids and dates. Message content is never requested. It uses the
 endpoints each site's own sidebar uses, through the session already in your browser, so nothing asks
 for a password and no API key is involved.
 
 Each service's **projects are read before its chats**, and a chat that belongs to a project is filed
-under it, so opening a project in Orbit shows the conversations that live there. A chat Orbit already
+under it, so opening a project in Orbiter shows the conversations that live there. A chat Orbiter already
 had gains that link the next time you import — nothing else about it is touched, so a title you
 edited or an entry you pinned stays as you left it.
 
@@ -238,7 +238,7 @@ The four lists are read independently, so one failing never costs the others. Th
 worth knowing, because all three have bitten a real import:
 
 - A Claude account usually has **more than one organization** — a Console one beside the claude.ai
-  one — and only some will serve a chat list; the rest answer 403. Orbit tries every organization and
+  one — and only some will serve a chat list; the rest answer 403. Orbiter tries every organization and
   keeps whatever answers, so a personal and a team workspace both come in.
 - ChatGPT's project list is **cursor-paged**, not offset-paged. Reading only its first page is why
   an earlier import found five projects and stopped; every page is followed now.
@@ -247,7 +247,7 @@ worth knowing, because all three have bitten a real import:
   status, and the field *names* (never values) of the first row it held. Pasting that into an issue
   is enough to fix a mapping.
 
-Web chat only: Claude Code and Codex are launched from Orbit itself rather than saved from a
+Web chat only: Claude Code and Codex are launched from Orbiter itself rather than saved from a
 browser. [Issue #5](https://github.com/Anant/tekt.orbiter/issues/5) tracks supporting them.
 
 ### What the service will and will not do
@@ -264,18 +264,18 @@ browser. [Issue #5](https://github.com/Anant/tekt.orbiter/issues/5) tracks suppo
 - It accepts conversations and projects only. A browser cannot pin entries or set local folders, and
   it can file a chat only under a project that is really there — a link naming anything else is
   dropped and the chat is saved loose.
-- **Preferences → Forget paired browsers** gives Orbit a new token, so every browser must pair again.
+- **Preferences → Forget paired browsers** gives Orbiter a new token, so every browser must pair again.
 - The window and the service write to the same storage. A window save keeps any entry it has not
   seen rather than overwriting it, so an import running while you work cannot lose entries.
 
-Orbit's own **Workspace backup** export and **Import saved work** are unchanged, for moving a
+Orbiter's own **Workspace backup** export and **Import saved work** are unchanged, for moving a
 workspace between computers.
 
 ## License
 
-Orbit is source-available under the [Business Source License 1.1](LICENSE). It is not an
+Orbiter is source-available under the [Business Source License 1.1](LICENSE). It is not an
 open-source license. Keep [LICENSE](LICENSE) and [NOTICE](NOTICE), and display the attribution in
 `NOTICE`, wherever you distribute it. You may run it for yourself and for customers as consulting
-or integration work. A commercial hosted service whose main value is Orbit needs a commercial
+or integration work. A commercial hosted service whose main value is Orbiter needs a commercial
 license from Anant Corporation. Versions convert to Apache 2.0 on 2030-10-30, or four years after
 first public release, whichever comes first. Plain-English summary: [LICENSING.md](LICENSING.md).

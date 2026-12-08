@@ -65,7 +65,7 @@ export function fragmentFromSignatures({ version, tag, repo, files }) {
   return { version, platforms };
 }
 
-/** Every platform, one version, and the Orbit Link version a person still has to load by hand. */
+/** Every platform, one version, and the Orbiter Link version a person still has to load by hand. */
 export function assembleManifest(fragments, { extensionVersion, pubDate, notes }) {
   const platforms = {};
   let version = '';
@@ -82,10 +82,10 @@ export function assembleManifest(fragments, { extensionVersion, pubDate, notes }
   for (const platform of UPDATE_PLATFORMS) {
     if (!platforms[platform]) throw Error(`The update manifest is missing ${platform}.`);
   }
-  if (!extensionVersion) throw Error('The update manifest has no Orbit Link version.');
+  if (!extensionVersion) throw Error('The update manifest has no Orbiter Link version.');
   return {
     version,
-    notes: notes ?? `Orbit ${version}. Orbit Link ${extensionVersion}.`,
+    notes: notes ?? `Orbiter ${version}. Orbiter Link ${extensionVersion}.`,
     pub_date: pubDate,
     extensionVersion,
     platforms,

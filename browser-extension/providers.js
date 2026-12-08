@@ -282,7 +282,7 @@ function claudeChats(ask, onProgress, context = newContext()) {
           title: title(row.name ?? row.summary, 'Saved conversation'),
           url: `https://claude.ai/chat/${row.uuid}`,
           updated: toMillis(row.updated_at ?? row.created_at),
-          // Orbit files a chat under the project it already belongs to in the service.
+          // Orbiter files a chat under the project it already belongs to in the service.
           projectId: project ? `claude-project-${project}` : (context.links.get(id) ?? ''),
         };
       },
@@ -298,7 +298,7 @@ function claudeProjects(ask, onProgress, context = newContext()) {
     pages(
       ask,
       `https://claude.ai/api/organizations/${uuid}/projects`,
-      // Archived projects stay in the service rather than cluttering Orbit.
+      // Archived projects stay in the service rather than cluttering Orbiter.
       row => {
         if (typeof row?.uuid !== 'string' || row.archived_at || row.is_archived) return null;
         const id = `claude-project-${row.uuid}`;
@@ -491,11 +491,11 @@ async function grokChats(ask, onProgress) {
 }
 
 /**
- * Projects come before chats for each service, and Orbit saves them in that order, so a chat can be
+ * Projects come before chats for each service, and Orbiter saves them in that order, so a chat can be
  * filed under a project that is already there.
  *
  * `sweeps` says this list can be deleted against once the read reached the end. A safety cap or a
- * refused workspace marks the list incomplete, and that read is not swept: Orbit would otherwise
+ * refused workspace marks the list incomplete, and that read is not swept: Orbiter would otherwise
  * delete entries it never saw. Chat lists carry `confirm` instead and are swept only when two
  * complete reads name the same ids. The companion applies that sweep to the row store, and refuses
  * one that would take too much.

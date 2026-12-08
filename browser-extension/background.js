@@ -116,7 +116,7 @@ async function scan(scanner, onProgress, context) {
 
 /**
  * A project list is swept only when that read reached the end. Chat lists are read twice, and
- * Orbit is asked to remove what is missing only when both reads are complete and name the same
+ * Orbiter is asked to remove what is missing only when both reads are complete and name the same
  * ids. The row store is what that removal edits.
  */
 function scanNotes(...lists) {
@@ -170,8 +170,8 @@ async function runImport() {
   try {
     const port = await findOrbit();
     const { token } = await stored('token');
-    if (!port) throw Error('Orbit is not running.');
-    if (!token) throw Error('Pair this browser with Orbit first.');
+    if (!port) throw Error('Orbiter is not running.');
+    if (!token) throw Error('Pair this browser with Orbiter first.');
 
     const granted = await api.permissions.contains({ origins: [...new Set(SCANNERS.map(s => s.origin))] });
     if (!granted) throw Error('Permission to read your chat lists was not granted.');
@@ -223,7 +223,7 @@ async function runImport() {
         renamed += sent.renamed;
         removed += sent.removed;
         // A refused sweep is the one thing here the user has to hear about: the list read short,
-        // so Orbit is still showing entries the provider may no longer have.
+        // so Orbiter is still showing entries the provider may no longer have.
         if (sent.refused) problems.push(`${scanner.label}: ${sent.refused}`);
       } catch (failure) {
         trace.push({ scanner: scanner.id, requests: failure.trace ?? [] });

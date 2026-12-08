@@ -17,20 +17,22 @@ actions are managed. The Type column uses the repository labels
 spec before anyone builds) and [`execute`](https://github.com/Anant/tekt.orbiter/labels/execute)
 (ready to build).
 
-**What Orbiter is.** A desktop companion (the Orbit robot) and the Orbit Link browser extension
+**What Orbiter is.** A desktop companion (the Orbiter robot) and the Orbiter Link browser extension
 that start, find and organise a person's AI chats (ChatGPT, Claude, Grok, later more) on their own
 subscriptions, keep them in a local index, and, over the milestones below, sync that index to the
 person's own bookmarks (Linkwarden, through tekt.leaves), run the browser on their behalf, let
 people share an index by joining an "orbit", and finally archive everything.
 
-**Names.** Repository: `tekt.orbiter` (renamed from `orbit`). Product, window title, installer files,
-extension ("Orbit Link"), bundle identifier (`md.tekt.orbit`) and Firefox add-on id are unchanged for
-now, so installed copies keep their data and pairing. See "Rename safety" in the pull request.
+**Names.** Repository: `tekt.orbiter`. The packaged app is Orbiter and the extension is Orbiter Link:
+window and tray titles, installers, `Orbiter.app`, and the Windows install folder. The program and
+its process stay `orbit`, as do `md.tekt.orbit`, `orbit.sqlite`, `ORBIT_*`, `orbit-v1`, the Firefox
+id `orbit@anant.us`, the `"orbit": true` health marker, and the updater feed. An alpha.3 install
+updates in place and keeps its index and its paired browser.
 
 ## Shipped (v0.1.x)
 
 Floating robot widget with New chat / Find / Projects; native app for Windows, macOS, Linux;
-Orbit Link extension (save from Chrome/Edge/Firefox, import existing Claude and ChatGPT chats and
+Orbiter Link extension (save from Chrome/Edge/Firefox, import existing Claude and ChatGPT chats and
 projects); index mirrors the provider (renames refreshed, removed projects dropped). Details in
 `CHANGELOG.md`.
 
@@ -46,7 +48,7 @@ is deferred.
 | Per-item storage with timestamps and tombstones | #6 | EXECUTE | The row store is in. It is what the window and the companion write |
 | Chat deleted or archived at the provider leaves the index | #9 | EXECUTE | Projects sweep on one read. Chats, including Grok, are removed only when two reads name the same ids |
 | One workspace API used by the frontend itself | #7 | EXECUTE | After #6. Not the same as the MCP server |
-| Search Orbit and start a chat from the extension popup | #10 | EXECUTE | `GET /search` on the row store. Grok is included |
+| Search Orbiter and start a chat from the extension popup | #10 | EXECUTE | `GET /search` on the row store. Grok is included |
 | Focus the filter on Find / Projects | #32 | EXECUTE | The caret is in the filter when Find or Projects opens |
 | Push and pull the index file to S3 | [#73](https://github.com/Anant/tekt.orbiter/issues/73) | EXECUTE | The index file itself, in v0.2 |
 | Install instructions: show where to get and how to load the extension | #46 | EXECUTE | Install-page draft already exists in `.manage` |
@@ -66,21 +68,21 @@ Goal: one index across accounts and kinds of chat, with chats started in the rig
 | Naming convention for synced files and organised chats | [#54](https://github.com/Anant/tekt.orbiter/issues/54) | CLARIFY | Written convention: `<prefix><area/project> - <outcome>` |
 | Rename and organise chats into tasks, routines, reference and projects | [#55](https://github.com/Anant/tekt.orbiter/issues/55) | CLARIFY | After [#54](https://github.com/Anant/tekt.orbiter/issues/54); decide manual-confirm vs automatic |
 | One-download install | [#75](https://github.com/Anant/tekt.orbiter/issues/75) | EXECUTE | DMG, EXE, MSI, tar.gz, and the curl installer. In the v0.3 prerelease |
-| Orbit Link applies queued renames | [#76](https://github.com/Anant/tekt.orbiter/issues/76) | EXECUTE | The queue contract is documented. The browser does not apply a rename yet |
+| Orbiter Link applies queued renames | [#76](https://github.com/Anant/tekt.orbiter/issues/76) | EXECUTE | The queue contract is documented. The browser does not apply a rename yet |
 | Grok history import | [#78](https://github.com/Anant/tekt.orbiter/issues/78) | EXECUTE | grok.com conversation list. x.com/i/grok is not scanned |
-| Update mechanism for the app and extension | #45, [#56](https://github.com/Anant/tekt.orbiter/issues/56) | settled | [#56](https://github.com/Anant/tekt.orbiter/issues/56) is settled: the Tauri updater, a signed manifest on GitHub releases, prereleases updating to newer prereleases. Orbit Link stays a zip the person loads; the app says when a newer one is published |
+| Update mechanism for the app and extension | #45, [#56](https://github.com/Anant/tekt.orbiter/issues/56) | settled | [#56](https://github.com/Anant/tekt.orbiter/issues/56) is settled: the Tauri updater, a signed manifest on GitHub releases, prereleases updating to newer prereleases. Orbiter Link stays a zip the person loads; the app says when a newer one is published |
 | Claude Code and Codex sessions | #5 | CLARIFY | Held by decision until signed-in machines are available |
 | Send a prompt to a found chat (prime, never submit) | #11 | CLARIFY | Can only be confirmed signed in |
 | Perplexity, Grok beyond the website | #19, #20 | CLARIFY | Backlog / potential |
 
 ## [v0.4](https://github.com/Anant/tekt.orbiter/milestone/3) — In-browser orchestration and MCP
 
-Goal: work happens in the person's own browser, through Orbit Link, and assistants talk to the
+Goal: work happens in the person's own browser, through Orbiter Link, and assistants talk to the
 local index over MCP. Orbiter does not drive a bundled or remote browser.
 
 | Item | Issue | Type | Notes |
 | --- | --- | --- | --- |
-| In-browser orchestration | #42 | CLARIFY | Reframed: Orbit Link works in the browser the person already uses. Not a bundled browser, and not a remote one |
+| In-browser orchestration | #42 | CLARIFY | Reframed: Orbiter Link works in the browser the person already uses. Not a bundled browser, and not a remote one |
 | Spec the first phase of #42 | [#57](https://github.com/Anant/tekt.orbiter/issues/57) | EXECUTE | The written first phase of in-browser orchestration |
 | MCP server for the index | [#74](https://github.com/Anant/tekt.orbiter/issues/74) | EXECUTE | Stdio and loopback HTTP on 127.0.0.1. Phase-one tools are in the v0.3 prerelease. This is its milestone |
 
@@ -137,5 +139,5 @@ Goal: everything a person has organised can be archived to storage they control.
 15. [#73](https://github.com/Anant/tekt.orbiter/issues/73) Push and pull the index file to S3 — [v0.2](https://github.com/Anant/tekt.orbiter/milestone/1)
 16. [#74](https://github.com/Anant/tekt.orbiter/issues/74) MCP server for the index — [v0.4](https://github.com/Anant/tekt.orbiter/milestone/3)
 17. [#75](https://github.com/Anant/tekt.orbiter/issues/75) One-download install — [v0.3](https://github.com/Anant/tekt.orbiter/milestone/2)
-18. [#76](https://github.com/Anant/tekt.orbiter/issues/76) Orbit Link applies queued renames — [v0.3](https://github.com/Anant/tekt.orbiter/milestone/2)
+18. [#76](https://github.com/Anant/tekt.orbiter/issues/76) Orbiter Link applies queued renames — [v0.3](https://github.com/Anant/tekt.orbiter/milestone/2)
 19. [#78](https://github.com/Anant/tekt.orbiter/issues/78) Grok history import — [v0.3](https://github.com/Anant/tekt.orbiter/milestone/2)

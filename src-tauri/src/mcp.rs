@@ -33,10 +33,10 @@ pub const PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18
 pub const LATEST_PROTOCOL: &str = "2025-11-25";
 
 const INSTRUCTIONS: &str =
-    "Orbit stores titles, links, notes and tags for the person's own chats. \
+    "Orbiter stores titles, links, notes and tags for the person's own chats. \
 It never returns chat messages, cookies, or keys. \
 propose_renames and queue_renames only queue a rename; they do not change the provider. \
-Orbit Link, in the person's browser, applies the queue. \
+Orbiter Link, in the person's browser, applies the queue. \
 A useful request is: organize my chats and propose renames.";
 
 pub fn handle(conn: &Connection, message: &Value) -> Option<Value> {
@@ -63,7 +63,7 @@ pub fn handle(conn: &Connection, message: &Value) -> Option<Value> {
         "tools/list" => Ok(json!({ "tools": tools() })),
         "tools/call" => call_tool(conn, &message["params"]),
         other => Err(format!(
-            "Orbit has no MCP method '{other}'. It implements initialize, ping, tools/list, and tools/call."
+            "Orbiter has no MCP method '{other}'. It implements initialize, ping, tools/list, and tools/call."
         )),
     };
     Some(match result {
@@ -199,7 +199,7 @@ fn call_tool(conn: &Connection, params: &Value) -> Result<Value, String> {
         "rename_status" => rename_status(conn, &arguments),
         "item_tag" => item_tag(conn, &arguments),
         other => Err(format!(
-            "Orbit has no tool '{other}'. It has index_list, index_search, propose_renames, queue_renames, rename_status, and item_tag."
+            "Orbiter has no tool '{other}'. It has index_list, index_search, propose_renames, queue_renames, rename_status, and item_tag."
         )),
     };
     Ok(match outcome {
@@ -237,7 +237,7 @@ fn banned_keys(value: &Value) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "Orbit refused the field '{}'. Tools take titles, links, ids, notes and tags, and never chat content, cookies, or keys.",
+            "Orbiter refused the field '{}'. Tools take titles, links, ids, notes and tags, and never chat content, cookies, or keys.",
             found.join(", ")
         ))
     }
@@ -288,7 +288,7 @@ fn provider_of(arguments: &Value) -> Result<Option<String>, String> {
                 Ok(Some(provider.to_string()))
             } else {
                 Err(format!(
-                    "Unknown service '{provider}'. Orbit knows claude, chatgpt, codex, claude-code, and grok."
+                    "Unknown service '{provider}'. Orbiter knows claude, chatgpt, codex, claude-code, and grok."
                 ))
             }
         }
@@ -417,13 +417,13 @@ pub fn serve(conn: &Connection) -> i32 {
             Ok(Some(message)) => message,
             Ok(None) => return 0,
             Err(error) => {
-                eprintln!("Orbit stopped reading MCP: {error}");
+                eprintln!("Orbiter stopped reading MCP: {error}");
                 return 1;
             }
         };
         if let Some(reply) = handle(conn, &message) {
             if let Err(error) = write_message(&mut output, &reply, framing.as_ref()) {
-                eprintln!("Orbit could not write an MCP reply: {error}");
+                eprintln!("Orbiter could not write an MCP reply: {error}");
                 return 1;
             }
         }
@@ -451,13 +451,12 @@ fn read_message(
             .strip_prefix("Content-Length:")
             .or_else(|| trimmed.strip_prefix("Content-Length:"))
         {
-            let length: usize = length
-                .trim()
-                .parse()
-                .map_err(|_| format!("Orbit could not read the MCP Content-Length '{trimmed}'."))?;
+            let length: usize = length.trim().parse().map_err(|_| {
+                format!("Orbiter could not read the MCP Content-Length '{trimmed}'.")
+            })?;
             if length > 1024 * 1024 {
                 return Err(
-                    "That MCP message is larger than 1 MB, so Orbit did not read it.".into(),
+                    "That MCP message is larger than 1 MB, so Orbiter did not read it.".into(),
                 );
             }
             loop {
@@ -485,7 +484,7 @@ fn read_message(
                 .map_err(|e| format!("The MCP message was not JSON: {e}"));
         }
         return Err(format!(
-            "Orbit could not read that MCP message. It expects one JSON object per line, or Content-Length framing. It got: {trimmed}"
+            "Orbiter could not read that MCP message. It expects one JSON object per line, or Content-Length framing. It got: {trimmed}"
         ));
     }
 }
@@ -525,7 +524,7 @@ pub fn cli(args: &[String]) -> i32 {
         },
         Some(other) => {
             eprintln!(
-                "Unknown Orbit command 'mcp {other}'. Use 'orbiter mcp' for the server, or 'orbiter mcp install' to connect Claude Desktop."
+                "Unknown Orbiter command 'mcp {other}'. Use 'orbiter mcp' for the server, or 'orbiter mcp install' to connect Claude Desktop."
             );
             2
         }

@@ -46,26 +46,26 @@ export default function Preferences({
     }
   };
   const detail = (id: string) => {
-    if (id === 'install-link') return service ? 'How to load the extension in this browser, and where the zip is. Orbit does not install it for you.' : 'The companion service is not running, so the steps page is unavailable.';
+    if (id === 'install-link') return service ? 'How to load the extension in this browser, and where the zip is. Orbiter does not install it for you.' : 'The companion service is not running, so the steps page is unavailable.';
     if (id === 'pair') {
       if (!service) return 'The companion service is not running, so saving from a browser is unavailable.';
-      if (pairing > 0) return `Pairing is open for ${pairing}s. Open Orbit Link in your browser and choose Pair with Orbit.`;
+      if (pairing > 0) return `Pairing is open for ${pairing}s. Open Orbiter Link in your browser and choose Pair with Orbiter.`;
       if (service.paired.length) return `Paired: ${service.paired.map(client => client.label).join(', ')}. Chats you save in a browser appear here.`;
       return 'Pair a browser once, then chats you save there appear here.';
     }
-    if (id === 'forget-pairing') return 'Orbit takes a new token. Browsers have to pair again, and a copied MCP connection has to be copied again.';
+    if (id === 'forget-pairing') return 'Orbiter takes a new token. Browsers have to pair again, and a copied MCP connection has to be copied again.';
     if (id === 'connect-claude') return 'Adds Orbiter as a local MCP server. The previous config file is copied beside it. Restart Claude Desktop after.';
     if (id === 'copy-connection') return 'Streamable HTTP for a local client. It contains the pairing token, so paste it into a client on this computer, not into a chat or a file you sync.';
     if (id === 'copy-url') return service ? `${mcpUrl(service.port)} No pairing token. Paste it into the client’s URL field.` : 'The companion service is not running, so there is no URL yet.';
     if (id === 'backup') return 'Export your saved links and projects.';
     if (id === 'sync') return 'Coming soon.';
-    if (id === 'restore') return 'Merge an Orbit backup.';
+    if (id === 'restore') return 'Merge an Orbiter backup.';
     return '';
   };
   const action = (id: string) => {
     if (id === 'install-link') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => service && onOpen(`http://127.0.0.1:${service.port}/`)}>Open steps</button>;
     if (id === 'pair' && pairing > 0) return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); onRefresh(); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>;
-    if (id === 'pair') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); onRefresh(); onNotice('Pairing is open for 60 seconds. Open Orbit Link in your browser and choose Pair with Orbit.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>;
+    if (id === 'pair') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); onRefresh(); onNotice('Pairing is open for 60 seconds. Open Orbiter Link in your browser and choose Pair with Orbiter.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>;
     if (id === 'forget-pairing') return <button type="button" className="icon-button" aria-label="Forget pairing" disabled={!enabled(id)} onClick={() => { void invoke('unpair_browsers').then(() => { onPairing(0); onRefresh(); onNotice('The pairing token was replaced. Browsers have to pair again, and a copied MCP connection has to be copied again.'); }).catch(() => onNotice('Could not forget the paired browsers.')); }}><Trash2 size={18} /></button>;
     if (id === 'connect-claude') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<string>('connect_claude_desktop').then(message => onNotice(message)).catch(() => onNotice('Could not connect Claude Desktop.')); }}>Connect</button>;
     if (id === 'copy-connection') return <button type="button" className="outline-button" aria-label="Copy connection JSON" disabled={!enabled(id)} onClick={() => void copy(id)}>Copy</button>;
@@ -82,11 +82,11 @@ export default function Preferences({
     {groups.map(group => <section className="preference-group" key={group.id} aria-labelledby={`pref-${group.id}`}>
       <h3 id={`pref-${group.id}`}>{group.title}</h3>
       {group.controls.map(control => <div className="setting" key={control.id}><span><strong>{control.label}</strong><small>{detail(control.id)}</small></span>{action(control.id)}</div>)}
-      {group.id === 'connect-link' && extensionNotice && <div className="setting"><span><strong>Orbit Link {extensionNotice}</strong><small>A newer extension is on this release. Load the new zip or xpi. Orbit does not install it for you.</small></span></div>}
+      {group.id === 'connect-link' && extensionNotice && <div className="setting"><span><strong>Orbiter Link {extensionNotice}</strong><small>A newer extension is on this release. Load the new zip or xpi. Orbiter does not install it for you.</small></span></div>}
     </section>)}
-    <div className="settings-note"><ShieldCheck size={20} /><p>Orbit opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
+    <div className="settings-note"><ShieldCheck size={20} /><p>Orbiter opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
     <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
-    <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbit removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
+    <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbiter removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
   </div>;
 }
 

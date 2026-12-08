@@ -1,6 +1,6 @@
 # Provider web endpoints — what is known
 
-Orbit's history import calls the endpoints each provider's own sidebar calls, through the session
+Orbiter's history import calls the endpoints each provider's own sidebar calls, through the session
 already in the user's browser. These are **internal and undocumented**. They change without notice.
 This note records what has actually been observed, so a future failure can be compared against a
 baseline instead of re-guessed.
@@ -17,7 +17,7 @@ organizations:
   note: >
     Returns several organizations for a normal account — a Console/API one beside the claude.ai
     one. Only some serve a chat list; the others answer 403. Taking the first row with a uuid is
-    the trap that made the first import fail with "signed-out". Orbit tries every organization,
+    the trap that made the first import fail with "signed-out". Orbiter tries every organization,
     chat-capable (capabilities includes "chat") first, and keeps whatever answers.
   corroboration: https://github.com/st1vms/unofficial-claude-api/issues/23
 chats:
@@ -94,7 +94,7 @@ project_link_on_a_chat:
 chats:
   path: /rest/app-chat/conversations?pageSize=60
   paging: pageToken from the previous nextPageToken; stop when it is missing or repeats
-  status: documented (xAI grok-build and current browser clients), not yet confirmed on a live Orbit import
+  status: documented (xAI grok-build and current browser clients), not yet confirmed on a live Orbiter import
   accepts: conversationId, title, modifyTime, createTime
   link: https://grok.com/c/<conversationId>
   note: >
@@ -113,7 +113,7 @@ Not by reading a spec — there isn't one. The sequence that worked:
 
 1. Run the import from the extension, which records a trace of every request, its status, and the
    **field names** of the first row it held (never values — see principle 2).
-2. Read that trace back out of the extension's own `storage.local`, and the result out of Orbit's
+2. Read that trace back out of the extension's own `storage.local`, and the result out of Orbiter's
    SQLite, instead of trusting the summary on screen.
 3. Compare. "ChatGPT projects: one call, response held `items|cursor`, 5 rows stored" is the whole
    diagnosis of a cursor-paging bug, and it needs no access to anyone's account.
@@ -147,9 +147,9 @@ do, not an edge case.
 observed: 2026-11-01
 
 Alongside the paged `projects` endpoint, `projects_v2` returns the non-archived projects only — 28
-where `projects?limit=100&offset=0` returned 41 rows of which 13 carried `archived_at`. Orbit does
+where `projects?limit=100&offset=0` returned 41 rows of which 13 carried `archived_at`. Orbiter does
 not use it: the paged endpoint already gives the archive flag, and filtering here is a decision
-Orbit would rather make than inherit. Recorded because a future `include_archived` argument on the
+Orbiter would rather make than inherit. Recorded because a future `include_archived` argument on the
 old endpoint, or its removal, would show up here first.
 
 ## A Console-only Claude organization answers 403, and that is correct

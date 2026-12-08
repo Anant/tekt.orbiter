@@ -1,5 +1,5 @@
 {
-  "name": "Orbit",
+  "name": "Orbiter",
   "build": { "dockerfile": "Dockerfile" },
 
   "features": {
@@ -12,7 +12,7 @@
       "targets": "x86_64-unknown-linux-gnu"
     },
     "ghcr.io/devcontainers/features/github-cli:1": {},
-    // Orbit is a window, not a web page. This serves a real desktop over noVNC at
+    // Orbiter is a window, not a web page. This serves a real desktop over noVNC at
     // http://localhost:6080 so `pnpm tauri dev` has somewhere to open.
     "ghcr.io/devcontainers/features/desktop-lite:1": {
       "password": "vscode",
@@ -37,7 +37,7 @@
   "portsAttributes": {
     "1420": { "label": "Vite dev server" },
     "6080": { "label": "Desktop (noVNC)", "onAutoForward": "notify" },
-    "41479": { "label": "Orbit companion service" }
+    "41479": { "label": "Orbiter companion service" }
   },
 
   // A named volume starts owned by root, so the first thing it needs is an owner.

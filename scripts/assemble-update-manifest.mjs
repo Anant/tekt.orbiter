@@ -22,4 +22,4 @@ const manifest = assembleManifest(fragmentsIn(dir), {
   pubDate: new Date().toISOString(),
 });
 writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`);
-console.log(`Wrote ${out} for ${manifest.version}, Orbit Link ${manifest.extensionVersion}.`);
+console.log(`Wrote ${out} for ${manifest.version}, Orbiter Link ${manifest.extensionVersion}.`);

@@ -1,12 +1,12 @@
-# Install Orbit
+# Install Orbiter
 
 This is the prerelease a person can hand to someone else as one download. The app is still
-**Orbit** (bundle id `md.tekt.orbit`). **Orbiter** is the name of the MCP server Claude Desktop
+**Orbiter** (bundle id `md.tekt.orbit`). **Orbiter** is the name of the MCP server Claude Desktop
 connects to, and of the `orbiter` command on your PATH. That command is the same program.
 
-Orbit never asks for an API key, never reads chat messages, and never drives a browser. It opens
-its own window, and it tells you how to load Orbit Link. Renames it queues are applied later by
-Orbit Link in the browser you already use. See [the rename queue](docs/rename-queue.md).
+Orbiter never asks for an API key, never reads chat messages, and never drives a browser. It opens
+its own window, and it tells you how to load Orbiter Link. Renames it queues are applied later by
+Orbiter Link in the browser you already use. See [the rename queue](docs/rename-queue.md).
 
 ## Download
 
@@ -15,11 +15,11 @@ From the [prerelease](https://github.com/Anant/tekt.orbiter/releases) (a tag suc
 
 | Your computer | File |
 | --- | --- |
-| Mac, Apple chip | `Orbit_*_aarch64.dmg` |
-| Mac, Intel | `Orbit_*_x64.dmg` |
-| Windows | `Orbit_*_x64-setup.exe` or `Orbit_*_x64_en-US.msi` |
-| Linux | `Orbit_*_amd64.tar.gz` (also `.AppImage` and `.deb` on the same release) |
-| Orbit Link | `Orbit-Link-*.zip` and `Orbit-Link-*.xpi` |
+| Mac, Apple chip | `Orbiter_*_aarch64.dmg` |
+| Mac, Intel | `Orbiter_*_x64.dmg` |
+| Windows | `Orbiter_*_x64-setup.exe` or `Orbiter_*_x64_en-US.msi` |
+| Linux | `Orbiter_*_amd64.tar.gz` (also `.AppImage` and `.deb` on the same release) |
+| Orbiter Link | `Orbiter-Link-*.zip` and `Orbiter-Link-*.xpi` |
 
 Not sure which Mac? Apple menu → About This Mac. "Chip: Apple" is the aarch64 disk image.
 "Processor: Intel" is the x64 one.
@@ -40,7 +40,7 @@ irm https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.3/insta
 ```
 
 The script puts `orbit` and `orbiter` on `~/.local/bin` (macOS and Linux) or runs the NSIS
-installer (Windows), starts Orbit if it is not already listening, and runs `orbiter mcp install`.
+installer (Windows), starts Orbiter if it is not already listening, and runs `orbiter mcp install`.
 It does not install Chrome, Edge, or Firefox, and it does not load the extension.
 
 Linux tarball needs WebKitGTK 4.1 (`libwebkit2gtk-4.1`). The `.deb` and AppImage on the same
@@ -53,15 +53,15 @@ Add `~/.local/bin` to `PATH` if `orbiter` is not found in a new terminal.
 
 These builds are not signed or notarized.
 
-- **macOS Gatekeeper.** Open the disk image and drag Orbit to Applications. If macOS says it
+- **macOS Gatekeeper.** Open the disk image and drag Orbiter to Applications. If macOS says it
   cannot be opened, go to **System Settings → Privacy & Security** and choose **Open Anyway**
-  next to Orbit. From a terminal, the same bypass is:
+  next to Orbiter. From a terminal, the same bypass is:
 
   ```sh
-  xattr -dr com.apple.quarantine /Applications/Orbit.app
+  xattr -dr com.apple.quarantine /Applications/Orbiter.app
   ```
 
-  Right-click Orbit in Applications and choose **Open** once if the button is not there yet.
+  Right-click Orbiter in Applications and choose **Open** once if the button is not there yet.
   `install.sh` clears the quarantine flag on the copy it makes. You still confirm the first open.
 
 - **Windows SmartScreen.** "Windows protected your PC" → **More info** → **Run anyway**.
@@ -70,21 +70,21 @@ These builds are not signed or notarized.
 
 - **Linux.** `chmod +x` the AppImage, or use the tarball the script already marks executable.
 
-## Orbit Link
+## Orbiter Link
 
-Orbit does not install the extension. Preferences → **Install Orbit Link** opens a page on
+Orbiter does not install the extension. Preferences → **Install Orbiter Link** opens a page on
 `http://127.0.0.1:<port>/` (the port is one of 41479–41483) that names the browser you are in
 and the address to paste. Those `chrome://` and `about:` addresses cannot be links.
 
-1. Download `Orbit-Link-<version>.zip` and unzip it into a folder you keep. Deleting the folder
+1. Download `Orbiter-Link-<version>.zip` and unzip it into a folder you keep. Deleting the folder
    uninstalls it. A git checkout can load `browser-extension/` instead.
 2. **Chrome, Edge, Brave, Vivaldi, Opera:** turn on Developer mode, choose **Load unpacked**, and
    select that folder. The zip is the store-ready archive; the browser still wants the folder.
 3. **Firefox:** `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** →
-   `Orbit-Link-<version>.xpi`, or the folder's `manifest.json`. Firefox drops a temporary add-on
+   `Orbiter-Link-<version>.xpi`, or the folder's `manifest.json`. Firefox drops a temporary add-on
    when it quits. The xpi is unsigned, so it is not a permanent install.
-4. In Orbit: Preferences → **Pair a browser**. In Orbit Link: **Allow Orbit access**, then
-   **Pair with Orbit**.
+4. In Orbiter: Preferences → **Pair a browser**. In Orbiter Link: **Allow Orbiter access**, then
+   **Pair with Orbiter**.
 
 **Import existing chats** reads Claude, ChatGPT, and Grok titles and links from the browser you
 are signed into. The first import asks for `claude.ai`, `chatgpt.com`, and `grok.com`. Grok's
@@ -94,17 +94,17 @@ The install page has no pairing token and no workspace in it.
 
 ## Updates
 
-Orbit checks `https://github.com/Anant/tekt.orbiter/releases/download/updater/latest.json` when it
+Orbiter checks `https://github.com/Anant/tekt.orbiter/releases/download/updater/latest.json` when it
 opens, and again every 6 hours while it stays open. That file is replaced on every release,
 including prereleases. GitHub's Latest release is not used, because it skips prereleases.
 
-When a newer version is signed with the key in the app, Orbit asks you to **Install and restart**
+When a newer version is signed with the key in the app, Orbiter asks you to **Install and restart**
 or **Not now**. It does not install by itself. A signature or manifest that does not verify is
 shown. A missed network check stays quiet.
 
-Orbit Link is still the zip or xpi you load yourself. When the manifest names a newer extension
-than the one this app was built with (0.3.2 in this build), Orbit says so and points at
-Preferences → Install Orbit Link.
+Orbiter Link is still the zip or xpi you load yourself. When the manifest names a newer extension
+than the one this app was built with (0.3.2 in this build), Orbiter says so and points at
+Preferences → Install Orbiter Link.
 
 The v0.3.0-alpha.2 install reports its version as 0.3.0. Semver treats that as newer than
 0.3.0-alpha.3, so that install will not offer this one. Install alpha.3 once. After that, a later
@@ -121,7 +121,7 @@ Either:
 Both write an `Orbiter` entry into Claude Desktop's config and, if the file already existed,
 copy it to `claude_desktop_config.json.bak-<time>` beside it. Other MCP servers in that file are
 left in place. The pairing token is not written into the config. `orbiter mcp` reads it from
-Orbit's own database, which is why Orbit has to have been opened once.
+Orbiter's own database, which is why Orbiter has to have been opened once.
 
 | System | Config |
 | --- | --- |
@@ -129,7 +129,7 @@ Orbit's own database, which is why Orbit has to have been opened once.
 | Windows | `%APPDATA%\Claude\claude_desktop_config.json` |
 | Linux | `~/.config/Claude/claude_desktop_config.json` |
 
-The entry runs the Orbit program with one argument, `mcp`, which speaks MCP on stdin. Restart
+The entry runs the Orbiter program with one argument, `mcp`, which speaks MCP on stdin. Restart
 Claude Desktop after connecting. Do not paste the URL connection into this file: Claude Desktop
 rejects a `url` entry, and a bad entry can drop the other servers.
 
@@ -263,21 +263,21 @@ They return titles, links, notes, and tags. They do not return a transcript.
 
 ## Sample prompt
 
-After Claude Desktop has restarted and Orbit is running, with some chats already saved:
+After Claude Desktop has restarted and Orbiter is running, with some chats already saved:
 
 > organize my chats and propose renames
 
 Claude can list and search the index, tag an item, and queue renames (`itemId`, `url`,
-`provider`, new title). It cannot read a transcript. A queued rename waits for Orbit Link.
+`provider`, new title). It cannot read a transcript. A queued rename waits for Orbiter Link.
 The popup says how many are waiting. It does not apply them: that is
 [issue #76](https://github.com/Anant/tekt.orbiter/issues/76).
 
 ## What is left for the browser
 
-Orbit Link's current build only **reads** `GET /renames?status=queued` and shows the count.
+Orbiter Link's current build only **reads** `GET /renames?status=queued` and shows the count.
 It does not claim a rename or change a title on chatgpt.com or claude.ai. The queue, the claim,
 and the result report are implemented and described in [docs/rename-queue.md](docs/rename-queue.md)
-so that work can plug in. When a result comes back as `applied`, Orbit updates the saved title.
+so that work can plug in. When a result comes back as `applied`, Orbiter updates the saved title.
 An older copy of the window does not put the previous title back.
 
 ## Checks that already ran

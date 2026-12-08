@@ -58,7 +58,7 @@ fn database_file(conn: &Connection) -> Result<PathBuf, String> {
         )
         .map_err(|e| e.to_string())?;
     if path.is_empty() {
-        return Err("Orbit's database has no file, so a backup cannot be written.".into());
+        return Err("Orbiter's database has no file, so a backup cannot be written.".into());
     }
     Ok(PathBuf::from(path))
 }
@@ -564,7 +564,7 @@ pub fn set_provider_title(conn: &Connection, id: &str, title: &str) -> Result<Va
     let updated = now_ms().max(stored.saturating_add(1));
     if tombstone_at(conn, id)?.is_some_and(|deleted| deleted >= updated) {
         return Err(format!(
-            "'{id}' was deleted, so Orbit did not change its title."
+            "'{id}' was deleted, so Orbiter did not change its title."
         ));
     }
     let changed = conn
@@ -575,7 +575,7 @@ pub fn set_provider_title(conn: &Connection, id: &str, title: &str) -> Result<Va
         .map_err(|e| e.to_string())?;
     if changed == 0 {
         return Err(format!(
-            "No saved chat has id '{id}', so Orbit did not change a title."
+            "No saved chat has id '{id}', so Orbiter did not change a title."
         ));
     }
     conn.query_row(

@@ -1,6 +1,6 @@
-//! Renames Orbit has queued and Orbit Link has not applied yet.
+//! Renames Orbiter has queued and Orbiter Link has not applied yet.
 //!
-//! Orbit records the instruction. The person's own browser applies it and reports what happened.
+//! Orbiter records the instruction. The person's own browser applies it and reports what happened.
 //! Nothing in this module opens a page or talks to a provider.
 
 use crate::providers;
@@ -70,7 +70,7 @@ pub struct Reported {
 
 pub fn ensure(conn: &Connection) -> Result<(), Fail> {
     conn.execute_batch(SCHEMA)
-        .map_err(|e| Fail::bad(format!("Orbit could not prepare the rename queue: {e}")))
+        .map_err(|e| Fail::bad(format!("Orbiter could not prepare the rename queue: {e}")))
 }
 
 fn now_ms() -> i64 {
@@ -141,7 +141,7 @@ pub fn queue(conn: &Connection, requests: &[Request]) -> Result<Vec<Value>, Fail
             .find(|item| item["id"].as_str() == Some(request.item_id.as_str()))
             .ok_or_else(|| {
                 Fail::bad(format!(
-                    "Rename {place} names '{id}', and Orbit has no saved chat with that id.",
+                    "Rename {place} names '{id}', and Orbiter has no saved chat with that id.",
                     id = request.item_id
                 ))
             })?;
@@ -162,7 +162,7 @@ pub fn queue(conn: &Connection, requests: &[Request]) -> Result<Vec<Value>, Fail
         let url =
             providers::validate_chat_url(&request.url, &request.provider).map_err(|reason| {
                 Fail::bad(format!(
-                    "Rename {place} has a link Orbit will not queue: {reason}"
+                    "Rename {place} has a link Orbiter will not queue: {reason}"
                 ))
             })?;
         let stored = item["url"].as_str().unwrap_or("");
@@ -255,7 +255,7 @@ pub fn list(conn: &Connection, status: Option<&str>) -> Result<Vec<Value>, Fail>
     if let Some(status) = status {
         if !STATUSES.contains(&status) {
             return Err(Fail::bad(format!(
-                "Unknown rename status '{status}'. Orbit uses {}.",
+                "Unknown rename status '{status}'. Orbiter uses {}.",
                 STATUSES.join(", ")
             )));
         }

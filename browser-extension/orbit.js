@@ -1,7 +1,7 @@
-// Talking to the Orbit companion service. Shared by the popup and the background scan.
+// Talking to the Orbiter companion service. Shared by the popup and the background scan.
 export const api = globalThis.browser ?? globalThis.chrome;
 
-// Orbit binds the first free port in this list, so the extension probes the same range.
+// Orbiter binds the first free port in this list, so the extension probes the same range.
 const PORTS = [41479, 41480, 41481, 41482, 41483];
 // A match pattern's host cannot carry a port, and a port-less one covers every port on the host.
 export const ORBIT_ORIGINS = ['http://127.0.0.1/*'];
@@ -11,7 +11,7 @@ export async function stored(keys) {
   return api.storage.local.get(keys);
 }
 
-/** Finds the port Orbit is listening on, preferring the one that answered last time. */
+/** Finds the port Orbiter is listening on, preferring the one that answered last time. */
 export async function findOrbit() {
   const { port: last } = await stored('port');
   const order = last ? [last, ...PORTS.filter(port => port !== last)] : PORTS;
@@ -44,19 +44,19 @@ export async function searchChats(port, token, query) {
   });
   if (response.status === 401) {
     await api.storage.local.remove('token');
-    throw Error('Orbit no longer recognises this browser. Pair it again.');
+    throw Error('Orbiter no longer recognises this browser. Pair it again.');
   }
-  if (response.status === 403) throw Error('Orbit refused this read.');
+  if (response.status === 403) throw Error('Orbiter refused this read.');
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw Error(body.error || 'Orbit could not search.');
+    throw Error(body.error || 'Orbiter could not search.');
   }
   const body = await response.json();
   return Array.isArray(body.matches) ? body.matches : [];
 }
 
 /**
- * Posts conversations to Orbit. Throws with a readable reason; a 401 also clears the stored token
+ * Posts conversations to Orbiter. Throws with a readable reason; a 401 also clears the stored token
  * so the popup asks to pair again.
  */
 export async function sendChats(port, token, items, sweep) {
@@ -68,11 +68,11 @@ export async function sendChats(port, token, items, sweep) {
   });
   if (response.status === 401) {
     await api.storage.local.remove('token');
-    throw Error('Orbit no longer recognises this browser. Pair it again.');
+    throw Error('Orbiter no longer recognises this browser. Pair it again.');
   }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw Error(body.error || 'Orbit could not save those chats.');
+    throw Error(body.error || 'Orbiter could not save those chats.');
   }
   return response.json();
 }
@@ -81,14 +81,14 @@ export async function sendChats(port, token, items, sweep) {
  * One request is capped, so a long history goes over in batches.
  *
  * `sweep` names the provider and kind this whole list covers. It is sent once, after the last
- * batch, and tells Orbit it may drop its other entries of that kind — which is the only way a
- * project deleted or archived upstream stops showing in Orbit. Orbit refuses a sweep that would
+ * batch, and tells Orbiter it may drop its other entries of that kind — which is the only way a
+ * project deleted or archived upstream stops showing in Orbiter. Orbiter refuses a sweep that would
  * take too much, and says so in `refused`.
  */
 export async function sendInBatches(port, token, items, size, onBatch, sweep) {
   let added = 0;
   let skipped = 0;
-  // Entries Orbit already had, which this pass filed under a project for the first time.
+  // Entries Orbiter already had, which this pass filed under a project for the first time.
   let linked = 0;
   // Entries whose title the provider has changed since they were saved.
   let renamed = 0;
@@ -120,7 +120,7 @@ export async function sendInBatches(port, token, items, size, onBatch, sweep) {
       linked,
       renamed,
       removed: 0,
-      refused: failure?.message || 'Orbit could not reconcile that list.',
+      refused: failure?.message || 'Orbiter could not reconcile that list.',
     };
   }
 }

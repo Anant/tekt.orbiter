@@ -47,7 +47,7 @@ Tracked in `.manage/issue.0008.upstream-renames.md`.
 
 ## Upstream deletes and archives — not yet handled, and the dangerous one
 
-A conversation deleted at the provider stays in Orbit forever and its link 404s. The obvious fix is
+A conversation deleted at the provider stays in Orbiter forever and its link 404s. The obvious fix is
 the data-loss bug waiting to happen:
 
 > **Never reconcile on a partial sweep.** A 403 from one organization, a dropped page, a 429, an

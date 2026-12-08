@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 globalThis.browser = { storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } } };
 const { sendInBatches } = await import('../browser-extension/orbit.js');
 
-/** Records every POST body and answers with counts Orbit would return. */
+/** Records every POST body and answers with counts Orbiter would return. */
 function recorder(reply = {}) {
   const calls = [];
   globalThis.fetch = async (url, init) => {
@@ -38,7 +38,7 @@ test('a sweep is sent once, after the batches, naming every id in the list', asy
   assert.equal(result.removed, 2);
 });
 
-test('a scanner with no sweep never asks Orbit to remove anything', async () => {
+test('a scanner with no sweep never asks Orbiter to remove anything', async () => {
   const calls = recorder();
   const result = await sendInBatches(1, 't', items, 2);
   assert.equal(calls.length, 3);

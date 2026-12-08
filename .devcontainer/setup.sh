@@ -12,7 +12,7 @@ pnpm install --frozen-lockfile
 python3 -c 'import PIL; print(f"Pillow {PIL.__version__}")' || echo 'Pillow missing'
 
 echo
-echo 'Orbit devcontainer ready.'
+echo 'Orbiter devcontainer ready.'
 printf '  %-22s %s\n' \
   'node'    "$(node -v)" \
   'pnpm'    "$(pnpm -v)" \

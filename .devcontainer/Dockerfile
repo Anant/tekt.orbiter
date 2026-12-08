@@ -3,7 +3,7 @@ FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04
 
 # 1. Tauri's own Linux prerequisites — the same list .github/workflows/ci.yml installs, plus the
 #    build toolchain and libsoup/javascriptcore that webkit2gtk links against.
-# 2. The GUI verification stack. Orbit is a desktop app: `xvfb` gives it a display, `x11-apps`
+# 2. The GUI verification stack. Orbiter is a desktop app: `xvfb` gives it a display, `x11-apps`
 #    provides xwd for captures, and xdotool drives it. docs/screenshots/capture/capture.py needs
 #    all three, and so does anyone checking a layout change without a monitor.
 # 3. sqlite3 to read the workspace, and Pillow for the capture script's image assembly.

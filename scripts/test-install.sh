@@ -58,13 +58,13 @@ mkdir -p "$TMP/pkg"
 cp "$BINARY" "$TMP/pkg/orbit"
 cp scripts/orbiter.sh "$TMP/pkg/orbiter"
 chmod +x "$TMP/pkg/orbit" "$TMP/pkg/orbiter"
-tar -C "$TMP/pkg" -czf "$TMP/Orbit.tar.gz" orbit orbiter
+tar -C "$TMP/pkg" -czf "$TMP/Orbiter.tar.gz" orbit orbiter
 
 mkdir -p "$TMP/claude"
 printf '%s\n' '{"mcpServers":{"Other":{"command":"keep-me","args":["--stay"]}},"preferences":{"theme":"dark"}}' > "$TMP/claude/claude_desktop_config.json"
 
 ORBIT_TAG=v0.3.0-alpha.1 \
-ORBIT_LOCAL_TGZ="$TMP/Orbit.tar.gz" \
+ORBIT_LOCAL_TGZ="$TMP/Orbiter.tar.gz" \
 ORBIT_PREFIX="$TMP/home" \
 ORBIT_NO_START=1 \
 ORBIT_INSTALL_OS=linux \
@@ -103,7 +103,7 @@ if [ -n "${ORBIT_LOCAL_DMG:-}" ] && [ "$(uname -s)" = Darwin ]; then
   ORBIT_INSTALL_ARCH="$(uname -m)" \
   ORBIT_CLAUDE_CONFIG="$TMP/mac-claude/claude_desktop_config.json" \
     sh scripts/install.sh
-  test -d "$TMP/mac/Applications/Orbit.app"
+  test -d "$TMP/mac/Applications/Orbiter.app"
   test -x "$TMP/mac/.local/bin/orbiter" || test -L "$TMP/mac/.local/bin/orbiter"
   node --input-type=module -e '
 import fs from "node:fs";

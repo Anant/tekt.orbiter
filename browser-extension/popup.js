@@ -1,4 +1,4 @@
-// Saves the current conversation into Orbit's loopback companion service, and starts a one-off
+// Saves the current conversation into Orbiter's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, searchChats, sendChats, stored } from './orbit.js';
 import { NEW_CHATS, SCAN_ORIGINS, importSummary } from './providers.js';
@@ -11,13 +11,13 @@ const [saveButton, pairButton, connectButton, importButton, reportButton] =
   ['save', 'pair', 'connect', 'import', 'report'].map(el);
 
 let current = null; // The saveable conversation in the active tab, if any.
-let port = null;    // Where Orbit answered.
+let port = null;    // Where Orbiter answered.
 let token = null;   // Pairing token, once this browser is paired.
 let polling = null;
 
 /**
- * Mirrors the provider rules in `src/providers.mjs`; Orbit validates again before saving.
- * Web chats only: Claude Code and Codex are local coding tools, launched from Orbit itself.
+ * Mirrors the provider rules in `src/providers.mjs`; Orbiter validates again before saving.
+ * Web chats only: Claude Code and Codex are local coding tools, launched from Orbiter itself.
  */
 function conversation(tab) {
   const url = new URL(tab.url);
@@ -30,7 +30,7 @@ function conversation(tab) {
     throw Error('Open a conversation on Claude, ChatGPT or Grok first.');
   }
   if (url.pathname.startsWith('/code') || url.pathname.startsWith('/codex')) {
-    throw Error('Orbit saves web chats. Claude Code and Codex are launched from Orbit itself.');
+    throw Error('Orbiter saves web chats. Claude Code and Codex are launched from Orbiter itself.');
   }
   return { url: url.href, provider, hostname: url.hostname };
 }
@@ -53,11 +53,11 @@ async function setQueue(queue) {
 function showQueue(count) {
   queueHint.hidden = count === 0;
   queueHint.textContent = count === 1
-    ? '1 chat is waiting for Orbit. It will be sent when Orbit is running.'
-    : `${count} chats are waiting for Orbit. They will be sent when Orbit is running.`;
+    ? '1 chat is waiting for Orbiter. It will be sent when Orbiter is running.'
+    : `${count} chats are waiting for Orbiter. They will be sent when Orbiter is running.`;
 }
 
-/** Sends anything that was saved while Orbit was closed. */
+/** Sends anything that was saved while Orbiter was closed. */
 async function flush() {
   const waiting = await queued();
   if (!waiting.length || !token || !port) return;
@@ -65,8 +65,8 @@ async function flush() {
     await sendChats(port, token, waiting);
     await setQueue([]);
     message.textContent = waiting.length === 1
-      ? 'Sent the chat that was waiting for Orbit.'
-      : `Sent ${waiting.length} chats that were waiting for Orbit.`;
+      ? 'Sent the chat that was waiting for Orbiter.'
+      : `Sent ${waiting.length} chats that were waiting for Orbiter.`;
   } catch { /* Left in the queue for the next attempt. */ }
 }
 
@@ -79,7 +79,7 @@ async function hold(item) {
 /** The report a person can paste back when an import does not do what they expected. */
 function reportText(state) {
   const lines = [
-    `Orbit import ${new Date(state.at ?? Date.now()).toISOString()}`,
+    `Orbiter import ${new Date(state.at ?? Date.now()).toISOString()}`,
     `added ${state.added ?? 0}, already saved ${state.skipped ?? 0}, filed ${state.linked ?? 0}`,
   ];
   const listed = importSummary(state.counts);
@@ -114,7 +114,7 @@ function renderImport(state) {
     const listed = importSummary(state.counts);
     const problems = state.problems?.length ? ` ${state.problems.join(' ')}` : '';
     const filed = state.linked ? ` Filed ${state.linked} under their projects.` : '';
-    // Orbit shows what is there now, so a rename and a removal are results, not footnotes.
+    // Orbiter shows what is there now, so a rename and a removal are results, not footnotes.
     const renamed = state.renamed ? ` Renamed ${state.renamed}.` : '';
     const removed = state.removed ? ` Removed ${state.removed} no longer on the service.` : '';
     progress.textContent =
@@ -138,7 +138,7 @@ async function connect() {
 
   // Optional permissions are asked for from a click, in both browsers.
   if (!(await api.permissions.contains({ origins: ORBIT_ORIGINS }))) {
-    setStatus('Orbit needs your permission to reach this computer.', 'warn');
+    setStatus('Orbiter needs your permission to reach this computer.', 'warn');
     connectButton.hidden = false;
     return;
   }
@@ -146,17 +146,17 @@ async function connect() {
 
   port = await findOrbit();
   if (!port) {
-    setStatus('Orbit is not running. Saves wait here until it is.', 'warn');
+    setStatus('Orbiter is not running. Saves wait here until it is.', 'warn');
     return;
   }
   if (!token) {
-    setStatus('Orbit is running, but this browser is not paired yet.', 'warn');
+    setStatus('Orbiter is running, but this browser is not paired yet.', 'warn');
     pairButton.hidden = false;
     return;
   }
   pairButton.hidden = true;
   importButton.hidden = false;
-  setStatus('Connected to Orbit.', 'ok');
+  setStatus('Connected to Orbiter.', 'ok');
   renderImport((await stored('import')).import);
   await flush();
   await showRenames();
@@ -173,14 +173,14 @@ async function showRenames() {
     hint.textContent = summary;
   } catch (failure) {
     hint.hidden = false;
-    hint.textContent = failure.message || 'Orbit could not list queued renames.';
+    hint.textContent = failure.message || 'Orbiter could not list queued renames.';
   }
 }
 
 connectButton.addEventListener('click', async () => {
   try {
     if (!(await api.permissions.request({ origins: ORBIT_ORIGINS }))) {
-      message.textContent = 'Without that permission the extension cannot reach Orbit.';
+      message.textContent = 'Without that permission the extension cannot reach Orbiter.';
       return;
     }
     message.textContent = '';
@@ -195,18 +195,18 @@ pairButton.addEventListener('click', async () => {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/pair`);
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw Error(body.error || 'Orbit refused to pair.');
+    if (!response.ok) throw Error(body.error || 'Orbiter refused to pair.');
     token = body.token;
     await api.storage.local.set({ token });
     pairButton.hidden = true;
     importButton.hidden = false;
-    message.textContent = 'Paired with Orbit.';
-    setStatus('Connected to Orbit.', 'ok');
+    message.textContent = 'Paired with Orbiter.';
+    setStatus('Connected to Orbiter.', 'ok');
     await flush();
     await showRenames();
     await runFind();
   } catch (failure) {
-    message.textContent = failure.message || 'Could not pair with Orbit.';
+    message.textContent = failure.message || 'Could not pair with Orbiter.';
   } finally {
     pairButton.disabled = false;
   }
@@ -216,7 +216,7 @@ importButton.addEventListener('click', async () => {
   try {
     // Asked for only when it is used, so the permission prompt has an obvious reason.
     if (!(await api.permissions.request({ origins: SCAN_ORIGINS }))) {
-      message.textContent = 'Orbit needs access to your chat lists to import them.';
+      message.textContent = 'Orbiter needs access to your chat lists to import them.';
       return;
     }
     message.textContent = '';
@@ -258,12 +258,12 @@ saveButton.addEventListener('click', async () => {
     updated: Date.now(),
   };
   try {
-    if (!port) throw Error('Orbit is not running, so this chat is waiting here.');
-    if (!token) throw Error('This browser is not paired with Orbit yet, so this chat is waiting here.');
+    if (!port) throw Error('Orbiter is not running, so this chat is waiting here.');
+    if (!token) throw Error('This browser is not paired with Orbiter yet, so this chat is waiting here.');
     const { added, skipped } = await sendChats(port, token, [item]);
-    message.textContent = added ? 'Saved to Orbit.'
-      : skipped ? 'Orbit already has this chat.'
-      : 'Orbit did not accept this chat.';
+    message.textContent = added ? 'Saved to Orbiter.'
+      : skipped ? 'Orbiter already has this chat.'
+      : 'Orbiter did not accept this chat.';
   } catch (failure) {
     // Nothing is lost either way: the chat stays queued until a save succeeds.
     await hold(item);
@@ -338,7 +338,7 @@ function drawMatches(matches) {
 
 async function runFind() {
   if (!port || !token) {
-    findHint.textContent = 'Pair this browser to search what Orbit has saved.';
+    findHint.textContent = 'Pair this browser to search what Orbiter has saved.';
     results.replaceChildren();
     return;
   }
