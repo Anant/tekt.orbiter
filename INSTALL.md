@@ -155,7 +155,8 @@ string is ignored.
 and do not put it in a file you sync or commit. A home-directory config is the place these
 clients read. A project file (`.cursor/mcp.json`, `.codex/config.toml`) is the one that gets
 shared. The snippets below use `<pairing token>` as a placeholder; the button fills in the real
-token. Nothing in Orbiter writes that token to disk.
+token. The copy action does not write that token into a client config or a project file.
+Orbiter keeps it in its own database, which is what `orbiter mcp` reads.
 
 The URL is the port Orbiter is listening on now. If a later launch uses another port in that
 list, copy the URL and the connection again. A client that keeps posting to the old port sends

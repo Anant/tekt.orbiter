@@ -17,7 +17,8 @@ prerequisites: [issue.0074.local-mcp.md, issue.0087.preferences-groups.md]
 The URL a person copies is `http://127.0.0.1:<port>/mcp`. It has no pairing token, so pasting it
 into a URL field does not put the credential in a client log or a file. **Copy connection JSON**
 is the action that includes the token, in `headers.Authorization`, because that button is the
-explicit copy. Nothing writes either string to disk. Claude Desktop stays on stdio: Connect with
+explicit copy. The copy does not write that JSON to disk. The token already lives in Orbit's
+database, which is how `orbiter mcp` and the copy action read it. Claude Desktop stays on stdio: Connect with
 Claude still runs `orbiter mcp install`, which does not put the token in
 `claude_desktop_config.json`.
 
