@@ -7,7 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, sendInBatches, stored } from './orbit.js';
-import { SCANNERS, agreedChatSweep, asker, newContext, notesOf } from './providers.js';
+import { SCANNERS, agreedChatSweep, asker, isIncomplete, newContext, notesOf, projectSweep } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -115,8 +115,9 @@ async function scan(scanner, onProgress, context) {
 }
 
 /**
- * Project lists are complete in one read. Chat lists are read twice, and Orbit is asked to remove
- * what is missing only when both reads name the same ids. The row store is what that removal edits.
+ * A project list is swept only when that read reached the end. Chat lists are read twice, and
+ * Orbit is asked to remove what is missing only when both reads are complete and name the same
+ * ids. The row store is what that removal edits.
  */
 function scanNotes(...lists) {
   const seen = new Set();
@@ -133,7 +134,14 @@ function scanNotes(...lists) {
 
 async function readScanner(scanner, onProgress, context) {
   const first = await scan(scanner, onProgress, context);
-  if (!scanner.confirm) return { ...first, notes: scanNotes(first.found), sweep: scanner.sweeps ?? null, reason: null };
+  if (!scanner.confirm) {
+    return {
+      ...first,
+      notes: scanNotes(first.found),
+      sweep: projectSweep(scanner.sweeps, first.found),
+      reason: isIncomplete(first.found) ? 'the list stopped early, so nothing was removed.' : null,
+    };
+  }
   let second;
   try {
     second = await scan(scanner, onProgress, context);

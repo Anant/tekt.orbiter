@@ -35,6 +35,25 @@ export function annotate(list, note) {
   return list;
 }
 
+/**
+ * The read did not see the whole list. Separate from the note: a note is for the person, and not
+ * every note means entries are missing. A sweep must look at this, or it deletes what it never read.
+ */
+export function markIncomplete(list) {
+  Object.defineProperty(list, 'incomplete', { value: true, writable: true, configurable: true });
+  return list;
+}
+
+export function isIncomplete(list) {
+  return list?.incomplete === true;
+}
+
+/** A project list is safe to delete against only when that one read reached the end. */
+export function projectSweep(sweeps, list) {
+  if (!sweeps || isIncomplete(list)) return null;
+  return sweeps;
+}
+
 export function notesOf(list) {
   return Array.isArray(list?.notes) ? [...list.notes] : [];
 }
@@ -195,10 +214,10 @@ async function pages(ask, url, map, onProgress, into, seen) {
     if (rows.length < PAGE || !fresh) return into;
     await pause();
   }
-  return annotate(
+  return markIncomplete(annotate(
     into,
     `listed ${into.length} and stopped while the service still returned a full page, so later entries were not indexed`,
-  );
+  ));
 }
 
 /**
@@ -213,7 +232,6 @@ async function organisations(ask) {
     .filter(row => typeof row?.uuid === 'string')
     .map(row => ({
       uuid: row.uuid,
-      name: title(row.name, 'a workspace'),
       capabilities: Array.isArray(row.capabilities) ? row.capabilities : [],
     }));
   if (!all.length) throw Error('could not read your Claude account. Open claude.ai and try again.');
@@ -235,15 +253,15 @@ async function eachOrganisation(ask, onProgress, read) {
       await read(org.uuid, found, seen);
       onProgress(found.length);
     } catch (failure) {
-      refusals.push({ name: org.name, failure });
+      refusals.push(failure);
     }
   }
-  if (!found.length && refusals.length) throw refusals[0].failure;
+  if (!found.length && refusals.length) throw refusals[0];
   if (refusals.length) {
-    const names = refusals.map(entry => entry.name).filter(Boolean);
-    const which = names.length > 3 ? `${names.length} workspaces` : names.join(', ');
-    const why = refusals[0].failure?.message ? ` (${refusals[0].failure.message})` : '';
-    annotate(found, `could not read ${which}${why}, so what they hold was not indexed`);
+    // The workspace name stays out of the report. Copy import report pastes this note.
+    const which = refusals.length === 1 ? '1 workspace' : `${refusals.length} workspaces`;
+    const why = refusals[0]?.message ? ` (${refusals[0].message})` : '';
+    markIncomplete(annotate(found, `could not read ${which}${why}, so what they hold was not indexed`));
   }
   return found;
 }
@@ -398,10 +416,10 @@ async function chatgptProjects(ask, onProgress, context = newContext()) {
         await pause();
       }
       if (more) {
-        annotate(
+        markIncomplete(annotate(
           found,
           `listed ${found.length} and stopped while ChatGPT still had another page, so later projects were not indexed`,
-        );
+        ));
       }
       if (found.length) return found;
     } catch (failure) {
@@ -464,10 +482,10 @@ async function grokChats(ask, onProgress) {
     await pause();
   }
   if (more) {
-    annotate(
+    markIncomplete(annotate(
       found,
       `listed ${found.length} and stopped while grok.com still had another page, so later chats were not indexed`,
-    );
+    ));
   }
   return found;
 }
@@ -476,16 +494,16 @@ async function grokChats(ask, onProgress) {
  * Projects come before chats for each service, and Orbit saves them in that order, so a chat can be
  * filed under a project that is already there.
  *
- * `sweeps` says this list is complete enough to delete against: after it is sent, Orbit drops its
- * other entries of that provider and kind, so a project deleted or archived upstream stops showing.
- * Project lists carry `sweeps` directly: both come back in one short read. Chat lists, including
- * Grok, are walked by a cursor over a recency-ordered list, so they carry `confirm` instead and
- * are swept only when two consecutive reads name the same ids. The companion applies that sweep
- * to the row store, and refuses one that would take too much.
+ * `sweeps` says this list can be deleted against once the read reached the end. A safety cap or a
+ * refused workspace marks the list incomplete, and that read is not swept: Orbit would otherwise
+ * delete entries it never saw. Chat lists carry `confirm` instead and are swept only when two
+ * complete reads name the same ids. The companion applies that sweep to the row store, and refuses
+ * one that would take too much.
  */
 /**
  * A chat list is only safe to delete against when two complete reads name the same ids.
- * One walk of a recency-ordered list can miss a chat that moved pages while it was read.
+ * One walk of a recency-ordered list can miss a chat that moved pages while it was read, and a
+ * read that stopped early has not seen the entries a sweep would delete.
  */
 export function agreedChatSweep(provider, first, second) {
   const ids = items => [...new Set((items ?? []).map(item => item?.id).filter(Boolean))].sort();
@@ -502,6 +520,13 @@ export function agreedChatSweep(provider, first, second) {
     };
   }
   const same = left.length === right.length && left.every((id, index) => id === right[index]);
+  if (same && (isIncomplete(first) || isIncomplete(second))) {
+    return {
+      items: second,
+      sweep: null,
+      reason: 'a read stopped before the list ended, so nothing was removed.',
+    };
+  }
   if (!same) {
     return {
       items: second,

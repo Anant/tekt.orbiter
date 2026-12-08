@@ -25,7 +25,11 @@ pub const PORTS: &[u16] = &[41479, 41480, 41481, 41482, 41483];
 pub const BIND_HOST: &str = "127.0.0.1";
 /// How long `GET /pair` will hand out the token after the user asks for it.
 const PAIRING_WINDOW: Duration = Duration::from_secs(60);
-const MAX_BODY: usize = 256 * 1024;
+/// A finished import may name every id it read in one sweep. The extension stops at 200 pages of
+/// 100. `chatgpt-<uuid>` plus JSON quoting is 47 bytes, and 20_000 of those are 940_065. One
+/// mebibyte covers that list. The old 256 KiB cap rejected a 6_000-chat sweep and left deletions
+/// unapplied.
+const MAX_BODY: usize = 1024 * 1024;
 
 pub struct Service {
     pub port: u16,
@@ -1293,6 +1297,23 @@ mod tests {
             .unwrap();
         assert_eq!(chat_item["title"], "New name");
         assert_eq!(chat_item["projectId"], "p");
+    }
+
+    #[test]
+    fn a_finished_import_sweep_fits_in_one_request() {
+        let id = format!("chatgpt-{}", "12345678-1234-1234-1234-123456789abc");
+        let ids: Vec<String> = (0..20_000).map(|_| id.clone()).collect();
+        let body = serde_json::json!({
+            "items": [],
+            "sweep": { "provider": "chatgpt", "type": "chat", "ids": ids }
+        })
+        .to_string();
+        assert!(
+            body.len() <= MAX_BODY,
+            "sweep of {} bytes exceeds the {} byte request cap",
+            body.len(),
+            MAX_BODY
+        );
     }
 
     #[test]
