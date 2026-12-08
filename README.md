@@ -8,7 +8,7 @@ Repository: tekt.orbiter (formerly Anant/orbit). The app is still called Orbiter
 
 **A tiny robot on your desktop that starts, finds and organises your AI chats.**
 
-Claude · ChatGPT · Codex · Claude Code. Bring your own subscription or API key. Orbiter does not take one.
+Claude · ChatGPT · Grok · Grok Bot · Codex · Claude Code. Bring your own subscription or API key. Orbiter does not take one.
 
 [![Latest release](https://img.shields.io/github/v/release/Anant/tekt.orbiter?label=download&color=2ea98f)](https://github.com/Anant/tekt.orbiter/releases/latest)
 [![CI](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml/badge.svg)](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml)
@@ -57,6 +57,34 @@ holding 1081 saved chats and projects.
 bridge stubbed, and drives it through Marionette. The workspace in the pictures is synthetic — it
 has the same shape as a real one (1081 entries, the same split between tools) and none of its
 content, because what Orbiter stores is the titles of someone's conversations.</sub>
+
+### Setup, import, and Orbiter Link
+
+The same capture script, with `--readme`, takes the screens below from the current build. The
+titles are synthetic. Where a row names a provider, Claude, ChatGPT, and Grok are all in the list.
+
+The preferences picture is a taller window than the compact one, so Install Orbiter Link, Pair a
+browser, and the MCP connection fit in one frame. Rename approval is not built yet
+([#76](https://github.com/Anant/tekt.orbiter/issues/76)). Orbiter Link only counts the queue and
+says nothing has been renamed.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/screenshots/first-run.png" width="420" alt="Preferences with Install Orbiter Link, Pair a browser, and Copy MCP URL" /><br/><b>First run</b><br/>Install Orbiter Link, pair a browser, copy the MCP connection</td>
+    <td align="center" width="50%"><img src="docs/screenshots/search.png" width="420" alt="Find results for index from Claude, ChatGPT, and Grok" /><br/><b>Find</b><br/>search across Claude, ChatGPT, and Grok</td>
+  </tr>
+</table>
+
+<img src="docs/screenshots/import.png" width="880" alt="Orbiter Link reading a Grok import beside Find showing Claude, ChatGPT, and Grok chats" />
+
+**Import.** On the left, Orbiter Link is running **Import existing chats and projects** and is reading Grok. On the right, Find shows the synthetic titles that import saved, from Claude, ChatGPT, and Grok.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/screenshots/orbiter-link-popup.png" width="320" alt="Orbiter Link popup with search, Save this chat, and Import existing chats and projects" /><br/><b>Orbiter Link</b><br/>Save this chat, search, and import</td>
+    <td align="center" width="50%"><img src="docs/screenshots/rename-approval.png" width="320" alt="Orbiter Link popup saying 3 renames are queued and nothing has been renamed yet" /><br/><b>Queued renames</b><br/>the count only — approval is [#76](https://github.com/Anant/tekt.orbiter/issues/76)</td>
+  </tr>
+</table>
 
 ## Download
 
@@ -166,7 +194,7 @@ macOS signing and notarization switch on automatically once the repo has the `AP
 - [x] Native app for Windows, macOS and Linux, with installers on every tag
 - [x] Subscription check before launching Claude Code / Codex
 - [x] Save straight from Chrome, Edge and Firefox into the running app
-- [x] Import your existing Claude and ChatGPT web chats and projects in one click
+- [x] Import your existing Claude, ChatGPT, and Grok web chats, and Claude and ChatGPT projects, in one click
 - [ ] Per-item storage, so a renamed or deleted conversation can be kept in step
 - [ ] Edit saved chats and re-link moved project folders
 - [ ] One workspace API, and a workspace you can host and share
@@ -220,10 +248,11 @@ Orbiter running.
 
 ### Importing the chats and projects you already have
 
-**Import existing chats and projects** reads your Claude and ChatGPT conversation *and* project
-lists and sends every title and link to Orbiter in one pass. The browser asks for access to those two
-sites the first time, and the import runs in the background, so you can close the popup while it
-works. Anything Orbiter already has is skipped, so running it again is safe and costs nothing.
+**Import existing chats and projects** reads your Claude, ChatGPT, and Grok conversation lists,
+and your Claude and ChatGPT project lists, and sends every title and link to Orbiter in one pass.
+The browser asks for access to those sites the first time, and the import runs in the background,
+so you can close the popup while it works. Anything Orbiter already has is skipped, so running it
+again is safe and costs nothing.
 
 It reads only the lists — titles, ids and dates. Message content is never requested. It uses the
 endpoints each site's own sidebar uses, through the session already in your browser, so nothing asks
@@ -234,8 +263,9 @@ under it, so opening a project in Orbiter shows the conversations that live ther
 had gains that link the next time you import — nothing else about it is touched, so a title you
 edited or an entry you pinned stays as you left it.
 
-The four lists are read independently, so one failing never costs the others. Three details are
-worth knowing, because all three have bitten a real import:
+The five lists — Claude projects, Claude chats, ChatGPT projects, ChatGPT chats, and Grok chats —
+are read independently, so one failing never costs the others. Grok projects are not imported.
+Three details are worth knowing, because all three have bitten a real import:
 
 - A Claude account usually has **more than one organization** — a Console one beside the claude.ai
   one — and only some will serve a chat list; the rest answer 403. Orbiter tries every organization and
@@ -256,8 +286,8 @@ browser. [Issue #5](https://github.com/Anant/tekt.orbiter/issues/5) tracks suppo
 - Every save needs the pairing token **and** a browser-extension origin, so a web page that finds the
   port cannot read or write anything.
 - Only conversation titles and links are sent — never message content.
-- Saving one chat uses the active tab alone. Importing your history needs access to `claude.ai` and
-  `chatgpt.com`, which the browser asks for at the moment you start an import, not at install.
+- Saving one chat uses the active tab alone. Importing your history needs access to `claude.ai`,
+  `chatgpt.com`, and `grok.com`, which the browser asks for at the moment you start an import, not at install.
 - An import reads from the extension first. If a list comes back empty it runs the same requests
   inside a tab on the provider, where they are same-origin with your signed-in session; a tab opened
   for that is opened in the background and closed again.

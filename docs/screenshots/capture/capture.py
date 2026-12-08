@@ -7,9 +7,13 @@ Firefox's own automation protocol, length-prefixed JSON over a socket — so no 
 sent to the real desktop and the whole run is repeatable.
 
     pnpm build && python3 docs/screenshots/capture/capture.py [--real] [--keep]
+    pnpm build && python3 docs/screenshots/capture/capture.py --readme
 
 --real uses the live workspace from SQLite instead of the demo one. Only for looking at locally:
 the demo data exists because a README is published and Orbiter stores conversation titles.
+
+--readme captures the current screens (first run, import, search, the queued-rename count, and
+the Orbiter Link popup) and does not rewrite the older stills or demo.gif.
 """
 import argparse, base64, functools, io, json, os, pathlib, shutil, signal, socket, subprocess, sys, time
 
@@ -98,20 +102,26 @@ def real_workspace():
     return json.loads(raw)
 
 
-def build_harness(workspace):
+def build_harness(workspace, view=None, service=None, nonce=None):
     """Write dist/harness.html — the built index with the bridge stub injected ahead of the app."""
     index = (DIST / 'index.html').read_text()
     marker = '<script type="module"'
     if marker not in index:
         sys.exit('dist/index.html has no module script — run pnpm build first')
-    (DIST / 'harness-stub.js').write_text(stub_source(workspace))
-    harness = index.replace(marker, '<script src="./harness-stub.js"></script>\n    ' + marker, 1)
+    (DIST / 'harness-stub.js').write_text(stub_source(workspace, view, service))
+    # A new query so a second navigation does not keep the previous stub. Firefox caches the script.
+    src = './harness-stub.js' + (f'?{nonce}' if nonce else '')
+    harness = index.replace(marker, f'<script src="{src}"></script>\n    ' + marker, 1)
     (DIST / 'harness.html').write_text(harness)
 
 
-def stub_source(workspace):
-    return ('window.__ORBIT_WORKSPACE__ = ' + json.dumps(workspace, separators=(',', ':')) + ';\n'
-            + (HERE / 'stub.js').read_text())
+def stub_source(workspace, view=None, service=None):
+    prefix = 'window.__ORBIT_WORKSPACE__ = ' + json.dumps(workspace, separators=(',', ':')) + ';\n'
+    if view:
+        prefix += 'window.__ORBIT_VIEW__ = ' + json.dumps(view) + ';\n'
+    if service is not None:
+        prefix += 'window.__ORBIT_SERVICE__ = ' + json.dumps(service) + ';\n'
+    return prefix + (HERE / 'stub.js').read_text()
 
 
 # name, caption, and the script that puts the UI in that state.
@@ -164,8 +174,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--real', action='store_true', help='use the live SQLite workspace')
     parser.add_argument('--keep', action='store_true', help='keep the per-frame PNGs')
+    parser.add_argument('--readme', action='store_true',
+                        help='capture the current README screens without rewriting the older stills')
     parser.add_argument('--out', default=None, help='directory for the output (default docs/screenshots)')
     args = parser.parse_args()
+    if args.readme:
+        capture_readme(pathlib.Path(args.out) if args.out else OUT)
+        return
 
     sys.path.insert(0, str(HERE))
     import workspace as workspace_module
@@ -314,6 +329,429 @@ def animate(shots, target, width=360, hold=1900, tail=2600):
                optimize=True, disposal=2)
     size = target.stat().st_size / 1024
     print(f'{target.name}: {len(frames)} frames, {width}x{canvas_h}, {size:.0f} KB')
+
+
+# A first-run companion has the service up and no browser paired yet, so Pair a browser and the
+# MCP URL are both live. The port is the first one the real service tries.
+UNPAIRED = {'port': 41479, 'pairing_seconds': 0, 'paired': []}
+# Wide enough that Find is not compact: below 480 the row hides the provider name, and a shot of
+# "results across providers" has to say Claude, ChatGPT and Grok on the rows. 510×820 is the size
+# the window uses on a large display.
+WIDE = {'width': 510, 'height': 820}
+# Preferences from Install Orbiter Link through Copy MCP URL is taller than the panel at the
+# design height when the robot is on. A slightly taller window keeps the robot and shows the
+# whole setup block. The flat mark also fits, but an element-or-viewport crop of that layout
+# drops the panel.
+SETUP = {'width': 510, 'height': 940}
+POPUP_PORT = PORT + 1
+
+
+def capture_readme(out: pathlib.Path):
+    """The screens the README added for alpha.3: setup, import, search, and Orbiter Link.
+
+    Rename approval is not built (#76). The popup only counts queued renames, and that count is
+    what `rename-approval.png` shows.
+    """
+    sys.path.insert(0, str(HERE))
+    import workspace as workspace_module
+    data = workspace_module.readme_build()
+    print(f'{len(data["items"])} synthetic entries')
+    out.mkdir(parents=True, exist_ok=True)
+    scratch = pathlib.Path(os.environ.get('TMPDIR', '/tmp')) / 'orbit-readme-shots'
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir(parents=True)
+    popup_root = scratch / 'popup'
+    popup_root.mkdir()
+
+    # The wide widget is 510×820 css px. The popup document is taller than a browser action popup
+    # because this captures the whole page, not the clipped popup viewport. The display has to be
+    # roomier than either or Firefox scrolls the element into view and crops the top.
+    screen = f'{1600 * DPR}x{2000 * DPR}x24'
+    session = None
+    try:
+        session = start_session(screen)
+        client = Marionette(MARIONETTE)
+        show_widget(client, data, SETUP, UNPAIRED)
+        wait_robot(client)
+        open_settings(client)
+        placed = fit_setup(client)
+        if not setup_visible(placed):
+            raise RuntimeError(f'setup controls are not all in view: {placed}')
+        first = scratch / 'first-run.png'
+        shoot_widget(client, first)
+        require_text(client, 'body', ['Preferences.', 'Install Orbiter Link', 'Pair a browser',
+                                       'Copy MCP URL', 'http://127.0.0.1:41479/mcp', 'Orbiter'],
+                     where='first run')
+
+        show_widget(client, data, WIDE, UNPAIRED)
+        wait_robot(client)
+        open_find(client)
+        saved = scratch / 'saved.png'
+        shoot_widget(client, saved)
+        require_text(client, 'body', ['Find your work.', 'Claude', 'ChatGPT', 'Grok',
+                                       'Debugging Tauri transparent windows',
+                                       'SQLite WAL mode in practice', 'Notes on MV3 service workers'],
+                     where='imported chats')
+
+        type_search(client, 'index')
+        time.sleep(0.4)
+        search = scratch / 'search.png'
+        shoot_widget(client, search)
+        require_text(client, 'body', ['Find your work.', 'Planning a local index',
+                                       'Search ranking for the index', 'Notes on index pagination',
+                                       'Claude', 'ChatGPT', 'Grok'],
+                     where='search')
+
+        write_popup(popup_root, popup_state('ready'), 'ready')
+        show_popup(client, 'ready')
+        wait_popup(client, 'connected')
+        popup = scratch / 'popup.png'
+        shoot_popup(client, popup)
+        require_text(client, 'body', ['Orbiter', 'LINK', 'Save this chat',
+                                       'Import existing chats and projects',
+                                       'Planning a local index', 'claude', 'chatgpt', 'grok'],
+                     where='Orbiter Link popup')
+
+        write_popup(popup_root, popup_state('renames'), 'renames')
+        show_popup(client, 'renames')
+        wait_popup(client, 'renames')
+        queued = scratch / 'renames.png'
+        shoot_popup(client, queued)
+        require_text(client, 'body', ['3 renames are queued for this browser. '
+                                       'Nothing has been renamed yet.', 'Orbiter'],
+                     where='queued renames')
+
+        write_popup(popup_root, popup_state('importing'), 'importing')
+        show_popup(client, 'importing')
+        wait_popup(client, 'importing')
+        running = scratch / 'importing.png'
+        shoot_popup(client, running)
+        require_text(client, 'body', ['Import existing chats and projects', 'Reading grok:', 'Orbiter'],
+                     where='import')
+
+        forbid_bare_orbit(client)
+    finally:
+        if session:
+            stop_session(session)
+
+    flatten_png(first, out / 'first-run.png')
+    flatten_png(search, out / 'search.png')
+    flatten_png(popup, out / 'orbiter-link-popup.png')
+    flatten_png(queued, out / 'rename-approval.png')
+    # One file for the import bullet: the popup while it is reading, beside the chats that import
+    # saved. Both are captures; the gap is only so they read as two screens.
+    beside(running, saved, out / 'import.png')
+    print(f'wrote {out}')
+
+
+def popup_state(kind):
+    matches = [
+        {'title': 'Planning a local index', 'provider': 'claude', 'type': 'chat',
+         'url': 'https://claude.ai/chat/demo00002'},
+        {'title': 'Search ranking for the index', 'provider': 'chatgpt', 'type': 'chat',
+         'url': 'https://chatgpt.com/c/demo00002'},
+        {'title': 'Notes on index pagination', 'provider': 'grok', 'type': 'chat',
+         'url': 'https://grok.com/c/demo00002'},
+    ]
+    state = {
+        'query': 'index' if kind == 'ready' else '',
+        # Already-saved chats stay in the list while a later provider is still being read.
+        'matches': matches,
+        'renames': [{}, {}, {}] if kind == 'renames' else [],
+        'tab': {'url': 'https://claude.ai/chat/demo00001', 'title': 'Debugging Tauri transparent windows'},
+    }
+    if kind == 'importing':
+        # Grok is last in the scan, so a running import that has reached it has already listed the
+        # others. The progress line only names the list it is on.
+        state['import'] = {'running': True, 'provider': 'grok', 'found': 3, 'sent': 2}
+    return state
+
+
+def write_popup(root, state, kind):
+    extension = ROOT / 'browser-extension'
+    for name in ('popup.js', 'popup.css', 'orbit.js', 'providers.js', 'renames.js'):
+        shutil.copy(extension / name, root / name)
+    stub = 'window.__ORBIT_POPUP_STATE__ = ' + json.dumps(state) + ';\n' + (HERE / 'popup-stub.js').read_text()
+    (root / 'popup-stub.js').write_text(stub)
+    html = (extension / 'popup.html').read_text()
+    marker = '<script type="module"'
+    if marker not in html:
+        sys.exit('popup.html has no module script')
+    # The stub holds this shot's state. A stable script URL would keep the previous shot's copy.
+    html = html.replace(marker, f'<script src="./popup-stub.js?{kind}"></script>\n' + marker, 1)
+    (root / 'popup.html').write_text(html)
+
+
+def start_session(screen):
+    server = subprocess.Popen([sys.executable, '-m', 'http.server', str(PORT)], cwd=DIST,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    popup_dir = pathlib.Path(os.environ.get('TMPDIR', '/tmp')) / 'orbit-readme-shots' / 'popup'
+    popup_server = subprocess.Popen([sys.executable, '-m', 'http.server', str(POPUP_PORT)], cwd=popup_dir,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(['Xvfb', DISPLAY, '-screen', '0', screen, '-nolisten', 'tcp'],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    profile = pathlib.Path(os.environ.get('TMPDIR', '/tmp')) / 'orbit-shot-profile'
+    shutil.rmtree(profile, ignore_errors=True)
+    profile.mkdir(parents=True)
+    (profile / 'user.js').write_text('\n'.join(f'user_pref({k}, {v});' for k, v in [
+        ('"marionette.port"', MARIONETTE),
+        ('"layout.css.devPixelsPerPx"', f'"{DPR}"'),
+        ('"webgl.force-enabled"', 'true'),
+        ('"webgl.disabled"', 'false'),
+        ('"gfx.webrender.software"', 'true'),
+        ('"browser.shell.checkDefaultBrowser"', 'false'),
+        ('"browser.startup.homepage_override.mstone"', '"ignore"'),
+        ('"datareporting.policy.dataSubmissionEnabled"', 'false'),
+        ('"toolkit.telemetry.enabled"', 'false'),
+        ('"browser.aboutwelcome.enabled"', 'false'),
+        ('"browser.sessionstore.resume_from_crash"', 'false'),
+        ('"dom.disable_beforeunload"', 'true'),
+    ]))
+    env = {**os.environ, 'DISPLAY': DISPLAY, 'MOZ_ENABLE_WAYLAND': '0'}
+    log = pathlib.Path(os.environ.get('TMPDIR', '/tmp')) / 'orbit-shot-firefox.log'
+    firefox = subprocess.Popen(['firefox', '--kiosk', '--marionette', '--no-remote', '--new-instance',
+                                '--profile', str(profile), 'about:blank'],
+                               env=env, stdout=log.open('wb'), stderr=subprocess.STDOUT)
+    return (server, popup_server, xvfb, firefox)
+
+
+def stop_session(session):
+    for process in session:
+        process.send_signal(signal.SIGTERM)
+    for process in session:
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+    for leftover in ('harness.html', 'harness-stub.js'):
+        (DIST / leftover).unlink(missing_ok=True)
+
+
+def show_widget(client, data, view, service):
+    build_harness(data, view, service, nonce=time.time_ns())
+    client.send('WebDriver:Navigate', {'url': f'http://127.0.0.1:{PORT}/harness.html?{time.time_ns()}'})
+    if not wait_for(client, "return !!document.querySelector('.app.native');"):
+        raise RuntimeError('the native layout never appeared — is the stub reaching isTauri()?')
+    size = client.script("""
+      const node = document.querySelector('.app.native');
+      const box = node.getBoundingClientRect();
+      return [Math.round(box.width), Math.round(box.height), node.classList.contains('compact')];
+    """)
+    view_px = client.script("const v = window.visualViewport; return [Math.round(v.width), Math.round(v.height)];")
+    print(f'  widget {size[0]}x{size[1]} compact={size[2]} viewport {view_px[0]}x{view_px[1]}')
+    if size[0] != view['width']:
+        raise RuntimeError(f'widget is {size[0]}px wide — expected {view["width"]}')
+    if view_px[1] < view['height'] + 4:
+        raise RuntimeError(f'viewport is {view_px[1]}px tall and the widget is {view["height"]}px')
+
+
+def show_popup(client, kind):
+    # A fresh query so Firefox does not reuse the previous popup document.
+    client.send('WebDriver:Navigate', {'url': f'http://127.0.0.1:{POPUP_PORT}/popup.html?{kind}'})
+
+
+def wait_popup(client, kind):
+    if kind == 'importing':
+        source = """
+          const button = document.querySelector('#import');
+          const progress = document.querySelector('#progress');
+          return !!(button && !button.hidden && progress && !progress.hidden
+                    && progress.textContent.includes('Reading grok'));
+        """
+    elif kind == 'renames':
+        source = """
+          const hint = document.querySelector('#renames');
+          return !!(hint && !hint.hidden && hint.textContent.includes('queued'));
+        """
+    else:
+        source = """
+          const button = document.querySelector('#import');
+          const text = document.querySelector('#status-text');
+          return !!(button && !button.hidden && text && text.textContent.includes('Connected'));
+        """
+    if not wait_for(client, source, tries=40):
+        text = client.script("return document.body ? document.body.innerText : ''")
+        raise RuntimeError(f'Orbiter Link popup did not reach {kind}.\n{text[:800]}')
+
+
+def open_settings(client):
+    # The footer, and Settings, exist only once the panel is open. The robot opens it on a timer.
+    client.script("document.querySelector('.robot-button').click();")
+    if not wait_for(client, "return !!document.querySelector('.panel-footer button');"):
+        raise RuntimeError('the panel never opened')
+    client.script("""
+      const button = [...document.querySelectorAll('.panel-footer button')]
+        .find(item => item.textContent.trim() === 'Settings');
+      if (!button) throw new Error('no Settings button');
+      button.click();
+    """)
+    if not wait_for(client, "return document.body.innerText.includes('Install Orbiter Link');"):
+        text = client.script("return document.body.innerText.slice(0, 500);")
+        raise RuntimeError(f'Preferences never showed Install Orbiter Link\n{text}')
+
+
+def open_find(client):
+    # Find's own handler opens the panel, so the robot click is not what gets there.
+    client.script("document.querySelector('.pill button[aria-label=\"Find\"]').click();")
+    if not wait_for(client, "return document.body.innerText.includes('Find your work.');"):
+        text = client.script("return document.body.innerText.slice(0, 500);")
+        raise RuntimeError(f'Find never opened\n{text}')
+    time.sleep(0.4)
+
+
+def type_search(client, query):
+    literal = json.dumps(query)
+    client.script(f"""
+      const input = document.querySelector('.search-box input');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, {literal});
+      input.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    """)
+
+
+def setup_visible(placed):
+    return isinstance(placed, dict) and placed.get('install') and placed.get('pair') and placed.get('url')
+
+
+def wait_robot(client):
+    # The flat mark is the robot turned off. The 3D robot has to finish a frame or the stage is empty.
+    if client.script("return document.querySelector('.app').classList.contains('flat');"):
+        time.sleep(0.4)
+        return
+    if not wait_for(client, "return !!document.querySelector('.robot-render canvas');", tries=40):
+        raise RuntimeError('the robot never drew')
+    time.sleep(1.6)
+
+
+def fit_setup(client):
+    """Scroll Preferences so Install Orbiter Link, Pair a browser and Copy MCP URL are in view."""
+    placed = client.script("""
+      const body = document.querySelector('.panel-body');
+      const rows = [...document.querySelectorAll('.setting')];
+      const row = label => rows.find(item => item.querySelector('strong')?.textContent === label);
+      const first = row('Install Orbiter Link');
+      const last = row('Copy MCP URL');
+      const heading = document.querySelector('#pref-connect-link');
+      if (!body || !first || !last) return 'missing';
+      const span = () => last.getBoundingClientRect().bottom - (heading || first).getBoundingClientRect().top;
+      const anchor = heading || first;
+      const delta = anchor.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      body.scrollTop += delta - 4;
+      const room = body.clientHeight;
+      const overflow = Math.ceil(span() - room);
+      const box = body.getBoundingClientRect();
+      const visible = label => {
+        const node = row(label);
+        const rect = node.getBoundingClientRect();
+        return rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
+      };
+      return { overflow, room, span: Math.ceil(span()),
+               install: visible('Install Orbiter Link'), pair: visible('Pair a browser'),
+               url: visible('Copy MCP URL') };
+    """)
+    print(f'  preferences fit {placed}')
+    return placed
+
+
+def shoot_widget(client, path):
+    """Crop the viewport shot to the widget.
+
+    An element screenshot drops the panel: the node is there, and the viewport shows it, but the
+    element bitmap is only the robot. Backdrop-filter on a transparent window is the likely cause.
+    """
+    dismiss_toast(client)
+    box = client.script("""
+      const node = document.querySelector('.app.native');
+      const rect = node.getBoundingClientRect();
+      const view = window.visualViewport;
+      return [rect.x, rect.y, rect.width, rect.height, view.width, view.height,
+              document.querySelector('.app').className];
+    """)
+    Image = pillow()
+    image = Image.open(io.BytesIO(client.shot())).convert('RGBA')
+    scale_x = image.width / box[4]
+    scale_y = image.height / box[5]
+    crop_box = (
+        max(0, round(box[0] * scale_x)),
+        max(0, round(box[1] * scale_y)),
+        min(image.width, round((box[0] + box[2]) * scale_x)),
+        min(image.height, round((box[1] + box[3]) * scale_y)),
+    )
+    cropped = image.crop(crop_box)
+    print(f'  {path.name:18} {cropped.width}x{cropped.height}  {box[6]}  scale {scale_x:.2f}')
+    if cropped.width < 100 or cropped.height < 100:
+        raise RuntimeError(f'widget crop is {cropped.size} from viewport {image.size} and box {box}')
+    path.write_bytes(to_png(cropped))
+
+
+def shoot_popup(client, path):
+    height = client.script("""
+      const body = document.body;
+      const box = body.getBoundingClientRect();
+      return Math.ceil(box.height);
+    """)
+    path.write_bytes(crop(client.shot('body'), height))
+    print(f'  {path.name:18} {height:>4}px')
+
+
+def dismiss_toast(client):
+    client.script("""
+      const button = document.querySelector('.toast button[aria-label="Dismiss message"]');
+      if (button) button.click();
+    """)
+
+
+def wait_for(client, source, tries=80):
+    for _ in range(tries):
+        if client.script(source):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def require_text(client, selector, phrases, where):
+    text = client.script("return document.body.innerText")
+    missing = [phrase for phrase in phrases if phrase not in text]
+    bare = bare_orbit(text)
+    if missing or bare:
+        raise RuntimeError(f'{where} is missing {missing or "nothing"}'
+                           f'{"; says Orbit" if bare else ""}\n{text[:1200]}')
+
+
+def forbid_bare_orbit(client):
+    text = client.script("return document.body.innerText")
+    if bare_orbit(text):
+        raise RuntimeError(f'visible text says Orbit rather than Orbiter\n{text[:800]}')
+
+
+def bare_orbit(text):
+    import re
+    return bool(re.search(r'\bOrbit\b', text))
+
+
+def flatten_png(source, target):
+    """GitHub draws a transparent pixel as white. The widget's own backdrop is the dark page."""
+    Image = pillow()
+    image = Image.open(source).convert('RGBA')
+    flat = Image.new('RGB', image.size, (13, 19, 23))
+    flat.paste(image, mask=image.split()[-1])
+    flat.save(target, optimize=True)
+
+
+def beside(left_path, right_path, target, gap=36):
+    Image = pillow()
+    left = Image.open(left_path).convert('RGBA')
+    right = Image.open(right_path).convert('RGBA')
+    height = max(left.height, right.height)
+    canvas = Image.new('RGB', (left.width + gap + right.width, height), (13, 19, 23))
+    def paint(image, x):
+        flat = Image.new('RGB', image.size, (13, 19, 23))
+        flat.paste(image, mask=image.split()[-1])
+        canvas.paste(flat, (x, 0))
+    paint(left, 0)
+    paint(right, left.width + gap)
+    canvas.save(target, optimize=True)
+    print(f'  {target.name}: {canvas.width}x{canvas.height}')
 
 
 if __name__ == '__main__':

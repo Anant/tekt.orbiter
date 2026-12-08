@@ -83,6 +83,47 @@ def build(seed: int = 7) -> dict:
     return {"items": items, "settings": {"grok": False, "compact": False, "robot": True}}
 
 
+def readme_build() -> dict:
+    """A short synthetic workspace for the current-screen shots.
+
+    Titles only, and the same shape the app stores: Claude, ChatGPT and Grok chats, plus Claude
+    and ChatGPT projects. Grok is on so the Find filters name it. Nothing here is a real chat.
+    """
+    now = 1761200000000
+    hosts = {
+        "claude": "https://claude.ai/chat/demo{i:05d}",
+        "chatgpt": "https://chatgpt.com/c/demo{i:05d}",
+        "grok": "https://grok.com/c/demo{i:05d}",
+    }
+    prefixes = {"claude": "claude-chat-demo", "chatgpt": "chatgpt-demo", "grok": "grok-demo"}
+
+    def chat(i, provider, title, pinned=False, age=0):
+        return {
+            "id": f"{prefixes[provider]}{i:05d}", "type": "chat", "title": title, "provider": provider,
+            "url": hosts[provider].format(i=i), "folder": "", "note": "",
+            "pinned": pinned, "updated": now - age * 3600000,
+        }
+
+    items = [
+        chat(1, "claude", "Debugging Tauri transparent windows", True, 1),
+        chat(1, "chatgpt", "SQLite WAL mode in practice", True, 2),
+        chat(1, "grok", "Notes on MV3 service workers", True, 3),
+        chat(2, "claude", "Planning a local index", False, 4),
+        chat(2, "chatgpt", "Search ranking for the index", False, 5),
+        chat(2, "grok", "Notes on index pagination", False, 6),
+        chat(3, "claude", "React Suspense questions", False, 7),
+        chat(3, "chatgpt", "Why does Vite chunk splitting fail?", False, 8),
+        chat(3, "grok", "HiDPI scale factors — first pass", False, 9),
+        {"id": "claude-project-demo0001", "type": "project", "title": "Provider adapters",
+         "provider": "claude", "url": "https://claude.ai/project/demo0001", "folder": "", "note": "",
+         "pinned": False, "updated": now - 10 * 3600000},
+        {"id": "chatgpt-g-p-demo0001", "type": "project", "title": "Search ranking",
+         "provider": "chatgpt", "url": "https://chatgpt.com/g/g-p-demo0001", "folder": "", "note": "",
+         "pinned": False, "updated": now - 11 * 3600000},
+    ]
+    return {"items": items, "settings": {"grok": True, "compact": False, "robot": True}}
+
+
 if __name__ == "__main__":
     data = build()
     kinds = {}

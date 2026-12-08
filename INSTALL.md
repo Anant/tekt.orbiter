@@ -1,8 +1,9 @@
 # Install Orbiter
 
 This is the prerelease a person can hand to someone else as one download. The app is still
-**Orbiter** (bundle id `md.tekt.orbit`). **Orbiter** is the name of the MCP server Claude Desktop
-connects to, and of the `orbiter` command on your PATH. That command is the same program.
+**Orbiter** (bundle id `md.tekt.orbit`). **Orbiter** is the name of the local MCP server any
+supported assistant connects to. Claude Desktop is one of them. It is also the `orbiter` command
+on your PATH. That command is the same program.
 
 Orbiter never asks for an API key, never reads chat messages, and never drives a browser. It opens
 its own window, and it tells you how to load Orbiter Link. Renames it queues are applied later by
@@ -136,6 +137,13 @@ rejects a `url` entry, and a bad entry can drop the other servers.
 `orbiter mcp install --config <file>` writes a different file. That is how the installer is tested
 without touching a real Claude Desktop config. The pairing token is not written there.
 
+Claude Desktop is one client. Any other local MCP client uses the copyable loopback URL
+`http://127.0.0.1:<port>/mcp`, which has no pairing token, or **Copy connection JSON** from
+Preferences → **MCP**, which puts the token in `headers.Authorization`. `<port>` is the first
+free port of 41479–41483. Snippets for Claude Code, ChatGPT, Grok, Grok Bot, and Cursor are
+under [Local MCP by URL](#local-mcp-by-url). Grok Bot's connectors run on another computer, so
+this URL does not reach them.
+
 ## Local MCP by URL
 
 Preferences → **MCP** → **Copy MCP URL** copies `http://127.0.0.1:<port>/mcp`. `<port>` is the
@@ -263,11 +271,11 @@ They return titles, links, notes, and tags. They do not return a transcript.
 
 ## Sample prompt
 
-After Claude Desktop has restarted and Orbiter is running, with some chats already saved:
+After an assistant has connected and Orbiter is running, with some chats already saved:
 
 > organize my chats and propose renames
 
-Claude can list and search the index, tag an item, and queue renames (`itemId`, `url`,
+The assistant can list and search the index, tag an item, and queue renames (`itemId`, `url`,
 `provider`, new title). It cannot read a transcript. A queued rename waits for Orbiter Link.
 The popup says how many are waiting. It does not apply them: that is
 [issue #76](https://github.com/Anant/tekt.orbiter/issues/76).
@@ -275,7 +283,7 @@ The popup says how many are waiting. It does not apply them: that is
 ## What is left for the browser
 
 Orbiter Link's current build only **reads** `GET /renames?status=queued` and shows the count.
-It does not claim a rename or change a title on chatgpt.com or claude.ai. The queue, the claim,
+It does not claim a rename or change a title on claude.ai, chatgpt.com, or grok.com. The queue, the claim,
 and the result report are implemented and described in [docs/rename-queue.md](docs/rename-queue.md)
 so that work can plug in. When a result comes back as `applied`, Orbiter updates the saved title.
 An older copy of the window does not put the previous title back.
