@@ -20,7 +20,24 @@ The number is the join to GitHub. `issue.0005.code-tools-in-launcher.md` is
 
 The **file is the source of truth** for work we raised ourselves; the issue carries a copy of it so
 that it reads on its own for someone who only ever sees GitHub. `./manage sync <number>` pushes the
-file's title and body into the issue, so the two never drift.
+file's title and body into the issue when GitHub still holds what was last synced.
+
+`sync` reads the issue before it writes. The body it last pushed or pulled is remembered as a hash
+in `.manage/.sync-state.json` (local, not committed). Compared with that record:
+
+- GitHub matches the file: nothing is written to the issue.
+- Only the file changed: the issue is updated, as before.
+- Only GitHub changed: that body is pulled into the file. The GitHub edit is not overwritten.
+- Both changed, or they differ and there is no record yet: a diff is printed and sync stops with
+  a non-zero status. Resolve one side, then run it again.
+
+The record belongs to the branch that wrote it. On another branch it does not count, so checking
+out an older copy stops instead of being pushed over the issue. Detached HEAD is recorded by
+commit, for the same reason. A note added on GitHub after the generated footer is part of the
+issue body, not discarded with the footer.
+
+`./manage sync --dry-run` prints push, pull, or stop, and does not write the file, the state, or
+the issue. `owner: github` files are still skipped.
 
 An issue someone else raised is marked `owner: github`, and `sync` refuses to touch it — their
 words are the report, and the file alongside it is our reading of it. Say what you have to say
@@ -65,6 +82,7 @@ Use `./manage` for the mechanics:
 ./manage status              # repository health, and what is open here
 ./manage new 7 some-slug     # start an issue file from the template (or: new draft some-slug)
 ./manage done 4              # close it out and move it to .archive/
+./manage sync [n] [--dry-run]  # push a file, pull a GitHub-only edit, or stop if both changed
 ./manage archive "message"   # snapshot everything but ROADMAP.md into .archive/.manage.<stamp>/
 ./manage clean [--dry-run]   # temporary files and caches
 ```
