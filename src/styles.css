@@ -29,6 +29,9 @@ html:has(.native),body:has(.native){overflow:hidden}
 .native.compact .filters{margin:12px 0 16px}
 .native.compact .search-box kbd{display:none}
 .native.compact .filters button{padding:5px 8px}
+.scope-switch{display:flex;gap:4px;margin:0 0 8px}
+.scope-switch button{padding:4px 8px;border-radius:999px;color:var(--muted);font-size:11px}
+.scope-switch button.active{color:#10171c;background:var(--cyan)}
 /* Restore the hr the popup uses, and keep the list dense. */
 .native .result-row{margin-bottom:3px;border-radius:7px}
 /* A saved chat is one line: icon, title, and its service only when there is room. Claude and

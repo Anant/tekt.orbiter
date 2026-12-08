@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterWantsFocus, focusFilter } from '../src/focus.mjs';
+import { filterWantsFocus, focusFilter, searchScopeShortcut } from '../src/focus.mjs';
 
 const open = (view, extra = {}) => filterWantsFocus({ expanded: true, view, projectOpen: false, dialogOpen: false, ...extra });
 
@@ -31,6 +31,16 @@ test('an existing filter is selected and an empty one is only focused', () => {
   focusFilter(empty);
   assert.deepEqual(calls.at(-1), 'empty');
   assert.equal(calls.includes('nope'), false);
+});
+
+test('ctrl or cmd shift space, c, and p choose all, chats, and projects', () => {
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'Space' }), 'all');
+  assert.equal(searchScopeShortcut({ metaKey: true, shiftKey: true, code: 'KeyC' }), 'chat');
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyP' }), 'project');
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, altKey: true, code: 'KeyC' }), null);
+  assert.equal(searchScopeShortcut({ ctrlKey: true, code: 'KeyC' }), null);
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyC', repeat: true }), null);
+  assert.equal(searchScopeShortcut(null), null);
 });
 
 test('focusFilter ignores a missing box', () => {
