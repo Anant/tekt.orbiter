@@ -1,4 +1,5 @@
 node_modules/
+.manage/.sync-state.json
 dist/
 dist-release/
 src-tauri/target/

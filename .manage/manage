@@ -4,9 +4,17 @@
 set -euo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# Tests point MANAGE_ROOT at a fixture. The sync helper stays next to this script.
+if [[ -n "${MANAGE_ROOT:-}" ]]; then
+  ROOT="$(cd "${MANAGE_ROOT}" && pwd)"
+else
+  ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+fi
+readonly ROOT
 readonly MANAGE="${ROOT}/.manage"
 readonly ARCHIVE="${ROOT}/.archive"
+readonly SYNC_JS="$(cd "${SCRIPT_DIR}/.." && pwd)/scripts/manage-sync.mjs"
+readonly SYNC_STATE="${MANAGE}/.sync-state.json"
 readonly VERSION="1.0.0"
 
 if [[ -t 1 ]]; then
@@ -147,14 +155,28 @@ cmd_clean() {
 
 cmd_sync() {
   command -v gh >/dev/null 2>&1 || { err "gh is not installed"; return 1; }
+  command -v node >/dev/null 2>&1 || { err "node is not installed"; return 1; }
+  [[ -f "$SYNC_JS" ]] || { err "missing ${SYNC_JS}"; return 1; }
+  local dry=false key=""
+  for a in "$@"; do
+    case "$a" in
+      --dry-run) dry=true ;;
+      -*) err "unknown option: $a"; return 1 ;;
+      *)
+        [[ -n "$key" ]] && { err "usage: manage sync [number] [--dry-run]"; return 1; }
+        key="$a"
+        ;;
+    esac
+  done
   local -a files
-  if [[ -n "${1:-}" ]]; then
-    local one; one=$(locate "$1") || true
-    [[ -z "$one" ]] && { err "no management file matches '${1}'"; return 1; }
+  if [[ -n "$key" ]]; then
+    local one; one=$(locate "$key") || true
+    [[ -z "$one" ]] && { err "no management file matches '${key}'"; return 1; }
     files=("$one")
   else
     shopt -s nullglob; files=("$MANAGE"/issue.[0-9]*.md); shopt -u nullglob
   fi
+  local remote; remote=$(mktemp)
   for file in "${files[@]}"; do
     local number title
     number=$(field "$file" issue)
@@ -165,19 +187,62 @@ cmd_sync() {
       info "skipping #${number} — owner is '${owner:-unset}', not 'file'; its author's words stay theirs"
       continue
     fi
-    # The file is the source of truth; the issue carries a copy so it reads on its own.
-    local body; body=$(mktemp)
-    { sed '1{/^---$/!q}; 1,/^---$/d' "$file"
-      printf '\n---\n\nKept in the repository at `%s`, which is the source of truth — edit it there and run `./manage sync %s`.\n' \
-        ".manage/$(basename "$file")" "$number"
-    } > "$body"
-    if gh issue edit "$number" -t "$title" -F "$body" >/dev/null 2>&1; then
-      ok "synced #${number} $(basename "$file")"
-    else
-      err "could not sync #${number}"
+    # Read GitHub before any edit. A change made on the issue since the last sync must not be overwritten.
+    if ! gh issue view "$number" --repo Anant/tekt.orbiter --json title,body >"$remote"; then
+      rm -f "$remote"
+      err "could not read #${number} from GitHub; nothing was written"
+      return 1
     fi
-    rm -f "$body"
+    local action
+    action=$(node "$SYNC_JS" plan --file "$file" --remote "$remote" --state "$SYNC_STATE" --number "$number")
+    local name; name="#${number} $(basename "$file")"
+    case "$action" in
+      same)
+        if $dry; then
+          info "would leave ${name} — file and GitHub already match"
+        else
+          node "$SYNC_JS" record --file "$file" --state "$SYNC_STATE" --number "$number"
+          ok "${name} already matches GitHub"
+        fi
+        ;;
+      push)
+        if $dry; then
+          info "would push ${name}"
+          continue
+        fi
+        local body; body=$(mktemp)
+        node "$SYNC_JS" body --file "$file" --number "$number" >"$body"
+        if gh issue edit "$number" --repo Anant/tekt.orbiter -t "$title" -F "$body" >/dev/null; then
+          node "$SYNC_JS" record --file "$file" --state "$SYNC_STATE" --number "$number"
+          ok "synced ${name}"
+        else
+          rm -f "$body" "$remote"
+          err "could not sync #${number}; GitHub was left as it was"
+          return 1
+        fi
+        rm -f "$body"
+        ;;
+      pull)
+        if $dry; then
+          info "would pull ${name} — GitHub changed and the file did not"
+          continue
+        fi
+        node "$SYNC_JS" pull --file "$file" --remote "$remote" --state "$SYNC_STATE" --number "$number"
+        ok "pulled ${name} — GitHub had changed and the file had not"
+        ;;
+      conflict)
+        rm -f "$remote"
+        err "${name} was not synced. Edit one side so they match, or resolve the diff above, then run sync again."
+        return 1
+        ;;
+      *)
+        rm -f "$remote"
+        err "could not decide how to sync #${number} (${action:-no plan})"
+        return 1
+        ;;
+    esac
   done
+  rm -f "$remote"
 }
 
 cmd_status() {
@@ -213,7 +278,7 @@ Orbit management utility
   manage status                  repository health and what is open in .manage
   manage new <n|draft> <slug>    start an issue file from the template
   manage done <n|slug>           stamp it done and move it to .archive/
-  manage sync [n]                copy the file's content into its GitHub issue
+  manage sync [n] [--dry-run]   copy a file into its GitHub issue, or pull a GitHub-only edit
   manage archive [message]       snapshot .manage (except ROADMAP/README) into .archive/
   manage clean [--dry-run|--all] remove temporary files and build output
   manage help | version
