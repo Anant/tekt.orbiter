@@ -1,6 +1,6 @@
 import { Download, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
-import { controlEnabled, copiedValue, groups, writeClipboard } from './preferences.mjs';
+import { controlEnabled, copiedValue, groups, writeClipboard } from './preference-groups.mjs';
 
 type Paired = { origin: string; label: string; paired_at: number };
 type ServiceInfo = { port: number; pairing_seconds: number; paired: Paired[] } | null;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { controlEnabled, copiedValue, groups } from '../src/preferences.mjs';
+import { controlEnabled, copiedValue, groups } from '../src/preference-groups.mjs';
 
 const token = 'ab'.repeat(32);
 const url = 'http://127.0.0.1:41479/mcp';
