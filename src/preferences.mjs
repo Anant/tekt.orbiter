@@ -41,7 +41,9 @@ export function controlEnabled(id, state = {}) {
     case 'copy-url':
       return native && service;
     case 'forget-pairing':
-      return native && !!state.paired;
+      // A copied MCP connection holds the same token and is not a paired browser. Forgetting
+      // replaces the token, so the control is available whenever the service is up.
+      return native && service;
     case 'connect-claude':
       return native;
     case 'backup':

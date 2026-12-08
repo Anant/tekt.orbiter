@@ -155,6 +155,11 @@ clients read. A project file (`.cursor/mcp.json`, `.codex/config.toml`) is the o
 shared. The snippets below use `<pairing token>` as a placeholder; the button fills in the real
 token. Nothing in Orbiter writes that token to disk.
 
+The URL is the port Orbiter is listening on now. If a later launch uses another port in that
+list, copy the URL and the connection again. A client that keeps posting to the old port sends
+the pairing token to whatever process is listening there. Forget pairing replaces the token, so
+a connection copied earlier stops working until it is copied again.
+
 ### Claude
 
 Claude Desktop uses the stdio entry from **Connect with Claude**, described above. It does not

@@ -25,6 +25,13 @@ The transport is Streamable HTTP. `POST /mcp` takes one JSON-RPC object and answ
 `GET /mcp` stays **405**. There is no event stream. The bind stays `127.0.0.1`. A web origin is
 still refused with a correct token. A token in the query string is not a credential.
 
+Auth on `POST /mcp` finishes before the database lock. Token rotation takes the token lock and
+then the database; the other order deadlocks Forget pairing against an in-flight MCP call.
+Forget pairing stays enabled whenever the companion is running, including when no browser is
+paired, because a copied connection holds the same token. The URL is the port in use now. A
+client that keeps posting to an old port sends the token to whatever answers there, so the
+setup page says to copy again when the port changes.
+
 A URL client that sends `Accept: application/json, text/event-stream` and the bearer token can
 `initialize` and call `index_search`. That is the shape Cursor, the ChatGPT desktop app, and
 Grok Build use. The test speaks it over a real loopback socket. Grok Bot's connectors run on

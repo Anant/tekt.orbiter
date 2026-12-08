@@ -32,8 +32,9 @@ test('sync cannot be activated, and the other controls follow the service', () =
   assert.equal(controlEnabled('copy-connection', { native: true, service: true }), true);
   assert.equal(controlEnabled('connect-claude', { native: true }), true);
   assert.equal(controlEnabled('connect-claude', {}), false);
-  assert.equal(controlEnabled('forget-pairing', { native: true, service: true }), false);
-  assert.equal(controlEnabled('forget-pairing', { native: true, paired: true }), true);
+  assert.equal(controlEnabled('forget-pairing', { native: true, service: true }), true);
+  assert.equal(controlEnabled('forget-pairing', { native: true, paired: true }), false);
+  assert.equal(controlEnabled('forget-pairing', {}), false);
   assert.equal(controlEnabled('backup', {}), true);
   assert.equal(controlEnabled('restore', {}), false);
   assert.equal(controlEnabled('restore', { ready: true }), true);

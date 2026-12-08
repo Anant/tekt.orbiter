@@ -177,6 +177,9 @@ fn connection_json(url: &str, token: &str) -> Result<String, String> {
             "The MCP URL would have contained the pairing token, so it was not copied.".into(),
         );
     }
+    // The port is whichever companion is listening now. A client that keeps this JSON after
+    // Orbit moves to another port sends the token to whatever answers the old one. The URL is
+    // copied again from Preferences; it is not stored here.
     let value = serde_json::json!({
         "mcpServers": {
             "Orbiter": {
@@ -210,10 +213,11 @@ fn paired_clients(app: &AppHandle) -> Vec<PairedClient> {
         .unwrap_or_default()
 }
 
-/// Rotating the token is how a user revokes a browser they no longer trust: every paired
-/// extension stops being able to write until it pairs again.
+/// Rotating the token is how a user revokes a browser, or a copied MCP connection, they no
+/// longer trust: every holder of the old token stops until it pairs or copies again.
 pub fn rotate_token(app: &AppHandle) -> Result<(), String> {
     // The token lock is taken before the database, which is the same order pairing uses.
+    // MCP must not invert it: auth runs before the database lock, in `prepare_mcp`.
     // Closing the window while the lock is held means a pairing request cannot observe an open
     // window and then read the token this rotation is about to install.
     let held: State<Option<Arc<Service>>> = app.state();
@@ -450,11 +454,9 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
             },
             Route::McpGet | Route::McpPost => {
                 let state: State<Database> = app.state();
-                let reply = match state.0.lock() {
-                    Ok(db) => answer_mcp(service, &db, &mut request),
-                    Err(_) => error(500, "Orbit could not reach its own storage.", origin),
-                };
-                reply
+                // Auth takes the token lock. Rotation takes that lock and then the database,
+                // so the database is acquired only after auth has released the token.
+                respond_mcp(service, &state.0, &mut request)
             }
             Route::Renames => match gate(
                 &caller,
@@ -615,10 +617,19 @@ fn with_db<T>(
     body(&db).map_err(|fail| error(fail.status, &fail.message, origin))
 }
 
-/// Streamable HTTP for `/mcp`. A URL client (Cursor, ChatGPT desktop, Grok Build) POSTs one
-/// JSON-RPC object and reads a JSON body. The same function serves the running app and the
-/// loopback test, so the two cannot drift.
-fn answer_mcp(service: &Service, db: &rusqlite::Connection, request: &mut Request) -> Reply {
+enum PreparedMcp {
+    Done(Reply),
+    Call {
+        message: serde_json::Value,
+        origin: Option<String>,
+        protocol: Option<String>,
+    },
+}
+
+/// Checks the caller and the bearer token, and reads the body, before any database lock.
+/// `rotate_token` holds the token lock and then waits for the database. Taking the database
+/// first and then the token deadlocks the window and the companion.
+fn prepare_mcp(service: &Service, request: &mut Request) -> PreparedMcp {
     let method = request.method().clone();
     let raw_url = request.url().to_string();
     let path = raw_url
@@ -638,47 +649,86 @@ fn answer_mcp(service: &Service, db: &rusqlite::Connection, request: &mut Reques
     let protocol = value_of("MCP-Protocol-Version");
     let caller = caller_of(value_of("Origin"));
     let origin = caller.cors().map(str::to_string);
-    let origin = origin.as_deref();
+    let origin_ref = origin.as_deref();
     if path != "/mcp" {
-        return error(404, "Not found.", origin);
+        return PreparedMcp::Done(error(404, "Not found.", origin_ref));
     }
     if let Err(reply) = gate(
         &caller,
         service,
         authorization.as_deref(),
         host.as_deref(),
-        origin,
+        origin_ref,
     ) {
-        return reply;
-    }
-    if method == Method::Get {
-        return mcp_method_not_allowed(origin);
+        return PreparedMcp::Done(reply);
     }
     if method != Method::Post {
-        return mcp_method_not_allowed(origin);
+        return PreparedMcp::Done(mcp_method_not_allowed(origin_ref));
     }
     if !accepts_mcp_json(accept.as_deref()) {
-        return error(
+        return PreparedMcp::Done(error(
             406,
             "Orbiter answers MCP as one JSON object. It does not open an event stream. Send Accept: application/json, text/event-stream.",
-            origin,
-        );
+            origin_ref,
+        ));
     }
-    let message = match read_json(request, origin) {
+    let message = match read_json(request, origin_ref) {
         Ok(message) => message,
-        Err(reply) => return reply,
+        Err(reply) => return PreparedMcp::Done(reply),
     };
     if !message.is_object() {
-        return error(
+        return PreparedMcp::Done(error(
             400,
             "Send one JSON-RPC object. Orbit does not accept a batch.",
-            origin,
-        );
+            origin_ref,
+        ));
     }
-    let protocol = protocol.as_deref();
-    match crate::mcp::handle(db, &message) {
+    // A notification has no result and does not touch storage. The token lock is already gone.
+    if message.get("id").is_none() {
+        return PreparedMcp::Done(mcp_accepted(protocol.as_deref()));
+    }
+    PreparedMcp::Call {
+        message,
+        origin,
+        protocol,
+    }
+}
+
+fn finish_mcp(
+    db: &rusqlite::Connection,
+    message: &serde_json::Value,
+    origin: Option<&str>,
+    protocol: Option<&str>,
+) -> Reply {
+    match crate::mcp::handle(db, message) {
         None => mcp_accepted(protocol),
         Some(reply) => mcp_json(200, reply.to_string(), origin, protocol),
+    }
+}
+
+/// Streamable HTTP for `/mcp`. Auth finishes before the database lock is taken. The running
+/// app and the loopback tests both come through here.
+fn respond_mcp(
+    service: &Service,
+    db: &Mutex<rusqlite::Connection>,
+    request: &mut Request,
+) -> Reply {
+    match prepare_mcp(service, request) {
+        PreparedMcp::Done(reply) => reply,
+        PreparedMcp::Call {
+            message,
+            origin,
+            protocol,
+        } => {
+            let Ok(guard) = db.lock() else {
+                return error(
+                    500,
+                    "Orbit could not reach its own storage.",
+                    origin.as_deref(),
+                );
+            };
+            finish_mcp(&guard, &message, origin.as_deref(), protocol.as_deref())
+        }
     }
 }
 
@@ -1856,6 +1906,7 @@ mod tests {
             &[],
         )
         .unwrap();
+        let db = Mutex::new(conn);
         let service = Service {
             port: 41479,
             token: Mutex::new(token.clone()),
@@ -1874,7 +1925,7 @@ mod tests {
                     .recv_timeout(Duration::from_secs(5))
                     .expect("recv")
                     .expect("a client request");
-                let reply = answer_mcp(&service, &conn, &mut request);
+                let reply = respond_mcp(&service, &db, &mut request);
                 let _ = request.respond(reply);
             }
         });
@@ -2036,6 +2087,58 @@ mod tests {
         assert_eq!(status, 406, "{body}");
 
         thread.join().unwrap();
+    }
+
+    /// Rotation holds the token lock, then the database. An MCP request that took the database
+    /// first and then waited for the token would freeze both. Auth has to finish before the
+    /// database lock, which is what leaves the database free while this holds the token.
+    #[test]
+    fn an_mcp_request_does_not_hold_the_database_while_rotation_holds_the_token() {
+        let token = "ef".repeat(32);
+        let db = Mutex::new(rusqlite::Connection::open_in_memory().unwrap());
+        let service = Service {
+            port: 41479,
+            token: Mutex::new(token.clone()),
+            pair_until: Mutex::new(None),
+        };
+        let server = tiny_http::Server::http(format!("{BIND_HOST}:0")).expect("bind");
+        let port = server.server_addr().to_ip().expect("loopback").port();
+        let token_guard = service.token.lock().unwrap_or_else(PoisonError::into_inner);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let database_free = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut request = server
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("recv")
+                    .expect("request");
+                started_tx.send(()).unwrap();
+                let reply = respond_mcp(&service, &db, &mut request);
+                let _ = request.respond(reply);
+            });
+            scope.spawn(|| {
+                let (status, _, body) = exchange(
+                    port,
+                    "POST",
+                    "/mcp",
+                    Some(&token),
+                    None,
+                    None,
+                    Some("application/json"),
+                    None,
+                    Some(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+                );
+                assert_eq!(status, 200, "{body}");
+            });
+            started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(40));
+            let database_free = db.try_lock().is_ok();
+            drop(token_guard);
+            database_free
+        });
+        assert!(
+            database_free,
+            "MCP held the database while waiting for the token lock rotation already holds"
+        );
     }
 
     fn exchange(
