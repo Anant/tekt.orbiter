@@ -141,6 +141,18 @@ test('a low work area stays at the window floor and inside the screen', () => {
   assert.deepEqual(fitted, { width: 330, height: 430 });
   assert.ok(fitted.width <= 1280 - 24);
   assert.ok(fitted.height <= 680);
+  assert.ok(fitted.width * fitted.height > 1280 * 680 * design.footprint);
+});
+
+test('a mid-sized work area gives the spare area back after one side hits its floor', () => {
+  const fitted = fittedOpenSize({ ...design, workWidth: 1440, workHeight: 860 });
+  assert.deepEqual(fitted, { width: 330, height: 450 });
+  assert.ok(fitted.height > design.minHeight);
+  assert.ok(fitted.width * fitted.height <= 1440 * 860 * design.footprint);
+  const tall = fittedOpenSize({ designWidth: 800, designHeight: 400, footprint: 0.12, minWidth: 200, minHeight: 300, workWidth: 1000, workHeight: 900 });
+  assert.deepEqual(tall, { width: 360, height: 300 });
+  assert.ok(tall.width > 200);
+  assert.ok(tall.width * tall.height <= 1000 * 900 * 0.12);
 });
 
 test('a 1080p work area is smaller than the design size', () => {

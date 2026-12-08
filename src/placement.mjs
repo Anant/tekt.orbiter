@@ -23,10 +23,31 @@ export function fittedOpenSize({
   const ratio = area && design ? Math.min(1, Math.sqrt((area * footprint) / design)) : 1;
   const capWidth = workWidth ? Math.min(designWidth, workWidth - margin) : designWidth;
   const capHeight = workHeight ? Math.min(designHeight, workHeight - margin) : designHeight;
-  return {
-    width: Math.round(clamp(designWidth * ratio, minWidth, Math.max(minWidth, capWidth))),
-    height: Math.round(clamp(designHeight * ratio, minHeight, Math.max(minHeight, capHeight))),
-  };
+  const budget = area * footprint;
+  let width = Math.min(designWidth * ratio, capWidth);
+  let height = Math.min(designHeight * ratio, capHeight);
+  // Raising one side to its floor spends area the proportion had left for the other,
+  // so that side gives the area back. When the floor rectangle itself is over the
+  // budget, both floors stand: a smaller request is refused.
+  const floorsFit = !(budget > 0) || minWidth * minHeight <= budget;
+  if (floorsFit && budget > 0) {
+    if (width < minWidth) {
+      width = minWidth;
+      height = Math.min(height, budget / width);
+    }
+    if (height < minHeight) {
+      height = minHeight;
+      width = Math.min(width, budget / height);
+    }
+  }
+  width = clamp(width, minWidth, Math.max(minWidth, capWidth));
+  height = clamp(height, minHeight, Math.max(minHeight, capHeight));
+  const fitted = { width: Math.round(width), height: Math.round(height) };
+  if (floorsFit && budget > 0 && fitted.width * fitted.height > budget) {
+    if (fitted.height > minHeight && fitted.width <= minWidth) fitted.height = Math.max(minHeight, Math.floor(budget / fitted.width));
+    else if (fitted.width > minWidth && fitted.height <= minHeight) fitted.width = Math.max(minWidth, Math.floor(budget / fitted.height));
+  }
+  return fitted;
 }
 
 // The robot's on-screen anchor — horizontal centre and top of its stage — from the window as laid out now.
