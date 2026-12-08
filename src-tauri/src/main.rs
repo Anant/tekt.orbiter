@@ -129,6 +129,12 @@ fn stop_pairing(service: State<Option<Arc<service::Service>>>) {
 }
 
 #[tauri::command]
+fn rename_browser(origin: String, label: String, db: State<Database>) -> Result<(), String> {
+    let db = db.0.lock().map_err(|error| error.to_string())?;
+    service::rename_paired(&db, &origin, &label)
+}
+
+#[tauri::command]
 fn unpair_browsers(
     app: tauri::AppHandle,
     service: State<Option<Arc<service::Service>>>,
@@ -499,7 +505,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, unpair_browsers, connect_claude_desktop, mcp_link])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, start_pairing, stop_pairing, rename_browser, unpair_browsers, connect_claude_desktop, mcp_link])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

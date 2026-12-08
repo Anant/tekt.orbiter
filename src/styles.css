@@ -59,3 +59,8 @@ html:has(.native),body:has(.native){overflow:hidden}
 .native .companion.collapsed{justify-content:flex-start}.native .companion.collapsed .robot-stage{flex:0 0 auto}
 .preference-group h3{font-family:'Manrope',sans-serif;font-size:13px;font-weight:500;letter-spacing:-.2px;color:#d5e4e2;margin:16px 0 0}
 .outline-button:disabled{cursor:not-allowed}
+.browser-names{flex-wrap:wrap;align-items:flex-start;gap:10px}
+.browser-names>div{display:flex;flex-direction:column;gap:8px;flex:1 1 180px;min-width:0}
+.browser-names form{display:flex;gap:8px;align-items:center}
+.browser-names input{flex:1;min-width:0;background:#10171c;color:inherit;border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+.browser-names .outline-button{width:auto;padding:6px 10px}

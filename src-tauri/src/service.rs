@@ -44,6 +44,9 @@ pub struct Service {
 pub struct PairedClient {
     origin: String,
     label: String,
+    /// The browser family detected at pairing. A rename changes `label` only, so the install
+    /// page can still tell Chrome from Firefox after the person names the row.
+    kind: String,
     paired_at: i64,
 }
 
@@ -63,6 +66,7 @@ pub fn prepare(db: &Connection) -> rusqlite::Result<String> {
         "CREATE TABLE IF NOT EXISTS service (id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS paired (origin TEXT PRIMARY KEY, label TEXT NOT NULL, paired_at INTEGER NOT NULL);",
     )?;
+    ensure_paired_kind(db)?;
     if let Some(token) = db
         .query_row("SELECT token FROM service WHERE id = 1", [], |row| {
             row.get::<_, String>(0)
@@ -75,6 +79,47 @@ pub fn prepare(db: &Connection) -> rusqlite::Result<String> {
     let token: String = db.query_row("SELECT lower(hex(randomblob(32)))", [], |row| row.get(0))?;
     db.execute("INSERT INTO service (id, token) VALUES (1, ?1)", [&token])?;
     Ok(token)
+}
+
+/// Older databases stored only the display label. `kind` is the detected browser and stays put
+/// when the label is renamed.
+fn ensure_paired_kind(db: &Connection) -> rusqlite::Result<()> {
+    let has_kind = {
+        let mut statement = db.prepare("PRAGMA table_info(paired)")?;
+        statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|name| name == "kind")
+    };
+    if !has_kind {
+        db.execute(
+            "ALTER TABLE paired ADD COLUMN kind TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    db.execute("UPDATE paired SET kind = label WHERE kind = ''", [])?;
+    Ok(())
+}
+
+/// The name shown in Preferences. It does not grant access; the pairing token does.
+pub fn rename_paired(db: &Connection, origin: &str, label: &str) -> Result<(), String> {
+    let label = label.trim();
+    if label.is_empty() || label.chars().count() > 40 {
+        return Err("Name the browser with 1 to 40 characters.".into());
+    }
+    if label.chars().any(char::is_control) {
+        return Err("That name has a character a browser name cannot use.".into());
+    }
+    let changed = db
+        .execute(
+            "UPDATE paired SET label = ?1 WHERE origin = ?2",
+            rusqlite::params![label, origin],
+        )
+        .map_err(|error| error.to_string())?;
+    if changed == 0 {
+        return Err("That browser is not paired.".into());
+    }
+    Ok(())
 }
 
 /// Binds the first free port in [`PORTS`] and serves it on its own thread.
@@ -201,16 +246,18 @@ fn paired_clients(app: &AppHandle) -> Vec<PairedClient> {
     let Ok(db) = state.0.lock() else {
         return Vec::new();
     };
-    let mut statement =
-        match db.prepare("SELECT origin, label, paired_at FROM paired ORDER BY paired_at DESC") {
-            Ok(statement) => statement,
-            Err(_) => return Vec::new(),
-        };
+    let mut statement = match db
+        .prepare("SELECT origin, label, kind, paired_at FROM paired ORDER BY paired_at DESC")
+    {
+        Ok(statement) => statement,
+        Err(_) => return Vec::new(),
+    };
     let rows = statement.query_map([], |row| {
         Ok(PairedClient {
             origin: row.get(0)?,
             label: row.get(1)?,
-            paired_at: row.get(2)?,
+            kind: row.get(2)?,
+            paired_at: row.get(3)?,
         })
     });
     rows.map(|rows| rows.filter_map(Result::ok).collect())
@@ -397,7 +444,12 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
             Route::Page => {
                 let clients = paired_clients(app);
                 let paired = clients.iter().any(|client| {
-                    install_page::matches_paired_label(agent.as_deref(), &client.label)
+                    let kind = if client.kind.is_empty() {
+                        client.label.as_str()
+                    } else {
+                        client.kind.as_str()
+                    };
+                    install_page::matches_paired_label(agent.as_deref(), kind)
                 });
                 html(install_page::render(agent.as_deref(), paired))
             }
@@ -890,7 +942,7 @@ fn remember_paired(app: &AppHandle, caller: &Caller, agent: Option<&str>) {
     let locked = state.0.lock();
     if let Ok(db) = locked {
         let _ = db.execute(
-            "INSERT INTO paired (origin, label, paired_at) VALUES (?1, ?2, ?3)
+            "INSERT INTO paired (origin, label, kind, paired_at) VALUES (?1, ?2, ?2, ?3)
              ON CONFLICT(origin) DO UPDATE SET paired_at = excluded.paired_at",
             rusqlite::params![origin, label, now_ms()],
         );
@@ -1308,6 +1360,53 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
+
+    #[test]
+    fn a_renamed_browser_keeps_the_kind_pairing_was_detected_as() {
+        let db = Connection::open_in_memory().unwrap();
+        prepare(&db).unwrap();
+        db.execute(
+            "INSERT INTO paired (origin, label, kind, paired_at) VALUES ('chrome-extension://abcdefghijklmnopabcdefghijklmnop', 'Chrome', 'Chrome', 1)",
+            [],
+        )
+        .unwrap();
+        rename_paired(
+            &db,
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+            "Work laptop",
+        )
+        .unwrap();
+        let (label, kind): (String, String) = db
+            .query_row("SELECT label, kind FROM paired", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(label, "Work laptop");
+        assert_eq!(kind, "Chrome");
+        assert!(rename_paired(&db, "missing", "Nope").is_err());
+        assert!(rename_paired(
+            &db,
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+            "  "
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn an_old_paired_table_learns_its_kind_from_the_label() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE paired (origin TEXT PRIMARY KEY, label TEXT NOT NULL, paired_at INTEGER NOT NULL);
+             INSERT INTO paired (origin, label, paired_at) VALUES ('browser:firefox', 'Firefox', 1);",
+        )
+        .unwrap();
+        prepare(&db).unwrap();
+        let kind: String = db
+            .query_row("SELECT kind FROM paired", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kind, "Firefox");
+    }
 
     /// The provider follows the link's host, so a helper call is never a mismatch by accident.
     fn chat(id: &str, url: &str) -> serde_json::Value {
