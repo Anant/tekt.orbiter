@@ -298,7 +298,7 @@ export default function App() {
     });
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
-  const refreshService=()=>invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setPairing(info?.pairing_seconds??0);}).catch(()=>setService(null));
+  const refreshService=()=>invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setPairing(info?.pairing_seconds??0);}).catch(failure=>{const message=failure instanceof Error&&failure.message?`Could not refresh the companion service: ${failure.message}`:'Could not refresh the companion service.';setNotice(message);throw Error(message);});
   useEffect(()=>{
     if(!native)return;
     let stopped=false;

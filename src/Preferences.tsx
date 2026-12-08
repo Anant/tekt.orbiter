@@ -66,9 +66,9 @@ export default function Preferences({
   };
   const action = (id: string) => {
     if (id === 'install-link') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => service && onOpen(`http://127.0.0.1:${service.port}/`)}>Open steps</button>;
-    if (id === 'pair' && pairing > 0) return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); onRefresh(); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>;
-    if (id === 'pair') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); onRefresh(); onNotice('Pairing is open for 60 seconds. Open Orbiter Link in your browser and choose Pair with Orbiter.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>;
-    if (id === 'forget-pairing') return <button type="button" className="icon-button" aria-label="Forget pairing" disabled={!enabled(id)} onClick={() => { void invoke('unpair_browsers').then(() => { onPairing(0); onRefresh(); onNotice('The pairing token was replaced. Browsers have to pair again, and a copied MCP connection has to be copied again.'); }).catch(() => onNotice('Could not forget the paired browsers.')); }}><Trash2 size={18} /></button>;
+    if (id === 'pair' && pairing > 0) return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>;
+    if (id === 'pair') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('Pairing is open for 60 seconds. Open Orbiter Link in your browser and choose Pair with Orbiter.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>;
+    if (id === 'forget-pairing') return <button type="button" className="icon-button" aria-label="Forget pairing" disabled={!enabled(id)} onClick={() => { void invoke('unpair_browsers').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('The pairing token was replaced. Browsers have to pair again, and a copied MCP connection has to be copied again.'); }).catch(() => onNotice('Could not forget the paired browsers.')); }}><Trash2 size={18} /></button>;
     if (id === 'connect-claude') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<string>('connect_claude_desktop').then(message => onNotice(message)).catch(() => onNotice('Could not connect Claude Desktop.')); }}>Connect</button>;
     if (id === 'copy-connection') return <button type="button" className="outline-button" aria-label="Copy connection JSON" disabled={!enabled(id)} onClick={() => void copy(id)}>Copy</button>;
     if (id === 'copy-url') return <button type="button" className="outline-button" aria-label="Copy MCP URL" disabled={!enabled(id)} onClick={() => void copy(id)}>Copy</button>;
@@ -138,6 +138,8 @@ function BrowserNameForm({ client, onRefresh, onNotice }: {
     }).catch(failure => {
       submitted.current = null;
       editedAfterSubmit.current = false;
+      const message = failure instanceof Error ? failure.message : '';
+      if (message.startsWith('Could not refresh the companion service')) return;
       onNotice(renameNotice(failure));
     }).finally(() => setSaving(false));
   }}>
