@@ -101,13 +101,26 @@ export async function sendInBatches(port, token, items, size, onBatch, sweep) {
     onBatch?.({ added, skipped, linked, renamed, sent: Math.min(at + size, items.length) });
   }
   if (!sweep) return { added, skipped, linked, renamed, removed: 0, refused: null };
-  const swept = await sendChats(port, token, [], { ...sweep, ids: items.map(item => item.id) });
-  return {
-    added,
-    skipped,
-    linked,
-    renamed,
-    removed: swept.removed ?? 0,
-    refused: swept.refused ?? null,
-  };
+  try {
+    const swept = await sendChats(port, token, [], { ...sweep, ids: items.map(item => item.id) });
+    return {
+      added,
+      skipped,
+      linked,
+      renamed,
+      removed: swept.removed ?? 0,
+      refused: swept.refused ?? null,
+    };
+  } catch (failure) {
+    // The batches above are already saved. A sweep the companion rejects must not throw those
+    // totals away, or the report hides a finished import behind the refusal.
+    return {
+      added,
+      skipped,
+      linked,
+      renamed,
+      removed: 0,
+      refused: failure?.message || 'Orbit could not reconcile that list.',
+    };
+  }
 }

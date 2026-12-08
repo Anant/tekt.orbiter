@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, held, newContext } from '../browser-extension/providers.js';
+import { SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -53,6 +53,10 @@ test('a Claude account whose first organization refuses the chat list still impo
   assert.equal(found[0].id, 'claude-abc');
   assert.equal(found[0].title, 'Orbit architecture');
   assert.equal(found[0].type, 'chat');
+  const note = notesOf(found).join(' ');
+  assert.match(note, /could not read 1 workspace/);
+  assert.doesNotMatch(note, /Console/);
+  assert.equal(isIncomplete(found), true);
   // The chat-capable organization is asked first, so the usual account costs no wasted refusal.
   assert.ok(ask.seen[1].includes(CHAT_ORG), ask.seen[1]);
 });
@@ -121,6 +125,9 @@ test('Claude projects become project entries and archived ones are left behind',
   assert.deepEqual(found.map(item => [item.type, item.title, item.url]), [
     ['project', 'Orbit', 'https://claude.ai/project/p1'],
   ]);
+  assert.equal(isIncomplete(found), true);
+  assert.equal(projectSweep(scanner('claude-projects').sweeps, found), null);
+  assert.doesNotMatch(notesOf(found).join(' '), /Console/);
 });
 
 test('ChatGPT chats are read with the session token from its own page', async () => {
@@ -290,6 +297,31 @@ test('every page of ChatGPT projects is read, not just the first', async () => {
   assert.deepEqual(found.map(item => item.title), ['One', 'Two', 'Three']);
 });
 
+test('a ChatGPT project list that never ends is not swept', async () => {
+  let page = 0;
+  const ask = asker({
+    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
+    'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar': () => {
+      page += 1;
+      return {
+        body: {
+          items: [{ gizmo: { id: `g-p-${page}`, display: { name: `P${page}` } } }],
+          cursor: `cursor-${page}`,
+        },
+      };
+    },
+  });
+  const found = await scanner('chatgpt-projects').scan(ask, nothing, newContext());
+  assert.equal(isIncomplete(found), true);
+  assert.equal(found.length, page);
+  assert.equal(projectSweep(scanner('chatgpt-projects').sweeps, found), null);
+  assert.match(notesOf(found).join(' '), /not indexed/);
+  assert.deepEqual(
+    projectSweep(scanner('chatgpt-projects').sweeps, [{ id: 'chatgpt-g-p-1' }]),
+    scanner('chatgpt-projects').sweeps,
+  );
+});
+
 test('a repeated cursor ends the list instead of looping', async () => {
   let calls = 0;
   const ask = asker({
@@ -414,6 +446,15 @@ test('chat lists are swept only when two reads agree', () => {
   assert.equal(scanner('grok-chats').confirm, 'grok');
   assert.deepEqual(scanner('claude-projects').sweeps, { provider: 'claude', type: 'project' });
 
+  const capped = [{ id: 'b' }, { id: 'a' }];
+  const cappedAgain = [{ id: 'a' }, { id: 'b' }];
+  markIncomplete(capped);
+  markIncomplete(cappedAgain);
+  const stopped = agreedChatSweep('chatgpt', capped, cappedAgain);
+  assert.equal(stopped.sweep, null);
+  assert.match(stopped.reason, /stopped before the list ended/);
+  assert.deepEqual(stopped.items.map(item => item.id), ['a', 'b']);
+
   const agreed = agreedChatSweep('grok', [{ id: 'b' }, { id: 'a' }], [{ id: 'a' }, { id: 'b' }]);
   assert.deepEqual(agreed.sweep, { provider: 'grok', type: 'chat' });
   assert.equal(agreed.reason, null);
@@ -432,6 +473,86 @@ test('chat lists are swept only when two reads agree', () => {
   const empty = agreedChatSweep('claude', [], []);
   assert.equal(empty.sweep, null);
   assert.equal(empty.reason, null);
+});
+
+test('ChatGPT and Claude keep paging until the provider returns a short page', async () => {
+  const ask = asker({
+    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
+    'https://chatgpt.com/backend-api/conversations': url => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      const count = offset >= 3000 ? 1 : 100;
+      return {
+        body: {
+          items: Array.from({ length: count }, (_, index) => ({ id: `c${offset + index}`, title: 'Chat' })),
+        },
+      };
+    },
+  });
+  const found = await scanner('chatgpt-chats').scan(ask, nothing);
+  assert.equal(found.length, 3001);
+  assert.equal(notesOf(found).length, 0);
+  assert.ok(ask.seen.some(url => url.includes('offset=3000')));
+});
+
+test('a list that never ends is reported instead of looking complete', async () => {
+  const ask = asker({
+    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
+    'https://chatgpt.com/backend-api/conversations': url => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      return {
+        body: {
+          items: Array.from({ length: 100 }, (_, index) => ({ id: `c${offset + index}`, title: 'Chat' })),
+        },
+      };
+    },
+  });
+  const found = await scanner('chatgpt-chats').scan(ask, nothing);
+  assert.equal(found.length, 20000);
+  assert.match(notesOf(found).join(' '), /not indexed/);
+  assert.equal(isIncomplete(found), true);
+  assert.equal(projectSweep({ provider: 'chatgpt', type: 'chat' }, found), null);
+});
+
+test('Grok keeps reading until the page token runs out', async () => {
+  let page = 0;
+  const ask = asker({
+    'https://grok.com/rest/app-chat/conversations': () => {
+      page += 1;
+      const last = page === 31;
+      return {
+        body: {
+          conversations: [{ conversationId: `id-${page}`, title: 'Next' }],
+          ...(last ? {} : { nextPageToken: `page-${page + 1}` }),
+        },
+      };
+    },
+  });
+  const found = await scanner('grok-chats').scan(ask, nothing);
+  assert.equal(found.length, 31);
+  assert.equal(notesOf(found).length, 0);
+});
+
+test('Grok does not stop on a duplicate page when the next token is new', async () => {
+  const pages = [
+    { conversations: [{ conversationId: 'aaaa', title: 'A' }], nextPageToken: 't1' },
+    { conversations: [{ conversationId: 'aaaa', title: 'A' }], nextPageToken: 't2' },
+    { conversations: [{ conversationId: 'bbbb', title: 'B' }] },
+  ];
+  let page = 0;
+  const ask = asker({
+    'https://grok.com/rest/app-chat/conversations': () => ({ body: pages[page++] }),
+  });
+  const found = await scanner('grok-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.id), ['grok-aaaa', 'grok-bbbb']);
+  assert.equal(ask.seen.length, 3);
+});
+
+test('the import report names how many each list returned', () => {
+  assert.equal(importSummary([
+    { label: 'Claude chats', found: 12 },
+    { label: 'Grok chats', found: 3 },
+  ]), 'Claude chats 12, Grok chats 3');
+  assert.equal(importSummary([]), '');
 });
 
 test('a list is found wherever these services keep it', () => {

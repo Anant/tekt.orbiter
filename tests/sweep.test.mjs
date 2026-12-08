@@ -53,6 +53,29 @@ test('a refused sweep is handed back rather than thrown away', async () => {
   assert.equal(result.removed, 0);
 });
 
+test('a rejected sweep keeps the totals from the batches already saved', async () => {
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.sweep) {
+      return {
+        ok: false,
+        status: 413,
+        json: async () => ({ error: 'That is too much data for one save.' }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ added: 1, skipped: 0, linked: 0, renamed: 0, removed: 0 }),
+    };
+  };
+  const many = Array.from({ length: 4 }, (_, index) => ({ id: `c${index}` }));
+  const result = await sendInBatches(1, 't', many, 2, undefined, { provider: 'chatgpt', type: 'chat' });
+  assert.equal(result.added, 2);
+  assert.equal(result.removed, 0);
+  assert.match(result.refused, /too much data/);
+});
+
 test('renames are totalled across batches', async () => {
   recorder({ renamed: 3 });
   const result = await sendInBatches(1, 't', items, 2);

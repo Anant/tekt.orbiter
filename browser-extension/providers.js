@@ -12,11 +12,57 @@
 
 /** ChatGPT rejects a limit above 100, so this is the largest page both services accept. */
 const PAGE = 100;
-/** A stop so a runaway or unexpected response cannot loop forever. */
-const MAX_THREADS = 3000;
-const MAX_PAGES = Math.ceil(MAX_THREADS / PAGE);
-/** A short wait between pages, to stay gentle on the provider. */
+/**
+ * A stop so a runaway response cannot loop forever. Paging otherwise continues until the provider
+ * says the list is finished: a short page, or a cursor that is missing or repeated. Stopping at a
+ * fixed 3,000 chats (30 pages) left anything past that unindexed and still reported success.
+ */
+const SAFETY_PAGES = 200;
+/** A short wait between pages, to stay gentle on the provider. The test runner does not wait. */
 const PAUSE_MS = 250;
+
+function pause() {
+  if (globalThis.process?.env?.NODE_TEST_CONTEXT) return Promise.resolve();
+  return wait(PAUSE_MS);
+}
+
+/** A note about what a scan could not finish. Kept off the item list so it is never saved. */
+export function annotate(list, note) {
+  if (!note) return list;
+  const notes = Array.isArray(list.notes) ? list.notes : [];
+  notes.push(note);
+  Object.defineProperty(list, 'notes', { value: notes, writable: true, configurable: true });
+  return list;
+}
+
+/**
+ * The read did not see the whole list. Separate from the note: a note is for the person, and not
+ * every note means entries are missing. A sweep must look at this, or it deletes what it never read.
+ */
+export function markIncomplete(list) {
+  Object.defineProperty(list, 'incomplete', { value: true, writable: true, configurable: true });
+  return list;
+}
+
+export function isIncomplete(list) {
+  return list?.incomplete === true;
+}
+
+/** A project list is safe to delete against only when that one read reached the end. */
+export function projectSweep(sweeps, list) {
+  if (!sweeps || isIncomplete(list)) return null;
+  return sweeps;
+}
+
+export function notesOf(list) {
+  return Array.isArray(list?.notes) ? [...list.notes] : [];
+}
+
+/** "Claude chats 12, Grok chats 3", for the import report. */
+export function importSummary(counts) {
+  if (!Array.isArray(counts) || !counts.length) return '';
+  return counts.map(row => `${row.label} ${row.found}`).join(', ');
+}
 
 export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*'];
 
@@ -145,13 +191,14 @@ function title(value, fallback) {
 }
 
 /**
- * Walks an offset-paged list. It stops at the end of the list, at the safety cap, or as soon as a
- * page brings nothing new — an endpoint that ignores `offset` would otherwise repeat its first
- * page until the cap.
+ * Walks an offset-paged list until the provider returns a short page. A full page of nothing new
+ * means the endpoint ignored `offset` and is repeating itself. Hitting the safety cap while the
+ * page was still full is reported; those later entries were not indexed.
  */
 async function pages(ask, url, map, onProgress, into, seen) {
   const joiner = url.includes('?') ? '&' : '?';
-  for (let offset = 0; offset < MAX_THREADS; offset += PAGE) {
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
+    const offset = page * PAGE;
     const payload = await ask(`${url}${joiner}limit=${PAGE}&offset=${offset}`);
     const rows = rowsOf(payload);
     if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
@@ -164,10 +211,13 @@ async function pages(ask, url, map, onProgress, into, seen) {
       fresh += 1;
     }
     onProgress(into.length);
-    if (rows.length < PAGE || !fresh) break;
-    await wait(PAUSE_MS);
+    if (rows.length < PAGE || !fresh) return into;
+    await pause();
   }
-  return into;
+  return markIncomplete(annotate(
+    into,
+    `listed ${into.length} and stopped while the service still returned a full page, so later entries were not indexed`,
+  ));
 }
 
 /**
@@ -198,15 +248,21 @@ async function eachOrganisation(ask, onProgress, read) {
   const found = [];
   const seen = new Set();
   const refusals = [];
-  for (const { uuid } of await organisations(ask)) {
+  for (const org of await organisations(ask)) {
     try {
-      await read(uuid, found, seen);
+      await read(org.uuid, found, seen);
       onProgress(found.length);
     } catch (failure) {
       refusals.push(failure);
     }
   }
   if (!found.length && refusals.length) throw refusals[0];
+  if (refusals.length) {
+    // The workspace name stays out of the report. Copy import report pastes this note.
+    const which = refusals.length === 1 ? '1 workspace' : `${refusals.length} workspaces`;
+    const why = refusals[0]?.message ? ` (${refusals[0].message})` : '';
+    markIncomplete(annotate(found, `could not read ${which}${why}, so what they hold was not indexed`));
+  }
   return found;
 }
 
@@ -332,27 +388,38 @@ async function chatgptProjects(ask, onProgress, context = newContext()) {
   for (const path of PROJECT_PATHS) {
     try {
       // This list is cursor-paged, not offset-paged: reading only the first page is why an earlier
-      // import found five projects and stopped. A cursor that is missing, repeated, or brings
-      // nothing new is the end of the list.
+      // import found five projects and stopped. A cursor that is missing or repeated is the end.
+      // A new cursor is another page, even when this page added nothing.
       let cursor = '';
       const used = new Set();
-      for (let page = 0; page < MAX_PAGES; page += 1) {
+      let more = false;
+      for (let page = 0; page < SAFETY_PAGES; page += 1) {
         const joiner = path.includes('?') ? '&' : '?';
         const payload = await ask(cursor ? `${path}${joiner}cursor=${encodeURIComponent(cursor)}` : path, headers);
-        let fresh = 0;
         for (const row of rowsOf(payload) ?? []) {
           const item = chatgptProject(row);
           if (!item || seen.has(item.id)) continue;
           seen.add(item.id);
           found.push(item);
-          fresh += 1;
           rememberLinks(context, item.id, row);
         }
         onProgress(found.length);
-        cursor = typeof payload?.cursor === 'string' ? payload.cursor : '';
-        if (!cursor || used.has(cursor) || !fresh) break;
-        used.add(cursor);
-        await wait(PAUSE_MS);
+        // A new cursor means the list is not finished, even when this page added no projects.
+        const next = typeof payload?.cursor === 'string' ? payload.cursor : '';
+        if (!next || used.has(next)) {
+          more = false;
+          break;
+        }
+        used.add(next);
+        cursor = next;
+        more = true;
+        await pause();
+      }
+      if (more) {
+        markIncomplete(annotate(
+          found,
+          `listed ${found.length} and stopped while ChatGPT still had another page, so later projects were not indexed`,
+        ));
       }
       if (found.length) return found;
     } catch (failure) {
@@ -379,14 +446,14 @@ async function grokChats(ask, onProgress) {
   const seen = new Set();
   const used = new Set();
   let token = '';
-  for (let page = 0; page < MAX_PAGES; page += 1) {
+  let more = false;
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
     const url = token
       ? `https://grok.com/rest/app-chat/conversations?pageSize=${GROK_PAGE}&pageToken=${encodeURIComponent(token)}`
       : `https://grok.com/rest/app-chat/conversations?pageSize=${GROK_PAGE}`;
     const payload = await ask(url);
     const rows = Array.isArray(payload?.conversations) ? payload.conversations : null;
     if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
-    let fresh = 0;
     for (const row of rows) {
       const raw = grokConversationId(row?.conversationId);
       if (!raw) continue;
@@ -401,13 +468,24 @@ async function grokChats(ask, onProgress) {
         url: `https://grok.com/c/${raw}`,
         updated: toMillis(row.modifyTime ?? row.createTime),
       });
-      fresh += 1;
     }
     onProgress(found.length);
-    token = typeof payload?.nextPageToken === 'string' ? payload.nextPageToken : '';
-    if (!token || used.has(token) || !fresh || found.length >= MAX_THREADS) break;
-    used.add(token);
-    await wait(PAUSE_MS);
+    // An advancing token is another page, even when this one was only duplicates or filtered rows.
+    const next = typeof payload?.nextPageToken === 'string' ? payload.nextPageToken : '';
+    if (!next || used.has(next)) {
+      more = false;
+      break;
+    }
+    used.add(next);
+    token = next;
+    more = true;
+    await pause();
+  }
+  if (more) {
+    markIncomplete(annotate(
+      found,
+      `listed ${found.length} and stopped while grok.com still had another page, so later chats were not indexed`,
+    ));
   }
   return found;
 }
@@ -416,16 +494,16 @@ async function grokChats(ask, onProgress) {
  * Projects come before chats for each service, and Orbit saves them in that order, so a chat can be
  * filed under a project that is already there.
  *
- * `sweeps` says this list is complete enough to delete against: after it is sent, Orbit drops its
- * other entries of that provider and kind, so a project deleted or archived upstream stops showing.
- * Project lists carry `sweeps` directly: both come back in one short read. Chat lists, including
- * Grok, are walked by a cursor over a recency-ordered list, so they carry `confirm` instead and
- * are swept only when two consecutive reads name the same ids. The companion applies that sweep
- * to the row store, and refuses one that would take too much.
+ * `sweeps` says this list can be deleted against once the read reached the end. A safety cap or a
+ * refused workspace marks the list incomplete, and that read is not swept: Orbit would otherwise
+ * delete entries it never saw. Chat lists carry `confirm` instead and are swept only when two
+ * complete reads name the same ids. The companion applies that sweep to the row store, and refuses
+ * one that would take too much.
  */
 /**
  * A chat list is only safe to delete against when two complete reads name the same ids.
- * One walk of a recency-ordered list can miss a chat that moved pages while it was read.
+ * One walk of a recency-ordered list can miss a chat that moved pages while it was read, and a
+ * read that stopped early has not seen the entries a sweep would delete.
  */
 export function agreedChatSweep(provider, first, second) {
   const ids = items => [...new Set((items ?? []).map(item => item?.id).filter(Boolean))].sort();
@@ -442,6 +520,13 @@ export function agreedChatSweep(provider, first, second) {
     };
   }
   const same = left.length === right.length && left.every((id, index) => id === right[index]);
+  if (same && (isIncomplete(first) || isIncomplete(second))) {
+    return {
+      items: second,
+      sweep: null,
+      reason: 'a read stopped before the list ended, so nothing was removed.',
+    };
+  }
   if (!same) {
     return {
       items: second,
