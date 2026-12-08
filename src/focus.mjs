@@ -3,12 +3,15 @@
  * A chord that also holds Space is not a key the OS can register, so C and P are the letter shortcuts.
  * Alt is left alone so this does not take another app's chord.
  */
-export function searchScopeShortcut(event) {
-  if (!event || event.altKey || event.repeat) return null;
+export function searchScopeShortcut(event, dialogOpen = false) {
+  if (dialogOpen || !event || event.altKey || event.repeat) return null;
   if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) return null;
   if (event.code === 'Space') return 'all';
-  if (event.code === 'KeyC') return 'chat';
-  if (event.code === 'KeyP') return 'project';
+  // `key` is the character the layout produces. `code` is the physical key, so a
+  // Dvorak C is KeyI and must still open Chats.
+  const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+  if (key === 'c') return 'chat';
+  if (key === 'p') return 'project';
   return null;
 }
 

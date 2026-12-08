@@ -34,13 +34,21 @@ test('an existing filter is selected and an empty one is only focused', () => {
 });
 
 test('ctrl or cmd shift space, c, and p choose all, chats, and projects', () => {
-  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'Space' }), 'all');
-  assert.equal(searchScopeShortcut({ metaKey: true, shiftKey: true, code: 'KeyC' }), 'chat');
-  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyP' }), 'project');
-  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, altKey: true, code: 'KeyC' }), null);
-  assert.equal(searchScopeShortcut({ ctrlKey: true, code: 'KeyC' }), null);
-  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyC', repeat: true }), null);
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'Space', key: ' ' }), 'all');
+  assert.equal(searchScopeShortcut({ metaKey: true, shiftKey: true, code: 'KeyC', key: 'c' }), 'chat');
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyP', key: 'P' }), 'project');
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, altKey: true, code: 'KeyC', key: 'c' }), null);
+  assert.equal(searchScopeShortcut({ ctrlKey: true, code: 'KeyC', key: 'c' }), null);
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyC', key: 'c', repeat: true }), null);
   assert.equal(searchScopeShortcut(null), null);
+});
+
+test('c and p follow the typed letter, and a dialog keeps the chord', () => {
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, key: 'C', code: 'KeyI' }), 'chat');
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, key: 'p', code: 'KeyL' }), 'project');
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, key: 'j', code: 'KeyC' }), null);
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, key: 'c', code: 'KeyC' }, true), null);
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'Space', key: ' ' }, true), null);
 });
 
 test('focusFilter ignores a missing box', () => {

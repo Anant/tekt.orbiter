@@ -158,7 +158,7 @@ export default function App() {
   useEffect(()=>{if(native)void invoke<typeof caps>('capabilities').then(setCaps).catch(()=>{});},[]);
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{
-      const scopeKey=searchScopeShortcut(e);
+      const scopeKey=searchScopeShortcut(e,!!(modal||remove));
       if(scopeKey){e.preventDefault();setScope(scopeKey);setExpanded(true);setProject(null);setView(scopeKey==='project'?'projects':'find');setTimeout(()=>focusFilter(searchRef.current),30);return;}
       if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setScope('all');setExpanded(true);setView('find');setTimeout(()=>focusFilter(searchRef.current),30);}
       if(e.key==='Escape'){if(modal)setModal(null);else if(remove)setRemove(null);else if(project)setProject(null);else setExpanded(false);}
