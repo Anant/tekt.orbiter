@@ -47,7 +47,12 @@ Var MigratingOrbitInstall
     ; orbit.exe and Orbit.exe are the same file on a case-insensitive volume,
     ; so the installed program is not deleted under the old spelling.
     ${If} $INSTDIR == "$LOCALAPPDATA\Orbit"
-      ${IfNot} ${FileExists} "$LOCALAPPDATA\Orbiter\*.*"
+      ; The template calls SetOutPath on $LOCALAPPDATA\Orbiter before this hook
+      ; runs, which creates that folder. *.* matches "." and ".." there, so an
+      ; empty folder must not be treated as an existing install. Remove it,
+      ; then leave this process's directory before the rename.
+      ${IfNot} ${FileExists} "$LOCALAPPDATA\Orbiter\${MAINBINARYNAME}.exe"
+        RMDir "$LOCALAPPDATA\Orbiter"
         SetOutPath $TEMP
         ClearErrors
         Rename "$INSTDIR" "$LOCALAPPDATA\Orbiter"

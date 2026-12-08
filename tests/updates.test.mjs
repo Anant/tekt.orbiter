@@ -115,6 +115,8 @@ test('an alpha.3 install still matches this build: same identity, same binary, r
   assert.match(hooks, /Software\\\$\{MANUFACTURER\}\\Orbit/);
   assert.match(hooks, /LOCALAPPDATA\\Orbiter/);
   assert.match(hooks, /SetOutPath \$TEMP/);
+  assert.match(hooks, /RMDir "\$LOCALAPPDATA\\Orbiter"/);
+  assert.doesNotMatch(hooks, /Orbiter\\\*\.\*/);
   assert.match(hooks, /Orbit\$\{MANUFACTURER\}/);
   assert.doesNotMatch(hooks, /Delete "\$INSTDIR\\Orbit\.exe"/);
   const sh = readFileSync(new URL('../scripts/install.sh', import.meta.url), 'utf8');
