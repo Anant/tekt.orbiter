@@ -48,10 +48,23 @@ export function isIncomplete(list) {
   return list?.incomplete === true;
 }
 
-/** A project list is safe to delete against only when that one read reached the end. */
+/**
+ * A project list is safe to delete against only when that one read reached the end.
+ * ChatGPT bots ride the same response as projects. A list of only bots is not a project
+ * scan: it must not stand in for one and delete projects the sidebar did not name.
+ */
 export function projectSweep(sweeps, list) {
   if (!sweeps || isIncomplete(list)) return null;
+  if (sweeps.provider === 'chatgpt' && sweeps.type === 'project') {
+    const projects = (list ?? []).filter(item => !item?.tags?.includes('bot'));
+    if (!projects.length) return null;
+  }
   return sweeps;
+}
+
+/** Host permissions the import needs for the apps that are on. */
+export function scanOrigins(apps) {
+  return [...new Set(scannersFor(apps).map(scanner => scanner.origin))];
 }
 
 export function notesOf(list) {

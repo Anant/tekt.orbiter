@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appSettings, changeApp, filterApps, isBot, launchApps, searchItems, validateChatUrl } from '../src/providers.mjs';
+import { appSettings, changeApp, filterApps, isBot, keptTags, launchApps, searchItems, validateChatUrl } from '../src/providers.mjs';
 test('accepts an official conversation URL only for its provider',()=>{
   assert.equal(validateChatUrl('https://claude.ai/chat/123','claude'),'https://claude.ai/chat/123');
   assert.equal(validateChatUrl('https://chatgpt.com/c/123','chatgpt'),'https://chatgpt.com/c/123');
@@ -42,6 +42,7 @@ test('turning apps on and off refuses the last one and can set a default', () =>
   assert.deepEqual(filterApps({ apps: { claude: true, chatgpt: true, grok: false } }, saved).map(provider => provider.id), ['claude', 'chatgpt', 'grok']);
   assert.equal(isBot({ tags: ['bot'] }), true);
   assert.equal(isBot({ tags: [] }), false);
+  assert.deepEqual(keptTags([' bot ', 'finance', 'finance', 'bot', 1, '']), ['bot', 'finance']);
 });
 
 test('search uses every query word and respects provider and item type',()=>{

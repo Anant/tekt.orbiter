@@ -1,6 +1,6 @@
 import type { Item, Settings } from './types';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { appSettings, validateChatUrl } from './providers.mjs';
+import { appSettings, keptTags, validateChatUrl } from './providers.mjs';
 export type Data = { items: Item[]; settings: Settings };
 const fresh = appSettings(undefined);
 export const emptyData: Data = { items: [], settings: { grok: fresh.grok, compact: false, robot: true, apps: fresh.apps, defaultApp: '' } };
@@ -9,7 +9,7 @@ export function sanitizeData(raw: unknown): Data {
   const data = raw as Partial<Data>;
   const items = (Array.isArray(data.items) ? data.items : []).filter((item): item is Item => !!item && typeof item.id === 'string' && typeof item.title === 'string' && ['chat','project'].includes(item.type) && typeof item.provider === 'string' && typeof item.url === 'string' && (item.type === 'project' || !!validateChatUrl(item.url,item.provider)))
     .map(item => {
-      const tags = Array.isArray(item.tags) ? item.tags.filter(tag => tag === 'bot') : [];
+      const tags = keptTags(item.tags);
       const next = {...item, folder: typeof item.folder === 'string' ? item.folder : '', note: typeof item.note === 'string' ? item.note : '', pinned: !!item.pinned, updated: Number.isFinite(item.updated) ? item.updated : 0};
       if (tags.length) next.tags = tags;
       else delete next.tags;

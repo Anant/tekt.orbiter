@@ -30,6 +30,21 @@ export function isBot(item) {
   return Array.isArray(item?.tags) && item.tags.includes('bot');
 }
 
+/** Tags the workspace may keep. `bot` is one of them; a label the person added is too. */
+export function keptTags(tags) {
+  if (!Array.isArray(tags)) return [];
+  const seen = new Set();
+  const kept = [];
+  for (const tag of tags) {
+    if (typeof tag !== 'string') continue;
+    const text = tag.trim();
+    if (!text || [...text].length > 40 || /[\u0000-\u001f]/.test(text) || seen.has(text)) continue;
+    seen.add(text);
+    kept.push(text);
+  }
+  return kept;
+}
+
 /**
  * Which launcher apps are on.
  *

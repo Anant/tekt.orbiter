@@ -1,7 +1,7 @@
 // Saves the current conversation into Orbiter's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, readApps, searchChats, sendChats, stored } from './orbit.js';
-import { NEW_CHATS, NOT_INDEXED, SCAN_ORIGINS, importSummary, providerMark } from './providers.js';
+import { NEW_CHATS, NOT_INDEXED, importSummary, providerMark, scanOrigins } from './providers.js';
 import { queuedRenameCount, renameSummary } from './renames.js';
 
 const el = id => document.querySelector(`#${id}`);
@@ -230,7 +230,8 @@ pairButton.addEventListener('click', async () => {
 importButton.addEventListener('click', async () => {
   try {
     // Asked for only when it is used, so the permission prompt has an obvious reason.
-    if (!(await api.permissions.request({ origins: SCAN_ORIGINS }))) {
+    const origins = scanOrigins(appState?.apps);
+    if (!(await api.permissions.request({ origins }))) {
       message.textContent = 'Orbiter needs access to your chat lists to import them.';
       return;
     }

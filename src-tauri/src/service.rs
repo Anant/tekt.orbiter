@@ -1090,9 +1090,11 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                     let renamed = items[at]["title"] != item["title"];
                     let incoming_updated = item["updated"].as_i64().unwrap_or(0);
                     let stored_updated = items[at]["updated"].as_i64().unwrap_or(0);
-                    // A read older than the row is not a change. Copying the stored timestamp onto
-                    // the result would make that stale title look fresh to the row store.
-                    if (renamed || fills_a_gap) && incoming_updated < stored_updated {
+                    // A read older than the row is not a new title. Opening a saved chat stamps
+                    // `updated` without the provider having renamed it, so that stamp must not
+                    // also block filing the chat under a project it does not have yet.
+                    let stale = incoming_updated < stored_updated;
+                    if renamed && stale && !fills_a_gap {
                         merged.skipped += 1;
                         continue;
                     }
@@ -1100,7 +1102,7 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                         merged.skipped += 1;
                         continue;
                     }
-                    if renamed {
+                    if renamed && !stale {
                         items[at]["title"] = item["title"].clone();
                     }
                     if fills_a_gap {
@@ -1151,22 +1153,22 @@ pub fn sweep_workspace(
     let Some(items) = workspace["items"].as_array_mut() else {
         return Ok(Vec::new());
     };
+    // A project made in Orbiter has no provider link. The import never listed it, so its
+    // absence from this list is not a deletion.
+    let listed = |item: &serde_json::Value| {
+        item["provider"] == provider
+            && item["type"] == kind
+            && !(item["type"] == "project" && item["url"].as_str().unwrap_or("").is_empty())
+    };
     let doomed: Vec<serde_json::Value> = items
         .iter()
-        .filter(|item| {
-            item["provider"] == provider
-                && item["type"] == kind
-                && !present.iter().any(|id| item["id"] == id.as_str())
-        })
+        .filter(|item| listed(item) && !present.iter().any(|id| item["id"] == id.as_str()))
         .cloned()
         .collect();
     if doomed.is_empty() {
         return Ok(Vec::new());
     }
-    let mine = items
-        .iter()
-        .filter(|item| item["provider"] == provider && item["type"] == kind)
-        .count();
+    let mine = items.iter().filter(|item| listed(item)).count();
     if mine > SWEEP_FLOOR && (doomed.len() as f64) / (mine as f64) > SWEEP_CEILING {
         return Err(format!(
             "{} of your {mine} {provider} {kind} entries are missing from that list, which looks \
@@ -1694,6 +1696,47 @@ mod tests {
         // The chat stays, but is no longer filed under a project that has gone.
         let kept = items.iter().find(|item| item["id"] == "c").unwrap();
         assert_eq!(kept["projectId"], "");
+    }
+
+    #[test]
+    fn a_local_project_is_not_swept_and_an_opened_chat_still_gains_its_project() {
+        // The local project is already in the workspace: the window saved it, and it has no
+        // provider link. The chat was opened, so its revision is newer than the provider's.
+        let mut workspace = serde_json::json!({
+            "items": [
+                { "id": "chatgpt-g-p-1", "type": "project", "title": "Upstream", "provider": "chatgpt", "url": "https://chatgpt.com/g/g-p-1/project" },
+                { "id": "local", "type": "project", "title": "Research", "provider": "chatgpt", "url": "" },
+                { "id": "chatgpt-c2", "type": "chat", "title": "A chat", "provider": "chatgpt", "url": "https://chatgpt.com/c/c2", "projectId": "", "updated": 9_000_000_000_000i64 }
+            ],
+            "settings": {}
+        });
+        let removed = sweep_workspace(
+            &mut workspace,
+            "chatgpt",
+            "project",
+            &["chatgpt-g-p-1".to_string()],
+        )
+        .unwrap();
+        assert!(removed.is_empty());
+        assert!(workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "local"));
+
+        let mut filing = chat("chatgpt-c2", "https://chatgpt.com/c/c2");
+        filing["updated"] = serde_json::json!(1);
+        filing["projectId"] = serde_json::json!("chatgpt-g-p-1");
+        let merged = merge_chats(&mut workspace, &[filing]);
+        assert_eq!(merged.linked.len(), 1);
+        let chat_item = workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "chatgpt-c2")
+            .unwrap();
+        assert_eq!(chat_item["projectId"], "chatgpt-g-p-1");
+        assert_eq!(chat_item["title"], "A chat");
     }
 
     #[test]

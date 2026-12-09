@@ -7,7 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from './orbit.js';
-import { NEW_CHATS, SCANNERS, agreedChatSweep, asker, isIncomplete, newContext, notesOf, projectSweep, scannersFor } from './providers.js';
+import { NEW_CHATS, agreedChatSweep, asker, isIncomplete, newContext, notesOf, projectSweep, scannersFor } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -173,9 +173,6 @@ async function runImport() {
     if (!port) throw Error('Orbiter is not running.');
     if (!token) throw Error('Pair this browser with Orbiter first.');
 
-    const granted = await api.permissions.contains({ origins: [...new Set(SCANNERS.map(s => s.origin))] });
-    if (!granted) throw Error('Permission to read your chat lists was not granted.');
-
     let added = 0;
     let skipped = 0;
     let linked = 0;
@@ -197,9 +194,16 @@ async function runImport() {
         if (appChoice.apps[provider.id] === false) problems.push(`${provider.name} is off, so it was not read.`);
       }
     }
+    const selected = scannersFor(appChoice?.apps);
+    const runnable = [];
+    for (const scanner of selected) {
+      if (await api.permissions.contains({ origins: [scanner.origin] })) runnable.push(scanner);
+      else problems.push(`${scanner.label}: permission to read that list was not granted.`);
+    }
+    if (!runnable.length) throw Error('Permission to read your chat lists was not granted.');
     // Shared across the lists of one import: a project list often knows which chats belong to it.
     const context = newContext();
-    for (const scanner of scannersFor(appChoice?.apps)) {
+    for (const scanner of runnable) {
       const progress = extra =>
         report({ running: true, provider: scanner.label, added, skipped, linked, renamed, removed, ...extra });
       await progress({ found: 0 });
