@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { anchorOf, fittedOpenSize, place, positionFits, restorePosition } from '../src/placement.mjs';
+import { anchorOf, fittedOpenSize, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from '../src/placement.mjs';
 
 const area = { left: 0, top: 0, right: 1280, bottom: 680 };
 const open = { width: 330, height: 529, stage: 126, expanded: true, reach: 83 };
@@ -169,6 +169,290 @@ test('a 1080p work area is smaller than the design size', () => {
 
 test('a large work area keeps the design size', () => {
   assert.deepEqual(fittedOpenSize({ ...design, workWidth: 3200, workHeight: 2400 }), { width: 510, height: 820 });
+});
+
+const pill = { width: 330, height: 270 };
+// The pill's center inside a collapsed window: padding, the robot, then half the pill.
+const anchor = { x: 165, y: 215 };
+
+test('an unknown place id falls back to under the cursor, and a known one is kept', () => {
+  assert.equal(pillPlace(undefined), 'cursor');
+  assert.equal(pillPlace('beside'), 'cursor');
+  assert.equal(pillPlace('bottom-right'), 'bottom-right');
+});
+
+test('the pill centers on the cursor and stays inside the work area', () => {
+  const monitors = [{
+    scale: 1,
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    work: { x: 0, y: 0, width: 1920, height: 1040 },
+  }];
+  const open = placePill({ place: 'cursor', monitors, pointer: { x: 800, y: 500 }, window: pill, anchor });
+  assert.equal(open.x, 800 - 165);
+  assert.equal(open.y, 500 - 215);
+  assert.equal(open.logicalX, open.x);
+  assert.equal(open.place, 'cursor');
+  // Cursor in the taskbar, past the work area: the window's bottom sits on the work area, not under the bar.
+  const low = placePill({ place: 'cursor', monitors, pointer: { x: 1900, y: 1070 }, window: pill, anchor });
+  assert.equal(low.x, 1920 - 330);
+  assert.equal(low.y, 1040 - 270);
+  assert.equal(low.x + anchor.x <= 1920 && low.y + 270 <= 1040, true);
+  // Cursor in the corner of the work area pulls the window flush to that corner.
+  const corner = placePill({ place: 'cursor', monitors, pointer: { x: 2, y: 2 }, window: pill, anchor });
+  assert.deepEqual({ x: corner.x, y: corner.y }, { x: 0, y: 0 });
+});
+
+test('center puts the window in the middle of the work area, not the full screen', () => {
+  // Menu bar takes the top 25px. Centering on the full bounds would sit 12px higher.
+  const monitors = [{
+    scale: 1,
+    bounds: { x: 0, y: 0, width: 1440, height: 900 },
+    work: { x: 0, y: 25, width: 1440, height: 875 },
+  }];
+  const at = placePill({ place: 'center', monitors, pointer: { x: 10, y: 10 }, window: pill, anchor });
+  assert.equal(at.x, Math.round((1440 - 330) / 2));
+  assert.equal(at.y, Math.round(25 + (875 - 270) / 2));
+  assert.ok(at.y > Math.round((900 - 270) / 2));
+});
+
+test('each corner keeps a margin inside the work area', () => {
+  const monitors = [{
+    scale: 1,
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    work: { x: 0, y: 40, width: 1920, height: 1000 },
+  }];
+  const margin = 16;
+  const at = (place) => placePill({ place, monitors, pointer: { x: 100, y: 100 }, window: pill, anchor, margin });
+  assert.deepEqual({ x: at('top-left').x, y: at('top-left').y }, { x: margin, y: 40 + margin });
+  assert.deepEqual({ x: at('top-right').x, y: at('top-right').y }, { x: 1920 - 330 - margin, y: 40 + margin });
+  assert.deepEqual({ x: at('bottom-left').x, y: at('bottom-left').y }, { x: margin, y: 40 + 1000 - 270 - margin });
+  assert.deepEqual({ x: at('bottom-right').x, y: at('bottom-right').y }, { x: 1920 - 330 - margin, y: 40 + 1000 - 270 - margin });
+  for (const place of ['top-left', 'top-right', 'bottom-left', 'bottom-right']) {
+    const next = at(place);
+    assert.ok(next.y >= 40 && next.y + 270 <= 1040, place);
+    assert.ok(next.x >= 0 && next.x + 330 <= 1920, place);
+  }
+});
+
+test('a window that cannot honour the margin still stays inside the work area', () => {
+  const monitors = [{ scale: 1, work: { x: 10, y: 20, width: 200, height: 150 } }];
+  const huge = { width: 330, height: 270 };
+  const at = placePill({ place: 'bottom-right', monitors, pointer: { x: 50, y: 50 }, window: huge, anchor, margin: 16 });
+  assert.deepEqual({ x: at.x, y: at.y }, { x: 10, y: 20 });
+});
+
+test('Windows: a 1x screen beside a 1.5x screen, cursor and work areas in one physical space', () => {
+  const left = {
+    scale: 1,
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    work: { x: 0, y: 0, width: 1920, height: 1040 },
+  };
+  // 1600x900 logical at 1.5 is 2400x1350 physical. The taskbar is the bottom 60 physical pixels.
+  const right = {
+    scale: 1.5,
+    bounds: { x: 1920, y: 0, width: 2400, height: 1350 },
+    work: { x: 1920, y: 0, width: 2400, height: 1290 },
+  };
+  const monitors = [left, right];
+  const shared = { x: 1920, y: 80 };
+  const onRight = placePill({ place: 'center', monitors, pointer: shared, window: pill, anchor });
+  const physicalWidth = 330 * 1.5;
+  const physicalHeight = 270 * 1.5;
+  assert.equal(onRight.scale, 1.5);
+  assert.equal(onRight.x, Math.round(1920 + (2400 - physicalWidth) / 2));
+  assert.equal(onRight.y, Math.round((1290 - physicalHeight) / 2));
+  assert.equal(onRight.logicalX, onRight.x / 1.5);
+  assert.equal(placeTarget(onRight, 'windows').physical, true);
+  assert.equal(placeTarget(onRight, 'windows').x, onRight.x);
+  // The shared edge belongs to the screen on the right, not the one that ends there.
+  const edge = placePill({ place: 'top-left', monitors, pointer: { x: 1920, y: 10 }, window: pill, anchor, margin: 16 });
+  assert.equal(edge.scale, 1.5);
+  assert.equal(edge.x, Math.round(1920 + 16 * 1.5));
+  assert.equal(edge.y, Math.round(16 * 1.5));
+  // Cursor near the left of the 1.5x screen: the pill center wants to hang off, so the window clamps to the work area.
+  const clamped = placePill({ place: 'cursor', monitors, pointer: { x: 1930, y: 40 }, window: pill, anchor });
+  assert.equal(clamped.x, 1920);
+  assert.equal(clamped.y, 0);
+  assert.equal(clamped.logicalX, 1920 / 1.5);
+  // The other screen is untouched when the pointer is on the left one.
+  const onLeft = placePill({ place: 'bottom-right', monitors, pointer: { x: 100, y: 100 }, window: pill, anchor, margin: 16 });
+  assert.equal(onLeft.scale, 1);
+  assert.equal(onLeft.x, 1920 - 330 - 16);
+  assert.equal(onLeft.y, 1040 - 270 - 16);
+});
+
+test('macOS: a 2x built-in beside a 1x external, pointer in primary-scale physical pixels', () => {
+  // Work areas are points times that monitor's own scale. The pointer is points times the
+  // primary scale (2), which is what Tao reports, so a point on the 1x screen is not "2x
+  // physical" and must not be compared raw.
+  const builtIn = {
+    scale: 2,
+    bounds: { x: 0, y: 0, width: 6048, height: 3928 },
+    work: { x: 0, y: 50, width: 3024, height: 1800 },
+  };
+  const external = {
+    scale: 1,
+    bounds: { x: 1512, y: 0, width: 3840, height: 2160 },
+    work: { x: 1512, y: 0, width: 1920, height: 1040 },
+  };
+  const monitors = [builtIn, external];
+  // Center of the external in points: (1512 + 960, 520). Reported pointer: those points times 2.
+  const pointer = { x: (1512 + 960) * 2, y: 520 * 2 };
+  const centered = placePill({ place: 'center', monitors, pointer, window: pill, anchor, pointerScale: 2, macosBounds: true });
+  assert.equal(centered.scale, 1);
+  assert.equal(centered.logicalX, Math.round(1512 + (1920 - 330) / 2));
+  assert.equal(centered.logicalY, Math.round((1040 - 270) / 2));
+  assert.equal(centered.x, centered.logicalX);
+  assert.equal(placeTarget(centered, 'macos').physical, false);
+  assert.equal(placeTarget(centered, 'macos').x, centered.logicalX);
+  // The doubled bounds of the built-in would contain this pointer and pick the wrong screen.
+  const cursor = placePill({ place: 'cursor', monitors, pointer, window: pill, anchor, pointerScale: 2, macosBounds: true });
+  assert.equal(cursor.scale, 1);
+  assert.equal(cursor.logicalX, Math.round(1512 + 960 - 165));
+  assert.equal(cursor.logicalY, Math.round(520 - 215));
+  // Same point already in points (CGEvent), pointerScale 1, same answer.
+  const direct = placePill({
+    place: 'cursor',
+    monitors,
+    pointer: { x: 1512 + 960, y: 520 },
+    window: pill,
+    anchor,
+    pointerScale: 1,
+    macosBounds: true,
+  });
+  assert.equal(direct.logicalX, cursor.logicalX);
+  assert.equal(direct.logicalY, cursor.logicalY);
+  // And the built-in, with the menu bar already out of the work area. A 2x window is 660x540 physical.
+  const home = placePill({
+    place: 'top-left',
+    monitors,
+    pointer: { x: 100, y: 100 },
+    window: pill,
+    anchor,
+    margin: 16,
+    pointerScale: 2,
+    macosBounds: true,
+  });
+  assert.equal(home.scale, 2);
+  assert.equal(home.logicalX, 16);
+  assert.equal(home.logicalY, 25 + 16);
+  assert.equal(home.x, Math.round(16 * 2));
+  assert.equal(home.y, Math.round((25 + 16) * 2));
+});
+
+test('a monitor to the left, with its own scale, and a focus fallback when the pointer is missing', () => {
+  const side = {
+    scale: 2,
+    work: { x: -3024, y: 80, width: 3024, height: 1800 },
+  };
+  const main = {
+    scale: 1,
+    work: { x: 0, y: 0, width: 1920, height: 1040 },
+  };
+  const monitors = [main, side];
+  // Points already: the side screen is x -1512..0 after dividing the physical work area by 2.
+  const at = placePill({
+    place: 'bottom-right',
+    monitors,
+    pointer: { x: -400, y: 200 },
+    window: pill,
+    anchor,
+    margin: 16,
+    pointerScale: 1,
+  });
+  assert.equal(at.scale, 2);
+  assert.equal(at.logicalX, Math.round(-1512 + 1512 - 330 - 16));
+  assert.equal(at.logicalY, Math.round(40 + 900 - 270 - 16));
+  assert.equal(at.x, Math.round(at.logicalX * 2));
+  // No pointer: the focused window's point picks the screen. Center does not require a cursor.
+  const focused = placePill({
+    place: 'center',
+    monitors,
+    pointer: null,
+    focus: { x: 400, y: 400 },
+    window: pill,
+    anchor,
+    pointerScale: 1,
+  });
+  assert.equal(focused.scale, 1);
+  assert.equal(focused.logicalX, Math.round((1920 - 330) / 2));
+  // The pointer wins when both exist and they disagree.
+  const pointed = placePill({
+    place: 'center',
+    monitors,
+    pointer: { x: -400, y: 200 },
+    focus: { x: 400, y: 400 },
+    window: pill,
+    anchor,
+    pointerScale: 1,
+  });
+  assert.equal(pointed.scale, 2);
+  // No pointer: the focused window's screen still gets the pill, at its centre, and that is said.
+  const aimed = placePill({ place: 'cursor', monitors, pointer: null, focus: { x: 400, y: 400 }, window: pill, anchor, pointerScale: 1 });
+  assert.equal(aimed.fellBack, true);
+  assert.equal(aimed.scale, 1);
+  assert.equal(aimed.logicalX, Math.round((1920 - 330) / 2));
+  assert.equal(placePill({ place: 'cursor', monitors, pointer: null, focus: null, window: pill, anchor, pointerScale: 1 }), null);
+  assert.equal(placePill({ place: 'center', monitors: [], pointer: { x: 1, y: 1 }, window: pill, anchor }), null);
+  assert.equal(placePill({ place: 'nope', monitors, pointer: { x: 1, y: 1 }, window: pill, anchor, pointerScale: 1 }), null);
+});
+
+test('a menu bar under another macOS display stays on its own screen', () => {
+  // Two 1440x900 point displays, scale 2, stacked. Tao's size is device pixels times the scale
+  // again (5760x3600). The lower menu bar is y 900–924 in points. Nearest work area is the upper
+  // display, six points away; the bounds say the pointer is on the lower one.
+  const upper = {
+    scale: 2,
+    bounds: { x: 0, y: 0, width: 5760, height: 3600 },
+    work: { x: 0, y: 0, width: 2880, height: 1800 },
+  };
+  const lower = {
+    scale: 2,
+    bounds: { x: 0, y: 1800, width: 5760, height: 3600 },
+    work: { x: 0, y: 1848, width: 2880, height: 1752 },
+  };
+  const at = placePill({
+    place: 'center',
+    monitors: [upper, lower],
+    pointer: { x: 100, y: 906 },
+    window: pill,
+    anchor,
+    pointerScale: 1,
+    macosBounds: true,
+  });
+  assert.equal(at.logicalY, Math.round(924 + (876 - 270) / 2));
+  assert.ok(at.logicalY > 900);
+});
+
+test('a Windows physical memory comes back on the 150% screen it was moved to', () => {
+  const monitors = [
+    { scale: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, work: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { scale: 1.5, bounds: { x: 1920, y: 0, width: 2400, height: 1350 }, work: { x: 1920, y: 0, width: 2400, height: 1290 } },
+  ];
+  // Top left of the 150% work area plus the 16px margin, in physical pixels: 1920 + 24.
+  const back = restorePhysical({ saved: { x: 1944, y: 24 }, monitors, width: 330, height: 270 });
+  assert.deepEqual(back, { x: 1944, y: 24, physical: true });
+  // The logical reading of that corner is 1296. Restoring it on the 100% screen would not be this.
+  assert.ok(1944 / 1.5 < 1920);
+  assert.equal(restorePhysical({ saved: { x: -8000, y: 24 }, monitors, width: 330, height: 270 }), null);
+  // A taskbar that has since taken the top of the screen: the probe sits in the bounds but not
+  // the work area, so the physical memory is not used.
+  const barred = [{ scale: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, work: { x: 0, y: 80, width: 1920, height: 1000 } }];
+  assert.equal(restorePhysical({ saved: { x: 16, y: 16 }, monitors: barred, width: 330, height: 270 }), null);
+});
+
+test('rounding a fractional scale does not step back out of the work area', () => {
+  const monitors = [{ scale: 1.25, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, work: { x: 0, y: 0, width: 1920, height: 1080 } }];
+  const at = placePill({ place: 'top-right', monitors, pointer: { x: 100, y: 100 }, window: { width: 330, height: 200 }, anchor, margin: 0 });
+  assert.equal(at.x, Math.floor(1920 - 330 * 1.25));
+  assert.ok(at.x + 330 * 1.25 <= 1920);
+});
+
+test('Linux uses the logical top-left, like macOS', () => {
+  const placed = { x: 3000, y: 400, logicalX: 1500, logicalY: 200, scale: 2, place: 'center' };
+  assert.deepEqual(placeTarget(placed, 'linux'), { physical: false, x: 1500, y: 200 });
+  assert.deepEqual(placeTarget(placed, 'macos'), { physical: false, x: 1500, y: 200 });
+  assert.equal(placeTarget(null, 'windows'), null);
 });
 
 test('an off-screen memory, or none, centres on the monitor under the pointer', () => {
