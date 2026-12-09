@@ -745,8 +745,13 @@ async function grokChatPages(ask, workspaceId, projectFor, onProgress, found, se
     }
     onProgress(found.length);
     const next = typeof payload?.nextPageToken === 'string' ? payload.nextPageToken : '';
-    if (!next || used.has(next)) {
+    // No token is the end. The same token again is not, so the read stays unfinished.
+    if (!next) {
       more = false;
+      break;
+    }
+    if (used.has(next)) {
+      more = true;
       break;
     }
     used.add(next);
@@ -932,7 +937,8 @@ export const SCANNERS = [
   {
     id: 'grok-chats',
     provider: 'grok',
-    confirm: 'grok',
+    // No sweep. The list is one signed-in session, and a row does not record the
+    // account, so deleting missing chats would remove another account's chats.
     label: 'Grok chats',
     origin: 'https://grok.com/*',
     home: 'https://grok.com/',

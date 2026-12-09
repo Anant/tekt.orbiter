@@ -465,6 +465,7 @@ test('Grok stops when the next page token repeats, and refuses a response that i
   const found = await scanner('grok-chats').scan(looping, nothing);
   assert.deepEqual(found.map(item => item.id), ['grok-id-1', 'grok-id-2']);
   assert.equal(looping.seen.length, 2);
+  assert.equal(isIncomplete(found), true);
 
   const messages = asker({
     'https://grok.com/rest/app-chat/conversations': {
@@ -480,7 +481,7 @@ test('chat lists are swept only when two reads agree', () => {
   assert.equal(scanner('grok-chats').sweeps, undefined);
   assert.equal(scanner('claude-chats').confirm, 'claude');
   assert.equal(scanner('chatgpt-chats').confirm, 'chatgpt');
-  assert.equal(scanner('grok-chats').confirm, 'grok');
+  assert.equal(scanner('grok-chats').confirm, undefined);
   assert.deepEqual(scanner('claude-projects').sweeps, { provider: 'claude', type: 'project' });
 
   const capped = [{ id: 'b' }, { id: 'a' }];

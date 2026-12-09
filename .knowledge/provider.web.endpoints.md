@@ -117,10 +117,14 @@ chats:
   accepts: conversationId, title, modifyTime, createTime, workspaceId, workspaces
   ignores: systemPromptName, kind, creationSource, starred, temporary, hasUnreadCheckin, mediaTypes, taskResult, latestAssetMetadata, and any message body
   link: https://grok.com/c/<conversationId>
+  sweep: not swept
   note: >
     Do not call load-responses, response-node, or conversations_v2 for the import. Those carry
-    message bodies. Do not sweep a chat list that stopped early: the list is cursor-paged.
-    A chat is filed under a workspace only when that workspace was imported.
+    message bodies. A chat is filed under a workspace only when that workspace was imported.
+    Chats are not deleted against this list. A row does not record which account it came from,
+    so a sweep of one signed-in session would remove another account's chats, including one
+    that appears only inside a workspace. A repeated page token marks the read unfinished.
+    A missing token is the end.
 projects:
   path: /rest/workspaces?pageSize=50&orderBy=ORDER_BY_LAST_USE_TIME&kind=WORKSPACE_KIND_ALL
   shared: /rest/workspaces/shared?pageSize=50&orderBy=ORDER_BY_LAST_USE_TIME
@@ -141,10 +145,10 @@ projects:
     Every row in the session was kind WORKSPACE_KIND_UNIFIED. A shareDecision of
     SHARE_DECISION_REJECTED is skipped; that value is from the sidebar bundle, and the
     session's shared list was empty. The detail route is not called. Owned and shared
-    lists are read independently; if either fails or stops early the chat sweep is
-    suppressed, because a chat that appears only inside an unread workspace must not
-    be deleted. Projects are not deleted against this list: a row does not record
-    which account it came from, and a sweep would remove another account's projects.
+    lists are read independently. If either fails or stops early, the project ids from
+    that read are not treated as the whole set. Projects are not deleted against this
+    list: a row does not record which account it came from, and a sweep would remove
+    another account's projects. Chats are not deleted for the same reason.
 bots:
   status: not separated
   ruled_out: >
