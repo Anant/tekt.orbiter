@@ -14,6 +14,23 @@ export const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** Orbiter Link version shipped beside this app. The manifest's extensionVersion is compared to it. */
 export const BUNDLED_EXTENSION_VERSION = '0.3.2';
 
+/** The version in package.json and tauri.conf.json. The installed app reports its own. */
+export const APP_VERSION = '0.3.0-alpha.3';
+
+/** The one updater feed. A prerelease version is that channel. There is no switch. */
+export function updateChannel(version) {
+  const body = String(version ?? '').trim().replace(/^v/, '').split('+')[0];
+  const dash = body.indexOf('-');
+  if (dash < 0) return 'release';
+  const name = body.slice(dash + 1).split('.')[0];
+  return name || 'prerelease';
+}
+
+export function channelLabel(channel) {
+  if (!channel || channel === 'release') return 'Release';
+  return channel.charAt(0).toUpperCase() + channel.slice(1);
+}
+
 function parts(version) {
   const [core, pre = ''] = String(version).replace(/^v/, '').split('+')[0].split('-');
   const numbers = core.split('.').map(part => {
@@ -74,4 +91,23 @@ export function updateFailure(error) {
     return '';
   }
   return message;
+}
+
+/** How long Check now waits on the extension manifest, including reading its body. */
+export const MANIFEST_CHECK_MS = 8000;
+
+/** Rejects when `work` does not settle. A hung manifest must not leave Settings on Checking. */
+export function withTimeout(work, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Error('timed out')), ms);
+  });
+  return Promise.race([Promise.resolve().then(work), timeout]).finally(() => clearTimeout(timer));
+}
+
+/** What an explicit Check now says. A missed network check stays quiet on the timer, and is said here. */
+export function explicitUpdateFailure(error) {
+  const shown = updateFailure(error);
+  if (shown) return shown;
+  return 'Could not reach the update source.';
 }

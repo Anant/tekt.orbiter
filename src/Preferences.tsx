@@ -1,19 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
-import { controlEnabled, copiedValue, groups, writeClipboard } from './preference-groups.mjs';
+import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, lastSyncLine, pairingLine, resyncNotice, writeClipboard } from './preference-groups.mjs';
+import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
 import { changeApp } from './providers.mjs';
 import ProviderMark from './provider-mark';
-import type { Settings } from './types';
+import type { Item, Settings } from './types';
 
-type Paired = { origin: string; label: string; paired_at: number };
+type Paired = { origin: string; label: string; paired_at: number; last_seen?: number };
 type ServiceInfo = { port: number; pairing_seconds: number; paired: Paired[] } | null;
 type Caps = { shortcut_label: string; shortcut: boolean } | null;
+type IndexStatus = { chats: number; projects: number; last_import: number | null };
+type LaunchId = 'claude' | 'chatgpt' | 'grok';
+
+const APP_NAMES: Record<LaunchId, string> = { claude: 'Claude', chatgpt: 'ChatGPT', grok: 'Grok' };
 
 export default function Preferences({
-  native, ready, mac, caps, settings, service, pairing, extensionNotice,
-  onToggle, onApps, onExport, onImport, onOpen, onNotice, onPairing, onRefresh,
+  native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
+  version, availableUpdate, updateError, checkNote, checking, checkedAt, updating,
+  onToggle, onApps, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
 }: {
   native: boolean;
   ready: boolean;
@@ -23,6 +29,16 @@ export default function Preferences({
   service: ServiceInfo;
   pairing: number;
   extensionNotice: string;
+  items: Item[];
+  index: IndexStatus | null;
+  indexError: string;
+  version: string;
+  availableUpdate: string;
+  updateError: string;
+  checkNote: string;
+  checking: boolean;
+  checkedAt: number;
+  updating: boolean;
   onToggle: (key: 'robot') => void;
   onApps: (change: { ok: boolean; reason: string; apps: Settings['apps']; defaultApp: Settings['defaultApp']; grok: boolean }) => void;
   onExport: () => void;
@@ -31,9 +47,20 @@ export default function Preferences({
   onNotice: (message: string) => void;
   onPairing: (seconds: number) => void;
   onRefresh: () => void | Promise<void>;
+  onResync: () => Promise<IndexStatus | null>;
+  onCheck: () => void;
+  onInstall: () => void;
 }) {
+  const [now, setNow] = useState(() => Date.now());
+  const [reading, setReading] = useState(false);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
   const state = { native, ready, service: !!service, paired: !!service?.paired.length };
   const enabled = (id: string) => controlEnabled(id, state);
+  const counted = index ?? countIndex(items);
+  const title = (id: string) => groups.find(group => group.id === id)?.title ?? id;
   const copy = async (action: 'copy-url' | 'copy-connection') => {
     const named = action === 'copy-url' ? 'MCP URL' : 'connection JSON';
     try {
@@ -51,62 +78,114 @@ export default function Preferences({
       onNotice(`Could not copy the ${named}: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
-  const detail = (id: string) => {
-    if (id === 'install-link') return service ? 'How to load the extension in this browser, and where the zip is. Orbiter does not install it for you.' : 'The companion service is not running, so the steps page is unavailable.';
-    if (id === 'pair') {
-      if (!service) return 'The companion service is not running, so saving from a browser is unavailable.';
-      if (pairing > 0) return `Pairing is open for ${pairing}s. Open Orbiter Link in your browser and choose Pair with Orbiter.`;
-      if (service.paired.length) return `Paired: ${service.paired.map(client => client.label).join(', ')}. Chats you save in a browser appear here.`;
-      return 'Pair a browser once, then chats you save there appear here.';
+  const resync = async () => {
+    if (reading) return;
+    setReading(true);
+    setNow(Date.now());
+    try {
+      const status = await onResync();
+      onNotice(status ? resyncNotice(status, Date.now()) : 'Could not read the index.');
+    } catch (error) {
+      onNotice(`Could not read the index: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setReading(false);
     }
-    if (id === 'forget-pairing') return 'Orbiter takes a new token. Browsers have to pair again, and a copied MCP connection has to be copied again.';
-    if (id === 'connect-claude') return 'Adds Orbiter as a local MCP server. The previous config file is copied beside it. Restart Claude Desktop after.';
-    if (id === 'copy-connection') return 'Streamable HTTP for a local client. It contains the pairing token, so paste it into a client on this computer, not into a chat or a file you sync.';
-    if (id === 'copy-url') return service ? `${mcpUrl(service.port)} No pairing token. Paste it into the client’s URL field.` : 'The companion service is not running, so there is no URL yet.';
-    if (id === 'backup') return 'Export your saved links and projects.';
-    if (id === 'sync') return 'Coming soon.';
-    if (id === 'restore') return 'Merge an Orbiter backup.';
-    return '';
   };
-  const action = (id: string) => {
-    if (id === 'install-link') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => service && onOpen(`http://127.0.0.1:${service.port}/`)}>Open steps</button>;
-    if (id === 'pair' && pairing > 0) return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>;
-    if (id === 'pair') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('Pairing is open for 60 seconds. Open Orbiter Link in your browser and choose Pair with Orbiter.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>;
-    if (id === 'forget-pairing') return <button type="button" className="icon-button" aria-label="Forget pairing" disabled={!enabled(id)} onClick={() => { void invoke('unpair_browsers').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('The pairing token was replaced. Browsers have to pair again, and a copied MCP connection has to be copied again.'); }).catch(() => onNotice('Could not forget the paired browsers.')); }}><Trash2 size={18} /></button>;
-    if (id === 'connect-claude') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<string>('connect_claude_desktop').then(message => onNotice(message)).catch(() => onNotice('Could not connect Claude Desktop.')); }}>Connect</button>;
-    if (id === 'copy-connection') return <button type="button" className="outline-button" aria-label="Copy connection JSON" disabled={!enabled(id)} onClick={() => void copy(id)}>Copy</button>;
-    if (id === 'copy-url') return <button type="button" className="outline-button" aria-label="Copy MCP URL" disabled={!enabled(id)} onClick={() => void copy(id)}>Copy</button>;
-    if (id === 'backup') return <button type="button" className="icon-button" aria-label="Backup" onClick={onExport}><Download size={18} /></button>;
-    if (id === 'restore') return <button type="button" className="icon-button" aria-label="Restore" disabled={!enabled(id)} onClick={onImport}><Upload size={18} /></button>;
-    // Sync is visible and has no handler. `disabled` is what keeps it from being activated.
-    if (id === 'sync') return <button type="button" className="outline-button" disabled aria-disabled="true">Coming soon</button>;
-    return null;
-  };
+  const pairingStatus = !native
+    ? 'This preview has no companion service. Pairing runs in the desktop app.'
+    : !service
+      ? 'The companion service is not running, so saving from a browser is unavailable.'
+      : pairing > 0
+        ? `Pairing is open for ${pairing}s. Open Orbiter Link in your browser and choose Pair with Orbiter.`
+        : pairingLine(service.paired, now);
+  const checkStatus = !native
+    ? 'Update checks run in the desktop app.'
+    : checking
+      ? 'Checking for an update…'
+      : checkNote
+        ? checkNote
+        : updateError
+          ? updateError
+          : availableUpdate
+            ? `Orbiter ${availableUpdate} is ready.`
+            : checkedAt
+              ? `Checked ${ago(checkedAt, now)}. This is the current build.`
+              : '';
   return <div className="preferences">
-    <div className="setting"><span><strong>Apps</strong><small>Turn a provider on or off. One stays on. One can be the default for a new chat.</small></span></div>
-    {(['claude', 'chatgpt', 'grok'] as const).map(id => {
-      const on = settings.apps[id];
-      const name = id === 'chatgpt' ? 'ChatGPT' : id === 'grok' ? 'Grok' : 'Claude';
-      const isDefault = settings.defaultApp === id;
-      return <div className="setting app-row" key={id}>
-        <span className="app-name"><ProviderMark id={id} /><span><strong>{name}</strong><small>{isDefault ? 'Default for a new chat. Opens the official site.' : 'Opens the official site, signed in as you already are.'}</small></span></span>
-        <span className="app-controls">
-          <button type="button" className="text-button" aria-pressed={isDefault} aria-label={isDefault ? `Clear ${name} as the default` : `Set ${name} as the default`} disabled={!ready || !on} onClick={() => onApps(changeApp(settings, id, 'default'))}>{isDefault ? 'Default' : 'Set default'}</button>
-          <button type="button" role="switch" aria-checked={on} aria-label={name} disabled={!ready} className={`toggle ${on ? 'on' : ''}`} onClick={() => onApps(changeApp(settings, id, 'toggle'))}><span /></button>
-        </span>
-      </div>;
-    })}
-    <div className="setting app-row"><span className="app-name"><ProviderMark id="grok-bot" /><span><strong>Grok Bot</strong><small>Workspaces import as projects. The list does not say which are bots, so Grok Bot stays off.</small></span></span></div>
-    <div className="setting"><span><strong>3D robot</strong><small>The animated robot. Off leaves a flat mark and never loads the 3D renderer.</small></span><button type="button" role="switch" aria-checked={settings.robot} aria-label="3D robot" disabled={!ready} className={`toggle ${settings.robot ? 'on' : ''}`} onClick={() => onToggle('robot')}><span /></button></div>
-    {groups.map(group => <section className="preference-group" key={group.id} aria-labelledby={`pref-${group.id}`}>
-      <h3 id={`pref-${group.id}`}>{group.title}</h3>
-      {group.controls.map(control => <div className="setting" key={control.id}><span><strong>{control.label}</strong><small>{detail(control.id)}</small></span>{action(control.id)}</div>)}
-      {group.id === 'connect-link' && extensionNotice && <div className="setting"><span><strong>Orbiter Link {extensionNotice}</strong><small>A newer extension is on this release. Load the new zip or xpi. Orbiter does not install it for you.</small></span></div>}
-      {group.id === 'connect-link' && native && !!service?.paired.length && <div className="setting browser-names"><span><strong>Browser names</strong><small>Rename a browser after it connects. The name is only a label in Orbiter.</small></span><div>{service.paired.map(client => <BrowserNameForm key={client.origin} client={client} onRefresh={onRefresh} onNotice={onNotice} />)}</div></div>}
-    </section>)}
-    <div className="settings-note"><ShieldCheck size={20} /><p>Orbiter opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
-    <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
-    <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbiter removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
+    <section className="preference-group" aria-labelledby="pref-apps">
+      <h3 id="pref-apps">{title('apps')}</h3>
+      <p className="pref-note">Turn a provider on or off. One stays on. One can be the default for a new chat.</p>
+      {(['claude', 'chatgpt', 'grok'] as const).map(id => {
+        const on = settings.apps[id];
+        const name = APP_NAMES[id];
+        const isDefault = settings.defaultApp === id;
+        const detail = !on
+          ? 'Off. Saved chats stay findable. New chat and the next import skip it.'
+          : isDefault
+            ? 'Default for a new chat. Opens the official site.'
+            : 'Opens the official site, signed in as you already are.';
+        return <div className="setting app-row" key={id}>
+          <span className="app-name"><ProviderMark id={id} /><span><strong>{name}</strong><small>{detail}</small></span></span>
+          <span className="app-controls">
+            <button type="button" className="text-button" aria-pressed={isDefault} aria-label={isDefault ? `Clear ${name} as the default` : `Set ${name} as the default`} disabled={!ready || !on} onClick={() => onApps(changeApp(settings, id, 'default'))}>{isDefault ? 'Default' : 'Set default'}</button>
+            <button type="button" role="switch" aria-checked={on} aria-label={name} disabled={!ready} className={`toggle ${on ? 'on' : ''}`} onClick={() => onApps(changeApp(settings, id, 'toggle'))}><span /></button>
+          </span>
+        </div>;
+      })}
+      <div className="setting app-row"><span className="app-name"><ProviderMark id="grok-bot" /><span><strong>Grok Bot</strong><small>Workspaces import as projects. The list does not say which are bots, so Grok Bot stays off.</small></span></span></div>
+    </section>
+    <section className="preference-group" aria-labelledby="pref-connect">
+      <h3 id="pref-connect">{title('connect')}</h3>
+      <p className="pref-status" aria-live={pairing > 0 ? 'off' : 'polite'}>{pairingStatus}</p>
+      <div className="pref-actions">
+        <button type="button" className="outline-button" disabled={!enabled('install-link')} onClick={() => service && onOpen(`http://127.0.0.1:${service.port}/`)}>Open steps</button>
+        {pairing > 0
+          ? <button type="button" className="outline-button" disabled={!enabled('pair')} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>
+          : <button type="button" className="outline-button" disabled={!enabled('pair')} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('Pairing is open for 60 seconds. Open Orbiter Link in your browser and choose Pair with Orbiter.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>}
+        <button type="button" className="outline-button" disabled={!enabled('forget-pairing')} onClick={() => { void invoke('unpair_browsers').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('The pairing token was replaced. Browsers have to pair again, and a copied MCP connection has to be copied again.'); }).catch(() => onNotice('Could not forget the paired browsers.')); }}>Forget pairing</button>
+      </div>
+      <p className="pref-note">Forget pairing takes a new token. Browsers have to pair again, and a copied MCP connection has to be copied again.</p>
+      {extensionNotice && <p className="pref-note">Orbiter Link {extensionNotice} is on this release. Load the new zip or xpi. Orbiter does not install it for you.</p>}
+      {native && !!service?.paired.length && <div className="setting browser-names"><span><strong>Browser names</strong><small>Rename a browser after it connects. The name is only a label in Orbiter.</small></span><div>{service.paired.map(client => <BrowserNameForm key={client.origin} client={client} onRefresh={onRefresh} onNotice={onNotice} />)}</div></div>}
+      <p className="pref-status">{service ? 'MCP on this computer' : 'No MCP URL yet'}</p>
+      {service && <p className="pref-url">{mcpUrl(service.port)}</p>}
+      <p className="pref-note">{service ? 'The URL has no pairing token. Copy connection JSON includes the token. Paste that into a client on this computer, not into a chat or a file you sync.' : 'The companion service is not running, so there is no URL yet.'}</p>
+      <div className="pref-actions">
+        <button type="button" className="outline-button" aria-label="Copy MCP URL" disabled={!enabled('copy-url')} onClick={() => void copy('copy-url')}>Copy URL</button>
+        <button type="button" className="outline-button" aria-label="Copy connection JSON" disabled={!enabled('copy-connection')} onClick={() => void copy('copy-connection')}>Copy connection JSON</button>
+        <button type="button" className="outline-button" disabled={!enabled('connect-claude')} onClick={() => { void invoke<string>('connect_claude_desktop').then(message => onNotice(message)).catch(() => onNotice('Could not connect Claude Desktop.')); }}>Connect with Claude</button>
+      </div>
+      <p className="pref-note">Connect with Claude adds Orbiter as a local MCP server. The previous config file is copied beside it. Restart Claude Desktop after.</p>
+    </section>
+    <section className="preference-group" aria-labelledby="pref-index">
+      <h3 id="pref-index">{title('index')}</h3>
+      <p className="pref-status" aria-live="polite">{native && indexError && !index ? 'The index could not be read.' : indexLine(counted)}</p>
+      {!(native && indexError && !index) && <p className="pref-status">{native && indexError ? `${lastSyncLine(counted.last_import, now)} The latest read failed, so this may be stale.` : lastSyncLine(counted.last_import, now)}</p>}
+      <p className="pref-note">Re-sync reads the index on this computer again. A new import from Claude, ChatGPT, or Grok runs in Orbiter Link.</p>
+      <div className="pref-actions">
+        <button type="button" className="outline-button" disabled={!enabled('resync') || reading} aria-busy={reading} onClick={() => void resync()}>{reading ? 'Reading…' : 'Re-sync now'}</button>
+        <button type="button" className="outline-button" onClick={onExport}>Backup</button>
+        <button type="button" className="outline-button" disabled={!enabled('restore')} onClick={onImport}>Restore</button>
+      </div>
+    </section>
+    <section className="preference-group" aria-labelledby="pref-updates">
+      <h3 id="pref-updates">{title('updates')}</h3>
+      <p className="pref-status">Orbiter {version}</p>
+      <p className="pref-status">Channel: {channelLabel(updateChannel(version))}</p>
+      <p className="pref-status">Orbiter Link {BUNDLED_EXTENSION_VERSION} is bundled with this app.</p>
+      {checkStatus && <p className="pref-status" aria-live="polite">{checkStatus}</p>}
+      <div className="pref-actions">
+        <button type="button" className="outline-button" disabled={!enabled('check-updates') || checking || updating} aria-busy={checking} onClick={onCheck}>{checking ? 'Checking…' : 'Check now'}</button>
+        {availableUpdate && <button type="button" className="outline-button" disabled={updating} onClick={onInstall}>{updating ? 'Installing…' : 'Install and restart'}</button>}
+      </div>
+    </section>
+    <section className="preference-group" aria-labelledby="pref-about">
+      <h3 id="pref-about">{title('about')}</h3>
+      <div className="settings-note"><ShieldCheck size={20} /><p>Orbiter opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
+      <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
+      <div className="setting"><span><strong>3D robot</strong><small>The animated robot. Off leaves a flat mark and never loads the 3D renderer.</small></span><button type="button" role="switch" aria-checked={settings.robot} aria-label="3D robot" disabled={!enabled('robot')} className={`toggle ${settings.robot ? 'on' : ''}`} onClick={() => onToggle('robot')}><span /></button></div>
+      <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbiter removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
+    </section>
   </div>;
 }
 

@@ -24,7 +24,9 @@ Never archived. Sequence and dependencies; the detail is in the issue file each 
 ## In progress
 
 - [ ] `issue.0087.preferences-groups.md`, `issue.0088.copyable-mcp-link.md` — Preferences
-      grouped into Connect Link, MCP, and Save, and a copyable loopback MCP URL
+      grouped into Connect Link, MCP, and Save, and a copyable loopback MCP URL.
+      Superseded in the panel by `issue.0119.settings-overhaul.md`: the inert Sync control is gone
+- [ ] `issue.0119.settings-overhaul.md` — Settings grouped by what you are doing, with live status
 - [ ] `issue.0074.local-mcp.md`, `issue.0075.installable-build.md` — local MCP (stdio and
       loopback), Claude Desktop config, and a prerelease with DMG / EXE / MSI / tar.gz / curl.
       The rename queue contract for `issue.0076.rename-queue.md` is documented; the browser does

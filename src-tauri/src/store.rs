@@ -6,6 +6,7 @@
 //! the rows; it is not what is stored.
 
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -562,6 +563,68 @@ pub fn load_json(conn: &Connection) -> Result<String, String> {
     Ok(load_value(conn)?.to_string())
 }
 
+#[derive(Serialize)]
+pub struct IndexStatus {
+    pub chats: i64,
+    pub projects: i64,
+    /// When Orbiter Link last posted a list. Absent until that has happened.
+    pub last_import: Option<i64>,
+}
+
+/// Counts what is indexed, and when a browser import last landed.
+pub fn index_status(conn: &Connection) -> Result<IndexStatus, String> {
+    migrate(conn)?;
+    let (chats, projects): (i64, i64) = conn
+        .query_row(
+            "SELECT
+               COALESCE(SUM(CASE WHEN type = 'chat' THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN type = 'project' THEN 1 ELSE 0 END), 0)
+             FROM items",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(IndexStatus {
+        chats,
+        projects,
+        last_import: setting_i64(conn, "last_import")?,
+    })
+}
+
+/// A sweep is a finished provider list. Saving one chat uses the same route and is not one.
+pub fn records_last_import(has_sweep: bool) -> bool {
+    has_sweep
+}
+
+/// Records that a browser import was accepted. A window save does not write this key.
+pub fn note_import(conn: &Connection, at: i64) -> Result<(), String> {
+    migrate(conn)?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('last_import', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [at.to_string()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn setting_i64(conn: &Connection, key: &str) -> Result<Option<i64>, String> {
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let number = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|value| value.as_i64())
+        .or_else(|| raw.parse().ok());
+    Ok(number.filter(|value| *value > 0))
+}
+
 /// The title on the provider changed because a queued rename was applied in the browser.
 ///
 /// `updated` moves to now, and `title_edited_by_user` is cleared, so an older picture from the
@@ -695,6 +758,35 @@ mod tests {
             })
             .count();
         assert_eq!(again, 1);
+    }
+
+    #[test]
+    fn index_status_counts_rows_and_a_window_save_keeps_the_import_stamp() {
+        let (_dir, conn) = db();
+        save_import(
+            &conn,
+            &[entry("a", "chat", "", 10), entry("b", "project", "", 10)],
+            &[],
+        )
+        .unwrap();
+        let before = index_status(&conn).unwrap();
+        assert_eq!(before.chats, 1);
+        assert_eq!(before.projects, 1);
+        assert_eq!(before.last_import, None);
+        note_import(&conn, 50).unwrap();
+        assert_eq!(index_status(&conn).unwrap().last_import, Some(50));
+        save_window(
+            &conn,
+            &json!({ "items": [entry("a", "chat", "", 12)], "settings": { "grok": true } }),
+            &[],
+        )
+        .unwrap();
+        let after = index_status(&conn).unwrap();
+        assert_eq!(after.last_import, Some(50));
+        assert_eq!(after.chats, 1);
+        assert_eq!(after.projects, 1);
+        assert!(!records_last_import(false));
+        assert!(records_last_import(true));
     }
 
     #[test]
