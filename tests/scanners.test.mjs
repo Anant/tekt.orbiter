@@ -254,17 +254,18 @@ test('provider marks and the unindexed line stay in step with the desktop', () =
   for (const provider of NEW_CHATS) assert.equal(typeof MARKS[provider.id], 'string');
   assert.equal(typeof MARKS['grok-bot'], 'string');
   for (const path of Object.values(MARKS)) assert.ok(desktop.includes(path), path);
-  assert.match(NOT_INDEXED, /Grok projects/);
-  assert.match(NOT_INDEXED, /Grok Bot/);
+  assert.match(NOT_INDEXED, /Grok bots/);
+  assert.match(NOT_INDEXED, /saved as projects/);
   assert.match(NOT_INDEXED, /Claude bots/);
 });
 
 test('each service reads its projects before its chats', () => {
   // A chat can only be filed under a project the service already has.
   assert.deepEqual(SCANNERS.map(entry => entry.id), [
-    'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats', 'grok-chats',
+    'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats', 'grok-projects', 'grok-chats',
   ]);
   assert.equal(scanner('grok-chats').sweeps, undefined);
+  assert.deepEqual(scanner('grok-projects').sweeps, { provider: 'grok', type: 'project' });
 });
 
 test('a Claude chat is filed under the project it belongs to', async () => {
@@ -566,6 +567,181 @@ test('Grok keeps reading until the page token runs out', async () => {
   const found = await scanner('grok-chats').scan(ask, nothing);
   assert.equal(found.length, 31);
   assert.equal(notesOf(found).length, 0);
+});
+
+const grokSession = JSON.parse(readFileSync(new URL('./fixtures/grok.session.json', import.meta.url), 'utf8'));
+const FIELD = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const SAME_SHAPE = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+
+test('Grok projects use the session workspace list and do not guess which are bots', async () => {
+  const ask = asker({
+    'https://grok.com/rest/workspaces/shared': { body: grokSession.shared.body },
+    'https://grok.com/rest/workspaces': { body: grokSession.workspaces.body },
+  });
+  const context = newContext();
+  const found = await scanner('grok-projects').scan(ask, nothing, context);
+  assert.deepEqual(found.map(item => [item.id, item.title, item.url, item.type, item.provider]), [
+    [`grok-project-${FIELD}`, 'Field notes', `https://grok.com/project/${FIELD}`, 'project', 'grok'],
+    [`grok-project-${SAME_SHAPE}`, 'Same shape as a bot', `https://grok.com/project/${SAME_SHAPE}`, 'project', 'grok'],
+  ]);
+  assert.equal(found[0].updated, Date.parse('2026-12-01T12:00:00.000Z'));
+  assert.equal(found[0].tags, undefined);
+  assert.equal('conversationStarters' in found[0], false);
+  assert.equal('isReadonly' in found[0], false);
+  assert.deepEqual(context.grokProjects, [FIELD, SAME_SHAPE]);
+  assert.equal(isIncomplete(found), false);
+  assert.deepEqual(projectSweep(scanner('grok-projects').sweeps, found), { provider: 'grok', type: 'project' });
+  assert.match(notesOf(found).join(' '), /does not say which are bots/);
+  assert.equal(ask.seen.length, 2);
+  assert.match(ask.seen[0], /pageSize=50/);
+  assert.match(ask.seen[0], /orderBy=ORDER_BY_LAST_USE_TIME/);
+  assert.match(ask.seen[0], /kind=WORKSPACE_KIND_ALL/);
+  assert.match(ask.seen[1], /\/rest\/workspaces\/shared\?/);
+  assert.doesNotMatch(ask.seen[1], /kind=/);
+  assert.ok(ask.seen.every(url => !/\/rest\/workspaces\/[0-9a-f-]{8}/.test(url)));
+});
+
+test('Grok follows a project page token, and a full page with none is read again larger', async () => {
+  let calls = 0;
+  const tokened = asker({
+    'https://grok.com/rest/workspaces/shared': { body: { workspaces: [] } },
+    'https://grok.com/rest/workspaces': url => {
+      if (!url.includes('pageToken=')) {
+        return { body: { workspaces: [{ workspaceId: 'ws-1', name: 'One' }], nextPageToken: 'tok-2' } };
+      }
+      return { body: { workspaces: [{ workspaceId: 'ws-2', name: 'Two' }] } };
+    },
+  });
+  const paged = await scanner('grok-projects').scan(tokened, nothing);
+  assert.deepEqual(paged.map(item => item.id), ['grok-project-ws-1', 'grok-project-ws-2']);
+  assert.match(tokened.seen[1], /pageToken=tok-2/);
+
+  const capped = asker({
+    'https://grok.com/rest/workspaces/shared': { body: { workspaces: [] } },
+    'https://grok.com/rest/workspaces': url => {
+      calls += 1;
+      const size = Number(new URL(url).searchParams.get('pageSize'));
+      if (size === 50) {
+        return { body: { workspaces: Array.from({ length: 50 }, (_, index) => ({ workspaceId: `p${index}`, name: 'Full' })) } };
+      }
+      return { body: { workspaces: [{ workspaceId: 'only', name: 'After the cap' }] } };
+    },
+  });
+  const raised = await scanner('grok-projects').scan(capped, nothing);
+  assert.deepEqual(raised.map(item => item.id), ['grok-project-only']);
+  assert.equal(isIncomplete(raised), false);
+  assert.ok(capped.seen.some(url => url.includes('pageSize=200')));
+  assert.ok(calls >= 2);
+});
+
+test('Grok skips a rejected share, and a shared-list failure does not wipe the projects it did read', async () => {
+  const ask = asker({
+    'https://grok.com/rest/workspaces/shared': {
+      body: {
+        workspaces: [
+          { workspaceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Already owned' },
+          { workspaceId: 'ffffffff-ffff-4fff-8fff-ffffffffffff', name: 'Shared', shareDecision: 'SHARE_DECISION_ACCEPTED' },
+          { workspaceId: '99999999-9999-4999-8999-999999999999', name: 'No thanks', shareDecision: 'SHARE_DECISION_REJECTED' },
+        ],
+      },
+    },
+    'https://grok.com/rest/workspaces': {
+      body: { workspaces: [{ workspaceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Field notes' }] },
+    },
+  });
+  const found = await scanner('grok-projects').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), ['Field notes', 'Shared']);
+
+  const broken = asker({
+    'https://grok.com/rest/workspaces/shared': { status: 500 },
+    'https://grok.com/rest/workspaces': {
+      body: { workspaces: [{ workspaceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Field notes' }] },
+    },
+  });
+  const kept = await scanner('grok-projects').scan(broken, nothing);
+  assert.equal(kept[0].title, 'Field notes');
+  assert.equal(isIncomplete(kept), true);
+  assert.equal(projectSweep(scanner('grok-projects').sweeps, kept), null);
+  assert.match(notesOf(kept).join(' '), /shared projects/);
+});
+
+test('a Grok project list that is not workspaces fails, and a slow-down is not retried', async () => {
+  const odd = asker({
+    'https://grok.com/rest/workspaces': { body: { projects: [{ workspaceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }] } },
+  });
+  await assert.rejects(() => scanner('grok-projects').scan(odd, nothing), /could not find a list/);
+
+  let tries = 0;
+  const slow = async () => {
+    tries += 1;
+    throw Error('that service asked us to slow down. Try again in a minute.');
+  };
+  await assert.rejects(() => scanner('grok-projects').scan(slow, nothing), /slow down/);
+  assert.equal(tries, 1);
+});
+
+test('a failed Grok read is tried once with x-xai-request-id and still sends no Authorization', async () => {
+  const seen = [];
+  let tries = 0;
+  const ask = async (url, headers) => {
+    tries += 1;
+    seen.push({ url, headers });
+    if (tries === 1) throw Error('that request came back as 400.');
+    if (tries === 2) {
+      assert.equal(headers.Authorization, undefined);
+      assert.match(headers['x-xai-request-id'], /^[0-9a-f-]{36}$/i);
+    }
+    if (url.includes('/shared')) return { workspaces: [] };
+    return grokSession.workspaces.body;
+  };
+  const found = await scanner('grok-projects').scan(ask, nothing);
+  assert.equal(found.length, 2);
+  assert.equal(tries, 3);
+  assert.equal(seen[0].headers, undefined);
+  assert.ok(seen[1].headers['x-xai-request-id']);
+});
+
+test('Grok files a project chat from the session shape and ignores message fields', async () => {
+  const loose = '11111111-1111-4111-8111-111111111111';
+  const context = newContext();
+  context.grokProjects.push(FIELD);
+  let projectPage = 0;
+  const ask = asker({
+    'https://grok.com/rest/app-chat/conversations': url => {
+      const parsed = new URL(url);
+      if (parsed.searchParams.get('workspaceId') === FIELD) {
+        projectPage += 1;
+        return { body: projectPage === 1 ? grokSession.projectChats.page : grokSession.projectChats.next };
+      }
+      return {
+        body: {
+          conversations: [
+            { conversationId: loose, title: 'Loose', modifyTime: '2026-12-01T00:00:00.000Z', workspaces: [] },
+            {
+              conversationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+              title: 'Named on the main list',
+              modifyTime: '2026-12-02T00:00:00.000Z',
+              response: 'still not stored',
+            },
+          ],
+        },
+      };
+    },
+  });
+  const found = await scanner('grok-chats').scan(ask, nothing, context);
+  const inside = found.find(item => item.id === 'grok-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+  const second = found.find(item => item.id === 'grok-dddddddd-dddd-4ddd-8ddd-dddddddddddd');
+  const free = found.find(item => item.id === `grok-${loose}`);
+  assert.equal(inside.projectId, `grok-project-${FIELD}`);
+  assert.equal(inside.title, 'Named on the main list');
+  assert.equal('response' in inside, false);
+  assert.equal('taskResult' in inside, false);
+  assert.equal('systemPromptName' in inside, false);
+  assert.equal(second.projectId, `grok-project-${FIELD}`);
+  assert.equal(second.url, 'https://grok.com/c/dddddddd-dddd-4ddd-8ddd-dddddddddddd');
+  assert.equal(free.projectId, undefined);
+  assert.match(ask.seen.find(url => url.includes('workspaceId=')), new RegExp(`workspaceId=${FIELD}`));
+  assert.match(ask.seen.find(url => url.includes('pageToken=')), /pageToken=cccccccc-cccc-4ccc-8ccc-cccccccccccc/);
 });
 
 test('Grok does not stop on a duplicate page when the next token is new', async () => {

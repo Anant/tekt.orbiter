@@ -50,9 +50,11 @@ The original intent stays: Grok conversations imported and saved like Claude and
 - The ruled-out line about scheduling Grok ahead of ChatGPT and Claude no longer applies: Grok is scheduled alongside them in roadmap chunk C.
 - Check progress against the #90 provider × feature checklist.
 
-## Gap recorded 2026-12-09
+## Gap recorded 2026-12-09, narrowed the same day
 
-Grok chat import is in the extension. Grok projects and Grok Bot were not given a scanner:
-`.knowledge/provider.web.endpoints.md` still has no observed list for either, and a guessed
-endpoint is ruled out. A custom bot is represented with a bot icon where a provider list already
-names it (ChatGPT gizmos in the project sidebar). That signal does not exist for Grok.
+Grok chat import is in the extension. Grok workspaces now import as projects (#120): the list is
+`GET /rest/workspaces`, confirmed on a signed-in session, and chats inside a workspace are filed
+from `workspaceId`. The same list holds the rows the sidebar shows as bots, and no key separates
+them, so they are saved as projects with no bot tag. `POST /rest/system-prompt/list` is not
+called; it carries prompt text. A guessed `/bot/` link for a row that does not say it is a bot
+is ruled out.
