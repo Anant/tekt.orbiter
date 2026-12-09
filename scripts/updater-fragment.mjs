@@ -5,6 +5,9 @@ import { fragmentFromSignatures } from './updater-manifest.mjs';
 
 const tag = process.argv[2];
 const out = process.argv[3] ?? 'updater-fragment.json';
+// A dispatch republishes from the .sig files already on the release. Those names are the
+// uploaded assets. A tag build walks the bundle output, whose Mac archive has no architecture.
+const root = process.argv[4] ?? 'src-tauri/target';
 if (!tag?.startsWith('v')) throw Error('Pass the release tag, for example v0.3.0-alpha.3.');
 
 function walk(dir, found = []) {
@@ -24,13 +27,13 @@ function walk(dir, found = []) {
 }
 
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
-const files = walk('src-tauri/target').map(path => ({
+const files = walk(root).map(path => ({
   path,
   name: basename(path).slice(0, -'.sig'.length),
   bytes: readFileSync(path),
 }));
 if (!files.length) {
-  throw Error('No .sig files under src-tauri/target. The updater bundle was not signed.');
+  throw Error(`No .sig files under ${root}. The updater bundle was not signed.`);
 }
 const fragment = fragmentFromSignatures({
   version,

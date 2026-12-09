@@ -25,7 +25,12 @@ for (const [platform, entry] of Object.entries(platforms)) {
   const sigPath = join(dir, `${platform}.sig`);
   const filePath = join(dir, platform);
   writeFileSync(sigPath, sig);
-  execFileSync('curl', ['-fsSL', '--retry', '3', '-o', filePath, entry.url], { stdio: 'inherit' });
+  try {
+    execFileSync('curl', ['-fsSL', '--retry', '3', '-o', filePath, entry.url], { stdio: 'inherit' });
+  } catch (error) {
+    const status = error && typeof error === 'object' && 'status' in error ? error.status : '';
+    throw Error(`${platform} updater asset was not on the release (curl ${status}): ${entry.url}`);
+  }
   execFileSync('minisign', ['-V', '-p', pubPath, '-x', sigPath, '-m', filePath], { stdio: 'inherit' });
   if (!text.includes(`version:${manifest.version}`)) {
     throw Error(`${platform} verified, but its signed version is not ${manifest.version}.`);

@@ -1,4 +1,5 @@
-// Merges the per-platform fragments into latest.json. Fails if any platform is missing.
+// Merges the per-platform fragments into latest.json. Fails if any platform is missing,
+// and if a Mac url is still the shared Orbiter.app.tar.gz instead of the per-arch upload.
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assembleManifest } from './updater-manifest.mjs';
