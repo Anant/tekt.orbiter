@@ -209,11 +209,14 @@ chats:
   rpc: MaZiqc
   first_payload: "[20, null, [0, null, 1]]"
   next_payload: "[20, cursor, [0, null, 1]]"
+  pinned_payload: "[20, null, [1, null, 1]], then the same with a cursor"
   fallback_payload: "[200]"
-  fallback_when: the first response is not a list. Not used when the list is empty.
+  fallback_when: the first regular response is not a list. Not used when the list is empty, and not used for the pinned category.
   row: "[id, title, …, [epoch_seconds, nanos] at index 5]"
-  id_shape: c_ plus hex, in the public notes. An underscore is kept in the URL and stored as a hyphen, because a row id cannot contain _.
-  link: https://gemini.google.com/app/{id}
+  id_shape: >
+    The list id is c_ plus hex. The stored row id keeps it, with the underscore written as a
+    hyphen, because a row id cannot contain _. The browser path drops the c_ prefix.
+  link: https://gemini.google.com/app/{id without the c_ prefix}
   paging: >
     A new cursor is another page. The same cursor again stops the walk and marks the list
     unfinished. No cursor and a short page is the end. No cursor and a full page (20, or 200
@@ -242,7 +245,8 @@ projects: >
   separately. The pagination payload above is the regular-conversation form.
 verify:
   - GET /app while signed in, and that SNlM0e, cfb2h, and FdrFJe are still those keys
-  - POST MaZiqc with [20, null, [0, null, 1]], then the cursor form, and whether a full page without a cursor means the list ended
+  - POST MaZiqc with [20, null, [0, null, 1]] for regular chats and [20, null, [1, null, 1]] for pinned, then each cursor form, and whether a full page without a cursor means the list ended
+  - A list id c_<hex> opens at https://gemini.google.com/app/<hex>, without the c_ prefix
   - Whether [200] is still a working list, and whether it pages
   - POST CNgdBe kinds 2 and 1, and whether kind 1 is the person's gems or a catalog
   - The gem row's name index, the retired state, and https://gemini.google.com/gem/{id}

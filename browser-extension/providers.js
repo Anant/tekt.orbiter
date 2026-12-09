@@ -1088,7 +1088,8 @@ function geminiChat(row, gems) {
     type: 'chat',
     provider: 'gemini',
     title: title(row[1], 'Saved conversation'),
-    url: `https://gemini.google.com/app/${raw}`,
+    // The list id is c_<hex>. The page the browser opens drops that prefix.
+    url: `https://gemini.google.com/app/${raw.startsWith('c_') ? raw.slice(2) : raw}`,
     updated: geminiTime(row[5]),
   };
   if (projectId) item.projectId = projectId;
@@ -1110,12 +1111,8 @@ async function geminiChatPages(ask, session, payload, gems, onProgress, found, s
   return parsed;
 }
 
-async function geminiChats(ask, onProgress, context = newContext()) {
-  const session = await geminiSession(ask, context);
-  const gems = context.geminiGems ?? new Set();
-  const found = [];
-  const seen = new Set();
-  const skipped = { count: 0 };
+/** One MaZiqc category. `[0, null, 1]` is the regular list. `[1, null, 1]` is pinned. */
+async function geminiChatCategory(ask, session, category, allowBare, gems, onProgress, found, seen, skipped) {
   const used = new Set();
   let cursor = null;
   let more = false;
@@ -1123,12 +1120,12 @@ async function geminiChats(ask, onProgress, context = newContext()) {
   let triedBare = false;
   let hitCap = true;
   for (let page = 0; page < SAFETY_PAGES; page += 1) {
-    const payload = triedBare && cursor == null ? [200] : [GEMINI_PAGE, cursor, [0, null, 1]];
+    const payload = allowBare && triedBare && cursor == null ? [200] : [GEMINI_PAGE, cursor, category];
     let parsed;
     try {
       parsed = await geminiChatPages(ask, session, payload, gems, onProgress, found, seen, skipped);
     } catch (error) {
-      if (!triedBare && cursor == null && !slowed(error) && /could not find a list/.test(String(error?.message ?? ''))) {
+      if (allowBare && !triedBare && cursor == null && !slowed(error) && /could not find a list/.test(String(error?.message ?? ''))) {
         triedBare = true;
         continue;
       }
@@ -1155,6 +1152,22 @@ async function geminiChats(ask, onProgress, context = newContext()) {
     await pause();
   }
   if (hitCap) more = true;
+  return { more, failure };
+}
+
+async function geminiChats(ask, onProgress, context = newContext()) {
+  const session = await geminiSession(ask, context);
+  const gems = context.geminiGems ?? new Set();
+  const found = [];
+  const seen = new Set();
+  const skipped = { count: 0 };
+  const regular = await geminiChatCategory(ask, session, [0, null, 1], true, gems, onProgress, found, seen, skipped);
+  // A throttle stops the walk. Any other outcome still reads pinned chats, which are a separate list.
+  const pinned = slowed(regular.failure)
+    ? { more: false, failure: null }
+    : await geminiChatCategory(ask, session, [1, null, 1], false, gems, onProgress, found, seen, skipped);
+  const failure = slowed(regular.failure) ? regular.failure : (pinned.failure || regular.failure);
+  let more = regular.more || pinned.more || slowed(pinned.failure);
   if (context.geminiGemsIncomplete) {
     annotate(found, 'the gem list was incomplete, so a chat may not be filed under its gem');
   }

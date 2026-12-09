@@ -956,7 +956,8 @@ test('Gemini chats keep the real URL, file under a gem, and do not store a messa
   const found = await scanner('gemini-chats').scan(ask, nothing, context);
   assert.equal(found.length, 1);
   assert.equal(found[0].id, 'gemini-c-aaaabbbbccccdddd');
-  assert.equal(found[0].url, `https://gemini.google.com/app/${GEMINI_CHAT}`);
+  assert.equal(found[0].url, 'https://gemini.google.com/app/aaaabbbbccccdddd');
+  assert.equal(found[0].id, 'gemini-c-aaaabbbbccccdddd');
   assert.equal(found[0].projectId, `gemini-gem-${GEMINI_GEM}`);
   assert.equal(found[0].updated, 1760000000000);
   assert.equal(JSON.stringify(found).includes('message body'), false);
@@ -964,10 +965,43 @@ test('Gemini chats keep the real URL, file under a gem, and do not store a messa
   assert.equal(isIncomplete(found), false);
 });
 
+test('Gemini imports pinned chats that are not in the regular list', async () => {
+  const ask = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      const category = geminiBody(posted).payload[2];
+      const pinned = Array.isArray(category) && category[0] === 1;
+      const row = pinned ? ['c_pinnedonly', 'Pinned'] : ['c_regularonly', 'Regular'];
+      return { body: [null, '', [row]] };
+    },
+  });
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => [item.title, item.url]), [
+    ['Regular', 'https://gemini.google.com/app/regularonly'],
+    ['Pinned', 'https://gemini.google.com/app/pinnedonly'],
+  ]);
+  assert.equal(isIncomplete(found), false);
+});
+
+test('a failed pinned Gemini list keeps the regular chats already read', async () => {
+  const ask = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      const category = geminiBody(posted).payload[2];
+      if (Array.isArray(category) && category[0] === 1) throw Error('that request came back as 500.');
+      return { body: [null, '', [['c_kept', 'Kept']]] };
+    },
+  });
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.equal(found[0].title, 'Kept');
+  assert.equal(found[0].url, 'https://gemini.google.com/app/kept');
+  assert.equal(isIncomplete(found), true);
+});
+
 test('Gemini follows a chat cursor, stops on a repeat, and a rate limit stops the walk', async () => {
   let page = 0;
   const ask = geminiRoutes({
-    MaZiqc: () => {
+    MaZiqc: (_url, _headers, posted) => {
+      const category = geminiBody(posted).payload[2];
+      if (Array.isArray(category) && category[0] === 1) return { body: [null, '', []] };
       page += 1;
       if (page === 1) return { body: [null, 'cursor-1', [['c_pageone', 'First']]] };
       if (page === 2) return { body: [null, 'cursor-1', [['c_pagetwo', 'Second']]] };
@@ -1027,7 +1061,7 @@ test('the Gemini import report redacts the session and does not record a title o
   const ask = makeAsker(transport, trace, 'Open gemini.google.com, sign in, and try again.');
   const found = await scanner('gemini-chats').scan(ask, nothing);
   assert.equal(found[0].title, title);
-  assert.equal(found[0].url, 'https://gemini.google.com/app/c_visibleid');
+  assert.equal(found[0].url, 'https://gemini.google.com/app/visibleid');
   const copied = trace.map(row => `${row.status} ${row.url} -> ${row.held}`).join('\n');
   assert.doesNotMatch(copied, /SECRET/);
   assert.doesNotMatch(copied, /visibleid/);

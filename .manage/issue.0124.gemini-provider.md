@@ -18,7 +18,7 @@ Orbiter Link should read gemini.google.com the way it reads Claude, ChatGPT, and
 
 Public clients, not a signed-in session. The list calls are batchexecute RPCs on `/_/BardChatUi/data/batchexecute`.
 
-- `MaZiqc` lists chats. The first payload tried is `[20, null, [0, null, 1]]`. A cursor at index 1 is sent back as `[20, cursor, [0, null, 1]]`. If that response is not a list, one fallback `[200]` is tried.
+- `MaZiqc` lists chats. The regular category is `[20, null, [0, null, 1]]`, then `[20, cursor, [0, null, 1]]`. Pinned chats are a second category, `[20, null, [1, null, 1]]`. If the first regular response is not a list, one fallback `[200]` is tried. The browser path drops a leading `c_` from the list id.
 - `CNgdBe` lists gems. Kind `2` is custom gems, then kind `1`. Kind `3` (Google's preset catalog) is not requested.
 - The page `GET /app` supplies `SNlM0e` (`at`), `cfb2h` (`bl`), and `FdrFJe` (`f.sid`).
 - A chat opens at `https://gemini.google.com/app/{id}`. A gem opens at `https://gemini.google.com/gem/{id}` and is stored as a project with the `bot` tag.
