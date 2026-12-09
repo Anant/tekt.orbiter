@@ -965,6 +965,27 @@ test('Gemini chats keep the real URL, file under a gem, and do not store a messa
   assert.equal(isIncomplete(found), false);
 });
 
+test('a bare Gemini chat list of three rows keeps every chat', async () => {
+  const ask = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      const category = geminiBody(posted).payload[2];
+      if (Array.isArray(category) && category[0] === 1) return { body: [null, '', []] };
+      return { body: [['c_aa', 'A'], ['c_bb', 'B'], ['c_cc', 'C']] };
+    },
+  });
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), ['A', 'B', 'C']);
+});
+
+test('a Gemini rate limit is recorded so the rest of the import can stop', async () => {
+  const context = newContext();
+  const ask = geminiRoutes({
+    CNgdBe: () => { throw Error('that service asked us to slow down. Try again in a minute.'); },
+  });
+  await assert.rejects(() => scanner('gemini-gems').scan(ask, nothing, context), /slow down/);
+  assert.equal(context.rateLimited, true);
+});
+
 test('Gemini imports pinned chats that are not in the regular list', async () => {
   const ask = geminiRoutes({
     MaZiqc: (_url, _headers, posted) => {

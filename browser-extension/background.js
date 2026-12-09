@@ -102,7 +102,8 @@ async function scan(scanner, onProgress, context) {
   } catch (error) {
     failure = error;
   }
-  if (!found.length) {
+  // A 429 is the service asking to stop. Retrying it in the page, or walking the next list, spends the same limit.
+  if (!found.length && !slowedMessage(failure)) {
     const tab = await providerTab(scanner);
     if (tab) {
       try {
@@ -124,6 +125,10 @@ async function scan(scanner, onProgress, context) {
  * Orbiter is asked to remove what is missing only when both reads are complete and name the same
  * ids. The row store is what that removal edits.
  */
+function slowedMessage(failure) {
+  return String(failure?.message ?? '').includes('slow down');
+}
+
 function scanNotes(...lists) {
   const seen = new Set();
   const notes = [];
@@ -246,9 +251,19 @@ async function runImport() {
         // A refused sweep is the one thing here the user has to hear about: the list read short,
         // so Orbiter is still showing entries the provider may no longer have.
         if (sent.refused) problems.push(`${scanner.label}: ${sent.refused}`);
+        if (context.rateLimited || (result.notes ?? []).some(note => note.includes('slow down'))) {
+          context.rateLimited = true;
+          problems.push('That service asked to slow down, so the rest of the import was not read.');
+          break;
+        }
       } catch (failure) {
         trace.push({ scanner: scanner.id, requests: failure.trace ?? [] });
         problems.push(`${scanner.label}: ${failure.message}`);
+        if (slowedMessage(failure)) {
+          context.rateLimited = true;
+          problems.push('That service asked to slow down, so the rest of the import was not read.');
+          break;
+        }
       }
     }
     await report({ running: false, added, skipped, linked, renamed, removed, counts, problems, trace });

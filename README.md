@@ -250,11 +250,13 @@ Orbiter running.
 
 **Import existing chats and projects** reads your Claude, ChatGPT, Grok, and Gemini conversation lists,
 Claude and ChatGPT projects, and Gemini gems, and sends every title and link to Orbiter in one pass.
+A Gemini gem list can come back with a continuation cursor. No public client says how to ask for
+the next page, so later gems are not indexed and the same first page is what the next import reads.
 The browser asks for access to those sites the first time, and the import runs in the background,
 so you can close the popup while it works. Anything Orbiter already has is skipped, so running it
 again is safe and costs nothing.
 
-It reads only the lists — titles, ids and dates. Message content is never requested. It uses the
+It stores titles, ids and dates. A Gemini gem list also carries a description and an instruction; those are not stored. Message bodies are not requested. It uses the
 endpoints each site's own sidebar uses, through the session already in your browser, so nothing asks
 for a password and no API key is involved.
 
@@ -291,7 +293,8 @@ browser. [Issue #5](https://github.com/Anant/tekt.orbiter/issues/5) tracks suppo
   port cannot read or write anything.
 - Only conversation titles and links are sent — never message content.
 - Saving one chat uses the active tab alone. Importing your history needs access to `claude.ai`,
-  `chatgpt.com`, and `grok.com`, which the browser asks for at the moment you start an import, not at install.
+  `chatgpt.com`, `grok.com`, and, when Gemini is on, `gemini.google.com`. The browser asks for
+  those sites when you start an import, not at install.
 - An import reads from the extension first. If a list comes back empty it runs the same requests
   inside a tab on the provider, where they are same-origin with your signed-in session; a tab opened
   for that is opened in the background and closed again.

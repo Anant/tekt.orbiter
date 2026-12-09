@@ -909,13 +909,22 @@ function innerOf(data, rpc) {
   return inner === undefined ? null : inner;
 }
 
-/** Documented list: index 2 is the rows, index 1 is the next cursor. A bare row list is accepted. */
+function geminiRow(row) {
+  return Array.isArray(row) && typeof row[0] === 'string';
+}
+
+/**
+ * The documented envelope is `[…, cursor, rows]`. A bare list of rows is also accepted.
+ * Index 2 is the rows only when it holds rows. A bare list of three chats has a row at
+ * that index, and treating the row as the list would drop the other chats.
+ */
 function geminiRows(inner) {
   if (!Array.isArray(inner)) return null;
-  if (Array.isArray(inner[2])) {
-    return { rows: inner[2], cursor: typeof inner[1] === 'string' ? inner[1] : '' };
+  const nested = inner[2];
+  if (Array.isArray(nested) && (nested.length === 0 || nested.some(geminiRow))) {
+    return { rows: nested, cursor: typeof inner[1] === 'string' ? inner[1] : '' };
   }
-  if (inner.length === 0 || inner.every(row => Array.isArray(row))) return { rows: inner, cursor: '' };
+  if (inner.length === 0 || inner.every(geminiRow)) return { rows: inner, cursor: '' };
   return null;
 }
 
@@ -1051,6 +1060,7 @@ async function geminiGems(ask, onProgress, context = newContext()) {
     annotate(found, `could not read every Gemini gem list (${failure.message}), so what it holds was not indexed`);
   }
   if (slowed(failure)) {
+    context.rateLimited = true;
     annotate(found, `Gemini asked to slow down (${failure.message}), so later gems were not indexed`);
   }
   const stopped = Boolean(failure) || cursorLeft || skipped > 0;
@@ -1167,6 +1177,7 @@ async function geminiChats(ask, onProgress, context = newContext()) {
     ? { more: false, failure: null }
     : await geminiChatCategory(ask, session, [1, null, 1], false, gems, onProgress, found, seen, skipped);
   const failure = slowed(regular.failure) ? regular.failure : (pinned.failure || regular.failure);
+  if (slowed(failure)) context.rateLimited = true;
   let more = regular.more || pinned.more || slowed(pinned.failure);
   if (context.geminiGemsIncomplete) {
     annotate(found, 'the gem list was incomplete, so a chat may not be filed under its gem');
