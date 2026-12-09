@@ -1400,6 +1400,12 @@ export function copilotConversationId(pathname) {
   return match ? match[1] : '';
 }
 
+/** The URL import stores. A trailing slash on the tab must not become a second row. */
+export function copilotChatUrl(pathname) {
+  const id = copilotConversationId(pathname);
+  return id ? `https://copilot.microsoft.com/chats/${id}` : '';
+}
+
 function copilotRows(payload) {
   if (Array.isArray(payload)) return { rows: payload, next: '' };
   if (!payload || typeof payload !== 'object') return null;

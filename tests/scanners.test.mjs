@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotConversationId, findProviders, geminiPage, grokRosterStep, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
+import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotChatUrl, copilotConversationId, findProviders, geminiPage, grokRosterStep, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -1472,4 +1472,7 @@ test('a Copilot tab is saved only when it is one conversation', () => {
   assert.equal(copilotConversationId('/chats/chat_one'), 'chat_one');
   assert.equal(copilotConversationId('/'), '');
   assert.equal(copilotConversationId('/chats/'), '');
+  assert.equal(copilotChatUrl('/chats/chat_one'), 'https://copilot.microsoft.com/chats/chat_one');
+  assert.equal(copilotChatUrl('/chats/chat_one/'), 'https://copilot.microsoft.com/chats/chat_one');
+  assert.equal(copilotChatUrl('/'), '');
 });
