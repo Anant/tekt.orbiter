@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, findProviders, geminiPage, grokRosterStep, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
+import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotConversationId, findProviders, geminiPage, grokRosterStep, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -1328,7 +1328,7 @@ test('Copilot chats keep the real URL and drop message bodies', async () => {
   });
   const found = await scanner('copilot-chats').scan(ask, nothing);
   assert.equal(found.length, 1);
-  assert.equal(found[0].id, 'copilot-chat-one');
+  assert.equal(found[0].id, 'copilot-chat-1one');
   assert.equal(found[0].url, 'https://copilot.microsoft.com/chats/chat_one');
   assert.equal(found[0].title, 'Orbit notes');
   assert.equal(JSON.stringify(found).includes('private message'), false);
@@ -1394,4 +1394,43 @@ test('the Copilot import report redacts the continuation cursor and not the titl
 test('Copilot says when the conversation list is not a list', async () => {
   const ask = asker({ [COPILOT]: { body: { detail: 'nope' } } });
   await assert.rejects(() => scanner('copilot-chats').scan(ask, nothing), /could not find a list/);
+});
+
+test('Copilot keeps chats whose ids differ only by underscore and hyphen', async () => {
+  const list = {
+    results: [
+      { id: 'chat_one', title: 'Under' },
+      { id: 'chat-one', title: 'Hyphen' },
+    ],
+    next: null,
+  };
+  const ask = asker({ [COPILOT]: { body: list } });
+  const first = await scanner('copilot-chats').scan(ask, nothing);
+  const second = await scanner('copilot-chats').scan(ask, nothing);
+  assert.deepEqual(first.map(item => [item.id, item.url]), [
+    ['copilot-chat-1one', 'https://copilot.microsoft.com/chats/chat_one'],
+    ['copilot-chat-0one', 'https://copilot.microsoft.com/chats/chat-one'],
+  ]);
+  assert.deepEqual(second.map(item => item.id), first.map(item => item.id));
+});
+
+test('Copilot does not follow a transcript URL as the next page', async () => {
+  const ask = asker({
+    [COPILOT]: () => ({
+      body: {
+        results: [{ id: 'kept', title: 'Kept' }],
+        next: '/c/api/conversations/kept/history?api-version=2',
+      },
+    }),
+  });
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.equal(found[0].title, 'Kept');
+  assert.equal(isIncomplete(found), true);
+  assert.equal(ask.seen.some(url => url.includes('/history')), false);
+});
+
+test('a Copilot tab is saved only when it is one conversation', () => {
+  assert.equal(copilotConversationId('/chats/chat_one'), 'chat_one');
+  assert.equal(copilotConversationId('/'), '');
+  assert.equal(copilotConversationId('/chats/'), '');
 });

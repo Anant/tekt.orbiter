@@ -1384,8 +1384,15 @@ function copilotListUrl(cursor) {
     return '';
   }
   if (url.protocol !== 'https:' || url.hostname !== 'copilot.microsoft.com') return '';
-  if (!url.pathname.startsWith('/c/api/conversations')) return '';
+  // The list only. /conversations/{id}/history is the transcript and is not a page of titles.
+  if (url.pathname !== '/c/api/conversations') return '';
   return url.href;
+}
+
+/** A Copilot tab is one conversation only at /chats/{id}. The site root is a new chat. */
+export function copilotConversationId(pathname) {
+  const match = /^\/chats\/([A-Za-z0-9_-]+)\/?$/.exec(pathname || '');
+  return match ? match[1] : '';
 }
 
 function copilotRows(payload) {
@@ -1398,7 +1405,9 @@ function copilotRows(payload) {
 
 function copilotStored(raw) {
   if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(raw)) return '';
-  const id = `copilot-${raw.replace(/_/g, '-')}`;
+  // '_' and '-' are different ids. The row id cannot contain '_', so each is escaped.
+  const body = raw.replace(/[-_]/g, ch => (ch === '_' ? '-1' : '-0'));
+  const id = `copilot-${body}`;
   return id.length <= 64 && /^[A-Za-z0-9-]+$/.test(id) ? id : '';
 }
 

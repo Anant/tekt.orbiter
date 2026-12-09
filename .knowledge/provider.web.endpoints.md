@@ -294,9 +294,13 @@ chats:
   ignores: messages and any other field
   link: https://copilot.microsoft.com/chats/{id}
   paging: >
-    next is a path or URL on copilot.microsoft.com whose path starts /c/api/conversations.
-    A missing next is the end. The same next again, or a next that leaves that host, stops
-    the walk and leaves the list unfinished. The cursor query value is redacted in the report.
+    next is a path or URL on copilot.microsoft.com whose path is exactly /c/api/conversations.
+    /conversations/{id}/history is a transcript and is not followed. A missing next is the end.
+    The same next again, or a next that leaves that path, stops the walk and leaves the list
+    unfinished. The cursor query value is redacted in the report.
+  stored_id: >
+    The row id cannot contain _. '-' is written -0 and '_' is written -1, so chat-one and
+    chat_one stay different rows. The URL keeps the original id.
   not_called: POST /c/api/start creates a conversation. /c/api/conversations/{id}/history carries the message body.
 pages:
   status: not requested

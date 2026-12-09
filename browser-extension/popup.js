@@ -1,7 +1,7 @@
 // Saves the current conversation into Orbiter's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, readApps, searchChats, sendChats, stored } from './orbit.js';
-import { NEW_CHATS, NOT_INDEXED, findProviders, importSummary, providerMark, scanOrigins } from './providers.js';
+import { NEW_CHATS, NOT_INDEXED, copilotConversationId, findProviders, importSummary, providerMark, scanOrigins } from './providers.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { isRecentList, openPopup, refreshBridge, sameQuery, selectionAfterApps } from './open.js';
 
@@ -34,6 +34,9 @@ function conversation(tab) {
   }
   if (url.pathname.startsWith('/code') || url.pathname.startsWith('/codex')) {
     throw Error('Orbiter saves web chats. Claude Code and Codex are launched from Orbiter itself.');
+  }
+  if (provider === 'copilot' && !copilotConversationId(url.pathname)) {
+    throw Error('Open a Copilot conversation first.');
   }
   return { url: url.href, provider, hostname: url.hostname };
 }
