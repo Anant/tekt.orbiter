@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PAINT_BUDGET_MS, bridgeError, loadingLabel, openPopup, refreshBridge, shellFromCache } from '../browser-extension/open.js';
+import { PAINT_BUDGET_MS, bridgeError, loadingLabel, openPopup, refreshBridge, sameQuery, shellFromCache } from '../browser-extension/open.js';
 
 const cached = {
   token: 'paired',
@@ -168,6 +168,74 @@ test('a search that times out stops the loading line and leaves the cached rows'
   assert.equal(ui.view().refreshing, false);
   assert.equal(ui.view().matches[0].title, 'Cached chat');
   assert.equal(typeof timings.search, 'number');
+});
+
+function bridge(over) {
+  return {
+    now: () => performance.now(),
+    permissions: async () => true,
+    findOrbit: async () => 41479,
+    query: () => ({ q: '', provider: 'all', type: 'all' }),
+    search: async () => ({ matches: [], total: 0 }),
+    apps: async () => ({ appState: { apps: { claude: true, chatgpt: true, grok: true } }, savedProviders: [] }),
+    renames: async () => ({ summary: '' }),
+    flush: async () => ({ sent: 0 }),
+    remember: async () => {},
+    ...over,
+  };
+}
+
+test('a flush of queued saves is searched again before the recent list is cached', async () => {
+  const ui = viewOf();
+  const seen = [];
+  let searches = 0;
+  await refreshBridge(bridge({
+    search: async () => {
+      searches += 1;
+      const title = searches === 1 ? 'Before' : 'After';
+      return { matches: [{ id: title, title, type: 'chat', provider: 'claude', url: 'https://claude.ai/chat/x' }], total: searches };
+    },
+    flush: async () => ({ sent: 1 }),
+    remember: async saved => { seen.push(saved.findCache.matches[0].title); },
+  }), shellFromCache({ token: 'paired', queue: [{ url: 'https://claude.ai/chat/x' }] }), ui.paint);
+  assert.equal(ui.view().matches[0].title, 'After');
+  assert.deepEqual(seen, ['After']);
+});
+
+test('a filtered response is dropped once the box has been cleared', async () => {
+  const ui = viewOf();
+  let live = { q: 'robot', provider: 'all', type: 'all' };
+  let release;
+  const pending = refreshBridge(bridge({
+    query: () => live,
+    search: () => new Promise(resolve => { release = resolve; }),
+    remember: async () => { throw new Error('a filtered response must not become the recent list'); },
+  }), shellFromCache({ token: 'paired' }), ui.paint);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  live = { q: '', provider: 'all', type: 'all' };
+  release({ matches: [{ id: 'r', title: 'Robot only', type: 'chat', provider: 'claude', url: 'https://claude.ai/chat/r' }], total: 1 });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.notEqual(ui.view().matches?.[0]?.title, 'Robot only');
+  assert.equal(sameQuery({ q: 'robot', provider: 'all', type: 'all' }, live), false);
+  pending.catch(() => {});
+});
+
+test('renames and app settings paint while a flush is still pending', async () => {
+  const ui = viewOf();
+  const pending = refreshBridge(bridge({
+    apps: async (_port, _token, ready) => {
+      const appState = { apps: { claude: true, chatgpt: true, grok: false } };
+      ready({ appState, savedProviders: [] });
+      return { appState, savedProviders: [] };
+    },
+    renames: async () => ({ summary: '1 rename is queued for this browser. Nothing has been renamed yet.' }),
+    flush: () => new Promise(() => {}),
+  }), shellFromCache({ token: 'paired' }), ui.paint);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(ui.view().showImport, true);
+  assert.equal(ui.view().appState.apps.grok, false);
+  assert.match(ui.view().renamesSummary, /1 rename is queued/);
+  pending.catch(() => {});
 });
 
 test('a missing loopback permission stops looking and asks', async () => {

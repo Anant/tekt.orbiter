@@ -3,7 +3,7 @@
 import { api, ORBIT_ORIGINS, findOrbit, readApps, searchChats, sendChats, stored } from './orbit.js';
 import { NEW_CHATS, NOT_INDEXED, findProviders, importSummary, providerMark, scanOrigins } from './providers.js';
 import { queuedRenameCount, renameSummary } from './renames.js';
-import { openPopup, refreshBridge } from './open.js';
+import { isRecentList, openPopup, refreshBridge, sameQuery } from './open.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -61,14 +61,18 @@ function showQueue(count) {
 /** Sends anything that was saved while Orbiter was closed. */
 async function flush() {
   const waiting = await queued();
-  if (!waiting.length || !token || !port) return;
+  if (!waiting.length || !token || !port) return { sent: 0 };
   try {
     await sendChats(port, token, waiting);
     await setQueue([]);
     message.textContent = waiting.length === 1
       ? 'Sent the chat that was waiting for Orbiter.'
       : `Sent ${waiting.length} chats that were waiting for Orbiter.`;
-  } catch { /* Left in the queue for the next attempt. */ }
+    return { sent: waiting.length };
+  } catch {
+    // Left in the queue for the next attempt.
+    return { sent: 0 };
+  }
 }
 
 async function hold(item) {
@@ -190,7 +194,7 @@ function beginOpen() {
         return { appState: next, savedProviders: await providersWithSavedChats() };
       },
       renames: async (nextPort, nextToken) => ({ summary: renameSummary(await queuedRenameCount(nextPort, nextToken)) }),
-      flush: async () => { await flush(); },
+      flush: () => flush(),
       remember: async patch => { if (mine === opening) await api.storage.local.set(patch); },
     }, shell, partial => { if (mine === opening) paint(partial); }),
   });
@@ -389,12 +393,14 @@ async function runFind() {
     return;
   }
   findHint.textContent = 'Searching…';
+  const asked = { q: findInput.value, provider: findProvider, type: 'all' };
   try {
-    const found = await searchChats(port, token, { q: findInput.value, provider: findProvider, type: 'all' });
+    const found = await searchChats(port, token, asked);
     token = (await stored('token')).token ?? token;
+    if (!sameQuery(asked, { q: findInput.value, provider: findProvider, type: 'all' })) return;
     drawMatches(found.matches);
     findHint.textContent = found.matches.length ? '' : 'Nothing matches yet.';
-    if (!findInput.value && findProvider === 'all') {
+    if (isRecentList(asked)) {
       await api.storage.local.set({ findCache: { matches: found.matches, total: found.total, at: Date.now() } });
     }
   } catch (failure) {

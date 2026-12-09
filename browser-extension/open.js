@@ -14,6 +14,18 @@ export function loadingLabel(total) {
   return `Loading ${grouped} chat${count === 1 ? '' : 's'}…`;
 }
 
+/** The response belongs on screen only when the controls still ask for what was sent. */
+export function sameQuery(asked, live) {
+  return (asked?.q ?? '') === (live?.q ?? '')
+    && (asked?.provider ?? 'all') === (live?.provider ?? 'all')
+    && (asked?.type ?? 'all') === (live?.type ?? 'all');
+}
+
+/** The unfiltered recent list. A filtered response must not be stored as that cache. */
+export function isRecentList(query) {
+  return !(query?.q ?? '') && (query?.provider ?? 'all') === 'all' && (query?.type ?? 'all') === 'all';
+}
+
 export function bridgeError(failure, hadCache) {
   const timedOut = failure?.name === 'TimeoutError'
     || /timed out|timeout/i.test(failure?.message ?? '');
@@ -139,23 +151,9 @@ export async function refreshBridge(env, shell, paint) {
   });
 
   const query = env.query();
-  // Started first so the single-threaded bridge answers the list before the other calls.
-  const searchPromise = timed(env, timings, 'search', () => env.search(port, shell.token, query));
-  // Import stays hidden until this names the apps that are on. A missing list means every
-  // provider, and declining that wider permission prompt cancels the import.
-  const appsPromise = timed(env, timings, 'apps', () => env.apps(port, shell.token, partial => {
-    if (partial?.appState?.apps) paint({ ...partial, showImport: true });
-  })).then(apps => {
-    if (apps && !apps.error && apps.appState?.apps) {
-      paint({ appState: apps.appState, savedProviders: apps.savedProviders ?? [], showImport: true });
-    }
-    return apps;
-  });
-  const renamesPromise = timed(env, timings, 'renames', () => env.renames(port, shell.token));
-  const flushPromise = timed(env, timings, 'flush', () => env.flush(port, shell.token, shell.queue));
-
-  try {
-    const found = await searchPromise;
+  const showFound = async (found, asked, cache) => {
+    // A response for a filter the person has already left must not replace the list or the cache.
+    if (!sameQuery(asked, env.query())) return;
     const matches = Array.isArray(found?.matches) ? found.matches : [];
     const total = Number(found?.total) || shell.total || 0;
     paint({
@@ -164,9 +162,42 @@ export async function refreshBridge(env, shell, paint) {
       refreshing: false,
       hint: matches.length ? '' : 'Nothing matches yet.',
     });
-    if (!query.q && (query.provider ?? 'all') === 'all') {
-      await env.remember({ findCache: { matches, total, at: Date.now() } });
+    if (cache && isRecentList(asked)) await env.remember({ findCache: { matches, total, at: Date.now() } });
+  };
+  // Started first so the single-threaded bridge answers the list before the other calls.
+  const searchPromise = timed(env, timings, 'search', () => env.search(port, shell.token, query));
+  // Import stays hidden until this names the apps that are on. A missing list means every
+  // provider, and declining that wider permission prompt cancels the import.
+  // Painted as soon as it returns: a rename list or a flush must not keep a disabled app on screen.
+  const appsPromise = timed(env, timings, 'apps', () => env.apps(port, shell.token, partial => {
+    if (partial?.appState?.apps) paint({ ...partial, showImport: true });
+  })).then(apps => {
+    if (apps && !apps.error && apps.appState?.apps) {
+      paint({ appState: apps.appState, savedProviders: apps.savedProviders ?? [], showImport: true });
     }
+    return apps;
+  });
+  const renamesPromise = timed(env, timings, 'renames', () => env.renames(port, shell.token))
+    .then(renames => {
+      paint({ renamesSummary: renames?.summary ?? '' });
+      return renames;
+    })
+    .catch(error => {
+      paint({ renamesError: bridgeError(error, false) });
+      return { error };
+    });
+  // Queued saves can land after the opening search. Search again once they have, and do not
+  // cache the earlier list as if those chats were already there.
+  const waiting = shell.queue?.length ?? 0;
+  const flushPromise = timed(env, timings, 'flush', () => env.flush(port, shell.token, shell.queue))
+    .then(async result => {
+      if (!result?.sent) return result;
+      await showFound(await env.search(port, shell.token, query), query, true);
+      return result;
+    });
+
+  try {
+    await showFound(await searchPromise, query, waiting === 0);
   } catch (failure) {
     paint({
       refreshing: false,
@@ -175,12 +206,10 @@ export async function refreshBridge(env, shell, paint) {
     });
   }
 
-  const [, renames] = await Promise.all([
+  await Promise.all([
     appsPromise.catch(() => null),
-    renamesPromise.catch(error => ({ error })),
+    renamesPromise.catch(() => null),
     flushPromise.catch(() => null),
   ]);
-  if (renames?.error) paint({ renamesError: bridgeError(renames.error, false) });
-  else if (renames) paint({ renamesSummary: renames.summary ?? '' });
   return timings;
 }
