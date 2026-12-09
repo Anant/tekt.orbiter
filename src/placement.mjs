@@ -114,14 +114,33 @@ export function pillPlace(value) {
 
 const finitePoint = (point) => !!point && Number.isFinite(point.x) && Number.isFinite(point.y);
 
-/** Tao's macOS monitor *size* multiplies device pixels by the scale a second time, so a bounds
- * rect is not a safe hit target once monitors differ. Work areas are not doubled. When
- * `pointerScale` is set we are in that point space and ignore bounds. */
 function rectOf(rect, scale, pointerScale) {
   if (!rect || !(rect.width > 0) || !(rect.height > 0)) return null;
   if (pointerScale == null) return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
   const factor = scale > 0 ? scale : 1;
   return { x: rect.x / factor, y: rect.y / factor, width: rect.width / factor, height: rect.height / factor };
+}
+
+/** Tao on macOS builds the monitor size as device pixels times the scale again, so the reported
+ * bounds are `scale` too big and overlap the next display. The origin is only scaled once.
+ * Dividing the size by `scale` a second time recovers the point size `CGDisplayBounds` has.
+ * If that guess does not cover the work area it is the wrong reading and is dropped. */
+function boundsInSpace(monitor, scale, pointerScale, macosBounds) {
+  if (!monitor.bounds || !(monitor.bounds.width > 0) || !(monitor.bounds.height > 0)) return null;
+  if (!macosBounds) return rectOf(monitor.bounds, scale, pointerScale);
+  const factor = scale > 0 ? scale : 1;
+  const bounds = {
+    x: monitor.bounds.x / factor,
+    y: monitor.bounds.y / factor,
+    width: monitor.bounds.width / (factor * factor),
+    height: monitor.bounds.height / (factor * factor),
+  };
+  const work = rectOf(monitor.work, scale, pointerScale);
+  if (!work || !(bounds.width > 0) || !(bounds.height > 0)) return null;
+  const covers = bounds.x <= work.x + 1 && bounds.y <= work.y + 1
+    && bounds.x + bounds.width >= work.x + work.width - 1
+    && bounds.y + bounds.height >= work.y + work.height - 1;
+  return covers ? bounds : null;
 }
 
 function contains(rect, point) {
@@ -173,9 +192,11 @@ function activeScreen(monitors, pointer, focus) {
  * are already the same physical pixels — and where dividing by each monitor's scale would
  * pull a 1.5x screen out of line with a 1x neighbour.
  *
- * Bounds are ignored while `pointerScale` is set: on macOS the monitor size is scaled twice,
- * so the full bounds overlap the next screen and the cursor would pick the wrong one. The work
- * area is not doubled. A cursor in the Dock still resolves, by the nearest work area.
+ * The display that contains the pointer is chosen from its full bounds, then the window is
+ * placed in the work area. Nearest-work-area is only the fallback when the point is on no
+ * display — a menu bar stacked under another screen is closer to that neighbour's work area
+ * than to its own, and would otherwise send the pill upstairs. Pass `macosBounds` so the
+ * doubled Tao size is put back before that test. Linux bounds are scaled once and are used.
  *
  * Cursor placement puts `anchor` (the pill's center) on the pointer, then clamps the whole
  * window inside the work area. Center and corners place the window itself. Corners keep
@@ -198,8 +219,9 @@ function activeScreen(monitors, pointer, focus) {
  *   anchor?: { x: number, y: number },
  *   margin?: number,
  *   pointerScale?: number | null,
+ *   macosBounds?: boolean,
  * }} args
- * @returns {{ x: number, y: number, logicalX: number, logicalY: number, scale: number, place: string } | null}
+ * @returns {{ x: number, y: number, logicalX: number, logicalY: number, scale: number, place: string, area: { left: number, top: number, right: number, bottom: number } } | null}
  */
 export function placePill({
   place,
@@ -210,6 +232,7 @@ export function placePill({
   anchor,
   margin = PILL_MARGIN,
   pointerScale = null,
+  macosBounds = false,
 }) {
   if (!PILL_PLACES.some(item => item.id === place)) return null;
   if (!Array.isArray(monitors) || !monitors.length) return null;
@@ -226,7 +249,7 @@ export function placePill({
     return {
       scale,
       work: rectOf(monitor.work, scale, scaleOfPointer),
-      bounds: scaleOfPointer == null ? rectOf(monitor.bounds, scale, null) : null,
+      bounds: boundsInSpace(monitor, scale, scaleOfPointer, macosBounds),
     };
   }).filter(monitor => monitor.work);
   const host = activeScreen(prepared, into(pointer), into(focus));
@@ -259,6 +282,7 @@ export function placePill({
   y = Math.round(y);
   const logicalX = scaleOfPointer == null ? x / host.scale : x;
   const logicalY = scaleOfPointer == null ? y / host.scale : y;
+  const toLogical = (value) => scaleOfPointer == null ? value / host.scale : value;
   return {
     x: scaleOfPointer == null ? x : Math.round(x * host.scale),
     y: scaleOfPointer == null ? y : Math.round(y * host.scale),
@@ -266,7 +290,32 @@ export function placePill({
     logicalY,
     scale: host.scale,
     place,
+    area: { left: toLogical(left), top: toLogical(top), right: toLogical(right), bottom: toLogical(bottom) },
   };
+}
+
+/**
+ * A Windows position remembered in physical pixels. Putting the logical value through
+ * `setPosition` multiplies it by the scale of the screen the window is starting on, so a
+ * corner of a 150% display comes back on the 100% display beside it. Returns that physical
+ * top-left when it still lies on a monitor, otherwise null and the older logical memory is used.
+ *
+ * @param {{ saved?: { x: number, y: number } | null, monitors?: Array<{ scale?: number, work?: { x: number, y: number, width: number, height: number }, bounds?: { x: number, y: number, width: number, height: number } }>, width: number, height: number }} args
+ * @returns {{ x: number, y: number, physical: true } | null}
+ */
+export function restorePhysical({ saved, monitors, width, height }) {
+  if (!finitePoint(saved) || !monitors?.length || !(width > 0) || !(height > 0)) return null;
+  const host = monitors.find(monitor => {
+    const scale = monitor.scale > 0 ? monitor.scale : 1;
+    const wide = width * scale;
+    const tall = height * scale;
+    const ax = saved.x + wide / 2;
+    const ay = saved.y + Math.min(48 * scale, tall);
+    const area = monitor.bounds && monitor.bounds.width > 0 ? monitor.bounds : monitor.work;
+    return !!area && ax >= area.x && ax <= area.x + area.width && ay >= area.y && ay <= area.y + area.height;
+  });
+  if (!host) return null;
+  return { x: Math.round(saved.x), y: Math.round(saved.y), physical: true };
 }
 
 /** macOS and Linux take the logical top-left. Windows takes the physical one: a logical

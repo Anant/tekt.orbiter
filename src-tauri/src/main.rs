@@ -122,6 +122,22 @@ fn focused_point() -> Option<screen::ScreenPoint> {
     screen::focus()
 }
 
+/// Shows a window the tray hid. The webview is not allowed to show or unminimize itself, and
+/// this must not emit `open-launcher` — the move shortcut places the pill, it does not open Find.
+#[tauri::command]
+fn reveal_pill(app: tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let minimized = window.is_minimized().unwrap_or(false);
+    if minimized {
+        let _ = window.unminimize();
+    }
+    if minimized || !window.is_visible().unwrap_or(false) {
+        let _ = window.show();
+    }
+}
+
 #[tauri::command]
 fn load_data(db: State<Database>) -> Result<String, String> {
     let db = db.0.lock().map_err(|e| e.to_string())?;
@@ -590,7 +606,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, connect_claude_desktop, mcp_link, screen_pointer, focused_point])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

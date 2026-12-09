@@ -5,7 +5,7 @@ import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, Lo
 import { listen } from '@tauri-apps/api/event';
 import { appSettings, filterApps, isBot, launchApps, providers, searchItems, validateChatUrl } from './providers.mjs';
 import ProviderMark from './provider-mark';
-import { anchorOf, fittedOpenSize, pillPlace, place, placePill, placeTarget, positionFits, restorePosition } from './placement.mjs';
+import { anchorOf, fittedOpenSize, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from './placement.mjs';
 import { filterWantsFocus, focusFilter, searchScopeShortcut } from './focus.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
 import { menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mjs';
@@ -236,8 +236,14 @@ export default function App() {
         }
         else{await w.setPosition(new LogicalPosition(next.x,next.y));await w.setSize(new LogicalSize(width,next.height));}
         // Remember the collapsed robot, which is the place a later launch should come back to.
-        if(!expanded&&readyRef.current&&(dataRef.current.settings.windowX!==next.x||dataRef.current.settings.windowY!==next.y)){
-          setData(d=>d.settings.windowX===next.x&&d.settings.windowY===next.y?d:{...d,settings:{...d.settings,windowX:next.x,windowY:next.y}});
+        // On Windows the logical value is not enough: restore multiplies it by whichever screen
+        // the window starts on, so the physical corner is remembered beside it.
+        if(!expanded&&readyRef.current){
+          const physical=capsRef.current?.os==='windows'?{windowPhysicalX:Math.round(next.x*s),windowPhysicalY:Math.round(next.y*s)}:null;
+          setData(d=>{
+            const same=d.settings.windowX===next.x&&d.settings.windowY===next.y&&(!physical||(d.settings.windowPhysicalX===physical.windowPhysicalX&&d.settings.windowPhysicalY===physical.windowPhysicalY));
+            return same?d:{...d,settings:{...d.settings,windowX:next.x,windowY:next.y,...physical}};
+          });
         }
       }catch{setNotice('Could not resize the companion.');}
     })();
@@ -250,7 +256,7 @@ export default function App() {
     const moved=getCurrentWindow().onMoved(({payload})=>{window.clearTimeout(timer);timer=window.setTimeout(async()=>{
       if(holdPlace.current||expandedRef.current)return;
       const q=payload.toLogical(await getCurrentWindow().scaleFactor()),l=lastSet.current;
-      if(!l||Math.abs(q.x-l.x)>=2||Math.abs(q.y-l.y)>=2){setSettle(n=>n+1);setData(d=>({...d,settings:{...d.settings,windowX:q.x,windowY:q.y}}));}
+      if(!l||Math.abs(q.x-l.x)>=2||Math.abs(q.y-l.y)>=2){const physical=capsRef.current?.os==='windows'?{windowPhysicalX:payload.x,windowPhysicalY:payload.y}:null;setSettle(n=>n+1);setData(d=>({...d,settings:{...d.settings,windowX:q.x,windowY:q.y,...physical}}));}
     },250);});
     return()=>{window.clearTimeout(timer);void moved.then(stop=>stop());};
   },[]);
@@ -270,10 +276,35 @@ export default function App() {
     // longer on a monitor — hide and show already keeps a position the window manager still has.
     const moveTo=(x:number,y:number)=>w.setPosition(new LogicalPosition(x,y)).then(()=>{lastSet.current={x,y};});
     const comeBack=async(saved:{x?:number;y?:number}|null)=>{
-      const list=await monitors();
+      const found=await availableMonitors();
+      const list=found.map(monitor=>{
+        const scale=monitor.scaleFactor||1;
+        const area=monitor.workArea;
+        return {left:area.position.x/scale,top:area.position.y/scale,right:(area.position.x+area.size.width)/scale,bottom:(area.position.y+area.size.height)/scale,scale};
+      });
       if(!list.length)return;
       const scale=await w.scaleFactor();
       const size=(await w.outerSize()).toLogical(scale);
+      const {windowPhysicalX,windowPhysicalY}=dataRef.current.settings;
+      if(capsRef.current?.os==='windows'&&Number.isFinite(windowPhysicalX)&&Number.isFinite(windowPhysicalY)){
+        const physical=found.map(monitor=>({
+          scale:monitor.scaleFactor||1,
+          bounds:{x:monitor.position.x,y:monitor.position.y,width:monitor.size.width,height:monitor.size.height},
+          work:{x:monitor.workArea.position.x,y:monitor.workArea.position.y,width:monitor.workArea.size.width,height:monitor.workArea.size.height},
+        }));
+        const back=restorePhysical({saved:{x:windowPhysicalX as number,y:windowPhysicalY as number},monitors:physical,width:size.width,height:size.height});
+        if(back){
+          const at=await w.outerPosition();
+          if(Math.abs(at.x-back.x)<2&&Math.abs(at.y-back.y)<2)return;
+          const host=physical.find(monitor=>back.x>=monitor.bounds.x&&back.x<monitor.bounds.x+monitor.bounds.width)||physical[0];
+          holdPlace.current=true;
+          window.clearTimeout(holdTimer.current);
+          holdTimer.current=window.setTimeout(()=>{holdPlace.current=false;},700);
+          lastSet.current={x:back.x/host.scale,y:back.y/host.scale};
+          await w.setPosition(new PhysicalPosition(back.x,back.y));
+          return;
+        }
+      }
       let pointer: {x:number;y:number}|null=null;
       try{
         const cursor=await cursorPosition();
@@ -354,7 +385,7 @@ export default function App() {
         }
       }
       const place=pillPlace(dataRef.current.settings.pillPlace);
-      const next=placePill({place,monitors,pointer,focus,window:{width:outer.width,height:outer.height},anchor,pointerScale});
+      const next=placePill({place,monitors,pointer,focus,window:{width:outer.width,height:outer.height},anchor,pointerScale,macosBounds:os==='macos'});
       if(!next){
         setNotice(wayland&&!pointer
           ?'On this Wayland session the cursor position is not available, so the pill stayed put.'
@@ -371,10 +402,20 @@ export default function App() {
       await w.setPosition(target.physical?new PhysicalPosition(target.x,target.y):new LogicalPosition(target.x,target.y));
       lastSet.current={x:next.logicalX,y:next.logicalY};
       home.current=null;
-      if(!expandedRef.current){
-        setData(d=>d.settings.windowX===next.logicalX&&d.settings.windowY===next.logicalY?d:{...d,settings:{...d.settings,windowX:next.logicalX,windowY:next.logicalY}});
-      }
-      if(!(await w.isVisible())||await w.isMinimized()){await w.unminimize();await w.show();}
+      // Launch reads the collapsed robot. An open panel is taller, and quitting from the tray
+      // never collapses it, so the remembered place is the collapsed window that keeps this robot.
+      const robotOn=dataRef.current.settings.robot!==false;
+      const tight=outer.width<COMPACT_WIDTH;
+      const stageFull=tight?STAGE.tight:STAGE.normal;
+      const relief=robotOn?0:stageFull-STAGE.flat;
+      const stage=stageFull-relief;
+      const collapsedHeight=Math.max(WINDOW_MIN.height,(tight?205:DESIGN.collapsed)-relief);
+      const kept=expandedRef.current?place({anchor:anchorOf({x:next.logicalX,y:next.logicalY,width:outer.width,height:outer.height,stage,pad:WINDOW_PAD,shift:placed.current.shift,above:placed.current.above}),pad:WINDOW_PAD,width:outer.width,height:collapsedHeight,stage,expanded:false,area:next.area,reach:(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth??outer.width)*ROBOT_REACH,keep:Math.round(stage*ROBOT_REACH)}):{x:next.logicalX,y:next.logicalY};
+      const physical=os==='windows'?(expandedRef.current?{windowPhysicalX:Math.round(kept.x*next.scale),windowPhysicalY:Math.round(kept.y*next.scale)}:{windowPhysicalX:next.x,windowPhysicalY:next.y}):null;
+      setData(d=>d.settings.windowX===kept.x&&d.settings.windowY===kept.y&&(!physical||(d.settings.windowPhysicalX===physical.windowPhysicalX&&d.settings.windowPhysicalY===physical.windowPhysicalY))?d:{...d,settings:{...d.settings,windowX:kept.x,windowY:kept.y,...physical}});
+      // Show and unminimize are not granted to the webview. The native side reveals a window
+      // the tray hid, without opening the panel or taking the keyboard.
+      await invoke('reveal_pill').catch(()=>{});
     };
     void listen('move-pill',()=>{void move().catch(error=>setNotice(`Could not move the pill: ${error instanceof Error?error.message:String(error)}`));}).then(unlisten=>{stop=unlisten;});
     return()=>{window.clearTimeout(holdTimer.current);holdPlace.current=false;stop?.();};

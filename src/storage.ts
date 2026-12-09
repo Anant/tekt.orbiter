@@ -18,9 +18,10 @@ export function sanitizeData(raw: unknown): Data {
     });
   // The robot is on unless it was turned off, so an older workspace keeps the look it had.
   const windowX = data.settings?.windowX, windowY = data.settings?.windowY;
+  const windowPhysicalX = data.settings?.windowPhysicalX, windowPhysicalY = data.settings?.windowPhysicalY;
   const choice = appSettings(data.settings);
   const place = pillPlace(data.settings?.pillPlace) as PillPlace;
-  return { items, settings: { grok: choice.grok, compact: data.settings?.compact === true, robot: data.settings?.robot !== false, apps: choice.apps, defaultApp: choice.defaultApp, pillPlace: place, ...(Number.isFinite(windowX) && Number.isFinite(windowY) ? { windowX, windowY } : {}) } };
+  return { items, settings: { grok: choice.grok, compact: data.settings?.compact === true, robot: data.settings?.robot !== false, apps: choice.apps, defaultApp: choice.defaultApp, pillPlace: place, ...(Number.isFinite(windowX) && Number.isFinite(windowY) ? { windowX, windowY } : {}), ...(Number.isFinite(windowPhysicalX) && Number.isFinite(windowPhysicalY) ? { windowPhysicalX, windowPhysicalY } : {}) } };
 }
 export async function loadData(): Promise<Data> {
   const raw = isTauri() ? await invoke<string>('load_data') : localStorage.getItem('orbit-v1');

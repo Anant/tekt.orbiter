@@ -1,4 +1,4 @@
 export type Item = { id: string; type: 'chat' | 'project'; title: string; provider: string; url: string; folder: string; note: string; pinned: boolean; updated: number; projectId?: string; tags?: string[] };
 export type LaunchId = 'claude' | 'chatgpt' | 'grok';
 export type PillPlace = 'cursor' | 'center' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
-export type Settings = { grok: boolean; compact: boolean; robot: boolean; windowX?: number; windowY?: number; pillPlace: PillPlace; apps: Record<LaunchId, boolean>; defaultApp: '' | LaunchId };
+export type Settings = { grok: boolean; compact: boolean; robot: boolean; windowX?: number; windowY?: number; windowPhysicalX?: number; windowPhysicalY?: number; pillPlace: PillPlace; apps: Record<LaunchId, boolean>; defaultApp: '' | LaunchId };

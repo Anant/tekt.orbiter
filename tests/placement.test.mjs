@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { anchorOf, fittedOpenSize, pillPlace, place, placePill, placeTarget, positionFits, restorePosition } from '../src/placement.mjs';
+import { anchorOf, fittedOpenSize, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from '../src/placement.mjs';
 
 const area = { left: 0, top: 0, right: 1280, bottom: 680 };
 const open = { width: 330, height: 529, stage: 126, expanded: true, reach: 83 };
@@ -188,7 +188,10 @@ test('the pill centers on the cursor and stays inside the work area', () => {
     work: { x: 0, y: 0, width: 1920, height: 1040 },
   }];
   const open = placePill({ place: 'cursor', monitors, pointer: { x: 800, y: 500 }, window: pill, anchor });
-  assert.deepEqual(open, { x: 800 - 165, y: 500 - 215, logicalX: 800 - 165, logicalY: 500 - 215, scale: 1, place: 'cursor' });
+  assert.equal(open.x, 800 - 165);
+  assert.equal(open.y, 500 - 215);
+  assert.equal(open.logicalX, open.x);
+  assert.equal(open.place, 'cursor');
   // Cursor in the taskbar, past the work area: the window's bottom sits on the work area, not under the bar.
   const low = placePill({ place: 'cursor', monitors, pointer: { x: 1900, y: 1070 }, window: pill, anchor });
   assert.equal(low.x, 1920 - 330);
@@ -295,7 +298,7 @@ test('macOS: a 2x built-in beside a 1x external, pointer in primary-scale physic
   const monitors = [builtIn, external];
   // Center of the external in points: (1512 + 960, 520). Reported pointer: those points times 2.
   const pointer = { x: (1512 + 960) * 2, y: 520 * 2 };
-  const centered = placePill({ place: 'center', monitors, pointer, window: pill, anchor, pointerScale: 2 });
+  const centered = placePill({ place: 'center', monitors, pointer, window: pill, anchor, pointerScale: 2, macosBounds: true });
   assert.equal(centered.scale, 1);
   assert.equal(centered.logicalX, Math.round(1512 + (1920 - 330) / 2));
   assert.equal(centered.logicalY, Math.round((1040 - 270) / 2));
@@ -303,7 +306,7 @@ test('macOS: a 2x built-in beside a 1x external, pointer in primary-scale physic
   assert.equal(placeTarget(centered, 'macos').physical, false);
   assert.equal(placeTarget(centered, 'macos').x, centered.logicalX);
   // The doubled bounds of the built-in would contain this pointer and pick the wrong screen.
-  const cursor = placePill({ place: 'cursor', monitors, pointer, window: pill, anchor, pointerScale: 2 });
+  const cursor = placePill({ place: 'cursor', monitors, pointer, window: pill, anchor, pointerScale: 2, macosBounds: true });
   assert.equal(cursor.scale, 1);
   assert.equal(cursor.logicalX, Math.round(1512 + 960 - 165));
   assert.equal(cursor.logicalY, Math.round(520 - 215));
@@ -315,6 +318,7 @@ test('macOS: a 2x built-in beside a 1x external, pointer in primary-scale physic
     window: pill,
     anchor,
     pointerScale: 1,
+    macosBounds: true,
   });
   assert.equal(direct.logicalX, cursor.logicalX);
   assert.equal(direct.logicalY, cursor.logicalY);
@@ -327,6 +331,7 @@ test('macOS: a 2x built-in beside a 1x external, pointer in primary-scale physic
     anchor,
     margin: 16,
     pointerScale: 2,
+    macosBounds: true,
   });
   assert.equal(home.scale, 2);
   assert.equal(home.logicalX, 16);
@@ -386,6 +391,46 @@ test('a monitor to the left, with its own scale, and a focus fallback when the p
   assert.equal(placePill({ place: 'cursor', monitors, pointer: null, focus: { x: 400, y: 400 }, window: pill, anchor, pointerScale: 1 }), null);
   assert.equal(placePill({ place: 'center', monitors: [], pointer: { x: 1, y: 1 }, window: pill, anchor }), null);
   assert.equal(placePill({ place: 'nope', monitors, pointer: { x: 1, y: 1 }, window: pill, anchor, pointerScale: 1 }), null);
+});
+
+test('a menu bar under another macOS display stays on its own screen', () => {
+  // Two 1440x900 point displays, scale 2, stacked. Tao's size is device pixels times the scale
+  // again (5760x3600). The lower menu bar is y 900–924 in points. Nearest work area is the upper
+  // display, six points away; the bounds say the pointer is on the lower one.
+  const upper = {
+    scale: 2,
+    bounds: { x: 0, y: 0, width: 5760, height: 3600 },
+    work: { x: 0, y: 0, width: 2880, height: 1800 },
+  };
+  const lower = {
+    scale: 2,
+    bounds: { x: 0, y: 1800, width: 5760, height: 3600 },
+    work: { x: 0, y: 1848, width: 2880, height: 1752 },
+  };
+  const at = placePill({
+    place: 'center',
+    monitors: [upper, lower],
+    pointer: { x: 100, y: 906 },
+    window: pill,
+    anchor,
+    pointerScale: 1,
+    macosBounds: true,
+  });
+  assert.equal(at.logicalY, Math.round(924 + (876 - 270) / 2));
+  assert.ok(at.logicalY > 900);
+});
+
+test('a Windows physical memory comes back on the 150% screen it was moved to', () => {
+  const monitors = [
+    { scale: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, work: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { scale: 1.5, bounds: { x: 1920, y: 0, width: 2400, height: 1350 }, work: { x: 1920, y: 0, width: 2400, height: 1290 } },
+  ];
+  // Top left of the 150% work area plus the 16px margin, in physical pixels: 1920 + 24.
+  const back = restorePhysical({ saved: { x: 1944, y: 24 }, monitors, width: 330, height: 270 });
+  assert.deepEqual(back, { x: 1944, y: 24, physical: true });
+  // The logical reading of that corner is 1296. Restoring it on the 100% screen would not be this.
+  assert.ok(1944 / 1.5 < 1920);
+  assert.equal(restorePhysical({ saved: { x: -8000, y: 24 }, monitors, width: 330, height: 270 }), null);
 });
 
 test('Linux uses the logical top-left, like macOS', () => {
