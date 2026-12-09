@@ -148,8 +148,9 @@ connectors run on another computer, so this URL does not reach them.
 ## Local MCP by URL
 
 Preferences → **MCP** → **Copy MCP URL** copies `http://127.0.0.1:<port>/mcp`. `<port>` is the
-first free port of **41479, 41480, 41481, 41482, 41483**. The URL has no pairing token. Paste it
-into a client's URL field as it is.
+first free port of **41479, 41480, 41481, 41482, 41483**. The URL has no pairing token. Pasting
+it into a client's URL field does not connect by itself: the client must also send
+`Authorization: Bearer <pairing token>`. `POST /mcp` without that header is **401**.
 
 The transport is **Streamable HTTP**, loopback only. The process binds `127.0.0.1` and will not
 answer on the LAN or the internet. Send one JSON-RPC object per `POST /mcp` with
