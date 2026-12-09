@@ -1,0 +1,178 @@
+// Opening the popup. The shell and the last results paint before any bridge call.
+//
+// popup.js is a module. A top-level await does not finish until it resolves, and Chromium does
+// not show an extension popup until that module has finished. Awaiting the bridge there is why
+// every click sat on a blank window for as long as the index took to answer.
+
+export const PAINT_BUDGET_MS = 200;
+
+/** "Loading 1,240 chats…" — the count is the whole index, not the thirty rows on screen. */
+export function loadingLabel(total) {
+  const count = Number(total) || 0;
+  if (count <= 0) return 'Loading saved chats…';
+  const grouped = String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `Loading ${grouped} chat${count === 1 ? '' : 's'}…`;
+}
+
+export function bridgeError(failure, hadCache) {
+  const timedOut = failure?.name === 'TimeoutError'
+    || /timed out|timeout/i.test(failure?.message ?? '');
+  if (timedOut) {
+    return hadCache
+      ? 'Orbiter did not answer in time. Showing the list from the last time this popup opened.'
+      : 'Orbiter did not answer in time.';
+  }
+  return failure?.message || 'Orbiter could not be reached.';
+}
+
+/** What can be drawn from extension storage alone. `findCache` is the previous empty search. */
+export function shellFromCache(saved) {
+  const cache = saved?.findCache && typeof saved.findCache === 'object' ? saved.findCache : {};
+  const matches = Array.isArray(cache.matches) ? cache.matches : [];
+  const total = Number(cache.total) || 0;
+  return {
+    token: saved?.token ?? null,
+    port: saved?.port ?? null,
+    queue: Array.isArray(saved?.queue) ? saved.queue : [],
+    importState: saved?.import ?? null,
+    matches,
+    total,
+    hint: loadingLabel(total),
+    refreshing: true,
+    statusText: 'Looking for Orbiter…',
+    statusState: '',
+    showConnect: false,
+    showPair: false,
+    showImport: false,
+  };
+}
+
+/**
+ * Paints, then starts `bridge` without waiting for it. `paintMs` is the time until that paint,
+ * which is the time the popup window is allowed to spend before it appears.
+ */
+export async function openPopup(env) {
+  const started = env.now();
+  const saved = await env.stored(['token', 'queue', 'port', 'findCache', 'import']);
+  const shell = shellFromCache(saved);
+  env.paint(shell);
+  const timings = { paintMs: Math.round((env.now() - started) * 10) / 10 };
+  const refresh = Promise.resolve()
+    .then(() => env.bridge(shell, env.paint, timings))
+    .then(steps => {
+      if (steps && typeof steps === 'object') Object.assign(timings, steps);
+      timings.totalMs = Math.round((env.now() - started) * 10) / 10;
+      env.timings?.(timings);
+      return timings;
+    })
+    .catch(failure => {
+      timings.totalMs = Math.round((env.now() - started) * 10) / 10;
+      timings.error = failure?.message || String(failure);
+      env.paint({
+        refreshing: false,
+        hint: bridgeError(failure, shell.matches.length > 0),
+        statusState: 'warn',
+      });
+      env.timings?.(timings);
+      return timings;
+    });
+  return { shell, timings, refresh };
+}
+
+async function timed(env, timings, name, fn) {
+  const started = env.now();
+  try {
+    return await fn();
+  } finally {
+    timings[name] = Math.round((env.now() - started) * 10) / 10;
+  }
+}
+
+/**
+ * The bridge work. Search paints on its own; apps, renames and the flush queue must not hold
+ * the list. Each of those calls has its own deadline inside the extension.
+ */
+export async function refreshBridge(env, shell, paint) {
+  const timings = {};
+  if (!(await timed(env, timings, 'permission', () => env.permissions()))) {
+    paint({
+      statusText: 'Orbiter needs your permission to reach this computer.',
+      statusState: 'warn',
+      showConnect: true,
+      refreshing: false,
+      hint: '',
+    });
+    return timings;
+  }
+  paint({ showConnect: false });
+
+  const port = await timed(env, timings, 'findOrbit', () => env.findOrbit());
+  if (!port) {
+    paint({
+      statusText: 'Orbiter is not running. Saves wait here until it is.',
+      statusState: 'warn',
+      refreshing: false,
+      hint: shell.matches.length ? '' : 'Orbiter is not running. Saves wait here until it is.',
+    });
+    return timings;
+  }
+  if (!shell.token) {
+    paint({
+      port,
+      statusText: 'Orbiter is running, but this browser is not paired yet.',
+      statusState: 'warn',
+      showPair: true,
+      refreshing: false,
+      hint: 'Pair this browser to search what Orbiter has saved.',
+    });
+    return timings;
+  }
+  paint({
+    port,
+    showPair: false,
+    showImport: true,
+    statusText: 'Connected to Orbiter.',
+    statusState: 'ok',
+    hint: loadingLabel(shell.total),
+  });
+
+  const query = env.query();
+  // Started first so the single-threaded bridge answers the list before the other calls.
+  const searchPromise = timed(env, timings, 'search', () => env.search(port, shell.token, query));
+  const appsPromise = timed(env, timings, 'apps', () => env.apps(port, shell.token));
+  const renamesPromise = timed(env, timings, 'renames', () => env.renames(port, shell.token));
+  const flushPromise = timed(env, timings, 'flush', () => env.flush(port, shell.token, shell.queue));
+
+  try {
+    const found = await searchPromise;
+    const matches = Array.isArray(found?.matches) ? found.matches : [];
+    const total = Number(found?.total) || shell.total || 0;
+    paint({
+      matches,
+      total,
+      refreshing: false,
+      hint: matches.length ? '' : 'Nothing matches yet.',
+    });
+    if (!query.q && (query.provider ?? 'all') === 'all') {
+      await env.remember({ findCache: { matches, total, at: Date.now() } });
+    }
+  } catch (failure) {
+    paint({
+      refreshing: false,
+      hint: bridgeError(failure, shell.matches.length > 0),
+      statusState: 'warn',
+    });
+  }
+
+  const [apps, renames] = await Promise.all([
+    appsPromise.catch(error => ({ error })),
+    renamesPromise.catch(error => ({ error })),
+    flushPromise.catch(() => null),
+  ]);
+  if (apps && !apps.error && apps.appState !== undefined) {
+    paint({ appState: apps.appState, savedProviders: apps.savedProviders ?? [] });
+  }
+  if (renames?.error) paint({ renamesError: bridgeError(renames.error, false) });
+  else if (renames) paint({ renamesSummary: renames.summary ?? '' });
+  return timings;
+}

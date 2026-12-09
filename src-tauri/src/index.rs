@@ -117,7 +117,18 @@ pub fn search(
     Ok(rows)
 }
 
+/// How many saved entries there are. The popup says this while a refresh is still in flight.
+pub fn count(conn: &Connection) -> Result<i64, String> {
+    store::migrate(conn)?;
+    conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
+        .map_err(|e| e.to_string())
+}
+
 /// Every word, on the public fields. Used by the extension popup. An empty query is the recent list.
+///
+/// The recent list is what the popup asks for on every open. It has to come back without building
+/// the whole index: after the import cap was lifted a history is thousands of rows, and the popup
+/// was waiting on that build before it drew anything.
 pub fn find(
     conn: &Connection,
     query: &str,
@@ -126,6 +137,9 @@ pub fn find(
     limit: usize,
 ) -> Result<Vec<Value>, String> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return recent(conn, provider, kind, limit);
+    }
     let mut rows = items(conn)?;
     if let Some(provider) = provider {
         rows.retain(|item| item["provider"].as_str() == Some(provider));
@@ -133,12 +147,10 @@ pub fn find(
     if let Some(kind) = kind {
         rows.retain(|item| item["type"].as_str() == Some(kind));
     }
-    if !words.is_empty() {
-        rows.retain(|item| {
-            let hay = haystack(item);
-            words.iter().all(|word| hay.contains(word))
-        });
-    }
+    rows.retain(|item| {
+        let hay = haystack(item);
+        words.iter().all(|word| hay.contains(word))
+    });
     rows.sort_by(|a, b| {
         let pinned = |item: &Value| item["pinned"].as_bool().unwrap_or(false);
         pinned(b).cmp(&pinned(a)).then_with(|| {
@@ -150,6 +162,52 @@ pub fn find(
     });
     rows.truncate(limit);
     Ok(rows)
+}
+
+/// Pinned first, then most recently updated. `ORDER BY` stops at `limit`, so a long history does
+/// not become a document in memory just to throw it away.
+fn recent(
+    conn: &Connection,
+    provider: Option<&str>,
+    kind: Option<&str>,
+    limit: usize,
+) -> Result<Vec<Value>, String> {
+    store::migrate(conn)?;
+    let tags = tags_for(conn)?;
+    let provider = provider.unwrap_or("");
+    let kind = kind.unwrap_or("");
+    let mut statement = conn
+        .prepare(
+            "SELECT id, type, title, provider, url, note, pinned, updated, project_id
+             FROM items
+             WHERE (?1 = '' OR provider = ?1) AND (?2 = '' OR type = ?2)
+             ORDER BY pinned DESC, updated DESC, id ASC
+             LIMIT ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map(params![provider, kind, limit as i64], |row| {
+            let id: String = row.get(0)?;
+            let empty = Vec::new();
+            let tags = tags.get(&id).unwrap_or(&empty);
+            Ok(public_item(
+                &serde_json::json!({
+                    "id": id,
+                    "type": row.get::<_, String>(1)?,
+                    "title": row.get::<_, String>(2)?,
+                    "provider": row.get::<_, String>(3)?,
+                    "url": row.get::<_, String>(4)?,
+                    "note": row.get::<_, String>(5)?,
+                    "pinned": row.get::<_, bool>(6)?,
+                    "updated": row.get::<_, i64>(7)?,
+                    "projectId": row.get::<_, String>(8)?,
+                }),
+                tags,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 fn haystack(item: &Value) -> String {
@@ -394,11 +452,64 @@ mod tests {
         assert_eq!(found[0]["id"], "a");
         assert!(found[0].get("folder").is_none());
         assert!(found[0].get("messages").is_none());
+        tag(&conn, "g", &["sketch".into()], "add").unwrap();
         let grok = find(&conn, "", Some("grok"), Some("chat"), 30).unwrap();
         assert_eq!(grok.len(), 1);
         assert_eq!(grok[0]["url"], "https://grok.com/c/g");
+        assert_eq!(grok[0]["tags"][0], "sketch");
         let capped = find(&conn, "", None, None, 2).unwrap();
         assert_eq!(capped.len(), 2);
         assert_eq!(capped[0]["id"], "b");
+    }
+
+    /// What the popup asks for on every open: an empty query, thirty rows. The old path built the
+    /// whole index first. This prints both costs; the assertion is the one the popup can afford.
+    #[test]
+    fn an_empty_search_of_a_long_history_stays_within_the_popup_budget() {
+        use std::time::Instant;
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        store::save_window(&conn, &json!({ "items": [], "settings": {} }), &[]).unwrap();
+        let count: i64 = 8_000;
+        let tx = conn.unchecked_transaction().unwrap();
+        for index in 0..count {
+            tx.execute(
+                "INSERT INTO items (
+                    id, type, title, provider, url, folder, note, pinned, updated, project_id,
+                    title_edited_by_user, missing_since, origin
+                 ) VALUES (?1, 'chat', ?2, 'claude', ?3, '', '', ?4, ?5, '', 0, NULL, 'import')",
+                params![
+                    format!("id-{index}"),
+                    format!("Chat {index}"),
+                    format!("https://claude.ai/chat/{index}"),
+                    index == 0,
+                    index,
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        tag(&conn, "id-0", &["kept".into()], "add").unwrap();
+
+        let started = Instant::now();
+        let everything = list(&conn, None, None, count as usize).unwrap();
+        let full_ms = started.elapsed().as_millis();
+        assert_eq!(everything.len(), count as usize);
+
+        let started = Instant::now();
+        let found = find(&conn, "", None, None, 30).unwrap();
+        let open_ms = started.elapsed().as_millis();
+        assert_eq!(found.len(), 30);
+        assert_eq!(found[0]["id"], "id-0");
+        assert_eq!(found[0]["tags"][0], "kept");
+        assert_eq!(found[1]["id"], format!("id-{}", count - 1));
+        assert!(found[0].get("folder").is_none());
+        assert_eq!(super::count(&conn).unwrap(), count);
+        eprintln!("index open path: full scan of {count} rows {full_ms}ms, empty find {open_ms}ms");
+        assert!(
+            open_ms < 200,
+            "empty find of {count} chats took {open_ms}ms; the popup waits on this before it can draw"
+        );
     }
 }

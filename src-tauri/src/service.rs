@@ -1214,11 +1214,8 @@ fn apps_reply(app: &AppHandle, origin: Option<&str>) -> Reply {
     let Ok(db) = state.0.lock() else {
         return error(500, "Orbiter could not reach its own storage.", origin);
     };
-    let settings = match crate::store::load_value(&db) {
-        Ok(document) => document
-            .get("settings")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({})),
+    let settings = match crate::store::load_settings(&db) {
+        Ok(settings) => settings,
         Err(fail) => {
             return error(
                 500,
@@ -1271,11 +1268,16 @@ fn search_chats(app: &AppHandle, query: &str, origin: Option<&str>) -> Reply {
         return error(500, "Orbiter could not reach its own storage.", origin);
     };
     match index::find(&db, &text, provider.as_deref(), kind.as_deref(), limit) {
-        Ok(matches) => json(
-            200,
-            serde_json::json!({ "matches": matches }).to_string(),
-            origin,
-        ),
+        Ok(matches) => {
+            // `total` is the whole index, so the popup can say "Loading 1,240 chats…" without
+            // waiting for those rows. A count that fails still returns the matches.
+            let total = index::count(&db).unwrap_or(matches.len() as i64);
+            json(
+                200,
+                serde_json::json!({ "matches": matches, "total": total }).to_string(),
+                origin,
+            )
+        }
         Err(message) => error(500, &message, origin),
     }
 }

@@ -21,6 +21,8 @@ export function renameSummary(count) {
 export async function queuedRenameCount(port, token) {
   const response = await fetch(`http://127.0.0.1:${port}/renames?status=queued`, {
     headers: { Authorization: `Bearer ${token}` },
+    // The popup used to wait on this with no deadline, so a quiet bridge held the window shut.
+    signal: AbortSignal.timeout(8000),
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
