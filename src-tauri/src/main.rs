@@ -8,6 +8,7 @@ mod mcp;
 mod paths;
 mod providers;
 mod renames;
+mod screen;
 mod service;
 mod store;
 mod terminal;
@@ -30,6 +31,8 @@ struct Capabilities {
     tray: bool,
     shortcut: bool,
     shortcut_label: &'static str,
+    move_shortcut: bool,
+    move_shortcut_label: &'static str,
     /// Whether the compositor is expected to honour always-on-top for this window.
     always_on_top: bool,
     terminals: Vec<terminal::TerminalInfo>,
@@ -43,6 +46,33 @@ const SHORTCUT_LABEL: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl + Shift + Space"
 };
+
+/// Not the summon chord (Shift+Space), and not Cmd+Option+M, which minimises every window of
+/// the front app. Alt is free of the in-window search chords, which ignore it on purpose.
+const MOVE_SHORTCUT_LABEL: &str = if cfg!(target_os = "macos") {
+    "Cmd + Option + Shift + M"
+} else {
+    "Ctrl + Alt + Shift + M"
+};
+
+fn command_modifier() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers::SUPER
+    } else {
+        Modifiers::CONTROL
+    }
+}
+
+fn summon_shortcut() -> Shortcut {
+    Shortcut::new(Some(command_modifier() | Modifiers::SHIFT), Code::Space)
+}
+
+fn move_shortcut() -> Shortcut {
+    Shortcut::new(
+        Some(command_modifier() | Modifiers::ALT | Modifiers::SHIFT),
+        Code::KeyM,
+    )
+}
 
 fn linux_session() -> String {
     let kind = std::env::var("XDG_SESSION_TYPE")
@@ -70,6 +100,7 @@ fn base_capabilities() -> Capabilities {
         session,
         desktop: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
         shortcut_label: SHORTCUT_LABEL,
+        move_shortcut_label: MOVE_SHORTCUT_LABEL,
         terminals: terminal::detect(),
         default_terminal: terminal::default_terminal().map(|t| t.id()),
         ..Default::default()
@@ -79,6 +110,16 @@ fn base_capabilities() -> Capabilities {
 #[tauri::command]
 fn capabilities(state: State<CapabilityState>) -> Result<Capabilities, String> {
     state.0.lock().map(|c| c.clone()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn screen_pointer() -> Option<screen::ScreenPoint> {
+    screen::pointer()
+}
+
+#[tauri::command]
+fn focused_point() -> Option<screen::ScreenPoint> {
+    screen::focus()
 }
 
 #[tauri::command]
@@ -482,8 +523,13 @@ fn desktop() {
         .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _, event| {
-                    if event.state() == ShortcutState::Pressed {
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    if shortcut == &move_shortcut() {
+                        let _ = app.emit("move-pill", ());
+                    } else {
                         toggle(app);
                     }
                 })
@@ -517,11 +563,14 @@ fn desktop() {
             app.manage(service);
 
             let mut caps = base_capabilities();
-            let modifier = if cfg!(target_os = "macos") { Modifiers::SUPER } else { Modifiers::CONTROL };
             // A shortcut collision or an unsupported compositor must not prevent the companion from opening.
-            match app.global_shortcut().register(Shortcut::new(Some(modifier | Modifiers::SHIFT), Code::Space)) {
+            match app.global_shortcut().register(summon_shortcut()) {
                 Ok(()) => caps.shortcut = true,
                 Err(error) => eprintln!("Global shortcut unavailable: {error}"),
+            }
+            match app.global_shortcut().register(move_shortcut()) {
+                Ok(()) => caps.move_shortcut = true,
+                Err(error) => eprintln!("Move shortcut unavailable: {error}"),
             }
             match build_tray(app) {
                 Ok(()) => caps.tray = true,
@@ -541,7 +590,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, connect_claude_desktop, mcp_link])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, connect_claude_desktop, mcp_link, screen_pointer, focused_point])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {
@@ -554,7 +603,7 @@ fn desktop() {
 
 #[cfg(test)]
 mod tests {
-    use super::{summon, Summon};
+    use super::{move_shortcut, summon, summon_shortcut, Summon};
 
     #[test]
     fn the_summon_opens_all_when_focused_and_hides_when_it_is_only_visible() {
@@ -562,5 +611,13 @@ mod tests {
         assert_eq!(summon(true, true, false), Summon::Reveal);
         assert_eq!(summon(true, false, true), Summon::OpenAll);
         assert_eq!(summon(true, false, false), Summon::Hide);
+    }
+
+    #[test]
+    fn the_move_shortcut_is_not_the_summon() {
+        let summon = summon_shortcut();
+        let place = move_shortcut();
+        assert_ne!(summon, place);
+        assert_ne!(summon.key, place.key);
     }
 }

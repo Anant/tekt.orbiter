@@ -37,6 +37,12 @@ double_click: >
 chrome: no decorations, transparent, always on top, absent from the taskbar
 shortcuts:
   global: SITE PROFILE.window.shortcut toggles visibility, also in the tray menu
+  move: >
+    SITE PROFILE.window.move_shortcut moves the pill onto the active screen. The place is chosen
+    in About: under the cursor (the pill's center, clamped to the work area), the center, or a
+    corner with a small margin inside the work area. The pointer picks the screen; the focused
+    window is the fallback when the pointer cannot be read. The chord is not rebindable — the
+    summon chord is not either. It is not Ctrl/Cmd+Shift+Space, and not Cmd+Option+M.
   in_window: SITE PROFILE.window.search_shortcut focuses Find; Escape closes
 tray_menu: [Show/Hide, Preferences, Pair a browser, Quit]
 tray_double_click: >
@@ -79,7 +85,7 @@ preferences:
   - id: about
     title: About
     controls: [3D robot]
-    note: "What Orbiter does, the shortcut, and the robot."
+    note: "What Orbiter does, the shortcuts, where the move shortcut puts the pill, and the robot."
   removed: ["Sync (Coming soon)", "Show Grok"]
 notices: one toast, naming what happened — "Saved 3 chats from your browser",
          "Filed 7 chats under their projects"

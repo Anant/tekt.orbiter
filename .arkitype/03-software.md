@@ -7,7 +7,9 @@ rules. Product-specific values come from the `SITE PROFILE` in `00`.
 
 ```yaml
 commands:
-  capabilities:     { returns: "{ os, shortcut, shortcut_label }", purpose: what this platform supports }
+  capabilities:     { returns: "{ os, shortcut, shortcut_label, move_shortcut, move_shortcut_label }", purpose: what this platform supports }
+  screen_pointer:   { returns: "{ x, y, points } or null", purpose: "the cursor, in points on macOS and physical pixels on Windows. Null on Linux; the window then asks Tao, and ignores Wayland's false (0, 0)." }
+  focused_point:    { returns: "{ x, y, points } or null", purpose: "center of the focused window, physical pixels, Windows only. Elsewhere null — the pointer is the active screen." }
   load_data:        { returns: workspace JSON, purpose: read the whole workspace }
   save_data:
     args: { json: string, removed: "string[]" }
@@ -35,6 +37,7 @@ commands:
 
 events_emitted:
   open-launcher: shortcut or tray asked for the finder
+  move-pill:     the move shortcut asked the window to place the pill; the window saves the new position the same way a drag does
   chats-added:   items the service added or re-linked, so the window merges rather than re-reads
 ```
 

@@ -27,6 +27,7 @@ Never archived. Sequence and dependencies; the detail is in the issue file each 
       grouped into Connect Link, MCP, and Save, and a copyable loopback MCP URL.
       Superseded in the panel by `issue.0119.settings-overhaul.md`: the inert Sync control is gone
 - [ ] `issue.0119.settings-overhaul.md` — Settings grouped by what you are doing, with live status
+- [ ] `issue.0130.move-pill-to-active-screen.md` — a shortcut moves the pill to the active screen
 - [ ] `issue.0074.local-mcp.md`, `issue.0075.installable-build.md` — local MCP (stdio and
       loopback), Claude Desktop config, and a prerelease with DMG / EXE / MSI / tar.gz / curl.
       The rename queue contract for `issue.0076.rename-queue.md` is documented; the browser does

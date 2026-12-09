@@ -95,6 +95,194 @@ export function positionFits(monitors, x, y, width, height) {
   return monitors.some(area => ax >= area.left && ax <= area.right && ay >= area.top && ay <= area.bottom);
 }
 
+/** Logical pixels of air between the window and a corner of the work area. */
+export const PILL_MARGIN = 16;
+
+/** Where the move shortcut can put the pill. The first is the default. */
+export const PILL_PLACES = [
+  { id: 'cursor', label: 'Under the cursor' },
+  { id: 'center', label: 'Center of the screen' },
+  { id: 'top-left', label: 'Top left' },
+  { id: 'top-right', label: 'Top right' },
+  { id: 'bottom-left', label: 'Bottom left' },
+  { id: 'bottom-right', label: 'Bottom right' },
+];
+
+export function pillPlace(value) {
+  return PILL_PLACES.some(place => place.id === value) ? value : 'cursor';
+}
+
+const finitePoint = (point) => !!point && Number.isFinite(point.x) && Number.isFinite(point.y);
+
+/** Tao's macOS monitor *size* multiplies device pixels by the scale a second time, so a bounds
+ * rect is not a safe hit target once monitors differ. Work areas are not doubled. When
+ * `pointerScale` is set we are in that point space and ignore bounds. */
+function rectOf(rect, scale, pointerScale) {
+  if (!rect || !(rect.width > 0) || !(rect.height > 0)) return null;
+  if (pointerScale == null) return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  const factor = scale > 0 ? scale : 1;
+  return { x: rect.x / factor, y: rect.y / factor, width: rect.width / factor, height: rect.height / factor };
+}
+
+function contains(rect, point) {
+  return point.x >= rect.x && point.x < rect.x + rect.width && point.y >= rect.y && point.y < rect.y + rect.height;
+}
+
+function nearestWork(monitors, point) {
+  let best = null;
+  let bestDistance = Infinity;
+  for (const monitor of monitors) {
+    const rect = monitor.work;
+    const dx = point.x < rect.x ? rect.x - point.x : point.x > rect.x + rect.width ? point.x - (rect.x + rect.width) : 0;
+    const dy = point.y < rect.y ? rect.y - point.y : point.y > rect.y + rect.height ? point.y - (rect.y + rect.height) : 0;
+    const distance = dx * dx + dy * dy;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = monitor;
+    }
+  }
+  return best;
+}
+
+/**
+ * The screen the user is on. The pointer wins when it can be read, including when it sits in
+ * the menu bar, Dock or taskbar (outside the work area, still nearest that screen). The focused
+ * window is the fallback when the pointer cannot be read. A shared edge belongs to the monitor
+ * on the right / below, so two screens do not both claim it.
+ */
+function activeScreen(monitors, pointer, focus) {
+  const point = finitePoint(pointer) ? pointer : finitePoint(focus) ? focus : null;
+  if (!point) return null;
+  return monitors.find(monitor => monitor.bounds && contains(monitor.bounds, point))
+    || monitors.find(monitor => contains(monitor.work, point))
+    || nearestWork(monitors, point);
+}
+
+/**
+ * Where to move the window so the pill lands on the active screen.
+ *
+ * `monitors[].work` and `bounds` are Tauri physical pixels. `scale` is that monitor's factor.
+ * `window` and `anchor` are logical pixels: the size Tauri keeps while the window changes
+ * screens, and the pill's center measured from the window's top-left.
+ *
+ * `pointerScale` is set when the pointer was reported in a space that is *not* per-monitor
+ * physical pixels. macOS multiplies a global point by the primary scale; Linux multiplies a
+ * GDK point by the default scale. Pass that scale and each monitor is divided by its own, so
+ * a 2x built-in beside a 1x external shares one point space. Pass `1` when the pointer is
+ * already in that point space. Leave it null on Windows, where the cursor and the work areas
+ * are already the same physical pixels — and where dividing by each monitor's scale would
+ * pull a 1.5x screen out of line with a 1x neighbour.
+ *
+ * Bounds are ignored while `pointerScale` is set: on macOS the monitor size is scaled twice,
+ * so the full bounds overlap the next screen and the cursor would pick the wrong one. The work
+ * area is not doubled. A cursor in the Dock still resolves, by the nearest work area.
+ *
+ * Cursor placement puts `anchor` (the pill's center) on the pointer, then clamps the whole
+ * window inside the work area. Center and corners place the window itself. Corners keep
+ * `margin` logical pixels of air, and give that air up only when the window cannot fit, so it
+ * still cannot slide under the taskbar. Returns null when cursor placement has no pointer, or
+ * when no screen qualifies.
+ *
+ * `logicalX/Y` is the top-left to remember, and what macOS and Linux expect from
+ * `setPosition(LogicalPosition)` — that call is *not* multiplied by the window's current scale.
+ * `x/y` is the physical top-left Windows expects from `setPosition(PhysicalPosition)`, which
+ * *is* used as-is. Passing the logical value through the Windows call would multiply it by
+ * whichever screen the window happens to be on.
+ *
+ * @param {{
+ *   place: string,
+ *   monitors: Array<{ scale?: number, work?: { x: number, y: number, width: number, height: number }, bounds?: { x: number, y: number, width: number, height: number } }>,
+ *   pointer?: { x: number, y: number } | null,
+ *   focus?: { x: number, y: number } | null,
+ *   window: { width: number, height: number },
+ *   anchor?: { x: number, y: number },
+ *   margin?: number,
+ *   pointerScale?: number | null,
+ * }} args
+ * @returns {{ x: number, y: number, logicalX: number, logicalY: number, scale: number, place: string } | null}
+ */
+export function placePill({
+  place,
+  monitors,
+  pointer = null,
+  focus = null,
+  window: win,
+  anchor,
+  margin = PILL_MARGIN,
+  pointerScale = null,
+}) {
+  if (!PILL_PLACES.some(item => item.id === place)) return null;
+  if (!Array.isArray(monitors) || !monitors.length) return null;
+  if (!(win?.width > 0) || !(win?.height > 0)) return null;
+  if (place === 'cursor' && !finitePoint(pointer)) return null;
+  const scaleOfPointer = pointerScale == null ? null : (pointerScale > 0 ? pointerScale : 1);
+  const into = (point) => {
+    if (!finitePoint(point)) return null;
+    if (scaleOfPointer == null) return { x: point.x, y: point.y };
+    return { x: point.x / scaleOfPointer, y: point.y / scaleOfPointer };
+  };
+  const prepared = monitors.map(monitor => {
+    const scale = monitor.scale > 0 ? monitor.scale : 1;
+    return {
+      scale,
+      work: rectOf(monitor.work, scale, scaleOfPointer),
+      bounds: scaleOfPointer == null ? rectOf(monitor.bounds, scale, null) : null,
+    };
+  }).filter(monitor => monitor.work);
+  const host = activeScreen(prepared, into(pointer), into(focus));
+  if (!host) return null;
+  const width = scaleOfPointer == null ? win.width * host.scale : win.width;
+  const height = scaleOfPointer == null ? win.height * host.scale : win.height;
+  const anchorX = scaleOfPointer == null ? (anchor?.x || 0) * host.scale : (anchor?.x || 0);
+  const anchorY = scaleOfPointer == null ? (anchor?.y || 0) * host.scale : (anchor?.y || 0);
+  const gap = scaleOfPointer == null ? margin * host.scale : margin;
+  const { x: left, y: top, width: workWidth, height: workHeight } = host.work;
+  const right = left + workWidth;
+  const bottom = top + workHeight;
+  let x;
+  let y;
+  if (place === 'cursor') {
+    const at = into(pointer);
+    x = at.x - anchorX;
+    y = at.y - anchorY;
+  } else if (place === 'center') {
+    x = left + (workWidth - width) / 2;
+    y = top + (workHeight - height) / 2;
+  } else {
+    const inset = Math.max(0, gap);
+    x = place.endsWith('right') ? right - width - inset : left + inset;
+    y = place.startsWith('bottom') ? bottom - height - inset : top + inset;
+  }
+  x = clamp(x, left, right - width);
+  y = clamp(y, top, bottom - height);
+  x = Math.round(x);
+  y = Math.round(y);
+  const logicalX = scaleOfPointer == null ? x / host.scale : x;
+  const logicalY = scaleOfPointer == null ? y / host.scale : y;
+  return {
+    x: scaleOfPointer == null ? x : Math.round(x * host.scale),
+    y: scaleOfPointer == null ? y : Math.round(y * host.scale),
+    logicalX,
+    logicalY,
+    scale: host.scale,
+    place,
+  };
+}
+
+/** macOS and Linux take the logical top-left. Windows takes the physical one: a logical
+ * position is multiplied by the scale of the screen the window is on now, which is the wrong
+ * screen when the pill is moving to another.
+ *
+ * @param {{ x: number, y: number, logicalX: number, logicalY: number } | null} placed
+ * @param {string} os
+ * @returns {{ physical: boolean, x: number, y: number } | null}
+ */
+export function placeTarget(placed, os) {
+  if (!placed) return null;
+  if (os === 'windows') return { physical: true, x: placed.x, y: placed.y };
+  return { physical: false, x: placed.logicalX, y: placed.logicalY };
+}
+
 /** Where the window should come back: the remembered place when it still lies on a monitor,
  * otherwise the centre of the monitor under the pointer. */
 export function restorePosition({ saved, monitors, pointer, width, height }) {

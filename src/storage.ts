@@ -1,9 +1,10 @@
-import type { Item, Settings } from './types';
+import type { Item, PillPlace, Settings } from './types';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { appSettings, keptTags, validateChatUrl } from './providers.mjs';
+import { pillPlace } from './placement.mjs';
 export type Data = { items: Item[]; settings: Settings };
 const fresh = appSettings(undefined);
-export const emptyData: Data = { items: [], settings: { grok: fresh.grok, compact: false, robot: true, apps: fresh.apps, defaultApp: '' } };
+export const emptyData: Data = { items: [], settings: { grok: fresh.grok, compact: false, robot: true, apps: fresh.apps, defaultApp: '', pillPlace: 'cursor' } };
 export function sanitizeData(raw: unknown): Data {
   if (!raw || typeof raw !== 'object') return emptyData;
   const data = raw as Partial<Data>;
@@ -18,7 +19,8 @@ export function sanitizeData(raw: unknown): Data {
   // The robot is on unless it was turned off, so an older workspace keeps the look it had.
   const windowX = data.settings?.windowX, windowY = data.settings?.windowY;
   const choice = appSettings(data.settings);
-  return { items, settings: { grok: choice.grok, compact: data.settings?.compact === true, robot: data.settings?.robot !== false, apps: choice.apps, defaultApp: choice.defaultApp, ...(Number.isFinite(windowX) && Number.isFinite(windowY) ? { windowX, windowY } : {}) } };
+  const place = pillPlace(data.settings?.pillPlace) as PillPlace;
+  return { items, settings: { grok: choice.grok, compact: data.settings?.compact === true, robot: data.settings?.robot !== false, apps: choice.apps, defaultApp: choice.defaultApp, pillPlace: place, ...(Number.isFinite(windowX) && Number.isFinite(windowY) ? { windowX, windowY } : {}) } };
 }
 export async function loadData(): Promise<Data> {
   const raw = isTauri() ? await invoke<string>('load_data') : localStorage.getItem('orbit-v1');
