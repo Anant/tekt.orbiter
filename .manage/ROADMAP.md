@@ -29,6 +29,7 @@ Never archived. Sequence and dependencies; the detail is in the issue file each 
 - [ ] `issue.0119.settings-overhaul.md` — Settings grouped by what you are doing, with live status
 - [ ] `issue.0124.gemini-provider.md` — Gemini chats and gems, at parity with Claude, ChatGPT, and Grok.
       Endpoints are documented from public clients and still need a signed-in check
+- [ ] `issue.0130.move-pill-to-active-screen.md` — a shortcut moves the pill to the active screen
 - [ ] `issue.0074.local-mcp.md`, `issue.0075.installable-build.md` — local MCP (stdio and
       loopback), Claude Desktop config, and a prerelease with DMG / EXE / MSI / tar.gz / curl.
       The rename queue contract for `issue.0076.rename-queue.md` is documented; the browser does

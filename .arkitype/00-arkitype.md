@@ -66,6 +66,9 @@ SITE PROFILE:
     compact_below_width: 430
     robot_stage: { normal: 185, tight: 126, flat: 84 }
     shortcut: "Ctrl/Cmd + Shift + Space"
+    move_shortcut: "Ctrl/Cmd + Alt/Option + Shift + M"
+    move_places: [cursor, center, top-left, top-right, bottom-left, bottom-right]
+    move_default: cursor
     search_shortcut: "Ctrl/Cmd + K"
 
   storage_location:

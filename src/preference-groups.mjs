@@ -48,6 +48,7 @@ export const groups = [
     id: 'about',
     title: 'About',
     controls: [
+      { id: 'pill-place', label: 'Move the pill' },
       { id: 'robot', label: '3D robot' },
     ],
   },
@@ -73,6 +74,7 @@ export function controlEnabled(id, state = {}) {
     case 'restore':
     case 'resync':
     case 'robot':
+    case 'pill-place':
       return !!state.ready;
     case 'check-updates':
       return native;

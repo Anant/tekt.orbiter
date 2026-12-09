@@ -19,20 +19,32 @@ test('preferences are Apps, Connect, Import and index, Updates, and About', () =
   assert.deepEqual(groups[1].controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing', 'Connect with Claude', 'Copy connection JSON', 'Copy MCP URL']);
   assert.deepEqual(groups[2].controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
   assert.deepEqual(groups[3].controls.map(control => control.label), ['Check now']);
-  assert.deepEqual(groups[4].controls.map(control => control.label), ['3D robot']);
+  assert.deepEqual(groups[4].controls.map(control => control.label), ['Move the pill', '3D robot']);
   assert.equal(groups.some(group => group.controls.some(control => control.id === 'sync' || control.note === 'Coming soon')), false);
 });
 
 test('the panel has no dead Sync or Show Grok control', () => {
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  const places = readFileSync(new URL('../src/placement.mjs', import.meta.url), 'utf8');
   assert.equal(panel.includes('Coming soon'), false);
   assert.equal(panel.includes('Show Grok'), false);
   for (const id of ['apps', 'connect', 'index', 'updates', 'about']) {
     assert.equal(panel.includes(`title('${id}')`), true, id);
   }
-  for (const label of ['Re-sync now', 'Check now', 'Forget pairing', 'Copy connection JSON', '3D robot']) {
+  for (const label of ['Re-sync now', 'Check now', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill']) {
     assert.equal(panel.includes(label), true, label);
   }
+  assert.equal(panel.includes('PILL_PLACES.map'), true);
+  for (const label of ['Under the cursor', 'Center of the screen', 'Top left', 'Top right', 'Bottom left', 'Bottom right']) {
+    assert.equal(places.includes(label), true, label);
+  }
+  assert.equal(panel.includes('Cmd + Option + Shift + M'), true);
+  assert.equal(panel.includes('Ctrl + Alt + Shift + M'), true);
+  const rust = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
+  assert.equal(rust.includes('Cmd + Option + Shift + M'), true);
+  assert.equal(rust.includes('Ctrl + Alt + Shift + M'), true);
+  assert.equal(rust.includes('Code::KeyM'), true);
+  assert.equal(rust.includes('Code::Space'), true);
 });
 
 test('sync cannot be activated, and the other controls follow the service', () => {
@@ -44,6 +56,8 @@ test('sync cannot be activated, and the other controls follow the service', () =
   assert.equal(controlEnabled('check-updates', { native: true }), true);
   assert.equal(controlEnabled('robot', {}), false);
   assert.equal(controlEnabled('robot', { ready: true }), true);
+  assert.equal(controlEnabled('pill-place', {}), false);
+  assert.equal(controlEnabled('pill-place', { ready: true }), true);
   assert.equal(controlEnabled('copy-url', {}), false);
   assert.equal(controlEnabled('copy-connection', { native: true }), false);
   assert.equal(controlEnabled('copy-url', { native: true, service: true }), true);
