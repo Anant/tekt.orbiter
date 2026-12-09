@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from '../src/row-menu.mjs';
+
+test('a chat offers copy name, copy link, go to source, and pin', () => {
+  const actions = rowMenu({ title: 'Robot arm', url: 'https://claude.ai/chat/abc', pinned: false });
+  assert.deepEqual(actions.map(action => action.label), ['Copy name', 'Copy link', 'Go to source', 'Pin']);
+  assert.equal(actions[0].text, 'Robot arm');
+  assert.equal(actions[1].text, 'https://claude.ai/chat/abc');
+  assert.equal(actions[1].disabled, false);
+  assert.equal(actions[2].disabled, false);
+});
+
+test('a project without a link cannot copy or open one, and a pin toggles', () => {
+  const actions = rowMenu({ title: 'Firmware', url: '', pinned: true });
+  assert.equal(actions.find(action => action.id === 'copy-link').disabled, true);
+  assert.equal(actions.find(action => action.id === 'open').disabled, true);
+  assert.equal(actions.find(action => action.id === 'pin').label, 'Unpin');
+});
+
+test('the menu stays inside the window when the click is on the edge', () => {
+  assert.deepEqual(menuPosition(900, 700, 400, 300), { x: 212, y: 124 });
+  assert.deepEqual(menuPosition(2, 2, 800, 600), { x: 8, y: 8 });
+});
+
+test('a menu opened in a wide window is pulled back when the window shrinks', () => {
+  const opened = menuPosition(322, 40, 510, 700);
+  assert.deepEqual(opened, { x: 322, y: 40 });
+  const shrunk = menuPosition(opened.x, opened.y, 330, 700);
+  assert.equal(shrunk.x, 142);
+  assert.ok(shrunk.x + 180 <= 330 - 8);
+});
+
+test('tab moves from the row to the next control and does not land on a menu item', () => {
+  const row = { id: 'row' };
+  const pin = { id: 'pin' };
+  const settings = { id: 'settings' };
+  const order = [row, pin, settings];
+  assert.equal(tabNeighbor(row, order, false), pin);
+  assert.equal(tabNeighbor(pin, order, true), row);
+  assert.equal(tabNeighbor(settings, order, false), null);
+  assert.equal(tabNeighbor({ id: 'copy' }, order, false), null);
+});
+
+test('arrow keys move among enabled actions and skip a missing link', () => {
+  const actions = rowMenu({ title: 'Firmware', url: '', pinned: false });
+  assert.equal(nextMenuIndex(actions, -1, 'ArrowDown'), 0);
+  assert.equal(nextMenuIndex(actions, 0, 'ArrowDown'), 3);
+  assert.equal(nextMenuIndex(actions, 3, 'ArrowDown'), 0);
+  assert.equal(nextMenuIndex(actions, 0, 'ArrowUp'), 3);
+  assert.equal(nextMenuIndex(actions, -1, 'ArrowUp'), 3);
+  assert.equal(nextMenuIndex(actions, 3, 'Home'), 0);
+  assert.equal(nextMenuIndex(actions, 0, 'End'), 3);
+  assert.equal(nextMenuIndex(actions, 0, 'Enter'), null);
+});
