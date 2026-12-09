@@ -2,7 +2,8 @@
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, readApps, searchChats, sendChats, stored } from './orbit.js';
 import { NEW_CHATS, NOT_INDEXED, findProviders, importSummary, providerMark, scanOrigins } from './providers.js';
-import { queuedRenameCount, renameSummary } from './renames.js';
+import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
+import { isRecentList, openPopup, refreshBridge, sameQuery, selectionAfterApps } from './open.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -60,14 +61,18 @@ function showQueue(count) {
 /** Sends anything that was saved while Orbiter was closed. */
 async function flush() {
   const waiting = await queued();
-  if (!waiting.length || !token || !port) return;
+  if (!waiting.length || !token || !port) return { sent: 0 };
   try {
     await sendChats(port, token, waiting);
     await setQueue([]);
     message.textContent = waiting.length === 1
       ? 'Sent the chat that was waiting for Orbiter.'
       : `Sent ${waiting.length} chats that were waiting for Orbiter.`;
-  } catch { /* Left in the queue for the next attempt. */ }
+    return { sent: waiting.length };
+  } catch {
+    // Left in the queue for the next attempt.
+    return { sent: 0 };
+  }
 }
 
 async function hold(item) {
@@ -132,50 +137,73 @@ function watchImport() {
   polling = setInterval(async () => renderImport((await stored('import')).import), 600);
 }
 
-async function connect() {
-  const saved = await stored(['token', 'queue']);
-  token = saved.token ?? null;
-  showQueue((saved.queue ?? []).length);
-
-  // Optional permissions are asked for from a click, in both browsers.
-  if (!(await api.permissions.contains({ origins: ORBIT_ORIGINS }))) {
-    setStatus('Orbiter needs your permission to reach this computer.', 'warn');
-    connectButton.hidden = false;
-    return;
+function applyShell(partial) {
+  if (partial.token !== undefined) token = partial.token;
+  if ('port' in partial) port = partial.port || null;
+  if (partial.queue) showQueue(partial.queue.length);
+  if (partial.statusText) setStatus(partial.statusText, partial.statusState || '');
+  else if (partial.statusState) dot.className = `dot ${partial.statusState}`;
+  if (partial.showConnect != null) connectButton.hidden = !partial.showConnect;
+  if (partial.showPair != null) pairButton.hidden = !partial.showPair;
+  if (partial.showImport != null) importButton.hidden = !partial.showImport;
+  if (partial.importState) renderImport(partial.importState);
+  if (partial.matches) drawMatches(partial.matches);
+  if (partial.hint != null) findHint.textContent = partial.hint;
+  if (partial.message) message.textContent = partial.message;
+  if (partial.appState !== undefined) {
+    appState = partial.appState;
+    if (!partial.probesPending) savedProviders = partial.savedProviders ?? savedProviders;
+    const next = selectionAfterApps(
+      findProvider,
+      findProviders(appState?.apps, savedProviders).map(provider => provider.id),
+      partial.probesPending,
+    );
+    const dropped = next !== findProvider;
+    findProvider = next;
+    if (!partial.probesPending) drawTools();
+    if (dropped) void runFind();
   }
-  connectButton.hidden = true;
-
-  port = await findOrbit();
-  if (!port) {
-    setStatus('Orbiter is not running. Saves wait here until it is.', 'warn');
-    return;
+  const renamesHint = el('renames');
+  if (partial.renamesSummary != null && renamesHint) {
+    renamesHint.hidden = partial.renamesSummary.length === 0;
+    renamesHint.textContent = partial.renamesSummary;
   }
-  if (!token) {
-    setStatus('Orbiter is running, but this browser is not paired yet.', 'warn');
-    pairButton.hidden = false;
-    return;
+  if (partial.renamesError && renamesHint) {
+    renamesHint.hidden = false;
+    renamesHint.textContent = partial.renamesError;
   }
-  pairButton.hidden = true;
-  importButton.hidden = false;
-  setStatus('Connected to Orbiter.', 'ok');
-  await loadApps();
-  renderImport((await stored('import')).import);
-  await flush();
-  await showRenames();
-  await runFind();
 }
 
-async function loadApps() {
-  if (!port || !token) return;
-  try {
-    appState = await readApps(port, token);
-  } catch {
-    appState = null;
-  }
-  savedProviders = await providersWithSavedChats();
-  const list = findProviders(appState?.apps, savedProviders);
-  if (findProvider !== 'all' && !list.some(provider => provider.id === findProvider)) findProvider = 'all';
-  drawTools();
+let opening = 0;
+
+/** Draws cached rows, then talks to Orbiter. Not awaited at top level: that await hid the popup. */
+function beginOpen() {
+  const mine = ++opening;
+  return openPopup({
+    now: () => performance.now(),
+    stored,
+    paint: partial => { if (mine === opening) applyShell(partial); },
+    timings: value => { globalThis.__orbiterOpenTimings = value; },
+    bridge: (shell, paint) => refreshBridge({
+      now: () => performance.now(),
+      permissions: () => api.permissions.contains({ origins: ORBIT_ORIGINS }),
+      findOrbit,
+      query: () => ({ q: findInput.value, provider: findProvider, type: 'all' }),
+      search: searchChats,
+      apps: async (nextPort, nextToken, ready) => {
+        port = nextPort;
+        token = nextToken;
+        const next = await readApps(nextPort, nextToken);
+        appState = next;
+        // The button can show before the probes. Those only decide which off app stays in Find.
+        ready?.({ appState: next, probesPending: true });
+        return { appState: next, savedProviders: await providersWithSavedChats() };
+      },
+      renames: async (nextPort, nextToken) => ({ summary: renameSummary(await queuedRenameCount(nextPort, nextToken)) }),
+      flush: () => flush(),
+      remember: async patch => { if (mine === opening) await api.storage.local.set(patch); },
+    }, shell, partial => { if (mine === opening) paint(partial); }),
+  });
 }
 
 /** An app that is off still stays in Find when Orbiter already has one of its chats. */
@@ -186,25 +214,11 @@ async function providersWithSavedChats() {
   for (const provider of NEW_CHATS) {
     if (apps[provider.id] !== false) continue;
     try {
-      const matches = await searchChats(port, token, { q: '', provider: provider.id, limit: 1 });
-      if (matches.length) saved.push(provider.id);
+      const found = await searchChats(port, token, { q: '', provider: provider.id, limit: 1 });
+      if (found.matches.length) saved.push(provider.id);
     } catch { /* A failed probe leaves the filter off; All still searches that provider. */ }
   }
   return saved;
-}
-
-/** Shows how many renames are waiting. This does not claim or apply them; that is issue #76. */
-async function showRenames() {
-  const hint = el('renames');
-  if (!hint || !port || !token) return;
-  try {
-    const summary = renameSummary(await queuedRenameCount(port, token));
-    hint.hidden = summary.length === 0;
-    hint.textContent = summary;
-  } catch (failure) {
-    hint.hidden = false;
-    hint.textContent = failure.message || 'Orbiter could not list queued renames.';
-  }
 }
 
 connectButton.addEventListener('click', async () => {
@@ -214,7 +228,7 @@ connectButton.addEventListener('click', async () => {
       return;
     }
     message.textContent = '';
-    await connect();
+    await beginOpen();
   } catch (failure) {
     message.textContent = `Could not ask for that permission: ${failure.message}`;
   }
@@ -223,21 +237,20 @@ connectButton.addEventListener('click', async () => {
 pairButton.addEventListener('click', async () => {
   pairButton.disabled = true;
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/pair`);
-    const body = await response.json().catch(() => ({}));
+    const response = await fetch(`http://127.0.0.1:${port}/pair`, { signal: AbortSignal.timeout(8000) });
+    const body = await bodyOf(response);
     if (!response.ok) throw Error(body.error || 'Orbiter refused to pair.');
+    if (typeof body.token !== 'string' || !body.token) throw Error('Orbiter did not return a pairing token.');
     token = body.token;
     await api.storage.local.set({ token });
     pairButton.hidden = true;
-    importButton.hidden = false;
     message.textContent = 'Paired with Orbiter.';
     setStatus('Connected to Orbiter.', 'ok');
-    await loadApps();
-    await flush();
-    await showRenames();
-    await runFind();
+    await beginOpen();
   } catch (failure) {
-    message.textContent = failure.message || 'Could not pair with Orbiter.';
+    message.textContent = failure?.name === 'TimeoutError' || failure?.name === 'AbortError'
+      ? 'Orbiter did not answer the pairing request in time.'
+      : (failure.message || 'Could not pair with Orbiter.');
   } finally {
     pairButton.disabled = false;
   }
@@ -305,16 +318,18 @@ saveButton.addEventListener('click', async () => {
   }
 });
 
-try {
-  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-  current = conversation(tab);
-  title.value = tab.title || 'Saved conversation';
-  el('service').textContent = `${current.hostname} · Only the title and link are saved.`;
-} catch (failure) {
-  saveButton.disabled = true;
-  title.disabled = true;
-  message.textContent = failure.message || 'This page cannot be saved.';
-}
+void (async () => {
+  try {
+    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    current = conversation(tab);
+    title.value = tab.title || 'Saved conversation';
+    el('service').textContent = `${current.hostname} · Only the title and link are saved.`;
+  } catch (failure) {
+    saveButton.disabled = true;
+    title.disabled = true;
+    message.textContent = failure.message || 'This page cannot be saved.';
+  }
+})();
 
 const findInput = el('find');
 const findTools = el('find-tools');
@@ -376,7 +391,6 @@ function drawMatches(matches) {
     });
     return button;
   }));
-  findHint.textContent = matches.length ? '' : 'Nothing matches yet.';
 }
 
 async function runFind() {
@@ -385,10 +399,17 @@ async function runFind() {
     results.replaceChildren();
     return;
   }
+  findHint.textContent = 'Searching…';
+  const asked = { q: findInput.value, provider: findProvider, type: 'all' };
   try {
-    const matches = await searchChats(port, token, { q: findInput.value, provider: findProvider, type: 'all' });
+    const found = await searchChats(port, token, asked);
     token = (await stored('token')).token ?? token;
-    drawMatches(matches);
+    if (!sameQuery(asked, { q: findInput.value, provider: findProvider, type: 'all' })) return;
+    drawMatches(found.matches);
+    findHint.textContent = found.matches.length ? '' : 'Nothing matches yet.';
+    if (isRecentList(asked)) {
+      await api.storage.local.set({ findCache: { matches: found.matches, total: found.total, at: Date.now() } });
+    }
   } catch (failure) {
     findHint.textContent = failure.message;
     if (!(await stored('token')).token) token = null;
@@ -401,4 +422,8 @@ findInput.addEventListener('input', () => {
 });
 drawTools();
 
-await connect();
+// No top-level await. The popup window stays hidden until this module finishes, so the bridge
+// refresh has to run after the shell is allowed to paint.
+void beginOpen().catch(failure => {
+  findHint.textContent = failure?.message || 'Orbiter Link could not open.';
+});

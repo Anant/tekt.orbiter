@@ -72,7 +72,10 @@ export async function searchChats(port, token, query) {
     throw Error(body.error || 'Orbiter could not search.');
   }
   const body = await response.json();
-  return Array.isArray(body.matches) ? body.matches : [];
+  return {
+    matches: Array.isArray(body.matches) ? body.matches : [],
+    total: Number(body.total) || 0,
+  };
 }
 
 /**

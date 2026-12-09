@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renameSummary } from '../browser-extension/renames.js';
+import { bodyOf, renameSummary } from '../browser-extension/renames.js';
+
+test('a body that hits the deadline stays a timeout, and bad JSON stays an empty body', async () => {
+  const timedOut = new Error('The operation was aborted due to timeout');
+  timedOut.name = 'TimeoutError';
+  await assert.rejects(bodyOf({ json: async () => { throw timedOut; } }), error => error.name === 'TimeoutError');
+  assert.deepEqual(await bodyOf({ json: async () => { throw new SyntaxError('Unexpected token'); } }), {});
+});
 
 test('a queued rename is described as waiting, not as done', () => {
   assert.equal(renameSummary(0), '');

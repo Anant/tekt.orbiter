@@ -515,6 +515,30 @@ fn item_json(row: &rusqlite::Row) -> rusqlite::Result<Value> {
     Ok(item)
 }
 
+fn read_settings(conn: &Connection) -> Result<Map<String, Value>, String> {
+    let mut settings_statement = conn
+        .prepare("SELECT key, value FROM settings WHERE key != 'storage'")
+        .map_err(|e| e.to_string())?;
+    let mut settings = Map::new();
+    let rows = settings_statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let (key, raw) = row.map_err(|e| e.to_string())?;
+        let value = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
+        settings.insert(key, value);
+    }
+    Ok(settings)
+}
+
+/// Settings only. The apps route used to load every chat to answer which launchers are on.
+pub fn load_settings(conn: &Connection) -> Result<Value, String> {
+    migrate(conn)?;
+    Ok(Value::Object(read_settings(conn)?))
+}
+
 pub fn load_value(conn: &Connection) -> Result<Value, String> {
     migrate(conn)?;
     let mut statement = conn
@@ -530,20 +554,7 @@ pub fn load_value(conn: &Connection) -> Result<Value, String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     attach_tags(conn, &mut items)?;
-    let mut settings_statement = conn
-        .prepare("SELECT key, value FROM settings WHERE key != 'storage'")
-        .map_err(|e| e.to_string())?;
-    let mut settings = Map::new();
-    let rows = settings_statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|e| e.to_string())?;
-    for row in rows {
-        let (key, raw) = row.map_err(|e| e.to_string())?;
-        let value = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
-        settings.insert(key, value);
-    }
+    let settings = read_settings(conn)?;
     Ok(serde_json::json!({ "items": items, "settings": settings }))
 }
 
