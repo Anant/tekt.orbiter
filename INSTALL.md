@@ -89,9 +89,10 @@ and the address to paste. Those `chrome://` and `about:` addresses cannot be lin
 
 **Import existing chats** reads Claude, ChatGPT, and Grok titles and links from the browser you
 are signed into. The first import asks for `claude.ai`, `chatgpt.com`, and `grok.com`. A Grok
-chat is `https://grok.com/c/…` and a Grok workspace is `https://grok.com/project/…`. The
-workspace list does not say which rows are bots. x.com/i/grok is not scanned. Message content
-is never read.
+chat is `https://grok.com/c/…`, a Grok workspace is `https://grok.com/project/…`, and a Grok bot
+is `https://grok.com/bot/…`. x.com/i/grok is not scanned. Message content is never read. A browser
+that was already paired keeps that pairing when Orbiter Link is updated, and the new build reads
+Grok again without asking you to pair a second time.
 
 The install page has no pairing token and no workspace in it.
 

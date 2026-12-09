@@ -91,5 +91,59 @@
       ],
       "textSearchMatches": []
     }
+  },
+  "bots": {
+    "request": "wss://grok.com/ws/bot/ hello {protocol_version, kind: bot_client} then JSON-RPC method bot.roster",
+    "body": {
+      "agents": [
+        {
+          "agentId": "b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0",
+          "name": "Field bot",
+          "status": "idle",
+          "viewerIsOwner": true,
+          "lastTurnAt": 1765324800000,
+          "avatarColor": "#ccd4dc",
+          "avatarShape": "rounded",
+          "hiddenFromSidebar": false,
+          "hasCustomImage": false
+        },
+        {
+          "agentId": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+          "name": "Hidden bot",
+          "status": "idle",
+          "viewerIsOwner": true,
+          "hiddenFromSidebar": true
+        }
+      ],
+      "rememberedAtMs": 1765324800000
+    }
+  },
+  "botChats": {
+    "request": "GET /rest/app-chat/conversations?pageSize=60&kind=CONVERSATION_KIND_BOT",
+    "body": {
+      "conversations": [
+        {
+          "conversationId": "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0",
+          "title": "With the bot",
+          "createTime": "2026-07-01T00:00:00.000Z",
+          "modifyTime": "2026-12-05T00:00:00.000Z",
+          "kind": "CONVERSATION_KIND_BOT",
+          "botAgentId": "b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0",
+          "systemPromptName": "do not store",
+          "response": "the words of the chat"
+        },
+        {
+          "conversationId": "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0",
+          "title": "Only on the bot list",
+          "createTime": "2026-07-02T00:00:00.000Z",
+          "modifyTime": "2026-12-06T00:00:00.000Z",
+          "kind": "CONVERSATION_KIND_BOT",
+          "botAgentId": "b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0",
+          "systemPromptName": "",
+          "response": "still not stored"
+        }
+      ],
+      "textSearchMatches": []
+    }
   }
 }

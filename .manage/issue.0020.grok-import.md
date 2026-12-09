@@ -52,9 +52,7 @@ The original intent stays: Grok conversations imported and saved like Claude and
 
 ## Gap recorded 2026-12-09, narrowed the same day
 
-Grok chat import is in the extension. Grok workspaces now import as projects (#120): the list is
-`GET /rest/workspaces`, confirmed on a signed-in session, and chats inside a workspace are filed
-from `workspaceId`. The same list holds the rows the sidebar shows as bots, and no key separates
-them, so they are saved as projects with no bot tag. `POST /rest/system-prompt/list` is not
-called; it carries prompt text. A guessed `/bot/` link for a row that does not say it is a bot
-is ruled out.
+Grok chat import is in the extension. Grok workspaces import as projects and Grok bots import
+from `bot.roster` (#120). A workspace opens at `/project/{id}` and a bot at `/bot/{id}`. The
+workspace list does not say which rows are bots, and it is not asked to. `POST /rest/system-prompt/list`
+is not called; it carries prompt text. A guessed `/bot/` link for a workspace is ruled out.
