@@ -34,7 +34,27 @@ export function searchPath(query) {
     provider: query.provider ?? 'all',
     type: query.type ?? 'all',
   });
+  if (query.limit) params.set('limit', String(query.limit));
   return `/search?${params}`;
+}
+
+/** Which launcher apps are on. The desktop is the source of truth. */
+export async function readApps(port, token) {
+  const response = await fetch(`http://127.0.0.1:${port}/apps`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (response.status === 401) {
+    await api.storage.local.remove('token');
+    throw Error('Orbiter no longer recognises this browser. Pair it again.');
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw Error(body.error || `which apps are on came back as ${response.status}`);
+  }
+  const body = await response.json();
+  if (!body?.apps || typeof body.apps !== 'object') throw Error('which apps are on did not name them');
+  return body;
 }
 
 export async function searchChats(port, token, query) {

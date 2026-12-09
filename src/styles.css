@@ -73,3 +73,12 @@ html:has(.native),body:has(.native){overflow:hidden}
 .browser-names .browser-origin{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .browser-names input{flex:1;min-width:0;background:#10171c;color:inherit;border:1px solid var(--line);border-radius:8px;padding:6px 8px}
 .browser-names .outline-button{width:auto;padding:6px 10px}
+.provider-glyph{display:block;flex:0 0 auto}
+.provider-card.is-default{border-color:#9be6d555}
+.filters button{display:inline-flex;align-items:center;gap:5px}
+.app-row{flex-wrap:wrap;gap:8px}
+.app-name{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.app-controls{display:flex;align-items:center;gap:8px;margin-left:auto}
+.app-controls .text-button{font-size:10px}
+.result-main small{display:flex;align-items:center;gap:4px}
+.result-main small span{min-width:0;overflow:hidden;text-overflow:ellipsis;padding:0}

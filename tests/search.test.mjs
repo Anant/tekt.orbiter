@@ -10,6 +10,10 @@ test('the search route asks for matches and names the provider filter', () => {
   assert.equal(query.get('q'), 'robot arm');
   assert.equal(query.get('provider'), 'grok');
   assert.equal(query.get('type'), 'chat');
+  assert.equal(query.get('limit'), null);
+  const limited = new URLSearchParams(searchPath({ q: '', provider: 'grok', limit: 1 }).slice(8));
+  assert.equal(limited.get('limit'), '1');
+  assert.equal(limited.get('provider'), 'grok');
 });
 
 test('a new chat is a link to the provider, including Grok', () => {

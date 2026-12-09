@@ -78,11 +78,17 @@ projects:
     2026-10-28: ?cursor={opaque} walked 7 pages to the end and stored 34 projects, against 5 when
     only the first page was read. The parameter name is confirmed by the walk itself — every page
     came back with a different cursor and the last came back without one.
-  accepts_only: ids beginning "g-p-" — a custom GPT is not a project
+  accepts_only: >
+    ids beginning "g-p-" are projects. A gizmo in the same response whose id does not
+    (observed shape `g-` plus the rest, as in `g-abc`) is a custom bot. It is saved as a
+    project with the tag `bot` and the link `https://chatgpt.com/g/{id}` — the same `/g/`
+    path a project uses, without `/project`. No second request is made. A chat is filed
+    under that bot only when the sidebar named it. A gizmo id the sidebar did not name is
+    counted in the import note and left unfiled.
 project_link_on_a_chat:
   fields_tried: [gizmo_id, conversation_origin.gizmo_id, conversation_origin.id]
   status: observed
-  rule: only counts when the value starts "g-p-"
+  rule: a value starting "g-p-" is a project. Any other gizmo id files the chat only when that bot was in the sidebar list above.
   note: >
     Conversation rows carry gizmo_id. 406 of 623 ChatGPT chats were filed under a project on
     2026-10-28.
@@ -99,7 +105,16 @@ chats:
   link: https://grok.com/c/<conversationId>
   note: >
     Cookie session from a grok.com page. Do not call load-responses or response-node; those are
-    message bodies. Do not sweep: the list is cursor-paged. No project list is known.
+    message bodies. Do not sweep: the list is cursor-paged. No project list is known. No bot
+    field has been observed on a conversation row, so a bot is not read off this list.
+projects:
+  status: no project list is known
+  rule: the importer does not call a guessed path
+grok_bot:
+  status: no list endpoint and no open link have been observed
+  note: >
+    Grok Bot is not a launcher app. Its connectors run on its own computer, not this one
+    (INSTALL.md). Pasting the loopback MCP URL there does not connect.
 x.com/i/grok:
   status: not used
   note: >
@@ -119,6 +134,47 @@ Not by reading a spec — there isn't one. The sequence that worked:
    diagnosis of a cursor-paging bug, and it needs no access to anyone's account.
 
 This is why the trace exists and why **Copy import report** is in the popup. Keep both.
+
+## Gaps recorded 2026-12-09
+
+These were checked against the code and this file. Nothing below was filled in by guessing.
+
+```yaml
+account:
+  status: not stored
+  note: >
+    A row records provider and kind (chat or project). It does not record which account it
+    came from. Claude's organization uuid is used to read the list and is not written on the row.
+    No ChatGPT or Grok account id is stored.
+desktop_apps:
+  status: not probed
+  note: >
+    Open uses the official https URL. Orbiter does not look up an installed Claude, ChatGPT,
+    Grok, or Grok Bot binary, or a custom URL scheme. None has been recorded. The operating
+    system may still hand that https URL to an app that registered for it.
+claude_bots:
+  status: no bot field observed on a chat row
+  note: the fields used are uuid, name, summary, updated_at, created_at, and project_uuid
+rename:
+  status: queued, not applied
+  note: >
+    The queue accepts claude, chatgpt, and grok. Orbit Link counts queued rows and does not
+    apply them (#76). No Grok Bot rename surface has been observed.
+perplexity:
+  status: not built
+  note: >
+    Next provider after the four. Launch hosts in .manage/issue.0019 are still a guess, and
+    no list endpoint has been observed.
+copilot:
+  status: not built
+  note: >
+    Named in #83. Not one of the four in #90, and no host or list endpoint is recorded here.
+code_sessions:
+  status: not built
+  note: >
+    #5. Claude Code and Codex stay out of the launcher. No stable session id, no enumeration,
+    and no decision on what open means. Recorded, not implemented.
+```
 
 ## Deliberately not done
 

@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep } from '../browser-extension/providers.js';
+import { MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, findProviders, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, scanOrigins, scannersFor } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -152,7 +152,7 @@ test('a signed-out ChatGPT session asks the person to sign in', async () => {
   await assert.rejects(() => scanner('chatgpt-chats').scan(ask, nothing), /sign in/);
 });
 
-test('only ChatGPT gizmos that are projects are imported', async () => {
+test('a ChatGPT project stays a project, and a custom GPT in that same list is a bot', async () => {
   const ask = asker({
     'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
     'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar': {
@@ -160,13 +160,15 @@ test('only ChatGPT gizmos that are projects are imported', async () => {
         items: [
           { gizmo: { id: 'g-p-123', display: { name: 'Intelcraft' } } },
           { gizmo: { id: 'g-abc', display: { name: 'A custom GPT' } } },
+          { gizmo: { id: 'not-a-gizmo', display: { name: 'Ignored' } } },
         ],
       },
     },
   });
   const found = await scanner('chatgpt-projects').scan(ask, nothing);
-  assert.deepEqual(found.map(item => [item.title, item.url]), [
-    ['Intelcraft', 'https://chatgpt.com/g/g-p-123/project'],
+  assert.deepEqual(found.map(item => [item.title, item.url, item.tags]), [
+    ['Intelcraft', 'https://chatgpt.com/g/g-p-123/project', undefined],
+    ['A custom GPT', 'https://chatgpt.com/g/g-abc', ['bot']],
   ]);
 });
 
@@ -233,6 +235,30 @@ test('the extension can be granted every origin a scanner reads', () => {
   }
 });
 
+test('an app that is off is not scanned, and a missing choice scans every app', () => {
+  assert.deepEqual(scannersFor({ claude: true, chatgpt: true, grok: false }).map(entry => entry.id), [
+    'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats',
+  ]);
+  assert.deepEqual(scannersFor(null).map(entry => entry.id), SCANNERS.map(entry => entry.id));
+  assert.equal(SCANNERS.every(entry => ['claude', 'chatgpt', 'grok'].includes(entry.provider)), true);
+  assert.deepEqual(scanOrigins({ claude: true, chatgpt: true, grok: false }), [
+    'https://claude.ai/*',
+    'https://chatgpt.com/*',
+  ]);
+  assert.deepEqual(findProviders({ claude: true, chatgpt: true, grok: false }, []).map(provider => provider.id), ['claude', 'chatgpt']);
+  assert.deepEqual(findProviders({ claude: true, chatgpt: true, grok: false }, ['grok']).map(provider => provider.id), ['claude', 'chatgpt', 'grok']);
+});
+
+test('provider marks and the unindexed line stay in step with the desktop', () => {
+  const desktop = readFileSync(new URL('../src/provider-mark.tsx', import.meta.url), 'utf8');
+  for (const provider of NEW_CHATS) assert.equal(typeof MARKS[provider.id], 'string');
+  assert.equal(typeof MARKS['grok-bot'], 'string');
+  for (const path of Object.values(MARKS)) assert.ok(desktop.includes(path), path);
+  assert.match(NOT_INDEXED, /Grok projects/);
+  assert.match(NOT_INDEXED, /Grok Bot/);
+  assert.match(NOT_INDEXED, /Claude bots/);
+});
+
 test('each service reads its projects before its chats', () => {
   // A chat can only be filed under a project the service already has.
   assert.deepEqual(SCANNERS.map(entry => entry.id), [
@@ -260,8 +286,8 @@ test('a Claude chat is filed under the project it belongs to', async () => {
   ]);
 });
 
-test('a ChatGPT chat is filed under its project, and never under a custom GPT', async () => {
-  const ask = asker({
+test('a ChatGPT chat is filed under its project, and under a custom bot only when that bot was listed', async () => {
+  const rows = {
     'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
     'https://chatgpt.com/backend-api/conversations': {
       body: {
@@ -272,13 +298,19 @@ test('a ChatGPT chat is filed under its project, and never under a custom GPT', 
         ],
       },
     },
-  });
-  const found = await scanner('chatgpt-chats').scan(ask, nothing, newContext());
-  assert.deepEqual(found.map(item => [item.id, item.projectId]), [
+  };
+  const unlisted = await scanner('chatgpt-chats').scan(asker(rows), nothing, newContext());
+  assert.deepEqual(unlisted.map(item => [item.id, item.projectId]), [
     ['chatgpt-c1', 'chatgpt-g-p-123'],
     ['chatgpt-c2', ''],
     ['chatgpt-c3', ''],
   ]);
+  assert.match(notesOf(unlisted).join(' '), /not filed under a bot/);
+  const context = newContext();
+  context.bots.add('chatgpt-g-abc');
+  const listed = await scanner('chatgpt-chats').scan(asker(rows), nothing, context);
+  assert.equal(listed.find(item => item.id === 'chatgpt-c2').projectId, 'chatgpt-g-abc');
+  assert.equal(notesOf(listed).length, 0);
 });
 
 test('every page of ChatGPT projects is read, not just the first', async () => {
@@ -319,6 +351,10 @@ test('a ChatGPT project list that never ends is not swept', async () => {
   assert.deepEqual(
     projectSweep(scanner('chatgpt-projects').sweeps, [{ id: 'chatgpt-g-p-1' }]),
     scanner('chatgpt-projects').sweeps,
+  );
+  assert.equal(
+    projectSweep(scanner('chatgpt-projects').sweeps, [{ id: 'chatgpt-g-abc', tags: ['bot'] }]),
+    null,
   );
 });
 

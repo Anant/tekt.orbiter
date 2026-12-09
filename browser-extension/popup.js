@@ -1,7 +1,7 @@
 // Saves the current conversation into Orbiter's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
-import { api, ORBIT_ORIGINS, findOrbit, searchChats, sendChats, stored } from './orbit.js';
-import { NEW_CHATS, SCAN_ORIGINS, importSummary } from './providers.js';
+import { api, ORBIT_ORIGINS, findOrbit, readApps, searchChats, sendChats, stored } from './orbit.js';
+import { NEW_CHATS, NOT_INDEXED, findProviders, importSummary, providerMark, scanOrigins } from './providers.js';
 import { queuedRenameCount, renameSummary } from './renames.js';
 
 const el = id => document.querySelector(`#${id}`);
@@ -93,6 +93,7 @@ function reportText(state) {
       lines.push(`  ${request.status} ${request.url} -> ${request.held}`);
     }
   }
+  lines.push(NOT_INDEXED);
   return lines.join('\n');
 }
 
@@ -157,10 +158,39 @@ async function connect() {
   pairButton.hidden = true;
   importButton.hidden = false;
   setStatus('Connected to Orbiter.', 'ok');
+  await loadApps();
   renderImport((await stored('import')).import);
   await flush();
   await showRenames();
   await runFind();
+}
+
+async function loadApps() {
+  if (!port || !token) return;
+  try {
+    appState = await readApps(port, token);
+  } catch {
+    appState = null;
+  }
+  savedProviders = await providersWithSavedChats();
+  const list = findProviders(appState?.apps, savedProviders);
+  if (findProvider !== 'all' && !list.some(provider => provider.id === findProvider)) findProvider = 'all';
+  drawTools();
+}
+
+/** An app that is off still stays in Find when Orbiter already has one of its chats. */
+async function providersWithSavedChats() {
+  const apps = appState?.apps;
+  if (!apps || !port || !token) return [];
+  const saved = [];
+  for (const provider of NEW_CHATS) {
+    if (apps[provider.id] !== false) continue;
+    try {
+      const matches = await searchChats(port, token, { q: '', provider: provider.id, limit: 1 });
+      if (matches.length) saved.push(provider.id);
+    } catch { /* A failed probe leaves the filter off; All still searches that provider. */ }
+  }
+  return saved;
 }
 
 /** Shows how many renames are waiting. This does not claim or apply them; that is issue #76. */
@@ -202,6 +232,7 @@ pairButton.addEventListener('click', async () => {
     importButton.hidden = false;
     message.textContent = 'Paired with Orbiter.';
     setStatus('Connected to Orbiter.', 'ok');
+    await loadApps();
     await flush();
     await showRenames();
     await runFind();
@@ -215,7 +246,8 @@ pairButton.addEventListener('click', async () => {
 importButton.addEventListener('click', async () => {
   try {
     // Asked for only when it is used, so the permission prompt has an obvious reason.
-    if (!(await api.permissions.request({ origins: SCAN_ORIGINS }))) {
+    const origins = scanOrigins(appState?.apps);
+    if (!(await api.permissions.request({ origins }))) {
       message.textContent = 'Orbiter needs access to your chat lists to import them.';
       return;
     }
@@ -291,30 +323,39 @@ const findHint = el('find-hint');
 const launch = el('launch');
 let findProvider = 'all';
 let findTimer = null;
+let appState = null;
+let savedProviders = [];
 
-function toolButton(label, selected, onClick) {
+function launchList() {
+  const apps = appState?.apps;
+  return NEW_CHATS.filter(provider => !apps || apps[provider.id] !== false);
+}
+
+function toolButton(label, selected, onClick, markId) {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'secondary';
-  button.textContent = label;
+  if (markId) button.append(providerMark(markId));
+  button.append(document.createTextNode(label));
   button.setAttribute('aria-pressed', selected ? 'true' : 'false');
   button.addEventListener('click', onClick);
   return button;
 }
 
 function drawTools() {
+  const filters = findProviders(appState?.apps, savedProviders);
+  const list = launchList();
   findTools.replaceChildren(
     toolButton('All', findProvider === 'all', () => { findProvider = 'all'; drawTools(); void runFind(); }),
-    ...NEW_CHATS.map(provider => toolButton(provider.name, findProvider === provider.id, () => {
+    ...filters.map(provider => toolButton(provider.name, findProvider === provider.id, () => {
       findProvider = provider.id;
       drawTools();
       void runFind();
-    })),
+    }, provider.id)),
   );
-  launch.replaceChildren(...NEW_CHATS.map(provider => {
-    const button = toolButton(provider.name, false, () => { void api.tabs.create({ url: provider.url }); });
-    button.textContent = `New ${provider.name}`;
-    return button;
+  launch.replaceChildren(...list.map(provider => {
+    const label = appState?.defaultApp === provider.id ? `New ${provider.name} · default` : `New ${provider.name}`;
+    return toolButton(label, false, () => { void api.tabs.create({ url: provider.url }); }, provider.id);
   }));
 }
 
@@ -326,7 +367,9 @@ function drawMatches(matches) {
     const name = document.createElement('span');
     name.textContent = item.title || 'Saved';
     const meta = document.createElement('small');
-    meta.textContent = `${item.provider || ''} · ${item.type === 'project' ? 'Project' : 'Chat'}`;
+    const bot = Array.isArray(item.tags) && item.tags.includes('bot');
+    const kind = bot ? 'Bot' : item.type === 'project' ? 'Project' : 'Chat';
+    meta.textContent = `${item.provider || ''} · ${kind}`;
     button.append(name, meta);
     button.addEventListener('click', () => {
       if (typeof item.url === 'string' && item.url.startsWith('https://')) void api.tabs.create({ url: item.url });

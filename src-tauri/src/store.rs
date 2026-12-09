@@ -687,6 +687,26 @@ mod tests {
     }
 
     #[test]
+    fn a_new_bot_project_keeps_the_bot_tag() {
+        let (_dir, conn) = db();
+        let mut item = entry("chatgpt-g-abc", "project", "", 10);
+        item["provider"] = json!("chatgpt");
+        item["url"] = json!("https://chatgpt.com/g/g-abc");
+        item["title"] = json!("A custom GPT");
+        item["tags"] = json!(["bot"]);
+        save_import(&conn, &[item], &[]).unwrap();
+        let loaded = load_value(&conn).unwrap();
+        let saved = loaded["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "chatgpt-g-abc")
+            .unwrap();
+        assert_eq!(saved["tags"], json!(["bot"]));
+        assert_eq!(saved["type"], "project");
+    }
+
+    #[test]
     fn a_window_save_keeps_an_unseen_row_and_a_deletion_stays_deleted() {
         let (_dir, conn) = db();
         save_window(

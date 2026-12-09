@@ -3,6 +3,9 @@ import { Download, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
 import { controlEnabled, copiedValue, groups, writeClipboard } from './preference-groups.mjs';
+import { changeApp } from './providers.mjs';
+import ProviderMark from './provider-mark';
+import type { Settings } from './types';
 
 type Paired = { origin: string; label: string; paired_at: number };
 type ServiceInfo = { port: number; pairing_seconds: number; paired: Paired[] } | null;
@@ -10,17 +13,18 @@ type Caps = { shortcut_label: string; shortcut: boolean } | null;
 
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice,
-  onToggle, onExport, onImport, onOpen, onNotice, onPairing, onRefresh,
+  onToggle, onApps, onExport, onImport, onOpen, onNotice, onPairing, onRefresh,
 }: {
   native: boolean;
   ready: boolean;
   mac: boolean;
   caps: Caps;
-  settings: { grok: boolean; robot: boolean };
+  settings: Settings;
   service: ServiceInfo;
   pairing: number;
   extensionNotice: string;
-  onToggle: (key: 'grok' | 'robot') => void;
+  onToggle: (key: 'robot') => void;
+  onApps: (change: { ok: boolean; reason: string; apps: Settings['apps']; defaultApp: Settings['defaultApp']; grok: boolean }) => void;
   onExport: () => void;
   onImport: () => void;
   onOpen: (url: string) => void;
@@ -79,7 +83,20 @@ export default function Preferences({
     return null;
   };
   return <div className="preferences">
-    <div className="setting"><span><strong>Show Grok</strong><small>Add Grok to the launcher.</small></span><button type="button" role="switch" aria-checked={settings.grok} aria-label="Show Grok" disabled={!ready} className={`toggle ${settings.grok ? 'on' : ''}`} onClick={() => onToggle('grok')}><span /></button></div>
+    <div className="setting"><span><strong>Apps</strong><small>Turn a provider on or off. One stays on. One can be the default for a new chat.</small></span></div>
+    {(['claude', 'chatgpt', 'grok'] as const).map(id => {
+      const on = settings.apps[id];
+      const name = id === 'chatgpt' ? 'ChatGPT' : id === 'grok' ? 'Grok' : 'Claude';
+      const isDefault = settings.defaultApp === id;
+      return <div className="setting app-row" key={id}>
+        <span className="app-name"><ProviderMark id={id} /><span><strong>{name}</strong><small>{isDefault ? 'Default for a new chat. Opens the official site.' : 'Opens the official site, signed in as you already are.'}</small></span></span>
+        <span className="app-controls">
+          <button type="button" className="text-button" aria-pressed={isDefault} aria-label={isDefault ? `Clear ${name} as the default` : `Set ${name} as the default`} disabled={!ready || !on} onClick={() => onApps(changeApp(settings, id, 'default'))}>{isDefault ? 'Default' : 'Set default'}</button>
+          <button type="button" role="switch" aria-checked={on} aria-label={name} disabled={!ready} className={`toggle ${on ? 'on' : ''}`} onClick={() => onApps(changeApp(settings, id, 'toggle'))}><span /></button>
+        </span>
+      </div>;
+    })}
+    <div className="setting app-row"><span className="app-name"><ProviderMark id="grok-bot" /><span><strong>Grok Bot</strong><small>No list or open link has been observed, so Grok Bot cannot be turned on.</small></span></span></div>
     <div className="setting"><span><strong>3D robot</strong><small>The animated robot. Off leaves a flat mark and never loads the 3D renderer.</small></span><button type="button" role="switch" aria-checked={settings.robot} aria-label="3D robot" disabled={!ready} className={`toggle ${settings.robot ? 'on' : ''}`} onClick={() => onToggle('robot')}><span /></button></div>
     {groups.map(group => <section className="preference-group" key={group.id} aria-labelledby={`pref-${group.id}`}>
       <h3 id={`pref-${group.id}`}>{group.title}</h3>

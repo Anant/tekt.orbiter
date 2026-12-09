@@ -56,3 +56,8 @@ The original intent stays: Perplexity launch in New chat, and import once a list
 
 - Build Perplexity on the same provider model used for the four, so it gets the same import, indexing, search, organize/rename and open-in-provider behavior.
 - Track its gaps the same way, on the #90 checklist.
+
+## Gap recorded 2026-12-09
+
+Not built. The launch hosts in this file are still a guess, and no list endpoint has been observed.
+Perplexity stays the next provider after Claude, ChatGPT, Grok, and Grok Bot.
