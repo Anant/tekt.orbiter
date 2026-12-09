@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, lastSyncLine, pairingLine, resyncNotice } from '../src/preference-groups.mjs';
+import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, itemsAfterResync, lastSyncLine, pairingLine, resyncNotice } from '../src/preference-groups.mjs';
 import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure } from '../src/updates.mjs';
 
 const token = 'ab'.repeat(32);
@@ -93,6 +93,15 @@ test('live status names the pairing, the index, and the last import', () => {
   assert.equal(resyncNotice({ chats: 1240, projects: 0, last_import: now - 120_000 }, now), '1,240 chats indexed. Last sync 2 minutes ago.');
   assert.equal(countIndex([{ type: 'chat' }, { type: 'project' }, { type: 'chat' }]).chats, 2);
   assert.equal(countIndex([{ type: 'chat' }, { type: 'project' }]).projects, 1);
+});
+
+test('re-sync drops a row the database no longer has and keeps a newer local edit', () => {
+  const stored = [{ id: 'a', updated: 2, title: 'stored' }, { id: 'd', updated: 3, title: 'new' }];
+  const local = [{ id: 'a', updated: 5, title: 'edited' }, { id: 'c', updated: 9, title: 'removed upstream' }];
+  assert.deepEqual(itemsAfterResync(local, stored).map(item => item.id), ['a', 'd']);
+  assert.equal(itemsAfterResync(local, stored).find(item => item.id === 'a').title, 'edited');
+  assert.deepEqual(itemsAfterResync(local, stored, ['a']).map(item => item.id), ['d']);
+  assert.deepEqual(itemsAfterResync([], [{ id: 'only', updated: 1 }]).map(item => item.id), ['only']);
 });
 
 test('the URL copy has no token and the connection copy is the only one that does', () => {

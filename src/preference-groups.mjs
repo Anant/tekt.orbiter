@@ -151,6 +151,23 @@ export function lastSyncLine(at, now) {
   return `Last sync ${when}.`;
 }
 
+/** The database is the list Re-sync shows. A local edit newer than the stored row stays.
+ *  A row the database no longer has was removed. Pending deletions stay gone. */
+export function itemsAfterResync(local, stored, pendingRemoved = []) {
+  const removed = new Set(pendingRemoved);
+  const localById = new Map();
+  for (const item of Array.isArray(local) ? local : []) {
+    if (item && item.id) localById.set(item.id, item);
+  }
+  const next = [];
+  for (const item of Array.isArray(stored) ? stored : []) {
+    if (!item || !item.id || removed.has(item.id)) continue;
+    const here = localById.get(item.id);
+    next.push(here && Number(here.updated) > Number(item.updated) ? here : item);
+  }
+  return next;
+}
+
 export function resyncNotice(status, now) {
   const counts = indexLine(status);
   const sync = lastSyncLine(status?.last_import, now);

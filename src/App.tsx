@@ -9,7 +9,7 @@ import { anchorOf, fittedOpenSize, place, positionFits, restorePosition } from '
 import { filterWantsFocus, focusFilter, searchScopeShortcut } from './focus.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
 import { menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mjs';
-import { countIndex, writeClipboard } from './preference-groups.mjs';
+import { countIndex, itemsAfterResync, writeClipboard } from './preference-groups.mjs';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, type Data } from './storage';
 import Preferences from './Preferences';
 import { APP_VERSION, UPDATE_ENDPOINT, UPDATE_INTERVAL_MS, explicitUpdateFailure, extensionOffer, updateFailure } from './updates.mjs';
@@ -92,11 +92,13 @@ export default function App() {
   const [version,setVersion]=useState(APP_VERSION);
   const [checking,setChecking]=useState(false);
   const [checkedAt,setCheckedAt]=useState(0);
+  const [checkNote,setCheckNote]=useState('');
   const [pairing,setPairing]=useState(0);
   const [compact,setCompact]=useState(false);
   const searchRef=useRef<HTMLInputElement>(null);
   const importRef=useRef<HTMLInputElement>(null);
   const persistQueue=useRef(Promise.resolve());
+  const persistFailed=useRef(false);
   /** Entries deleted here since the last successful save; everything else in storage is kept. */
   const removedIds=useRef<string[]>([]);
   const dataRef=useRef(data); dataRef.current=data;
@@ -155,8 +157,8 @@ export default function App() {
     persistQueue.current=persistQueue.current.catch(()=>{}).then(async()=>{
       const removed=removedIds.current;
       removedIds.current=[];
-      try{await saveData(dataRef.current,removed);}
-      catch(failure){removedIds.current=[...removed,...removedIds.current];throw failure;}
+      try{await saveData(dataRef.current,removed);persistFailed.current=false;}
+      catch(failure){persistFailed.current=true;removedIds.current=[...removed,...removedIds.current];throw failure;}
     }).catch(()=>setNotice('Your change could not be saved. Export a backup before closing.'));
   },[data,ready]);
   useEffect(()=>{
@@ -356,14 +358,18 @@ export default function App() {
         const update=await check();
         if(updatesStopped.current)return;
         setUpdateError('');
+        setCheckNote('');
         if(update&&(asked||update.version!==declinedUpdate.current))setUpdateOffer(update.version);
         else if(!update)setUpdateOffer('');
         setCheckedAt(Date.now());
       }catch(error){
         if(updatesStopped.current)return;
-        const message=asked?explicitUpdateFailure(error):updateFailure(error);
-        if(message)setUpdateError(message);
-        if(asked)setCheckedAt(Date.now());
+        // A missed network check stays out of the toast. That toast has no dismiss and sits
+        // on the footer. The Updates section says it. A bad signature still uses the toast.
+        const serious=updateFailure(error);
+        if(serious){setUpdateError(serious);setCheckNote('');}
+        else if(asked)setCheckNote(explicitUpdateFailure(error));
+        if(asked||serious)setCheckedAt(Date.now());
       }
       try{
         const response=await fetch(UPDATE_ENDPOINT,{cache:'no-store'});
@@ -500,7 +506,7 @@ export default function App() {
         {!ready&&<div className="inline-error">{loadingError?'Saved data could not be loaded. Reload before making changes.':'Loading your workspace…'}</div>}
         {project?<div className="project-detail"><button className="text-button" onClick={()=>setProject(null)}><ArrowLeft size={14}/> All projects</button><p>{project.note||'A home for related chats and coding work.'}</p>{project.folder&&<div className="folder-path"><Folder size={16}/><span>{project.folder}</span>{native&&<button className="icon-button" aria-label="Open project folder" onClick={()=>void invoke('open_folder',{folder:project.folder}).catch(()=>setNotice('Could not open this folder.'))}><ArrowUpRight size={15}/></button>}</div>}<div className="project-actions"><button className="primary-button" onClick={()=>showAdd('chat')} disabled={!ready}><Plus size={15}/> Add related chat</button>{project.url&&<button className="outline-button" onClick={()=>void openLink(project.url,project.provider)}><ArrowUpRight size={15}/> Open {isBot(project)?'bot':'project'}</button>}{['codex','claude-code'].includes(project.provider)&&<button className="outline-button" disabled={busy} onClick={()=>void launchCode(project.provider,project.folder)}><Terminal size={15}/> Open coding tool</button>}</div><div className="section-label">RELATED CHATS <span>{linked.length}</span></div><div className="results">{linked.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!linked.length&&<div className="empty compact-empty">No chats linked yet. Add a chat to keep this project together.</div>}</div></div>
         :view==='new'?<><p className="panel-description">Choose a tool. Continue with your own signed-in account.</p><div className="provider-grid">{shown.map(provider=><div className={`provider-card${provider.id===chosen?' is-default':''}`} key={provider.id}><button className="provider-launch" onClick={()=>void tryOpen(provider.url)}><ProviderMark id={provider.id}/><span><strong>{provider.name}</strong><small>{provider.id===chosen?'Default · new conversation':'New conversation'}</small></span><ArrowUpRight size={16}/></button>{provider.kind==='code'&&<button className="local-launch" disabled={busy} onClick={()=>void launchCode(provider.id,'')}><Terminal size={12}/> {native?'Open local terminal':'Local tool · desktop app'}</button>}</div>)}</div><div className="save-callout"><span><MessageSquare size={19}/><span><strong>Already have a conversation?</strong><small>Save its link so you can find it again.</small></span></span><button className="icon-button" aria-label="Save a chat link" disabled={!ready} onClick={()=>showAdd('chat')}><Plus size={19}/></button></div><div className="account-note"><ShieldCheck size={14}/> No API keys. Provider usage limits still apply.</div></>
-        :view==='settings'?<Preferences native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} version={version} updateOffer={updateOffer} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);return refreshIndex();}} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>
+        :view==='settings'?<Preferences native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} version={version} updateOffer={updateOffer} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>
         :<><div className="search-box"><Search size={18}/><input ref={searchRef} aria-label="Search saved chats and projects" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats…':'Search saved chats and projects…'} value={query} onChange={e=>setQuery(e.target.value)}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div><div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="filters"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{filters.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}><ProviderMark id={p.id} size={12}/>{p.name}</button>)}</div><div className="section-label">{query?'RESULTS':scope==='project'?'PROJECTS':scope==='chat'?'CHATS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:<Search size={26}/>}</span><strong>{query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':'Your work starts here.'}</strong><p>{emptyDetail(view,Boolean(query)||filter!=='all')}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div></>}
         </div>
         <footer className="panel-footer"><span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span><span>{data.items.length} saved <span className="footer-divider">/</span> <button onClick={()=>navigate('settings')}>Settings</button></span></footer>

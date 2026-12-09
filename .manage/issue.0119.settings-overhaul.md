@@ -31,8 +31,11 @@ Five groups, each leading with a sentence of current state:
 Last seen moves when that browser calls an extension route. A Chromium extension is named by its
 origin. Firefox sends none, so a headless call on those routes moves only rows stored as
 `browser:…`. `POST /mcp` does not move it: a copied connection holds the same token and is not
-the browser. Last sync is written when `/chats` is accepted, including a pass that changes
-nothing. A window save does not clear that stamp.
+the browser. Last sync moves when a sweep is accepted, which is a finished provider list,
+including one that changes nothing. Saving one chat uses the same route and does not move it.
+A window save does not clear that stamp. Re-sync re-reads the rows, so a list the provider no
+longer has drops out of Projects as well as out of the count. A missed update check is said in
+Updates and does not open the toast, which has no dismiss and sits on the footer.
 
 ## Ruled out
 

@@ -18,7 +18,7 @@ const APP_NAMES: Record<LaunchId, string> = { claude: 'Claude', chatgpt: 'ChatGP
 
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index,
-  version, updateOffer, updateError, checking, checkedAt, updating,
+  version, updateOffer, updateError, checkNote, checking, checkedAt, updating,
   onToggle, onApps, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
 }: {
   native: boolean;
@@ -34,6 +34,7 @@ export default function Preferences({
   version: string;
   updateOffer: string;
   updateError: string;
+  checkNote: string;
   checking: boolean;
   checkedAt: number;
   updating: boolean;
@@ -100,13 +101,15 @@ export default function Preferences({
     ? 'Update checks run in the desktop app.'
     : checking
       ? 'Checking for an update…'
-      : updateError
-        ? updateError
-        : updateOffer
-          ? `Orbiter ${updateOffer} is ready.`
-          : checkedAt
-            ? `Checked ${ago(checkedAt, now)}. This is the current build.`
-            : '';
+      : checkNote
+        ? checkNote
+        : updateError
+          ? updateError
+          : updateOffer
+            ? `Orbiter ${updateOffer} is ready.`
+            : checkedAt
+              ? `Checked ${ago(checkedAt, now)}. This is the current build.`
+              : '';
   return <div className="preferences">
     <section className="preference-group" aria-labelledby="pref-apps">
       <h3 id="pref-apps">{title('apps')}</h3>

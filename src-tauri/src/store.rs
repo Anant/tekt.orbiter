@@ -591,6 +591,11 @@ pub fn index_status(conn: &Connection) -> Result<IndexStatus, String> {
     })
 }
 
+/// A sweep is a finished provider list. Saving one chat uses the same route and is not one.
+pub fn records_last_import(has_sweep: bool) -> bool {
+    has_sweep
+}
+
 /// Records that a browser import was accepted. A window save does not write this key.
 pub fn note_import(conn: &Connection, at: i64) -> Result<(), String> {
     migrate(conn)?;
@@ -780,6 +785,8 @@ mod tests {
         assert_eq!(after.last_import, Some(50));
         assert_eq!(after.chats, 1);
         assert_eq!(after.projects, 1);
+        assert!(!records_last_import(false));
+        assert!(records_last_import(true));
     }
 
     #[test]

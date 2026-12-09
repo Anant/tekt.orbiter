@@ -1465,7 +1465,13 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     let added = merged.added.iter().filter(|item| kept(item)).count();
     let linked = merged.linked.iter().filter(|item| kept(item)).count();
     let renamed = merged.renamed.iter().filter(|item| kept(item)).count();
-    let stamped = crate::store::note_import(&db, now_ms());
+    // One saved chat posts here too. Only a sweep is a finished provider list, so only that
+    // moves "last sync". A save, or a queue of saves, leaves the stamp where it was.
+    let stamped = if crate::store::records_last_import(sweep.is_some()) {
+        crate::store::note_import(&db, now_ms())
+    } else {
+        Ok(())
+    };
     // Released before the window is told, so the UI's own read does not wait on this request.
     drop(db);
 
