@@ -133,10 +133,15 @@ projects:
     conversationStarters (array; not stored — it can hold prompt text), shareDecisionTime
   detail: "GET /rest/workspaces/{workspaceId} adds isReadonly. Not called."
   link: https://grok.com/project/<workspaceId>
+  sweep: not swept
   note: >
     Every row in the session was kind WORKSPACE_KIND_UNIFIED. A shareDecision of
     SHARE_DECISION_REJECTED is skipped; that value is from the sidebar bundle, and the
-    session's shared list was empty. The detail route is not called.
+    session's shared list was empty. The detail route is not called. Owned and shared
+    lists are read independently; if either fails or stops early the chat sweep is
+    suppressed, because a chat that appears only inside an unread workspace must not
+    be deleted. Projects are not deleted against this list: a row does not record
+    which account it came from, and a sweep would remove another account's projects.
 bots:
   status: not separated
   ruled_out: >

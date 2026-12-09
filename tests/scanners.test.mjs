@@ -265,7 +265,7 @@ test('each service reads its projects before its chats', () => {
     'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats', 'grok-projects', 'grok-chats',
   ]);
   assert.equal(scanner('grok-chats').sweeps, undefined);
-  assert.deepEqual(scanner('grok-projects').sweeps, { provider: 'grok', type: 'project' });
+  assert.equal(scanner('grok-projects').sweeps, undefined);
 });
 
 test('a Claude chat is filed under the project it belongs to', async () => {
@@ -590,7 +590,8 @@ test('Grok projects use the session workspace list and do not guess which are bo
   assert.equal('isReadonly' in found[0], false);
   assert.deepEqual(context.grokProjects, [FIELD, SAME_SHAPE]);
   assert.equal(isIncomplete(found), false);
-  assert.deepEqual(projectSweep(scanner('grok-projects').sweeps, found), { provider: 'grok', type: 'project' });
+  assert.equal(context.grokProjectsIncomplete, false);
+  assert.equal(projectSweep(scanner('grok-projects').sweeps, found), null);
   assert.match(notesOf(found).join(' '), /does not say which are bots/);
   assert.equal(ask.seen.length, 2);
   assert.match(ask.seen[0], /pageSize=50/);
@@ -663,6 +664,54 @@ test('Grok skips a rejected share, and a shared-list failure does not wipe the p
   assert.equal(isIncomplete(kept), true);
   assert.equal(projectSweep(scanner('grok-projects').sweeps, kept), null);
   assert.match(notesOf(kept).join(' '), /shared projects/);
+});
+
+test('a failed owned Grok list still keeps the shared workspaces it could read', async () => {
+  const ask = asker({
+    'https://grok.com/rest/workspaces/shared': {
+      body: { workspaces: [{ workspaceId: 'ffffffff-ffff-4fff-8fff-ffffffffffff', name: 'Shared' }] },
+    },
+    'https://grok.com/rest/workspaces': { status: 500 },
+  });
+  const context = newContext();
+  const found = await scanner('grok-projects').scan(ask, nothing, context);
+  assert.deepEqual(found.map(item => item.title), ['Shared']);
+  assert.equal(context.grokProjectsIncomplete, true);
+  assert.equal(isIncomplete(found), true);
+  assert.match(notesOf(found).join(' '), /your Grok projects/);
+});
+
+test('an incomplete Grok project list keeps the chat sweep from deleting', async () => {
+  const context = newContext();
+  context.grokProjectsIncomplete = true;
+  const ask = asker({
+    'https://grok.com/rest/app-chat/conversations': {
+      body: { conversations: [{ conversationId: 'aaaa', title: 'A' }] },
+    },
+  });
+  const first = await scanner('grok-chats').scan(ask, nothing, context);
+  const second = await scanner('grok-chats').scan(ask, nothing, context);
+  assert.equal(isIncomplete(first), true);
+  assert.equal(isIncomplete(second), true);
+  const decision = agreedChatSweep('grok', first, second);
+  assert.equal(decision.sweep, null);
+  assert.match(decision.reason, /stopped before the list ended/);
+});
+
+test('Grok stops reading further project chats when the service asks to slow down', async () => {
+  const context = newContext();
+  context.grokProjects.push('ws-1', 'ws-2', 'ws-3');
+  const seen = [];
+  const ask = async url => {
+    seen.push(url);
+    if (url.includes('workspaceId=')) throw Error('that service asked us to slow down. Try again in a minute.');
+    return { conversations: [{ conversationId: 'aaaa', title: 'A' }] };
+  };
+  const found = await scanner('grok-chats').scan(ask, nothing, context);
+  assert.equal(found[0].id, 'grok-aaaa');
+  assert.equal(isIncomplete(found), true);
+  assert.equal(seen.filter(url => url.includes('workspaceId=')).length, 1);
+  assert.match(notesOf(found).join(' '), /slow down/);
 });
 
 test('a Grok project list that is not workspaces fails, and a slow-down is not retried', async () => {

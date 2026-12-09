@@ -514,6 +514,10 @@ function grokId(value, limit = 59) {
     : '';
 }
 
+function grokSlowed(failure) {
+  return String(failure?.message ?? '').includes('slow down');
+}
+
 function grokRequestId() {
   const id = globalThis.crypto?.randomUUID?.();
   return typeof id === 'string' && id ? id : '';
@@ -523,7 +527,7 @@ async function grokAsk(ask, url) {
   try {
     return await ask(url);
   } catch (failure) {
-    if (String(failure?.message ?? '').includes('slow down')) throw failure;
+    if (grokSlowed(failure)) throw failure;
     const id = grokRequestId();
     if (!id) throw failure;
     return ask(url, { 'x-xai-request-id': id });
@@ -617,13 +621,25 @@ async function grokWorkspaceList(ask, shared, onProgress) {
 
 async function grokProjects(ask, onProgress, context = newContext()) {
   context.grokProjects ??= [];
-  const own = await grokWorkspaceList(ask, false, onProgress);
+  // Stays set if this throws. The chat sweep must not delete chats from a workspace
+  // this read never reached, including one that belongs to another signed-in session.
+  context.grokProjectsIncomplete = true;
+  let own = { found: [], more: false };
   let shared = { found: [], more: false };
+  let ownFailure = null;
   let sharedFailure = null;
   try {
-    shared = await grokWorkspaceList(ask, true, count => onProgress(own.found.length + count));
+    own = await grokWorkspaceList(ask, false, onProgress);
   } catch (failure) {
-    sharedFailure = failure;
+    ownFailure = failure;
+  }
+  // A throttle stops the walk. Any other failure of one list still reads the other.
+  if (!grokSlowed(ownFailure)) {
+    try {
+      shared = await grokWorkspaceList(ask, true, count => onProgress(own.found.length + count));
+    } catch (failure) {
+      sharedFailure = failure;
+    }
   }
   const seen = new Set();
   const found = [];
@@ -638,17 +654,18 @@ async function grokProjects(ask, onProgress, context = newContext()) {
     annotate(found, 'Grok workspaces were saved as projects. The list does not say which are bots, so none were marked as bots.');
   }
   if (own.more || shared.more) {
-    markIncomplete(annotate(
-      found,
-      `listed ${found.length} and stopped while grok.com still had another page, so later projects were not indexed`,
-    ));
+    annotate(found, `listed ${found.length} and stopped while grok.com still had another page, so later projects were not indexed`);
+  }
+  if (ownFailure) {
+    annotate(found, `could not read your Grok projects (${ownFailure.message}), so what they hold was not indexed`);
   }
   if (sharedFailure) {
-    markIncomplete(annotate(
-      found,
-      `could not read shared projects (${sharedFailure.message}), so what they hold was not indexed`,
-    ));
+    annotate(found, `could not read shared projects (${sharedFailure.message}), so what they hold was not indexed`);
   }
+  const stopped = own.more || shared.more || ownFailure || sharedFailure;
+  context.grokProjectsIncomplete = Boolean(stopped);
+  if (stopped) markIncomplete(found);
+  if (grokSlowed(ownFailure) || (ownFailure && sharedFailure)) throw ownFailure;
   return found;
 }
 
@@ -747,8 +764,16 @@ async function grokChats(ask, onProgress, context = newContext()) {
       projectMore = projectMore || again;
     } catch (failure) {
       // One project refusing must not drop the chats the main list already read.
+      // A throttle stops the walk instead of asking for every remaining workspace.
       projectFailure = failure;
+      if (grokSlowed(failure)) break;
     }
+  }
+  if (context.grokProjectsIncomplete) {
+    markIncomplete(annotate(
+      found,
+      'the project list was incomplete, so chats that appear only inside an unread workspace were not indexed',
+    ));
   }
   if (more || projectMore) {
     markIncomplete(annotate(
@@ -873,7 +898,8 @@ export const SCANNERS = [
   {
     id: 'grok-projects',
     provider: 'grok',
-    sweeps: { provider: 'grok', type: 'project' },
+    // No sweep. A row does not record which account it came from, so deleting
+    // projects missing from this session would remove another account's projects.
     label: 'Grok projects',
     origin: 'https://grok.com/*',
     home: 'https://grok.com/project',

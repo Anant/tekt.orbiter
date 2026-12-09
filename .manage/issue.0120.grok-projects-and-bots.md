@@ -38,6 +38,9 @@ the sidebar uses:
   It is not this list.
 - Calling `GET /rest/workspaces/{id}` for `isReadonly`, or any message endpoint.
 - Storing `conversationStarters`. They can be prompt text.
+- Sweeping Grok projects. The row does not record the account, so a sweep of one
+  signed-in session would delete another account's projects. A project list that
+  fails or stops early also blocks the chat sweep.
 
 ## Done when
 
