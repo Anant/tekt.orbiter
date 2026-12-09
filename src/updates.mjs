@@ -93,6 +93,18 @@ export function updateFailure(error) {
   return message;
 }
 
+/** How long Check now waits on the extension manifest, including reading its body. */
+export const MANIFEST_CHECK_MS = 8000;
+
+/** Rejects when `work` does not settle. A hung manifest must not leave Settings on Checking. */
+export function withTimeout(work, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Error('timed out')), ms);
+  });
+  return Promise.race([Promise.resolve().then(work), timeout]).finally(() => clearTimeout(timer));
+}
+
 /** What an explicit Check now says. A missed network check stays quiet on the timer, and is said here. */
 export function explicitUpdateFailure(error) {
   const shown = updateFailure(error);

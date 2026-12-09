@@ -17,8 +17,8 @@ type LaunchId = 'claude' | 'chatgpt' | 'grok';
 const APP_NAMES: Record<LaunchId, string> = { claude: 'Claude', chatgpt: 'ChatGPT', grok: 'Grok' };
 
 export default function Preferences({
-  native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index,
-  version, updateOffer, updateError, checkNote, checking, checkedAt, updating,
+  native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
+  version, availableUpdate, updateError, checkNote, checking, checkedAt, updating,
   onToggle, onApps, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
 }: {
   native: boolean;
@@ -31,8 +31,9 @@ export default function Preferences({
   extensionNotice: string;
   items: Item[];
   index: IndexStatus | null;
+  indexError: string;
   version: string;
-  updateOffer: string;
+  availableUpdate: string;
   updateError: string;
   checkNote: string;
   checking: boolean;
@@ -105,8 +106,8 @@ export default function Preferences({
         ? checkNote
         : updateError
           ? updateError
-          : updateOffer
-            ? `Orbiter ${updateOffer} is ready.`
+          : availableUpdate
+            ? `Orbiter ${availableUpdate} is ready.`
             : checkedAt
               ? `Checked ${ago(checkedAt, now)}. This is the current build.`
               : '';
@@ -135,7 +136,7 @@ export default function Preferences({
     </section>
     <section className="preference-group" aria-labelledby="pref-connect">
       <h3 id="pref-connect">{title('connect')}</h3>
-      <p className="pref-status" aria-live="polite">{pairingStatus}</p>
+      <p className="pref-status" aria-live={pairing > 0 ? 'off' : 'polite'}>{pairingStatus}</p>
       <div className="pref-actions">
         <button type="button" className="outline-button" disabled={!enabled('install-link')} onClick={() => service && onOpen(`http://127.0.0.1:${service.port}/`)}>Open steps</button>
         {pairing > 0
@@ -158,8 +159,8 @@ export default function Preferences({
     </section>
     <section className="preference-group" aria-labelledby="pref-index">
       <h3 id="pref-index">{title('index')}</h3>
-      <p className="pref-status" aria-live="polite">{indexLine(counted)}</p>
-      <p className="pref-status">{lastSyncLine(counted.last_import, now)}</p>
+      <p className="pref-status" aria-live="polite">{native && indexError && !index ? 'The index could not be read.' : indexLine(counted)}</p>
+      {!(native && indexError && !index) && <p className="pref-status">{native && indexError ? `${lastSyncLine(counted.last_import, now)} The latest read failed, so this may be stale.` : lastSyncLine(counted.last_import, now)}</p>}
       <p className="pref-note">Re-sync reads the index on this computer again. A new import from Claude, ChatGPT, or Grok runs in Orbiter Link.</p>
       <div className="pref-actions">
         <button type="button" className="outline-button" disabled={!enabled('resync') || reading} aria-busy={reading} onClick={() => void resync()}>{reading ? 'Reading…' : 'Re-sync now'}</button>
@@ -175,7 +176,7 @@ export default function Preferences({
       {checkStatus && <p className="pref-status" aria-live="polite">{checkStatus}</p>}
       <div className="pref-actions">
         <button type="button" className="outline-button" disabled={!enabled('check-updates') || checking || updating} aria-busy={checking} onClick={onCheck}>{checking ? 'Checking…' : 'Check now'}</button>
-        {updateOffer && <button type="button" className="outline-button" disabled={updating} onClick={onInstall}>{updating ? 'Installing…' : 'Install and restart'}</button>}
+        {availableUpdate && <button type="button" className="outline-button" disabled={updating} onClick={onInstall}>{updating ? 'Installing…' : 'Install and restart'}</button>}
       </div>
     </section>
     <section className="preference-group" aria-labelledby="pref-about">

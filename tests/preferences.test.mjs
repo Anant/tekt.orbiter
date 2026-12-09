@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, itemsAfterResync, lastSyncLine, pairingLine, resyncNotice } from '../src/preference-groups.mjs';
-import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure } from '../src/updates.mjs';
+import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure, withTimeout } from '../src/updates.mjs';
 
 const token = 'ab'.repeat(32);
 const url = 'http://127.0.0.1:41479/mcp';
@@ -93,6 +93,11 @@ test('live status names the pairing, the index, and the last import', () => {
   assert.equal(resyncNotice({ chats: 1240, projects: 0, last_import: now - 120_000 }, now), '1,240 chats indexed. Last sync 2 minutes ago.');
   assert.equal(countIndex([{ type: 'chat' }, { type: 'project' }, { type: 'chat' }]).chats, 2);
   assert.equal(countIndex([{ type: 'chat' }, { type: 'project' }]).projects, 1);
+});
+
+test('a hung manifest read does not run forever', async () => {
+  await assert.rejects(() => withTimeout(() => new Promise(() => {}), 30), /timed out/);
+  assert.equal(await withTimeout(() => 'ready', 30), 'ready');
 });
 
 test('re-sync drops a row the database no longer has and keeps a newer local edit', () => {

@@ -472,8 +472,8 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
         let route = route_for(&method, &path);
         if extension_route(&route) && authorized(service, authorization.as_deref()) {
             match &caller {
-                Caller::Extension(origin) => note_seen(app, Some(origin)),
-                Caller::Headless => note_seen(app, None),
+                Caller::Extension(origin) => note_seen(app, Some(origin), None),
+                Caller::Headless => note_seen(app, None, agent.as_deref()),
                 Caller::Web => {}
             }
         }
@@ -1025,23 +1025,21 @@ pub fn touch_seen(db: &Connection, origin: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn touch_headless(db: &Connection) -> Result<(), String> {
-    db.execute(
-        "UPDATE paired SET last_seen = ?1 WHERE origin LIKE 'browser:%'",
-        rusqlite::params![now_ms()],
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(())
+/// Firefox sends no origin. The user agent is the same name `remember_paired` stored, so a call
+/// from one browser does not mark the others as just seen.
+pub fn touch_headless(db: &Connection, agent: Option<&str>) -> Result<(), String> {
+    let origin = format!("browser:{}", label_from_agent(agent).to_lowercase());
+    touch_seen(db, &origin)
 }
 
-fn note_seen(app: &AppHandle, origin: Option<&str>) {
+fn note_seen(app: &AppHandle, origin: Option<&str>, agent: Option<&str>) {
     let state: State<Database> = app.state();
     let Ok(db) = state.0.lock() else {
         return;
     };
     let _ = match origin {
         Some(origin) => touch_seen(&db, origin),
-        None => touch_headless(&db),
+        None => touch_headless(&db, agent),
     };
 }
 
@@ -1598,11 +1596,16 @@ mod tests {
         db.execute(
             "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES
              ('chrome-extension://abcdefghijklmnopabcdefghijklmnop', 'Chrome', 'Chrome', 1, 1),
-             ('browser:firefox', 'Firefox', 'Firefox', 1, 1)",
+             ('browser:firefox', 'Firefox', 'Firefox', 1, 1),
+             ('browser:edge', 'Edge', 'Edge', 1, 1)",
             [],
         )
         .unwrap();
-        touch_headless(&db).unwrap();
+        touch_headless(
+            &db,
+            Some("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"),
+        )
+        .unwrap();
         let chrome: i64 = db
             .query_row(
                 "SELECT last_seen FROM paired WHERE label = 'Chrome'",
@@ -1617,7 +1620,15 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
+        let edge: i64 = db
+            .query_row(
+                "SELECT last_seen FROM paired WHERE label = 'Edge'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(chrome, 1);
+        assert_eq!(edge, 1);
         assert!(firefox > 1);
     }
 

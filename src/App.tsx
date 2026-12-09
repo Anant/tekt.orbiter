@@ -12,7 +12,7 @@ import { menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mj
 import { countIndex, itemsAfterResync, writeClipboard } from './preference-groups.mjs';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, type Data } from './storage';
 import Preferences from './Preferences';
-import { APP_VERSION, UPDATE_ENDPOINT, UPDATE_INTERVAL_MS, explicitUpdateFailure, extensionOffer, updateFailure } from './updates.mjs';
+import { APP_VERSION, MANIFEST_CHECK_MS, UPDATE_ENDPOINT, UPDATE_INTERVAL_MS, explicitUpdateFailure, extensionOffer, updateFailure, withTimeout } from './updates.mjs';
 import type { Item } from './types';
 
 // Loaded only when the robot is on, so Three.js is never fetched or parsed when it is off.
@@ -72,6 +72,7 @@ export default function App() {
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const [updateOffer,setUpdateOffer]=useState('');
+  const [availableUpdate,setAvailableUpdate]=useState('');
   const [extensionNotice,setExtensionNotice]=useState('');
   const [updateError,setUpdateError]=useState('');
   const [updating,setUpdating]=useState(false);
@@ -89,6 +90,7 @@ export default function App() {
   const [caps,setCaps]=useState<{os:string;shortcut_label:string;tray:boolean;shortcut:boolean}|null>(null);
   const [service,setService]=useState<ServiceInfo|null>(null);
   const [index,setIndex]=useState<IndexStatus|null>(null);
+  const [indexError,setIndexError]=useState('');
   const [version,setVersion]=useState(APP_VERSION);
   const [checking,setChecking]=useState(false);
   const [checkedAt,setCheckedAt]=useState(0);
@@ -345,7 +347,7 @@ export default function App() {
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
   const refreshService=(quiet=false)=>invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setPairing(info?.pairing_seconds??0);}).catch(failure=>{if(quiet)return;const message=failure instanceof Error&&failure.message?`Could not refresh the companion service: ${failure.message}`:'Could not refresh the companion service.';setNotice(message);throw Error(message);});
-  const refreshIndex=()=>invoke<IndexStatus>('index_status').then(status=>{setIndex(status);return status;});
+  const refreshIndex=()=>invoke<IndexStatus>('index_status').then(status=>{setIndex(status);setIndexError('');return status;}).catch(error=>{setIndexError(error instanceof Error&&error.message?error.message:'The index could not be read.');throw error;});
   const updatesStopped=useRef(false);
   // Once at launch, then every six hours. Not now holds for this running app only.
   // An explicit check says so when the network is missed; the timer stays quiet.
@@ -359,8 +361,13 @@ export default function App() {
         if(updatesStopped.current)return;
         setUpdateError('');
         setCheckNote('');
-        if(update&&(asked||update.version!==declinedUpdate.current))setUpdateOffer(update.version);
-        else if(!update)setUpdateOffer('');
+        if(update){
+          setAvailableUpdate(update.version);
+          if(asked||update.version!==declinedUpdate.current)setUpdateOffer(update.version);
+        }else{
+          setAvailableUpdate('');
+          setUpdateOffer('');
+        }
         setCheckedAt(Date.now());
       }catch(error){
         if(updatesStopped.current)return;
@@ -371,13 +378,17 @@ export default function App() {
         else if(asked)setCheckNote(explicitUpdateFailure(error));
         if(asked||serious)setCheckedAt(Date.now());
       }
-      try{
-        const response=await fetch(UPDATE_ENDPOINT,{cache:'no-store'});
+    }finally{setChecking(false);}
+    if(updatesStopped.current)return;
+    // The manifest names a newer Orbiter Link. It must not hold Settings on Checking.
+    try{
+      await withTimeout(async()=>{
+        const response=await fetch(UPDATE_ENDPOINT,{cache:'no-store',signal:AbortSignal.timeout(MANIFEST_CHECK_MS)});
         if(!response.ok||updatesStopped.current)return;
         const next=extensionOffer(await response.json());
         if(next&&next!==declinedExtension.current)setExtensionNotice(next);
-      }catch{/* A broken manifest is already reported by the app check. A missed extension field stays quiet. */}
-    }finally{setChecking(false);}
+      },MANIFEST_CHECK_MS);
+    }catch{/* A broken manifest is already reported by the app check. A missed extension field stays quiet. */}
   };
   const checkRef=useRef(checkUpdates);checkRef.current=checkUpdates;
   useEffect(()=>{
@@ -506,7 +517,7 @@ export default function App() {
         {!ready&&<div className="inline-error">{loadingError?'Saved data could not be loaded. Reload before making changes.':'Loading your workspace…'}</div>}
         {project?<div className="project-detail"><button className="text-button" onClick={()=>setProject(null)}><ArrowLeft size={14}/> All projects</button><p>{project.note||'A home for related chats and coding work.'}</p>{project.folder&&<div className="folder-path"><Folder size={16}/><span>{project.folder}</span>{native&&<button className="icon-button" aria-label="Open project folder" onClick={()=>void invoke('open_folder',{folder:project.folder}).catch(()=>setNotice('Could not open this folder.'))}><ArrowUpRight size={15}/></button>}</div>}<div className="project-actions"><button className="primary-button" onClick={()=>showAdd('chat')} disabled={!ready}><Plus size={15}/> Add related chat</button>{project.url&&<button className="outline-button" onClick={()=>void openLink(project.url,project.provider)}><ArrowUpRight size={15}/> Open {isBot(project)?'bot':'project'}</button>}{['codex','claude-code'].includes(project.provider)&&<button className="outline-button" disabled={busy} onClick={()=>void launchCode(project.provider,project.folder)}><Terminal size={15}/> Open coding tool</button>}</div><div className="section-label">RELATED CHATS <span>{linked.length}</span></div><div className="results">{linked.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!linked.length&&<div className="empty compact-empty">No chats linked yet. Add a chat to keep this project together.</div>}</div></div>
         :view==='new'?<><p className="panel-description">Choose a tool. Continue with your own signed-in account.</p><div className="provider-grid">{shown.map(provider=><div className={`provider-card${provider.id===chosen?' is-default':''}`} key={provider.id}><button className="provider-launch" onClick={()=>void tryOpen(provider.url)}><ProviderMark id={provider.id}/><span><strong>{provider.name}</strong><small>{provider.id===chosen?'Default · new conversation':'New conversation'}</small></span><ArrowUpRight size={16}/></button>{provider.kind==='code'&&<button className="local-launch" disabled={busy} onClick={()=>void launchCode(provider.id,'')}><Terminal size={12}/> {native?'Open local terminal':'Local tool · desktop app'}</button>}</div>)}</div><div className="save-callout"><span><MessageSquare size={19}/><span><strong>Already have a conversation?</strong><small>Save its link so you can find it again.</small></span></span><button className="icon-button" aria-label="Save a chat link" disabled={!ready} onClick={()=>showAdd('chat')}><Plus size={19}/></button></div><div className="account-note"><ShieldCheck size={14}/> No API keys. Provider usage limits still apply.</div></>
-        :view==='settings'?<Preferences native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} version={version} updateOffer={updateOffer} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>
+        :view==='settings'?<Preferences native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>
         :<><div className="search-box"><Search size={18}/><input ref={searchRef} aria-label="Search saved chats and projects" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats…':'Search saved chats and projects…'} value={query} onChange={e=>setQuery(e.target.value)}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div><div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="filters"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{filters.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}><ProviderMark id={p.id} size={12}/>{p.name}</button>)}</div><div className="section-label">{query?'RESULTS':scope==='project'?'PROJECTS':scope==='chat'?'CHATS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:<Search size={26}/>}</span><strong>{query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':'Your work starts here.'}</strong><p>{emptyDetail(view,Boolean(query)||filter!=='all')}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div></>}
         </div>
         <footer className="panel-footer"><span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span><span>{data.items.length} saved <span className="footer-divider">/</span> <button onClick={()=>navigate('settings')}>Settings</button></span></footer>
