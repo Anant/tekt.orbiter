@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, scanOrigins, scannersFor } from '../browser-extension/providers.js';
+import { MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, findProviders, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, scanOrigins, scannersFor } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -245,6 +245,8 @@ test('an app that is off is not scanned, and a missing choice scans every app', 
     'https://claude.ai/*',
     'https://chatgpt.com/*',
   ]);
+  assert.deepEqual(findProviders({ claude: true, chatgpt: true, grok: false }, []).map(provider => provider.id), ['claude', 'chatgpt']);
+  assert.deepEqual(findProviders({ claude: true, chatgpt: true, grok: false }, ['grok']).map(provider => provider.id), ['claude', 'chatgpt', 'grok']);
 });
 
 test('provider marks and the unindexed line stay in step with the desktop', () => {

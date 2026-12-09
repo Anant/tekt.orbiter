@@ -34,6 +34,7 @@ export function searchPath(query) {
     provider: query.provider ?? 'all',
     type: query.type ?? 'all',
   });
+  if (query.limit) params.set('limit', String(query.limit));
   return `/search?${params}`;
 }
 

@@ -599,6 +599,17 @@ export function agreedChatSweep(provider, first, second) {
   return { items: second, sweep: { provider, type: 'chat' }, reason: null };
 }
 
+/**
+ * Find filters: apps that are on, plus an app that is off but still has saved rows.
+ * New chat uses the on list only.
+ */
+export function findProviders(apps, savedProviders) {
+  const on = NEW_CHATS.filter(provider => !apps || apps[provider.id] !== false);
+  const seen = new Set(on.map(provider => provider.id));
+  const saved = new Set(savedProviders ?? []);
+  return [...on, ...NEW_CHATS.filter(provider => !seen.has(provider.id) && saved.has(provider.id))];
+}
+
 /** Scanners whose app is on. A missing choice reads every app and the caller says why. */
 export function scannersFor(apps) {
   if (!apps || typeof apps !== 'object') return SCANNERS;

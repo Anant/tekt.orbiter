@@ -1,7 +1,7 @@
 // Saves the current conversation into Orbiter's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, readApps, searchChats, sendChats, stored } from './orbit.js';
-import { NEW_CHATS, NOT_INDEXED, importSummary, providerMark, scanOrigins } from './providers.js';
+import { NEW_CHATS, NOT_INDEXED, findProviders, importSummary, providerMark, scanOrigins } from './providers.js';
 import { queuedRenameCount, renameSummary } from './renames.js';
 
 const el = id => document.querySelector(`#${id}`);
@@ -172,9 +172,25 @@ async function loadApps() {
   } catch {
     appState = null;
   }
-  const list = launchList();
+  savedProviders = await providersWithSavedChats();
+  const list = findProviders(appState?.apps, savedProviders);
   if (findProvider !== 'all' && !list.some(provider => provider.id === findProvider)) findProvider = 'all';
   drawTools();
+}
+
+/** An app that is off still stays in Find when Orbiter already has one of its chats. */
+async function providersWithSavedChats() {
+  const apps = appState?.apps;
+  if (!apps || !port || !token) return [];
+  const saved = [];
+  for (const provider of NEW_CHATS) {
+    if (apps[provider.id] !== false) continue;
+    try {
+      const matches = await searchChats(port, token, { q: '', provider: provider.id, limit: 1 });
+      if (matches.length) saved.push(provider.id);
+    } catch { /* A failed probe leaves the filter off; All still searches that provider. */ }
+  }
+  return saved;
 }
 
 /** Shows how many renames are waiting. This does not claim or apply them; that is issue #76. */
@@ -308,6 +324,7 @@ const launch = el('launch');
 let findProvider = 'all';
 let findTimer = null;
 let appState = null;
+let savedProviders = [];
 
 function launchList() {
   const apps = appState?.apps;
@@ -326,10 +343,11 @@ function toolButton(label, selected, onClick, markId) {
 }
 
 function drawTools() {
+  const filters = findProviders(appState?.apps, savedProviders);
   const list = launchList();
   findTools.replaceChildren(
     toolButton('All', findProvider === 'all', () => { findProvider = 'all'; drawTools(); void runFind(); }),
-    ...list.map(provider => toolButton(provider.name, findProvider === provider.id, () => {
+    ...filters.map(provider => toolButton(provider.name, findProvider === provider.id, () => {
       findProvider = provider.id;
       drawTools();
       void runFind();
