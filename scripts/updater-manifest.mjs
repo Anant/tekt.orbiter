@@ -17,16 +17,36 @@ export function wixVersion(version) {
   return `${core}.${match[1]}`;
 }
 
-/** Which updater platform a signature path belongs to. MSI, dmg and deb signatures are not update payloads. */
+/** tauri-action@v0 names a Mac updater upload `x64`, while the updater key stays `darwin-x86_64`. */
+const MACOS_UPLOAD_ARCH = {
+  'darwin-aarch64': 'aarch64',
+  'darwin-x86_64': 'x64',
+};
+
+function macosUpdaterArch(path) {
+  if (path.includes('aarch64') || path.includes('arm64')) return 'darwin-aarch64';
+  if (path.includes('x86_64') || path.includes('x64')) return 'darwin-x86_64';
+  return '';
+}
+
+/**
+ * Which updater platform a signature path belongs to. MSI, dmg and deb signatures are not update payloads.
+ * A build path is classified by its bundle directory. A signature downloaded back off the release
+ * has already been renamed, so the file name is enough.
+ */
 export function platformOf(filePath) {
   const path = `/${String(filePath).replaceAll('\\', '/')}`;
   if (!path.endsWith('.sig')) return '';
-  if (path.includes('/bundle/appimage/') && path.endsWith('.AppImage.sig')) return 'linux-x86_64';
-  if (path.includes('/bundle/nsis/') && path.endsWith('.exe.sig')) return 'windows-x86_64';
-  if (path.includes('/bundle/macos/') && path.endsWith('.app.tar.gz.sig')) {
-    if (path.includes('aarch64')) return 'darwin-aarch64';
-    if (path.includes('x86_64') || path.includes('x64')) return 'darwin-x86_64';
+  if (path.includes('/bundle/')) {
+    if (path.includes('/bundle/appimage/') && path.endsWith('.AppImage.sig')) return 'linux-x86_64';
+    if (path.includes('/bundle/nsis/') && path.endsWith('.exe.sig')) return 'windows-x86_64';
+    if (path.includes('/bundle/macos/') && path.endsWith('.app.tar.gz.sig')) return macosUpdaterArch(path);
+    return '';
   }
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  if (name.endsWith('.app.tar.gz.sig')) return macosUpdaterArch(name);
+  if (name.endsWith('.AppImage.sig')) return 'linux-x86_64';
+  if (name.endsWith('-setup.exe.sig')) return 'windows-x86_64';
   return '';
 }
 
@@ -46,6 +66,34 @@ export function releaseAssetUrl(repo, tag, filename) {
 }
 
 /**
+ * The name tauri-action@v0 actually uploads.
+ * Tauri signs `Orbiter.app.tar.gz` on both Macs. The action inserts `_aarch64` or `_x64`
+ * so the two archives do not share one release asset. Linux and Windows already carry
+ * the architecture in the name Tauri wrote, and a file downloaded from the release is
+ * already the upload name.
+ */
+export function releaseAssetName(filePath, filename) {
+  const name = String(filename).endsWith('.sig') ? String(filename).slice(0, -'.sig'.length) : String(filename);
+  if (!name.endsWith('.app.tar.gz')) return name;
+  if (/_(?:aarch64|x64)\.app\.tar\.gz$/.test(name)) return name;
+  const platform = platformOf(String(filePath).endsWith('.sig') ? filePath : `${filePath}.sig`);
+  const arch = MACOS_UPLOAD_ARCH[platform];
+  if (!arch) throw Error(`${name} has no Mac architecture in its path, so its release asset name is unknown.`);
+  return `${name.slice(0, -'.app.tar.gz'.length)}_${arch}.app.tar.gz`;
+}
+
+function releaseAssetFilename(url) {
+  let filename;
+  try {
+    filename = decodeURIComponent(new URL(url).pathname.split('/').pop() ?? '');
+  } catch {
+    throw Error(`Updater url is not a release asset: ${url}`);
+  }
+  if (!filename) throw Error(`Updater url has no file name: ${url}`);
+  return filename;
+}
+
+/**
  * One job's fragment. `files` are `{ path, name, bytes }` for `.sig` files found on that runner.
  * `name` is the bundle's file name, without `.sig`.
  */
@@ -58,7 +106,7 @@ export function fragmentFromSignatures({ version, tag, repo, files }) {
     if (!file.bytes?.length) throw Error(`${platform} signature is empty.`);
     platforms[platform] = {
       signature: signatureField(file.bytes),
-      url: releaseAssetUrl(repo, tag, file.name),
+      url: releaseAssetUrl(repo, tag, releaseAssetName(file.path, file.name)),
     };
   }
   if (!Object.keys(platforms).length) throw Error('This build produced no updater signature.');
@@ -76,6 +124,14 @@ export function assembleManifest(fragments, { extensionVersion, pubDate, notes }
     for (const [platform, entry] of Object.entries(fragment.platforms ?? {})) {
       if (platforms[platform]) throw Error(`Two updater signatures for ${platform}.`);
       if (!entry?.signature || !entry?.url) throw Error(`${platform} is missing a signature or a url.`);
+      const arch = MACOS_UPLOAD_ARCH[platform];
+      if (arch) {
+        const filename = releaseAssetFilename(entry.url);
+        const expected = `_${arch}.app.tar.gz`;
+        if (!filename.endsWith(expected)) {
+          throw Error(`${platform} names ${filename}. The release asset for that Mac ends with ${expected}.`);
+        }
+      }
       platforms[platform] = { signature: entry.signature, url: entry.url };
     }
   }

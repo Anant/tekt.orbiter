@@ -1,15 +1,25 @@
 name: Release
 
 # Push a tag such as v0.2.0 to build every installer and publish a GitHub Release people can download.
+# workflow_dispatch republishes latest.json for a tag that already has installers. It does not build.
+# The manifest job uses this workflow's scripts: the tag's scripts are what pointed both Macs at
+# Orbiter.app.tar.gz, which the upload step never creates.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to republish the updater manifest for, such as v0.3.0-alpha.4'
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   publish:
+    if: github.event_name == 'push'
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -163,6 +173,7 @@ jobs:
           if-no-files-found: error
 
   extension:
+    if: github.event_name == 'push'
     name: Orbiter Link extension
     needs: publish
     runs-on: ubuntu-22.04
@@ -184,10 +195,32 @@ jobs:
   manifest:
     name: Update manifest
     needs: publish
+    # A skipped publish is the dispatch path. A failed publish must not publish a partial manifest.
+    if: ${{ always() && !cancelled() && (github.event_name == 'workflow_dispatch' || needs.publish.result == 'success') }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - name: Rebuild fragments from the signatures on the release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          case "$RELEASE_TAG" in
+            v[0-9]*) ;;
+            *) echo "Pass a release tag such as v0.3.0-alpha.4." >&2; exit 1 ;;
+          esac
+          gh release view "$RELEASE_TAG" >/dev/null
+          # The tag build stamped this version and then signed it. The committed package.json
+          # still says the previous version, and the signature check refuses that mismatch.
+          node scripts/stamp-release-version.mjs "$RELEASE_TAG"
+          dir=$(mktemp -d)
+          gh release download "$RELEASE_TAG" --dir "$dir" --pattern '*.sig'
+          node scripts/updater-fragment.mjs "$RELEASE_TAG" updater-fragment.json "$dir"
+          mkdir -p updater-fragments/release
+          mv updater-fragment.json updater-fragments/release/
       - uses: actions/download-artifact@v4
+        if: github.event_name == 'push'
         with:
           pattern: updater-*
           path: updater-fragments
@@ -199,12 +232,8 @@ jobs:
       - name: Publish the signed manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
         run: |
           node scripts/assemble-update-manifest.mjs updater-fragments latest.json
           node scripts/verify-update-signatures.mjs latest.json
-          gh release upload "$GITHUB_REF_NAME" latest.json --clobber
-          if gh release view updater >/dev/null 2>&1; then
-            gh release upload updater latest.json --clobber
-          else
-            gh release create updater latest.json --prerelease --title "Orbiter update manifest" --notes "Stable address for Orbiter's update check. Replaced on every release, including prereleases. This is not an installer."
-          fi
+          node scripts/publish-updater-feed.mjs "$RELEASE_TAG" latest.json
