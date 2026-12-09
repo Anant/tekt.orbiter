@@ -2641,4 +2641,85 @@ mod tests {
         let body = String::from_utf8_lossy(&buf[header_end..]).to_string();
         (status, headers, body)
     }
+
+    /// The rows the Grok scanner emits, posted the way Orbiter Link posts them: projects, then
+    /// bots, then chats. Search and the project list are the companion's own index.
+    #[test]
+    fn a_grok_session_reaches_search_and_the_project_list() {
+        let scanned: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/grok.scanned.json"))
+                .expect("scanned fixture");
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        for key in ["projects", "bots", "chats"] {
+            let items = scanned[key].as_array().expect(key);
+            let mut workspace = crate::store::load_value(&conn).unwrap();
+            let merged = merge_chats(&mut workspace, items);
+            assert!(
+                merged.rejected.is_empty(),
+                "{} rejected {:?}",
+                key,
+                merged.rejected
+            );
+            let changed: Vec<serde_json::Value> = merged
+                .added
+                .iter()
+                .chain(merged.linked.iter())
+                .chain(merged.renamed.iter())
+                .cloned()
+                .collect();
+            assert_eq!(changed.len(), items.len(), "{key}");
+            crate::store::save_import(&conn, &changed, &[]).unwrap();
+        }
+        let projects = index::find(&conn, "", Some("grok"), Some("project"), 30).unwrap();
+        let titles: Vec<&str> = projects
+            .iter()
+            .filter_map(|item| item["title"].as_str())
+            .collect();
+        assert!(titles.contains(&"Field notes"));
+        assert!(titles.contains(&"Same shape as a bot"));
+        assert!(titles.contains(&"Field bot"));
+        let bot = projects
+            .iter()
+            .find(|item| item["title"] == "Field bot")
+            .expect("bot");
+        assert_eq!(bot["type"], "project");
+        assert_eq!(bot["tags"], serde_json::json!(["bot"]));
+        assert_eq!(
+            bot["url"],
+            "https://grok.com/bot/b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0"
+        );
+        let notes = index::find(&conn, "Field notes", Some("grok"), None, 30).unwrap();
+        assert_eq!(notes[0]["title"], "Field notes");
+        assert_eq!(notes[0]["type"], "project");
+        let inside =
+            index::find(&conn, "Inside the project", Some("grok"), Some("chat"), 30).unwrap();
+        assert_eq!(
+            inside[0]["projectId"],
+            "grok-project-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        );
+        let with_bot = index::find(&conn, "With the bot", Some("grok"), Some("chat"), 30).unwrap();
+        assert_eq!(
+            with_bot[0]["projectId"],
+            "grok-bot-b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0"
+        );
+        let only = index::find(
+            &conn,
+            "Only on the bot list",
+            Some("grok"),
+            Some("chat"),
+            30,
+        )
+        .unwrap();
+        assert_eq!(only[0]["projectId"], with_bot[0]["projectId"]);
+        let loose =
+            index::find(&conn, "Unlisted bot chat", Some("grok"), Some("chat"), 30).unwrap();
+        assert_eq!(loose[0]["projectId"], "");
+        let all = index::find(&conn, "", Some("grok"), None, 40).unwrap();
+        let blob = serde_json::to_string(&all).unwrap();
+        assert!(!blob.contains("the words"));
+        assert!(!blob.contains("do not store"));
+        assert!(!blob.contains("conversationStarters"));
+    }
 }

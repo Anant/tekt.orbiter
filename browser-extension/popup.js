@@ -384,7 +384,9 @@ function drawMatches(matches) {
     const meta = document.createElement('small');
     const bot = Array.isArray(item.tags) && item.tags.includes('bot');
     const kind = bot ? 'Bot' : item.type === 'project' ? 'Project' : 'Chat';
-    meta.textContent = `${item.provider || ''} · ${kind}`;
+    const who = NEW_CHATS.find(provider => provider.id === item.provider)?.name || item.provider || '';
+    meta.textContent = who ? `${who} · ${kind}` : kind;
+    if (bot && item.provider === 'grok') button.append(providerMark('grok-bot'));
     button.append(name, meta);
     button.addEventListener('click', () => {
       if (typeof item.url === 'string' && item.url.startsWith('https://')) void api.tabs.create({ url: item.url });
@@ -424,6 +426,8 @@ drawTools();
 
 // No top-level await. The popup window stays hidden until this module finishes, so the bridge
 // refresh has to run after the shell is allowed to paint.
-void beginOpen().catch(failure => {
+void beginOpen().then(opened => {
+  if (opened?.shell?.token) void api.runtime.sendMessage({ type: 'import-if-due' });
+}).catch(failure => {
   findHint.textContent = failure?.message || 'Orbiter Link could not open.';
 });

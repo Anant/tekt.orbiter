@@ -150,18 +150,34 @@ projects:
     list: a row does not record which account it came from, and a sweep would remove
     another account's projects. Chats are not deleted for the same reason.
 bots:
-  status: not separated
+  status: confirmed from the public bundle, 2026-12-09. Not yet seen on a live signed-in socket.
+  socket: wss://grok.com/ws/bot/
+  hello: "{ protocol_version: \"1.0.0\", kind: bot_client }"
+  request: "{ jsonrpc: \"2.0\", id: \"1\", method: bot.roster, params: {} }"
+  hello_ack: a frame that carries connection_id. A frame with method ping is answered with pong.
+  shape: "{ agents, rememberedAtMs }"
+  row: >
+    agentId, name, status, viewerIsOwner, lastTurnAt (number, optional), avatarColor,
+    avatarShape, hiddenFromSidebar, hasCustomImage. No prompt and no message preview.
+    listAgents is a second command on the same socket and its rows carry lastMessagePreview,
+    so the import does not call it.
+  link: https://grok.com/bot/<agentId>
+  kept: agentId, name, lastTurnAt. Saved as a project with the tag bot.
+  skipped: hiddenFromSidebar true, and isGroup true when that key is present
   ruled_out: >
-    The session's project list and bot list are the same workspace response. No key on a
-    row tells them apart (conversationStarters, isPublic, and kind were checked; kind did
-    not vary). The public bundle's Bots sidebar is a websocket command named listAgents,
-    not a field on this list, and its route is /bot/{agentId}. The session's bot URL is
-    /bot/{workspaceId}. Guessing which rows use /bot/ would open the wrong page, so every
-    workspace is saved as a project at /project/{workspaceId}, with no bot tag.
-    TODO(#120): mark bots when a row says which it is.
-  not_called: >
-    POST /rest/system-prompt/list is named in the bundle and returns prompt content.
-    It is not the workspace list, so it is not requested.
+    A workspace kind does not select bots. The bundle's WORKSPACE_KIND values are
+    UNSPECIFIED, IMAGINE, IMAGINE_ALL, UNIFIED, and ALL. A signed-in list with ALL was
+    entirely UNIFIED, and /project/ versus /bot/ is workspaceId versus agentId, not a
+    field on the workspace row. Guessing /bot/ for a workspace would open the wrong page.
+    listTeamAgents is the team directory, not the sidebar. POST /rest/system-prompt/list
+    carries prompt text and is not requested.
+  chats: >
+    A conversation row can carry botAgentId and kind CONVERSATION_KIND_BOT. The history
+    view drops kind CONVERSATION_KIND_BOT from the main list, so the import always asks
+    for kind=CONVERSATION_KIND_BOT, including when the roster imported no bots.
+    A chat is filed under the bot only when that agent was in the roster. A botAgentId
+    the roster did not name, including a hidden bot, is counted and left unfiled.
+    The chat itself is still saved.
 x.com/i/grok:
   status: not used
   note: >

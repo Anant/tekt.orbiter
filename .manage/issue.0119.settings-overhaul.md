@@ -18,9 +18,9 @@ The GitHub issue is the request. This file records the reading used while buildi
 
 Five groups, each leading with a sentence of current state:
 
-- **Apps.** Claude, ChatGPT, and Grok, each on or off, one of them the default. Grok Bot is a
-  note. It is not a switch: workspaces import as projects, and the list does not say which are
-  bots, so it stays off.
+- **Apps.** Claude, ChatGPT, and Grok, each on or off, one of them the default. Grok Bot is
+  not a row. Bots import with Grok, so a separate switch would disagree with the Grok switch.
+  The "stays off" note was removed once that import existed.
 - **Connect.** Who is paired, and when that browser was last seen. Orbiter Link (steps, pair,
   forget) and the MCP link (URL, connection JSON, Claude Desktop) sit under that sentence.
 - **Import and index.** How many chats and projects are indexed, when Orbiter Link last posted a

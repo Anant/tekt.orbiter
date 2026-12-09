@@ -132,7 +132,6 @@ export default function Preferences({
           </span>
         </div>;
       })}
-      <div className="setting app-row"><span className="app-name"><ProviderMark id="grok-bot" /><span><strong>Grok Bot</strong><small>Workspaces import as projects. The list does not say which are bots, so Grok Bot stays off.</small></span></span></div>
     </section>
     <section className="preference-group" aria-labelledby="pref-connect">
       <h3 id="pref-connect">{title('connect')}</h3>

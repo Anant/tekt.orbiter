@@ -64,7 +64,10 @@ export function projectSweep(sweeps, list) {
 
 /** Host permissions the import needs for the apps that are on. */
 export function scanOrigins(apps) {
-  return [...new Set(scannersFor(apps).map(scanner => scanner.origin))];
+  const origins = scannersFor(apps).map(scanner => scanner.origin);
+  // https does not cover the bot socket. The Import button asks for both.
+  if (origins.includes('https://grok.com/*')) origins.push('wss://grok.com/*');
+  return [...new Set(origins)];
 }
 
 export function notesOf(list) {
@@ -77,7 +80,7 @@ export function importSummary(counts) {
   return counts.map(row => `${row.label} ${row.found}`).join(', ');
 }
 
-export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*'];
+export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*', 'wss://grok.com/*'];
 
 /** New-chat pages. The same urls as `src/providers.mjs`. A click opens the person's own browser. */
 export const NEW_CHATS = [
@@ -95,10 +98,29 @@ export const MARKS = {
 };
 
 /**
- * Shown on an import report. Grok workspaces are indexed as projects. The list does not say
- * which of them the sidebar shows as bots, and Claude chats have no bot field.
+ * Shown on an import report. Claude chats have no bot field. Grok bots are a separate roster.
  */
-export const NOT_INDEXED = 'Not indexed separately: Grok bots (the workspace list does not say which rows are bots, so they are saved as projects) and Claude bots (no bot field has been observed).';
+export const NOT_INDEXED = 'Not indexed separately: Claude bots (no bot field has been observed).';
+
+/**
+ * One automatic Grok import after an upgrade from a build that indexed chats only.
+ * The stored pairing token is reused. This does not open the pairing window.
+ */
+export const IMPORT_EPOCH = 'grok-bots';
+
+export function upgradeImportPending(saved) {
+  return typeof saved?.token === 'string' && saved.token.length > 0 && saved.importEpoch !== IMPORT_EPOCH;
+}
+
+/**
+ * The upgrade catch-up is remembered only when Grok was off on purpose, or every Grok list
+ * finished. A sign-in failure, a missing permission, or a list that stopped early stays pending,
+ * so the next time the popup opens it tries again. An empty bot roster is finished.
+ */
+export function upgradeImportStamp(state) {
+  if (!state || state.error != null || state.running === true || state.skipped === true) return false;
+  return state.grok === 'done' || state.grok === 'off';
+}
 
 export function providerMark(id) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -166,7 +188,7 @@ export function held(data) {
  * token stays: that cursor was already in the chat trace before projects were imported.
  */
 function reportedUrl(url) {
-  const bare = url.replace(/^https:\/\/[^/]+/, '');
+  const bare = url.replace(/^[a-z]+:\/\/[^/]+/i, '');
   let parsed;
   try {
     parsed = new URL(url);
@@ -238,7 +260,31 @@ function rememberLinks(context, projectId, row) {
 }
 
 /** A fresh set of cross-list findings for one import. */
-export const newContext = () => ({ links: new Map(), bots: new Set(), grokProjects: [] });
+export const newContext = () => ({ links: new Map(), bots: new Set(), grokProjects: [], grokBots: [] });
+
+/** The lists one scan attempt has filed, copied so a later attempt can be discarded. */
+export function snapshotContext(context) {
+  return {
+    links: new Map(context?.links ?? []),
+    bots: new Set(context?.bots ?? []),
+    grokProjects: [...(context?.grokProjects ?? [])],
+    grokProjectsIncomplete: context?.grokProjectsIncomplete === true,
+    grokBots: [...(context?.grokBots ?? [])],
+    grokBotsIncomplete: context?.grokBotsIncomplete === true,
+  };
+}
+
+/** Puts a snapshot back. A failed page retry must not leave the worker's flags changed. */
+export function restoreContext(context, saved) {
+  context.links.clear();
+  for (const [id, project] of saved.links) context.links.set(id, project);
+  context.bots.clear();
+  for (const id of saved.bots) context.bots.add(id);
+  context.grokProjects = saved.grokProjects;
+  context.grokProjectsIncomplete = saved.grokProjectsIncomplete;
+  context.grokBots = saved.grokBots;
+  context.grokBotsIncomplete = saved.grokBotsIncomplete;
+}
 
 /** Accepts an ISO string or epoch seconds, which the two services use interchangeably. */
 function toMillis(value) {
@@ -530,6 +576,38 @@ const GROK_PROJECT_PAGE_MAX = 200;
 
 /** `grok-project-` plus the id has to fit the 64-character id the service stores. */
 const GROK_WORKSPACE_ID = 51;
+/** `grok-bot-` is shorter, so the agent id can be longer and still fit. */
+const GROK_BOT_ID = 55;
+/** The sidebar's bot socket. Cookies only. No uid is added: the page's session user id is not on this list. */
+export const GROK_BOT_URL = 'wss://grok.com/ws/bot/';
+/** Sent when the socket opens, before any roster request. The page sends this shape. */
+export const GROK_ROSTER_HELLO = { protocol_version: '1.0.0', kind: 'bot_client' };
+const GROK_BOT_KIND = 'CONVERSATION_KIND_BOT';
+
+/**
+ * One frame from `wss://grok.com/ws/bot/`. The hello ack carries `connection_id`; the roster
+ * answer carries the jsonrpc id. A ping is answered and is not the roster. Anything else waits.
+ */
+export function grokRosterStep(frame, sent) {
+  if (!frame || typeof frame !== 'object') return { send: null, done: null, sent, error: null };
+  if (frame.method === 'ping') {
+    const ts = typeof frame.ts_ms === 'number' ? frame.ts_ms : Date.now();
+    return { send: { method: 'pong', ts_ms: ts }, done: null, sent, error: null };
+  }
+  if (Object.prototype.hasOwnProperty.call(frame, 'connection_id') && !sent) {
+    return {
+      send: { jsonrpc: '2.0', id: '1', method: 'bot.roster', params: {} },
+      done: null,
+      sent: true,
+      error: null,
+    };
+  }
+  if (String(frame.id ?? '') === '1' && ('result' in frame || 'error' in frame)) {
+    if (frame.error) return { send: null, done: null, sent, error: 'grok.com refused the bot list.' };
+    return { send: null, done: frame.result, sent, error: null };
+  }
+  return { send: null, done: null, sent, error: null };
+}
 
 function grokId(value, limit = 59) {
   return typeof value === 'string' && value.length >= 1 && value.length <= limit && /^[A-Za-z0-9-]+$/.test(value)
@@ -567,19 +645,19 @@ function grokWorkspaceUrl(shared, pageSize, token) {
   return url.href;
 }
 
-function grokChatUrl(workspaceId, token) {
+function grokChatUrl(workspaceId, token, kind) {
   const url = new URL('https://grok.com/rest/app-chat/conversations');
   url.searchParams.set('pageSize', String(GROK_PAGE));
   if (workspaceId) url.searchParams.set('workspaceId', workspaceId);
+  if (kind) url.searchParams.set('kind', kind);
   if (token) url.searchParams.set('pageToken', token);
   return url.href;
 }
 
 /**
- * Projects and bots are one workspace list. A signed-in session found no field that separates
- * them, and the sidebar's Bots section is a different roster, not a key on this row.
- * TODO(#120): mark a row as a bot once the list says which it is. Do not guess from
- * conversationStarters, isPublic, or kind — every observed row was WORKSPACE_KIND_UNIFIED.
+ * A workspace is a project. The bundle's workspace kinds are UNSPECIFIED, IMAGINE,
+ * IMAGINE_ALL, UNIFIED, and ALL — none of them is a bot. Do not guess from
+ * conversationStarters, isPublic, or kind.
  */
 function grokProject(row) {
   const raw = grokId(row?.workspaceId, GROK_WORKSPACE_ID);
@@ -673,9 +751,6 @@ async function grokProjects(ask, onProgress, context = newContext()) {
     const raw = item.id.slice('grok-project-'.length);
     if (!context.grokProjects.includes(raw)) context.grokProjects.push(raw);
   }
-  if (found.length) {
-    annotate(found, 'Grok workspaces were saved as projects. The list does not say which are bots, so none were marked as bots.');
-  }
   if (own.more || shared.more) {
     annotate(found, `listed ${found.length} and stopped while grok.com still had another page, so later projects were not indexed`);
   }
@@ -689,6 +764,50 @@ async function grokProjects(ask, onProgress, context = newContext()) {
   context.grokProjectsIncomplete = Boolean(stopped);
   if (stopped) markIncomplete(found);
   if (grokSlowed(ownFailure) || (ownFailure && sharedFailure)) throw ownFailure;
+  return found;
+}
+
+/**
+ * The sidebar's Bots section. `bot.roster` on `wss://grok.com/ws/bot/`, after the hello ack.
+ * A hidden row is the one the sidebar does not show. A group is not a bot page. The link is
+ * `/bot/{agentId}`. Prompt text is not on this roster; nothing past the name and the time is kept.
+ */
+function grokBot(row) {
+  if (row?.hiddenFromSidebar === true || row?.isGroup === true) return null;
+  const raw = grokId(row?.agentId, GROK_BOT_ID);
+  if (!raw) return null;
+  return {
+    id: `grok-bot-${raw}`,
+    type: 'project',
+    provider: 'grok',
+    title: title(row.name, 'Bot'),
+    url: `https://grok.com/bot/${raw}`,
+    updated: toMillis(row.lastTurnAt),
+    tags: ['bot'],
+  };
+}
+
+async function grokBots(ask, onProgress, context = newContext()) {
+  context.grokBots ??= [];
+  context.grokBotsIncomplete = true;
+  const payload = await ask(GROK_BOT_URL);
+  const rows = Array.isArray(payload?.agents) ? payload.agents : null;
+  if (!rows) throw Error(`could not find a bot list in that response (it held: ${describe(payload)}).`);
+  if (rows.length && rows.every(row => !grokId(row?.agentId, GROK_BOT_ID))) {
+    throw Error(`could not find a bot id in that response (it held: ${describe(rows[0])}).`);
+  }
+  const found = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const item = grokBot(row);
+    if (!item || seen.has(item.id)) continue;
+    seen.add(item.id);
+    found.push(item);
+    const raw = item.id.slice('grok-bot-'.length);
+    if (!context.grokBots.includes(raw)) context.grokBots.push(raw);
+  }
+  onProgress(found.length);
+  context.grokBotsIncomplete = false;
   return found;
 }
 
@@ -723,12 +842,12 @@ function grokChat(row, projectId) {
  * Walks one conversation list. `workspaceId` set asks for the chats inside that project.
  * Only an id, a title, and timestamps are kept. A message body on the row is ignored.
  */
-async function grokChatPages(ask, workspaceId, projectFor, onProgress, found, seen) {
+async function grokChatPages(ask, workspaceId, projectFor, onProgress, found, seen, kind = '') {
   const used = new Set();
   let token = '';
   let more = false;
   for (let page = 0; page < SAFETY_PAGES; page += 1) {
-    const payload = await grokAsk(ask, grokChatUrl(workspaceId, token));
+    const payload = await grokAsk(ask, grokChatUrl(workspaceId, token, kind));
     const rows = Array.isArray(payload?.conversations) ? payload.conversations : null;
     if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
     for (const row of rows) {
@@ -737,7 +856,10 @@ async function grokChatPages(ask, workspaceId, projectFor, onProgress, found, se
       if (!item) continue;
       const existing = seen.get(item.id);
       if (existing) {
-        if (!existing.projectId && item.projectId) existing.projectId = item.projectId;
+        const incomingBot = typeof item.projectId === 'string' && item.projectId.startsWith('grok-bot-');
+        const heldBot = typeof existing.projectId === 'string' && existing.projectId.startsWith('grok-bot-');
+        if (incomingBot && !heldBot) existing.projectId = item.projectId;
+        else if (!existing.projectId && item.projectId) existing.projectId = item.projectId;
         continue;
       }
       seen.set(item.id, item);
@@ -766,17 +888,17 @@ async function grokChats(ask, onProgress, context = newContext()) {
   const found = [];
   const seen = new Map();
   const known = new Set(context.grokProjects ?? []);
-  const more = await grokChatPages(
-    ask,
-    '',
-    row => {
-      const raw = grokWorkspaceRef(row);
-      return raw && known.has(raw) ? `grok-project-${raw}` : '';
-    },
-    onProgress,
-    found,
-    seen,
-  );
+  const knownBots = new Set(context.grokBots ?? []);
+  const looseBots = new Set();
+  const projectFor = row => {
+    const bot = grokId(row?.botAgentId, GROK_BOT_ID);
+    const chat = grokId(row?.conversationId);
+    if (bot && knownBots.has(bot)) return `grok-bot-${bot}`;
+    if (bot && chat && !looseBots.has(chat)) looseBots.add(chat);
+    const raw = grokWorkspaceRef(row);
+    return raw && known.has(raw) ? `grok-project-${raw}` : '';
+  };
+  const more = await grokChatPages(ask, '', projectFor, onProgress, found, seen);
   let projectMore = false;
   let projectFailure = null;
   for (const raw of known) {
@@ -797,16 +919,45 @@ async function grokChats(ask, onProgress, context = newContext()) {
       if (grokSlowed(failure)) break;
     }
   }
+  let botMore = false;
+  let botFailure = null;
+  // The history view drops CONVERSATION_KIND_BOT, so those chats are not on the main list.
+  // Read them even when the roster imported nothing (every bot hidden, or none at all).
+  // The roster only decides which of them get a bot link.
+  try {
+    botMore = await grokChatPages(ask, '', projectFor, onProgress, found, seen, GROK_BOT_KIND);
+  } catch (failure) {
+    botFailure = failure;
+  }
+  if (looseBots.size) {
+    const one = looseBots.size === 1;
+    annotate(
+      found,
+      `${looseBots.size} chat${one ? '' : 's'} started in a Grok bot the bot list did not name, so ${one ? 'it was' : 'they were'} not filed under a bot`,
+    );
+  }
   if (context.grokProjectsIncomplete) {
     markIncomplete(annotate(
       found,
       'the project list was incomplete, so chats that appear only inside an unread workspace were not indexed',
     ));
   }
-  if (more || projectMore) {
+  if (more || projectMore || botMore) {
     markIncomplete(annotate(
       found,
       `listed ${found.length} and stopped while grok.com still had another page, so later chats were not indexed`,
+    ));
+  }
+  if (context.grokBotsIncomplete) {
+    markIncomplete(annotate(
+      found,
+      'the bot list was incomplete, so chats that appear only inside an unread bot were not indexed',
+    ));
+  }
+  if (botFailure) {
+    markIncomplete(annotate(
+      found,
+      `could not read chats in a bot (${botFailure.message}), so what it holds was not indexed`,
     ));
   }
   if (projectFailure) {
@@ -933,6 +1084,16 @@ export const SCANNERS = [
     home: 'https://grok.com/project',
     signIn: 'Open grok.com, sign in, and try again.',
     scan: grokProjects,
+  },
+  {
+    id: 'grok-bots',
+    provider: 'grok',
+    // No sweep, for the same reason as Grok projects: the row does not name the account.
+    label: 'Grok bots',
+    origin: 'https://grok.com/*',
+    home: 'https://grok.com/',
+    signIn: 'Open grok.com, sign in, and try again.',
+    scan: grokBots,
   },
   {
     id: 'grok-chats',

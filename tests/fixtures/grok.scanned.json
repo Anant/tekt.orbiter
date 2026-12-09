@@ -1,0 +1,87 @@
+{
+  "projects": [
+    {
+      "id": "grok-project-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "type": "project",
+      "provider": "grok",
+      "title": "Field notes",
+      "url": "https://grok.com/project/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "updated": 1796126400000
+    },
+    {
+      "id": "grok-project-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "type": "project",
+      "provider": "grok",
+      "title": "Same shape as a bot",
+      "url": "https://grok.com/project/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "updated": 1796385600000
+    }
+  ],
+  "bots": [
+    {
+      "id": "grok-bot-b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0",
+      "type": "project",
+      "provider": "grok",
+      "title": "Field bot",
+      "url": "https://grok.com/bot/b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0",
+      "updated": 1765324800000,
+      "tags": [
+        "bot"
+      ]
+    }
+  ],
+  "chats": [
+    {
+      "id": "grok-11111111-1111-4111-8111-111111111111",
+      "type": "chat",
+      "provider": "grok",
+      "title": "Loose",
+      "url": "https://grok.com/c/11111111-1111-4111-8111-111111111111",
+      "updated": 1796083200000
+    },
+    {
+      "id": "grok-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "type": "chat",
+      "provider": "grok",
+      "title": "Inside the project",
+      "url": "https://grok.com/c/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "updated": 1796169600000,
+      "projectId": "grok-project-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    },
+    {
+      "id": "grok-c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0",
+      "type": "chat",
+      "provider": "grok",
+      "title": "With the bot",
+      "url": "https://grok.com/c/c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0",
+      "updated": 1796428800000,
+      "projectId": "grok-bot-b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0"
+    },
+    {
+      "id": "grok-e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+      "type": "chat",
+      "provider": "grok",
+      "title": "Unlisted bot chat",
+      "url": "https://grok.com/c/e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+      "updated": 1796342400000
+    },
+    {
+      "id": "grok-dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "type": "chat",
+      "provider": "grok",
+      "title": "Second page",
+      "url": "https://grok.com/c/dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "updated": 1796256000000,
+      "projectId": "grok-project-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    },
+    {
+      "id": "grok-f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0",
+      "type": "chat",
+      "provider": "grok",
+      "title": "Only on the bot list",
+      "url": "https://grok.com/c/f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0",
+      "updated": 1796515200000,
+      "projectId": "grok-bot-b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0"
+    }
+  ]
+}

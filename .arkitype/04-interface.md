@@ -61,11 +61,7 @@ preferences:
   - id: apps
     title: Apps
     controls: [Claude, ChatGPT, Grok]
-    note: "Each can be off. One stays on. One can be the default. Icons on each row."
-  - id: grok-bot
-    control: note
-    label: Grok Bot
-    note: "Workspaces import as projects. The list does not say which are bots, so this stays off. Not a switch."
+    note: "Each can be off. One stays on. One can be the default. Icons on each row. Grok bots are not a row: they import with Grok."
   - id: connect
     title: Connect
     note: "Live pairing status, Orbiter Link, and the MCP link."
