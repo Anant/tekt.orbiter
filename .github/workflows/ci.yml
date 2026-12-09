@@ -75,10 +75,18 @@ jobs:
             echo "TAURI_SIGNING_PRIVATE_KEY is not available to this job, so updater artifacts cannot be signed." >&2
             exit 1
           fi
-          if [ -n "${{ matrix.target }}" ]; then
-            pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          build() {
+            if [ -n "${{ matrix.target }}" ]; then
+              pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+            else
+              pnpm tauri build --bundles ${{ matrix.bundles }}
+            fi
+          }
+          # hdiutil on the hosted Mac images can fail after the binary has already compiled.
+          if [ "$(uname)" = Darwin ]; then
+            build || build
           else
-            pnpm tauri build --bundles ${{ matrix.bundles }}
+            build
           fi
 
       - name: Package the Linux tarball
