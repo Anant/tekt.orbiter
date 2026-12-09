@@ -137,12 +137,13 @@ rejects a `url` entry, and a bad entry can drop the other servers.
 `orbiter mcp install --config <file>` writes a different file. That is how the installer is tested
 without touching a real Claude Desktop config. The pairing token is not written there.
 
-Claude Desktop is one client. Any other local MCP client uses the copyable loopback URL
-`http://127.0.0.1:<port>/mcp`, which has no pairing token, or **Copy connection JSON** from
-Preferences → **MCP**, which puts the token in `headers.Authorization`. `<port>` is the first
-free port of 41479–41483. Snippets for Claude Code, ChatGPT, Grok, Grok Bot, and Cursor are
-under [Local MCP by URL](#local-mcp-by-url). Grok Bot's connectors run on another computer, so
-this URL does not reach them.
+Claude Desktop is one client. Other local MCP clients use the same loopback server at
+`http://127.0.0.1:<port>/mcp`. `<port>` is the first free port of 41479–41483. The copied URL
+has no pairing token. Pasting it into a URL field does not connect by itself: `POST /mcp`
+without `Authorization: Bearer <pairing token>` is refused. **Copy connection JSON** from
+Preferences → **MCP** is the copy that includes that header. Snippets for Claude Code, ChatGPT,
+Grok, Grok Bot, and Cursor are under [Local MCP by URL](#local-mcp-by-url). Grok Bot's
+connectors run on another computer, so this URL does not reach them.
 
 ## Local MCP by URL
 
