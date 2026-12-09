@@ -13,6 +13,7 @@
     "https://claude.ai/*",
     "https://chatgpt.com/*",
     "https://grok.com/*",
+    "wss://grok.com/*",
     "https://gemini.google.com/*"
   ],
   "background": {

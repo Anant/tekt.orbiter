@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, findProviders, geminiPage, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, scanOrigins, scannersFor } from '../browser-extension/providers.js';
+import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, findProviders, geminiPage, grokRosterStep, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -245,6 +245,7 @@ test('an app that is off is not scanned, and a missing choice scans every app', 
     'https://claude.ai/*',
     'https://chatgpt.com/*',
   ]);
+  assert.ok(scanOrigins(null).includes('wss://grok.com/*'));
   assert.deepEqual(findProviders({ claude: true, chatgpt: true, grok: false }, []).map(provider => provider.id), ['claude', 'chatgpt', 'gemini']);
   assert.deepEqual(findProviders({ claude: true, chatgpt: true, grok: false }, ['grok']).map(provider => provider.id), ['claude', 'chatgpt', 'gemini', 'grok']);
 });
@@ -254,8 +255,7 @@ test('provider marks and the unindexed line stay in step with the desktop', () =
   for (const provider of NEW_CHATS) assert.equal(typeof MARKS[provider.id], 'string');
   assert.equal(typeof MARKS['grok-bot'], 'string');
   for (const path of Object.values(MARKS)) assert.ok(desktop.includes(path), path);
-  assert.match(NOT_INDEXED, /Grok bots/);
-  assert.match(NOT_INDEXED, /saved as projects/);
+  assert.doesNotMatch(NOT_INDEXED, /Grok bots/);
   assert.match(NOT_INDEXED, /Claude bots/);
   assert.match(NOT_INDEXED, /Gemini preset gems/);
 });
@@ -263,14 +263,16 @@ test('provider marks and the unindexed line stay in step with the desktop', () =
 test('each service reads its projects before its chats', () => {
   // A chat can only be filed under a project the service already has.
   assert.deepEqual(SCANNERS.map(entry => entry.id), [
-    'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats', 'grok-projects', 'grok-chats',
+    'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats', 'grok-projects', 'grok-bots', 'grok-chats',
     'gemini-gems', 'gemini-chats',
   ]);
   assert.equal(scanner('grok-chats').sweeps, undefined);
   assert.equal(scanner('grok-projects').sweeps, undefined);
+  assert.equal(scanner('grok-bots').sweeps, undefined);
   assert.equal(scanner('gemini-chats').sweeps, undefined);
   assert.equal(scanner('gemini-gems').sweeps, undefined);
   assert.equal(scanner('gemini-chats').confirm, undefined);
+  assert.ok(SCANNERS.findIndex(entry => entry.id === 'grok-bots') < SCANNERS.findIndex(entry => entry.id === 'grok-chats'));
 });
 
 test('a Claude chat is filed under the project it belongs to', async () => {
@@ -411,6 +413,7 @@ test('a project that lists its own conversations files them', async () => {
 test('Grok chats page by token and keep only the link', async () => {
   const ask = asker({
     'https://grok.com/rest/app-chat/conversations': url => {
+      if (url.includes('kind=CONVERSATION_KIND_BOT')) return { body: { conversations: [] } };
       if (!url.includes('pageToken=')) {
         return {
           body: {
@@ -449,15 +452,17 @@ test('Grok chats page by token and keep only the link', async () => {
   assert.equal(found[0].updated, Date.parse('2026-12-01T00:00:00.000Z'));
   assert.equal('response' in found[0], false);
   assert.deepEqual(Object.keys(found[0]).sort(), ['id', 'provider', 'title', 'type', 'updated', 'url']);
-  assert.equal(ask.seen.length, 2);
+  assert.equal(ask.seen.length, 3);
   assert.match(ask.seen[0], /pageSize=60/);
   assert.match(ask.seen[1], /pageToken=page-2/);
+  assert.match(ask.seen[2], /kind=CONVERSATION_KIND_BOT/);
 });
 
 test('Grok stops when the next page token repeats, and refuses a response that is not the list', async () => {
   let page = 0;
   const looping = asker({
-    'https://grok.com/rest/app-chat/conversations': () => {
+    'https://grok.com/rest/app-chat/conversations': url => {
+      if (url.includes('kind=CONVERSATION_KIND_BOT')) return { body: { conversations: [] } };
       page += 1;
       return {
         body: {
@@ -469,7 +474,7 @@ test('Grok stops when the next page token repeats, and refuses a response that i
   });
   const found = await scanner('grok-chats').scan(looping, nothing);
   assert.deepEqual(found.map(item => item.id), ['grok-id-1', 'grok-id-2']);
-  assert.equal(looping.seen.length, 2);
+  assert.equal(looping.seen.length, 3);
   assert.equal(isIncomplete(found), true);
 
   const messages = asker({
@@ -559,7 +564,8 @@ test('a list that never ends is reported instead of looking complete', async () 
 test('Grok keeps reading until the page token runs out', async () => {
   let page = 0;
   const ask = asker({
-    'https://grok.com/rest/app-chat/conversations': () => {
+    'https://grok.com/rest/app-chat/conversations': url => {
+      if (url.includes('kind=CONVERSATION_KIND_BOT')) return { body: { conversations: [] } };
       page += 1;
       const last = page === 31;
       return {
@@ -598,7 +604,7 @@ test('Grok projects use the session workspace list and do not guess which are bo
   assert.equal(isIncomplete(found), false);
   assert.equal(context.grokProjectsIncomplete, false);
   assert.equal(projectSweep(scanner('grok-projects').sweeps, found), null);
-  assert.match(notesOf(found).join(' '), /does not say which are bots/);
+  assert.equal(notesOf(found).join(' '), '');
   assert.equal(ask.seen.length, 2);
   assert.match(ask.seen[0], /pageSize=50/);
   assert.match(ask.seen[0], /orderBy=ORDER_BY_LAST_USE_TIME/);
@@ -850,11 +856,15 @@ test('Grok does not stop on a duplicate page when the next token is new', async 
   ];
   let page = 0;
   const ask = asker({
-    'https://grok.com/rest/app-chat/conversations': () => ({ body: pages[page++] }),
+    'https://grok.com/rest/app-chat/conversations': url => {
+      if (url.includes('kind=CONVERSATION_KIND_BOT')) return { body: { conversations: [] } };
+      return { body: pages[page++] };
+    },
   });
   const found = await scanner('grok-chats').scan(ask, nothing);
   assert.deepEqual(found.map(item => item.id), ['grok-aaaa', 'grok-bbbb']);
-  assert.equal(ask.seen.length, 3);
+  assert.equal(ask.seen.length, 4);
+  assert.match(ask.seen[3], /kind=CONVERSATION_KIND_BOT/);
 });
 
 test('the import report names how many each list returned', () => {
@@ -863,6 +873,182 @@ test('the import report names how many each list returned', () => {
     { label: 'Grok chats', found: 3 },
   ]), 'Claude chats 12, Grok chats 3');
   assert.equal(importSummary([]), '');
+});
+
+const BOT = 'b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0';
+const UNLISTED_BOT = 'a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1';
+const LOOSE = '11111111-1111-4111-8111-111111111111';
+
+test('a failed page retry keeps a finished empty bot roster finished', () => {
+  const context = newContext();
+  context.grokBotsIncomplete = false;
+  const saved = snapshotContext(context);
+  context.grokBotsIncomplete = true;
+  context.grokBots.push('leaked-from-the-page');
+  context.grokProjects.push('leaked-project');
+  context.bots.add('leaked-bot');
+  restoreContext(context, saved);
+  assert.equal(context.grokBotsIncomplete, false);
+  assert.equal(context.grokProjectsIncomplete, false);
+  assert.deepEqual(context.grokBots, []);
+  assert.deepEqual(context.grokProjects, []);
+  assert.equal(context.bots.size, 0);
+});
+
+test('a hidden Grok bot still keeps the chats that exist only on the bot list', async () => {
+  const ask = asker({
+    [GROK_BOT_URL]: {
+      body: { agents: [{ agentId: BOT, name: 'Hidden bot', hiddenFromSidebar: true, status: 'idle', viewerIsOwner: true }] },
+    },
+    'https://grok.com/rest/app-chat/conversations': url => {
+      if (!url.includes('kind=CONVERSATION_KIND_BOT')) return { body: { conversations: [] } };
+      return {
+        body: {
+          conversations: [{
+            conversationId: 'f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0',
+            title: 'Only on the bot list',
+            modifyTime: '2026-12-06T00:00:00.000Z',
+            kind: 'CONVERSATION_KIND_BOT',
+            botAgentId: BOT,
+            response: 'the words of the chat',
+          }],
+        },
+      };
+    },
+  });
+  const context = newContext();
+  const bots = await scanner('grok-bots').scan(ask, nothing, context);
+  assert.equal(bots.length, 0);
+  const chats = await scanner('grok-chats').scan(ask, nothing, context);
+  const chat = chats.find(item => item.title === 'Only on the bot list');
+  assert.equal(chat.projectId, undefined);
+  assert.equal(chat.url, 'https://grok.com/c/f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0');
+  assert.equal('response' in chat, false);
+  assert.match(notesOf(chats).join(' '), /not filed under a bot/);
+});
+
+test('the bot socket hello is answered with bot.roster, and a ping is not the list', () => {
+  assert.deepEqual(GROK_ROSTER_HELLO, { protocol_version: '1.0.0', kind: 'bot_client' });
+  const hello = grokRosterStep({ connection_id: 'c', user_id: 'u' }, false);
+  assert.equal(hello.sent, true);
+  assert.deepEqual(hello.send, { jsonrpc: '2.0', id: '1', method: 'bot.roster', params: {} });
+  const ping = grokRosterStep({ method: 'ping', ts_ms: 5 }, true);
+  assert.deepEqual(ping.send, { method: 'pong', ts_ms: 5 });
+  assert.equal(ping.done, null);
+  const result = grokRosterStep({ jsonrpc: '2.0', id: '1', result: grokSession.bots.body }, true);
+  assert.equal(result.done, grokSession.bots.body);
+  assert.equal(result.error, null);
+  const refused = grokRosterStep({ id: '1', error: { code: 1 } }, true);
+  assert.match(refused.error, /refused the bot list/);
+});
+
+test('an upgrade catch-up reuses a stored pairing token and does not ask to pair again', () => {
+  let saved = { token: 'abc' };
+  assert.equal(upgradeImportPending(saved), true);
+  assert.equal(upgradeImportPending({ token: 'abc', importEpoch: IMPORT_EPOCH }), false);
+  assert.equal(upgradeImportPending({ importEpoch: undefined }), false);
+  assert.equal(upgradeImportPending({ token: '' }), false);
+  const signedOut = { running: false, grok: 'failed', problems: ['Grok chats: Open grok.com, sign in, and try again.'] };
+  assert.equal(upgradeImportStamp(signedOut), false);
+  assert.equal(upgradeImportPending(saved), true);
+  const denied = { running: false, grok: 'blocked', problems: ['Grok bots: permission to read that list was not granted.'] };
+  assert.equal(upgradeImportStamp(denied), false);
+  assert.equal(upgradeImportStamp({ running: false, grok: 'off' }), true);
+  assert.equal(upgradeImportStamp({ running: false, grok: 'done' }), true);
+  saved = { token: 'abc', importEpoch: IMPORT_EPOCH };
+  assert.equal(upgradeImportPending(saved), false);
+  assert.equal(upgradeImportStamp({ running: false, error: 'Orbiter is not running.' }), false);
+  assert.equal(upgradeImportStamp({ running: true, skipped: true }), false);
+  assert.equal(upgradeImportStamp({ running: false, added: 1 }), false);
+});
+
+test('Grok projects, bots, and their chats go through the scanner from the session shape', async () => {
+  let projectPage = 0;
+  const ask = asker({
+    'https://grok.com/rest/workspaces/shared': { body: grokSession.shared.body },
+    'https://grok.com/rest/workspaces': { body: grokSession.workspaces.body },
+    [GROK_BOT_URL]: { body: grokSession.bots.body },
+    'https://grok.com/rest/app-chat/conversations': url => {
+      const parsed = new URL(url);
+      if (parsed.searchParams.get('kind') === 'CONVERSATION_KIND_BOT') return { body: grokSession.botChats.body };
+      const workspaceId = parsed.searchParams.get('workspaceId');
+      if (workspaceId) {
+        if (workspaceId !== FIELD) return { body: { conversations: [] } };
+        projectPage += 1;
+        return { body: projectPage === 1 ? grokSession.projectChats.page : grokSession.projectChats.next };
+      }
+      return {
+        body: {
+          conversations: [
+            { conversationId: LOOSE, title: 'Loose', modifyTime: '2026-12-01T00:00:00.000Z', workspaces: [] },
+            {
+              conversationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+              title: 'Inside the project',
+              modifyTime: '2026-12-02T00:00:00.000Z',
+              workspaceId: FIELD,
+              response: 'the words of the chat',
+            },
+            {
+              conversationId: 'c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0',
+              title: 'With the bot',
+              modifyTime: '2026-12-05T00:00:00.000Z',
+              kind: 'CONVERSATION_KIND_BOT',
+              botAgentId: BOT,
+              systemPromptName: 'do not store',
+              response: 'the words of the chat',
+            },
+            {
+              conversationId: 'e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1',
+              title: 'Unlisted bot chat',
+              modifyTime: '2026-12-04T00:00:00.000Z',
+              kind: 'CONVERSATION_KIND_BOT',
+              botAgentId: UNLISTED_BOT,
+            },
+          ],
+        },
+      };
+    },
+  });
+  const context = newContext();
+  const projects = await scanner('grok-projects').scan(ask, nothing, context);
+  const bots = await scanner('grok-bots').scan(ask, nothing, context);
+  const chats = await scanner('grok-chats').scan(ask, nothing, context);
+  assert.deepEqual(projects.map(item => [item.title, item.url, item.tags]), [
+    ['Field notes', `https://grok.com/project/${FIELD}`, undefined],
+    ['Same shape as a bot', `https://grok.com/project/${SAME_SHAPE}`, undefined],
+  ]);
+  assert.deepEqual(bots.map(item => [item.id, item.title, item.type, item.url, item.tags, item.updated]), [
+    [`grok-bot-${BOT}`, 'Field bot', 'project', `https://grok.com/bot/${BOT}`, ['bot'], 1765324800000],
+  ]);
+  assert.equal(context.grokBotsIncomplete, false);
+  const filed = id => chats.find(item => item.id === id);
+  assert.equal(filed('grok-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb').projectId, `grok-project-${FIELD}`);
+  assert.equal(filed('grok-dddddddd-dddd-4ddd-8ddd-dddddddddddd').projectId, `grok-project-${FIELD}`);
+  assert.equal(filed(`grok-c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0`).projectId, `grok-bot-${BOT}`);
+  assert.equal(filed('grok-f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0').projectId, `grok-bot-${BOT}`);
+  assert.equal(filed('grok-f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0').title, 'Only on the bot list');
+  assert.equal(filed(`grok-${LOOSE}`).projectId, undefined);
+  assert.equal(filed('grok-e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1').projectId, undefined);
+  for (const item of [...projects, ...bots, ...chats]) {
+    const text = JSON.stringify(item);
+    assert.equal(text.includes('response'), false, item.id);
+    assert.equal(text.includes('systemPromptName'), false, item.id);
+    assert.equal(text.includes('conversationStarters'), false, item.id);
+    assert.equal(text.includes('do not store'), false, item.id);
+    assert.equal(text.includes('the words'), false, item.id);
+    assert.equal(text.includes('Hidden bot'), false, item.id);
+    assert.ok(item.id.length <= 64 && /^[A-Za-z0-9-]+$/.test(item.id), item.id);
+  }
+  assert.match(notesOf(chats).join(' '), /1 chat started in a Grok bot the bot list did not name/);
+  assert.ok(ask.seen.includes(GROK_BOT_URL));
+  assert.ok(ask.seen.some(url => url.includes('kind=CONVERSATION_KIND_BOT')));
+  assert.ok(ask.seen.every(url => !url.includes('WORKSPACE_KIND_IMAGINE')));
+  assert.ok(ask.seen.every(url => !url.includes('system-prompt')));
+  const plain = list => list.map(item => ({ ...item }));
+  const round = { projects: plain(projects), bots: plain(bots), chats: plain(chats) };
+  const savedPath = new URL('./fixtures/grok.scanned.json', import.meta.url);
+  const saved = JSON.parse(readFileSync(savedPath, 'utf8'));
+  assert.deepEqual(round, saved);
 });
 
 test('a list is found wherever these services keep it', () => {

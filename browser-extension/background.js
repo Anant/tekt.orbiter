@@ -7,7 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from './orbit.js';
-import { NEW_CHATS, agreedChatSweep, asker, isIncomplete, newContext, notesOf, projectSweep, scannersFor } from './providers.js';
+import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, grokRosterStep, isIncomplete, newContext, notesOf, projectSweep, restoreContext, scannersFor, snapshotContext, upgradeImportStamp } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -26,8 +26,52 @@ function parse(text) {
   }
 }
 
+/**
+ * The sidebar's bot roster. The service worker holds the grok.com cookies once that host
+ * permission is granted. Frames are the page's hello, then `bot.roster`.
+ */
+function readGrokRoster(url) {
+  const timeoutMs = 15000;
+  return new Promise((resolve, reject) => {
+    let socket;
+    let sent = false;
+    let settled = false;
+    const finish = (error, data) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket?.close(); } catch { /* The socket may already be closed. */ }
+      if (error) reject(error);
+      else resolve({ status: 200, data });
+    };
+    const timer = setTimeout(() => finish(Error('grok.com did not answer the bot list.')), timeoutMs);
+    try {
+      socket = new WebSocket(url);
+    } catch (failure) {
+      finish(failure instanceof Error ? failure : Error('Open grok.com, sign in, and try again.'));
+      return;
+    }
+    socket.onopen = () => {
+      socket.send(JSON.stringify(GROK_ROSTER_HELLO));
+    };
+    socket.onmessage = event => {
+      if (typeof event.data !== 'string') return;
+      let frame;
+      try { frame = JSON.parse(event.data); } catch { return; }
+      const step = grokRosterStep(frame, sent);
+      sent = step.sent;
+      if (step.send) socket.send(JSON.stringify(step.send));
+      if (step.error) finish(Error(step.error));
+      else if (step.done) finish(null, step.done);
+    };
+    socket.onerror = () => finish(Error('Open grok.com, sign in, and try again.'));
+    socket.onclose = () => { if (!settled) finish(Error('Open grok.com, sign in, and try again.')); };
+  });
+}
+
 /** A request from this page: the extension's own origin, with the granted host permission's cookies. */
 async function direct(url, headers, body) {
+  if (url.startsWith('wss://')) return readGrokRoster(url);
   const response = await fetch(url, {
     method: body ? 'POST' : 'GET',
     credentials: 'include',
@@ -42,6 +86,74 @@ async function direct(url, headers, body) {
 /** The same request, run inside a tab on the provider, so it is same-origin with the live session. */
 function inPage(tabId) {
   return async (url, headers, body) => {
+    if (url.startsWith('wss://')) {
+      const [injected] = await api.scripting.executeScript({
+        target: { tabId },
+        args: [url],
+        // Isolated from this module: the page cannot see the import, so the frame rules are copied.
+        func: async target => {
+          const timeoutMs = 15000;
+          const step = (frame, sent) => {
+            if (!frame || typeof frame !== 'object') return { send: null, done: null, sent, error: null };
+            if (frame.method === 'ping') {
+              const ts = typeof frame.ts_ms === 'number' ? frame.ts_ms : Date.now();
+              return { send: { method: 'pong', ts_ms: ts }, done: null, sent, error: null };
+            }
+            if (Object.prototype.hasOwnProperty.call(frame, 'connection_id') && !sent) {
+              return {
+                send: { jsonrpc: '2.0', id: '1', method: 'bot.roster', params: {} },
+                done: null,
+                sent: true,
+                error: null,
+              };
+            }
+            if (String(frame.id ?? '') === '1' && ('result' in frame || 'error' in frame)) {
+              if (frame.error) return { send: null, done: null, sent, error: 'grok.com refused the bot list.' };
+              return { send: null, done: frame.result, sent, error: null };
+            }
+            return { send: null, done: null, sent, error: null };
+          };
+          return await new Promise(resolve => {
+            let socket;
+            let sent = false;
+            let settled = false;
+            const finish = (error, data) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              try { socket?.close(); } catch { /* already closed */ }
+              if (error) resolve({ status: 0, failure: String(error?.message ?? error) });
+              else resolve({ status: 200, data });
+            };
+            const timer = setTimeout(() => finish(Error('grok.com did not answer the bot list.')), timeoutMs);
+            try {
+              socket = new WebSocket(target);
+            } catch (failure) {
+              finish(failure instanceof Error ? failure : Error('Open grok.com, sign in, and try again.'));
+              return;
+            }
+            socket.onopen = () => {
+              socket.send(JSON.stringify({ protocol_version: '1.0.0', kind: 'bot_client' }));
+            };
+            socket.onmessage = event => {
+              if (typeof event.data !== 'string') return;
+              let frame;
+              try { frame = JSON.parse(event.data); } catch { return; }
+              const next = step(frame, sent);
+              sent = next.sent;
+              if (next.send) socket.send(JSON.stringify(next.send));
+              if (next.error) finish(Error(next.error));
+              else if (next.done) finish(null, next.done);
+            };
+            socket.onerror = () => finish(Error('Open grok.com, sign in, and try again.'));
+            socket.onclose = () => { if (!settled) finish(Error('Open grok.com, sign in, and try again.')); };
+          });
+        },
+      });
+      const result = injected?.result;
+      if (!result || result.status === 0) throw Error(result?.failure || 'Open grok.com, sign in, and try again.');
+      return result;
+    }
     const [injected] = await api.scripting.executeScript({
       target: { tabId },
       args: [url, headers ?? {}, body ?? null],
@@ -106,12 +218,25 @@ async function scan(scanner, onProgress, context) {
   if (!found.length && !slowedMessage(failure)) {
     const tab = await providerTab(scanner);
     if (tab) {
+      // grokBots sets its incomplete flag before the socket answers. If this attempt throws,
+      // that flag has to go back to whatever the worker left, or a finished empty roster
+      // makes the chat import look unfinished.
+      const saved = snapshotContext(context);
+      let adopted = false;
       try {
-        found = await scanner.scan(asker(inPage(tab.id), trace, scanner.signIn), onProgress, context);
-        if (found.length) failure = null;
-      } catch (error) {
-        failure ??= error;
+        const pageFound = await scanner.scan(asker(inPage(tab.id), trace, scanner.signIn), onProgress, context);
+        // The page is the signed-in session. An empty list from it is an answer, including when
+        // the worker failed first (the bot socket needs wss, which an older grant may not have).
+        // A page that throws must not replace a worker read that already finished empty.
+        if (pageFound.length || failure) {
+          found = pageFound;
+          failure = null;
+          adopted = true;
+        }
+      } catch {
+        // Keep the worker's error when both attempts fail. A finished empty worker read stays.
       } finally {
+        if (!adopted) restoreContext(context, saved);
         if (tab.opened) await api.tabs.remove(tab.id).catch(() => {});
       }
     }
@@ -174,14 +299,28 @@ async function readScanner(scanner, onProgress, context) {
   };
 }
 
-async function runImport() {
-  if (running) return;
+async function rememberImport(state) {
+  await report(state);
+  if (upgradeImportStamp(state)) await api.storage.local.set({ importEpoch: IMPORT_EPOCH });
+  return state;
+}
+
+/**
+ * `providers` limits the run. The upgrade catch-up passes `['grok']` so an already-paired
+ * browser picks up Grok projects and bots without pairing again and without re-reading the others.
+ */
+async function runImport(providers, options = {}) {
+  if (running) return { running: true, skipped: true };
   running = true;
   try {
     const port = await findOrbit();
     const { token } = await stored('token');
-    if (!port) throw Error('Orbiter is not running.');
-    if (!token) throw Error('Pair this browser with Orbiter first.');
+    if (!port || !token) {
+      const message = !port ? 'Orbiter is not running.' : 'Pair this browser with Orbiter first.';
+      // A catch-up must not wipe the last import report when Orbiter is closed.
+      if (options.quiet) return { running: false, error: message, skipped: true };
+      throw Error(message);
+    }
 
     let added = 0;
     let skipped = 0;
@@ -200,16 +339,27 @@ async function runImport() {
     }
     if (appChoice?.apps) {
       for (const provider of NEW_CHATS) {
+        if (providers && !providers.includes(provider.id)) continue;
         if (appChoice.apps[provider.id] === false) problems.push(`${provider.name} is off, so it was not read.`);
       }
     }
-    const selected = scannersFor(appChoice?.apps);
+    let selected = scannersFor(appChoice?.apps);
+    if (providers) selected = selected.filter(scanner => providers.includes(scanner.provider));
     const runnable = [];
     for (const scanner of selected) {
       if (await api.permissions.contains({ origins: [scanner.origin] })) runnable.push(scanner);
       else problems.push(`${scanner.label}: permission to read that list was not granted.`);
     }
-    if (!runnable.length) throw Error('Permission to read your chat lists was not granted.');
+    const grokWanted = !providers || providers.includes('grok');
+    const grokOff = appChoice?.apps?.grok === false;
+    const grokRan = new Map();
+    if (!runnable.length) {
+      if (problems.length) {
+        const grok = !grokWanted ? undefined : grokOff ? 'off' : 'blocked';
+        return await rememberImport({ running: false, added, skipped, linked, renamed, removed, counts, problems, trace, grok });
+      }
+      throw Error('Permission to read your chat lists was not granted.');
+    }
     // Shared across the lists of one import: a project list often knows which chats belong to it.
     const context = newContext();
     for (const scanner of runnable) {
@@ -222,8 +372,12 @@ async function runImport() {
         counts.push({ label: scanner.label, found: result.found.length });
         if (result.reason) problems.push(`${scanner.label}: ${result.reason}`);
         for (const note of result.notes ?? []) problems.push(`${scanner.label}: ${note}`);
+        if (scanner.provider === 'grok') {
+          grokRan.set(scanner.id, { failed: false, incomplete: isIncomplete(result.found) });
+        }
         if (!result.found.length) {
           // A zero is never silent: it is the one thing that cannot be told apart from a bug.
+          // An empty list that finished is still a finished read.
           problems.push(`${scanner.label}: nothing came back to import.`);
           continue;
         }
@@ -257,6 +411,7 @@ async function runImport() {
           break;
         }
       } catch (failure) {
+        if (scanner.provider === 'grok') grokRan.set(scanner.id, { failed: true, incomplete: true });
         trace.push({ scanner: scanner.id, requests: failure.trace ?? [] });
         problems.push(`${scanner.label}: ${failure.message}`);
         if (slowedMessage(failure)) {
@@ -266,19 +421,51 @@ async function runImport() {
         }
       }
     }
-    await report({ running: false, added, skipped, linked, renamed, removed, counts, problems, trace });
+    let grok;
+    if (grokWanted) {
+      const grokIds = SCANNERS.filter(scanner => scanner.provider === 'grok').map(scanner => scanner.id);
+      const blocked = grokOff ? false : grokIds.some(id => !runnable.some(scanner => scanner.id === id));
+      const unfinished = grokIds.some(id => {
+        const outcome = grokRan.get(id);
+        return !outcome || outcome.failed || outcome.incomplete;
+      });
+      grok = grokOff ? 'off' : blocked || unfinished ? 'failed' : 'done';
+    }
+    return await rememberImport({ running: false, added, skipped, linked, renamed, removed, counts, problems, trace, grok });
   } catch (failure) {
-    await report({ running: false, error: failure.message });
+    return await rememberImport({ running: false, error: failure.message });
   } finally {
     running = false;
   }
 }
+
+/**
+ * An upgrade from a build that only indexed Grok chats. The pairing token already in this
+ * browser is what the import uses. Nothing here opens pairing or replaces the token.
+ */
+let catchUp = null;
+function scheduleGrokCatchUp() {
+  catchUp ??= (async () => {
+    const saved = await stored(['token', 'importEpoch']);
+    if (typeof saved.token !== 'string' || !saved.token || saved.importEpoch === IMPORT_EPOCH) return;
+    await runImport(['grok'], { quiet: true });
+  })().finally(() => { catchUp = null; });
+  return catchUp;
+}
+
+api.runtime.onInstalled?.addListener(details => {
+  if (details?.reason === 'update') void scheduleGrokCatchUp();
+});
+api.runtime.onStartup?.addListener(() => { void scheduleGrokCatchUp(); });
 
 api.runtime.onMessage.addListener((message, _sender, respond) => {
   if (message?.type === 'import') {
     const already = running;
     void runImport();
     respond({ started: !already });
+  } else if (message?.type === 'import-if-due') {
+    void scheduleGrokCatchUp();
+    respond({ started: true });
   }
   return false;
 });
