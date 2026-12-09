@@ -222,7 +222,11 @@ async function scan(scanner, onProgress, context) {
       // that flag has to go back to whatever the worker left, or a finished empty roster
       // makes the chat import look unfinished.
       const saved = snapshotContext(context);
+      // The worker's Gemini page token is not the tab's. A rejected RPC is tried again
+      // with the token the signed-in tab reads.
+      context.geminiSession = undefined;
       let adopted = false;
+      let pageSlow = null;
       try {
         const pageFound = await scanner.scan(asker(inPage(tab.id), trace, scanner.signIn), onProgress, context);
         // The page is the signed-in session. An empty list from it is an answer, including when
@@ -233,10 +237,15 @@ async function scan(scanner, onProgress, context) {
           failure = null;
           adopted = true;
         }
-      } catch {
-        // Keep the worker's error when both attempts fail. A finished empty worker read stays.
+      } catch (error) {
+        // A throttle from the tab is the result. Restoring the worker's context must not clear it.
+        if (slowedMessage(error)) pageSlow = error;
       } finally {
         if (!adopted) restoreContext(context, saved);
+        if (pageSlow) {
+          context.rateLimited = true;
+          failure = pageSlow;
+        }
         if (tab.opened) await api.tabs.remove(tab.id).catch(() => {});
       }
     }
@@ -414,7 +423,9 @@ async function runImport(providers, options = {}) {
         if (scanner.provider === 'grok') grokRan.set(scanner.id, { failed: true, incomplete: true });
         trace.push({ scanner: scanner.id, requests: failure.trace ?? [] });
         problems.push(`${scanner.label}: ${failure.message}`);
-        if (slowedMessage(failure)) {
+        // The list may already have recorded a throttle, then the save of those rows failed.
+        // That save error is still reported. It does not start the next list.
+        if (context.rateLimited || slowedMessage(failure)) {
           context.rateLimited = true;
           problems.push('That service asked to slow down, so the rest of the import was not read.');
           break;

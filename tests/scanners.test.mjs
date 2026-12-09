@@ -1122,6 +1122,18 @@ test('Gemini gems are bots, preset catalog is not requested, and the prompt is n
   assert.equal(kinds.length, 2);
 });
 
+test('a bare Gemini gem list of three rows keeps every gem', async () => {
+  const ask = geminiRoutes({
+    CNgdBe: (_url, _headers, posted) => {
+      const kind = geminiBody(posted).payload[0];
+      if (kind !== 2) return { body: [null, '', []] };
+      return { body: [['gem-one', ['First']], ['gem-two', ['Second']], ['gem-three', ['Third']]] };
+    },
+  });
+  const found = await scanner('gemini-gems').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), ['First', 'Second', 'Third']);
+});
+
 test('Gemini chats keep the real URL, file under a gem, and do not store a message', async () => {
   const context = newContext();
   context.geminiGems.add(GEMINI_GEM);
@@ -1201,17 +1213,19 @@ test('a failed pinned Gemini list keeps the regular chats already read', async (
   assert.equal(found[0].title, 'Kept');
   assert.equal(found[0].url, 'https://gemini.google.com/app/kept');
   assert.equal(isIncomplete(found), true);
+  assert.match(notesOf(found).join(' '), /500/);
+  assert.doesNotMatch(notesOf(found).join(' '), /another page/);
 });
 
 test('Gemini follows a chat cursor, stops on a repeat, and a rate limit stops the walk', async () => {
-  let page = 0;
   const ask = geminiRoutes({
     MaZiqc: (_url, _headers, posted) => {
-      const category = geminiBody(posted).payload[2];
+      const parsed = geminiBody(posted);
+      const category = parsed.payload[2];
       if (Array.isArray(category) && category[0] === 1) return { body: [null, '', []] };
-      page += 1;
-      if (page === 1) return { body: [null, 'cursor-1', [['c_pageone', 'First']]] };
-      if (page === 2) return { body: [null, 'cursor-1', [['c_pagetwo', 'Second']]] };
+      const cursor = parsed.payload[1];
+      if (cursor == null) return { body: [null, 'cursor-1', [['c_pageone', 'First']]] };
+      if (cursor === 'cursor-1') return { body: [null, 'cursor-1', [['c_pagetwo', 'Second']]] };
       return { body: [null, 'cursor-2', [['c_pagethree', 'Third']]] };
     },
   });

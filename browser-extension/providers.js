@@ -1074,16 +1074,16 @@ function geminiRow(row) {
 
 /**
  * The documented envelope is `[…, cursor, rows]`. A bare list of rows is also accepted.
- * Index 2 is the rows only when it holds rows. A bare list of three chats has a row at
- * that index, and treating the row as the list would drop the other chats.
+ * The bare list is recognized first. A gem row is `[id, [name, …]]`, so the third gem's
+ * metadata array starts with a string and would otherwise be read as the row list.
  */
 function geminiRows(inner) {
   if (!Array.isArray(inner)) return null;
+  if (inner.length === 0 || inner.every(geminiRow)) return { rows: inner, cursor: '' };
   const nested = inner[2];
   if (Array.isArray(nested) && (nested.length === 0 || nested.some(geminiRow))) {
     return { rows: nested, cursor: typeof inner[1] === 'string' ? inner[1] : '' };
   }
-  if (inner.length === 0 || inner.every(geminiRow)) return { rows: inner, cursor: '' };
   return null;
 }
 
@@ -1299,7 +1299,9 @@ async function geminiChatCategory(ask, session, category, allowBare, gems, onPro
         continue;
       }
       failure = error;
-      more = found.length > 0 || slowed(error);
+      // Chats already kept belong to this category or the one before it. A failed
+      // pinned request is that request, not a sign that the regular list had another page.
+      more = slowed(error);
       hitCap = false;
       break;
     }
