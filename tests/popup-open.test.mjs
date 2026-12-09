@@ -20,6 +20,10 @@ function viewOf(paint) {
   };
 }
 
+test('a remembered port is not treated as a live Orbiter', () => {
+  assert.equal(shellFromCache({ ...cached, port: 41480 }).port, null);
+});
+
 test('the loading line names the index size', () => {
   assert.equal(loadingLabel(0), 'Loading saved chats…');
   assert.equal(loadingLabel(1), 'Loading 1 chat…');
@@ -92,6 +96,54 @@ test('search results paint while the rename list is still unanswered', async () 
   assert.equal(sawFresh, true);
   assert.equal(ui.view().hint, '');
   assert.equal(ui.view().statusText, 'Connected to Orbiter.');
+  assert.notEqual(ui.view().showImport, true);
+  pending.catch(() => {});
+});
+
+test('a port that no longer answers is not left for Save', async () => {
+  const ui = viewOf();
+  ui.paint({ port: 41479, token: 'paired' });
+  await refreshBridge({
+    now: () => performance.now(),
+    permissions: async () => true,
+    findOrbit: async () => null,
+    query: () => ({ q: '', provider: 'all' }),
+    search: async () => { throw new Error('should not search'); },
+    apps: async () => { throw new Error('should not read apps'); },
+    renames: async () => { throw new Error('should not list renames'); },
+    flush: async () => { throw new Error('should not flush'); },
+    remember: async () => {},
+  }, shellFromCache(cached), ui.paint);
+  assert.equal(ui.view().port, null);
+  assert.match(ui.view().statusText, /not running/);
+});
+
+test('import stays hidden until the app list arrives', async () => {
+  const ui = viewOf();
+  let release;
+  const apps = new Promise(resolve => { release = resolve; });
+  const pending = refreshBridge({
+    now: () => performance.now(),
+    permissions: async () => true,
+    findOrbit: async () => 41479,
+    query: () => ({ q: '', provider: 'all', type: 'all' }),
+    search: async () => ({ matches: [], total: 3 }),
+    apps: () => apps,
+    renames: () => new Promise(() => {}),
+    flush: async () => {},
+    remember: async () => {},
+  }, shellFromCache({ token: 'paired' }), ui.paint);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(ui.view().statusText, 'Connected to Orbiter.');
+  assert.equal(ui.view().port, 41479);
+  assert.notEqual(ui.view().showImport, true);
+  release({
+    appState: { apps: { claude: true, chatgpt: true, grok: false } },
+    savedProviders: [],
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(ui.view().showImport, true);
+  assert.equal(ui.view().appState.apps.grok, false);
   pending.catch(() => {});
 });
 
@@ -107,7 +159,7 @@ test('a search that times out stops the loading line and leaves the cached rows'
     findOrbit: async () => 41479,
     query: () => ({ q: '', provider: 'all', type: 'all' }),
     search: async () => { throw failure; },
-    apps: async () => ({ appState: null, savedProviders: [] }),
+    apps: async () => ({ error: new Error('which apps are on did not name them') }),
     renames: async () => ({ summary: '' }),
     flush: async () => {},
     remember: async () => { throw new Error('a failed search must not replace the cache'); },

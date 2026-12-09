@@ -135,7 +135,7 @@ function watchImport() {
 
 function applyShell(partial) {
   if (partial.token !== undefined) token = partial.token;
-  if (partial.port) port = partial.port;
+  if ('port' in partial) port = partial.port || null;
   if (partial.queue) showQueue(partial.queue.length);
   if (partial.statusText) setStatus(partial.statusText, partial.statusState || '');
   else if (partial.statusState) dot.className = `dot ${partial.statusState}`;
@@ -180,27 +180,20 @@ function beginOpen() {
       findOrbit,
       query: () => ({ q: findInput.value, provider: findProvider, type: 'all' }),
       search: searchChats,
-      apps: async (nextPort, nextToken) => {
+      apps: async (nextPort, nextToken, ready) => {
         port = nextPort;
         token = nextToken;
-        return loadApps();
+        const next = await readApps(nextPort, nextToken);
+        appState = next;
+        // The button can show before the probes. Those only decide which off app stays in Find.
+        ready?.({ appState: next, savedProviders: [] });
+        return { appState: next, savedProviders: await providersWithSavedChats() };
       },
       renames: async (nextPort, nextToken) => ({ summary: renameSummary(await queuedRenameCount(nextPort, nextToken)) }),
       flush: async () => { await flush(); },
       remember: async patch => { if (mine === opening) await api.storage.local.set(patch); },
     }, shell, partial => { if (mine === opening) paint(partial); }),
   });
-}
-
-async function loadApps() {
-  if (!port || !token) return { appState: null, savedProviders: [] };
-  try {
-    appState = await readApps(port, token);
-  } catch {
-    appState = null;
-  }
-  savedProviders = await providersWithSavedChats();
-  return { appState, savedProviders };
 }
 
 /** An app that is off still stays in Find when Orbiter already has one of its chats. */
@@ -240,7 +233,6 @@ pairButton.addEventListener('click', async () => {
     token = body.token;
     await api.storage.local.set({ token });
     pairButton.hidden = true;
-    importButton.hidden = false;
     message.textContent = 'Paired with Orbiter.';
     setStatus('Connected to Orbiter.', 'ok');
     await beginOpen();

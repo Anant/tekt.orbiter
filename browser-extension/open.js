@@ -32,7 +32,9 @@ export function shellFromCache(saved) {
   const total = Number(cache.total) || 0;
   return {
     token: saved?.token ?? null,
-    port: saved?.port ?? null,
+    // The stored port is only a hint for the probe. Something else may be listening there now,
+    // and Save would send the pairing token to it.
+    port: null,
     queue: Array.isArray(saved?.queue) ? saved.queue : [],
     importState: saved?.import ?? null,
     matches,
@@ -109,6 +111,7 @@ export async function refreshBridge(env, shell, paint) {
   const port = await timed(env, timings, 'findOrbit', () => env.findOrbit());
   if (!port) {
     paint({
+      port: null,
       statusText: 'Orbiter is not running. Saves wait here until it is.',
       statusState: 'warn',
       refreshing: false,
@@ -130,7 +133,6 @@ export async function refreshBridge(env, shell, paint) {
   paint({
     port,
     showPair: false,
-    showImport: true,
     statusText: 'Connected to Orbiter.',
     statusState: 'ok',
     hint: loadingLabel(shell.total),
@@ -139,7 +141,16 @@ export async function refreshBridge(env, shell, paint) {
   const query = env.query();
   // Started first so the single-threaded bridge answers the list before the other calls.
   const searchPromise = timed(env, timings, 'search', () => env.search(port, shell.token, query));
-  const appsPromise = timed(env, timings, 'apps', () => env.apps(port, shell.token));
+  // Import stays hidden until this names the apps that are on. A missing list means every
+  // provider, and declining that wider permission prompt cancels the import.
+  const appsPromise = timed(env, timings, 'apps', () => env.apps(port, shell.token, partial => {
+    if (partial?.appState?.apps) paint({ ...partial, showImport: true });
+  })).then(apps => {
+    if (apps && !apps.error && apps.appState?.apps) {
+      paint({ appState: apps.appState, savedProviders: apps.savedProviders ?? [], showImport: true });
+    }
+    return apps;
+  });
   const renamesPromise = timed(env, timings, 'renames', () => env.renames(port, shell.token));
   const flushPromise = timed(env, timings, 'flush', () => env.flush(port, shell.token, shell.queue));
 
@@ -164,14 +175,11 @@ export async function refreshBridge(env, shell, paint) {
     });
   }
 
-  const [apps, renames] = await Promise.all([
-    appsPromise.catch(error => ({ error })),
+  const [, renames] = await Promise.all([
+    appsPromise.catch(() => null),
     renamesPromise.catch(error => ({ error })),
     flushPromise.catch(() => null),
   ]);
-  if (apps && !apps.error && apps.appState !== undefined) {
-    paint({ appState: apps.appState, savedProviders: apps.savedProviders ?? [] });
-  }
   if (renames?.error) paint({ renamesError: bridgeError(renames.error, false) });
   else if (renames) paint({ renamesSummary: renames.summary ?? '' });
   return timings;
