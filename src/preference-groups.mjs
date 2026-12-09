@@ -14,6 +14,7 @@ export const groups = [
       { id: 'chatgpt', label: 'ChatGPT' },
       { id: 'grok', label: 'Grok' },
       { id: 'gemini', label: 'Gemini' },
+      { id: 'copilot', label: 'Copilot' },
     ],
   },
   {

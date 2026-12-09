@@ -14,7 +14,8 @@
     "https://chatgpt.com/*",
     "https://grok.com/*",
     "wss://grok.com/*",
-    "https://gemini.google.com/*"
+    "https://gemini.google.com/*",
+    "https://copilot.microsoft.com/*"
   ],
   "background": {
     "service_worker": "background.js",

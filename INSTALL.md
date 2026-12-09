@@ -87,14 +87,14 @@ and the address to paste. Those `chrome://` and `about:` addresses cannot be lin
 4. In Orbiter: Preferences → **Pair a browser**. In Orbiter Link: **Allow Orbiter access**, then
    **Pair with Orbiter**.
 
-**Import existing chats** reads Claude, ChatGPT, Grok, and Gemini titles and links from the browser you
-are signed into. The first import asks for `claude.ai`, `chatgpt.com`, `grok.com`, and
-`gemini.google.com`. A Grok chat is `https://grok.com/c/…`, a Grok workspace is
-`https://grok.com/project/…`, and a Grok bot is `https://grok.com/bot/…`. A Gemini chat is
-`https://gemini.google.com/app/…` and a Gem is `https://gemini.google.com/gem/…`. x.com/i/grok
-is not scanned. Message content is never read. A browser that was already paired keeps that
-pairing when Orbiter Link is updated, and the new build reads Grok again without asking you to
-pair a second time.
+**Import existing chats** reads Claude, ChatGPT, Grok, Gemini, and Copilot titles and links from the
+browser you are signed into. The first import asks for `claude.ai`, `chatgpt.com`, `grok.com`,
+`gemini.google.com`, and `copilot.microsoft.com`. A Grok chat is `https://grok.com/c/…`, a Grok
+workspace is `https://grok.com/project/…`, and a Grok bot is `https://grok.com/bot/…`. A Gemini
+chat is `https://gemini.google.com/app/…` and a Gem is `https://gemini.google.com/gem/…`. A
+Copilot chat is `https://copilot.microsoft.com/chats/…`. x.com/i/grok is not scanned. Message
+content is never read. A browser that was already paired keeps that pairing when Orbiter Link is
+updated, and the new build reads Grok again without asking you to pair a second time.
 
 The install page has no pairing token and no workspace in it.
 
