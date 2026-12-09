@@ -58,19 +58,29 @@ row_density:
     about as many here; an early build showed four.
 project_detail_actions: [Add related chat, Open project, Open coding tool (code providers only)]
 preferences:
-  - { id: apps,      control: switches, label: Apps, note: "Claude, ChatGPT, Grok. At least one on. Optional default. Icons on each row." }
-  - { id: grok-bot,  control: note, label: Grok Bot, note: "Workspaces import as projects. The list does not say which are bots, so this stays off." }
-  - { id: robot,      control: switch, label: 3D robot }
-  groups:
-    - id: connect-link
-      title: Connect Link
-      controls: [Install Orbit Link, Pair a browser, Forget pairing]
-    - id: mcp
-      title: MCP
-      controls: [Connect with Claude, Copy connection JSON, Copy MCP URL]
-    - id: save
-      title: Save
-      controls: [Backup, "Sync (visible, disabled, Coming soon)", Restore]
+  - id: apps
+    title: Apps
+    controls: [Claude, ChatGPT, Grok]
+    note: "Each can be off. One stays on. One can be the default. Icons on each row."
+  - id: grok-bot
+    control: note
+    label: Grok Bot
+    note: "Workspaces import as projects. The list does not say which are bots, so this stays off. Not a switch."
+  - id: connect
+    title: Connect
+    note: "Live pairing status, Orbiter Link, and the MCP link."
+    controls: [Install Orbiter Link, Pair a browser, Forget pairing, Connect with Claude, Copy connection JSON, Copy MCP URL]
+  - id: index
+    title: Import and index
+    note: "Live counts, last sync, re-sync of the local index, backup, and restore."
+  - id: updates
+    title: Updates
+    note: "Current version, the channel named by that version, and Check now. The channel is not a switch."
+  - id: about
+    title: About
+    controls: [3D robot]
+    note: "What Orbiter does, the shortcut, and the robot."
+  removed: ["Sync (Coming soon)", "Show Grok"]
 notices: one toast, naming what happened — "Saved 3 chats from your browser",
          "Filed 7 chats under their projects"
 accessibility:

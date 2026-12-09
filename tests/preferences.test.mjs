@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { controlEnabled, copiedValue, groups } from '../src/preference-groups.mjs';
+import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, lastSyncLine, pairingLine, resyncNotice } from '../src/preference-groups.mjs';
+import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure } from '../src/updates.mjs';
 
 const token = 'ab'.repeat(32);
 const url = 'http://127.0.0.1:41479/mcp';
@@ -12,20 +13,37 @@ const connection = JSON.stringify({
 }, null, 2);
 const link = { url, connection };
 
-test('preferences are Connect Link, MCP, and Save', () => {
-  assert.deepEqual(groups.map(group => group.title), ['Connect Link', 'MCP', 'Save']);
-  assert.deepEqual(groups[0].controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing']);
-  assert.deepEqual(groups[1].controls.map(control => control.label), ['Connect with Claude', 'Copy connection JSON', 'Copy MCP URL']);
-  assert.deepEqual(groups[2].controls.map(control => [control.label, control.note].filter(Boolean)), [
-    ['Backup'],
-    ['Sync', 'Coming soon'],
-    ['Restore'],
-  ]);
+test('preferences are Apps, Connect, Import and index, Updates, and About', () => {
+  assert.deepEqual(groups.map(group => group.title), ['Apps', 'Connect', 'Import and index', 'Updates', 'About']);
+  assert.deepEqual(groups[0].controls.map(control => control.label), ['Claude', 'ChatGPT', 'Grok']);
+  assert.deepEqual(groups[1].controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing', 'Connect with Claude', 'Copy connection JSON', 'Copy MCP URL']);
+  assert.deepEqual(groups[2].controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
+  assert.deepEqual(groups[3].controls.map(control => control.label), ['Check now']);
+  assert.deepEqual(groups[4].controls.map(control => control.label), ['3D robot']);
+  assert.equal(groups.some(group => group.controls.some(control => control.id === 'sync' || control.note === 'Coming soon')), false);
+});
+
+test('the panel has no dead Sync or Show Grok control', () => {
+  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  assert.equal(panel.includes('Coming soon'), false);
+  assert.equal(panel.includes('Show Grok'), false);
+  for (const id of ['apps', 'connect', 'index', 'updates', 'about']) {
+    assert.equal(panel.includes(`title('${id}')`), true, id);
+  }
+  for (const label of ['Re-sync now', 'Check now', 'Forget pairing', 'Copy connection JSON', '3D robot']) {
+    assert.equal(panel.includes(label), true, label);
+  }
 });
 
 test('sync cannot be activated, and the other controls follow the service', () => {
   const states = [{}, { native: true }, { native: true, service: true }, { native: true, service: true, paired: true, ready: true }];
   for (const state of states) assert.equal(controlEnabled('sync', state), false);
+  assert.equal(controlEnabled('resync', {}), false);
+  assert.equal(controlEnabled('resync', { ready: true }), true);
+  assert.equal(controlEnabled('check-updates', { ready: true }), false);
+  assert.equal(controlEnabled('check-updates', { native: true }), true);
+  assert.equal(controlEnabled('robot', {}), false);
+  assert.equal(controlEnabled('robot', { ready: true }), true);
   assert.equal(controlEnabled('copy-url', {}), false);
   assert.equal(controlEnabled('copy-connection', { native: true }), false);
   assert.equal(controlEnabled('copy-url', { native: true, service: true }), true);
@@ -39,6 +57,42 @@ test('sync cannot be activated, and the other controls follow the service', () =
   assert.equal(controlEnabled('restore', {}), false);
   assert.equal(controlEnabled('restore', { ready: true }), true);
   assert.equal(controlEnabled('install-link', { native: true, service: true }), true);
+});
+
+test('the update channel is read from the version, and Check now speaks when the timer would stay quiet', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const tauri = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+  assert.equal(pkg.version, APP_VERSION);
+  assert.equal(tauri.version, APP_VERSION);
+  assert.equal(updateChannel('0.3.0-alpha.3'), 'alpha');
+  assert.equal(updateChannel('0.3.0'), 'release');
+  assert.equal(channelLabel('alpha'), 'Alpha');
+  assert.equal(channelLabel('release'), 'Release');
+  assert.equal(updateFailure(Error('error sending request')), '');
+  assert.equal(explicitUpdateFailure(Error('error sending request')), 'Could not reach the update source.');
+  assert.match(explicitUpdateFailure(Error('signature was tampered')), /tampered/);
+});
+
+test('live status names the pairing, the index, and the last import', () => {
+  const now = 1_700_000_000_000;
+  assert.equal(ago(now - 120_000, now), '2 minutes ago');
+  assert.equal(ago(now - 30_000, now), 'just now');
+  assert.equal(ago(now - 60_000, now), '1 minute ago');
+  assert.equal(pairingLine([], now), 'Not paired. Pair a browser once, then chats you save there appear here.');
+  assert.equal(pairingLine([{ label: 'Chrome', paired_at: now - 120_000, last_seen: now - 120_000 }], now), 'Paired with Chrome, last seen 2 minutes ago.');
+  assert.equal(pairingLine([
+    { label: 'Chrome', paired_at: 1, last_seen: now - 120_000 },
+    { label: 'Firefox', paired_at: 1, last_seen: now - 3_600_000 },
+  ], now), 'Paired with Chrome and Firefox. Last seen 2 minutes ago.');
+  assert.equal(indexLine({ chats: 1240, projects: 0 }), '1,240 chats indexed');
+  assert.equal(indexLine({ chats: 1, projects: 0 }), '1 chat indexed');
+  assert.equal(indexLine({ chats: 1240, projects: 18 }), '1,240 chats indexed and 18 projects');
+  assert.equal(indexLine({ chats: 0, projects: 0 }), 'Nothing indexed yet.');
+  assert.equal(lastSyncLine(now - 120_000, now), 'Last sync 2 minutes ago.');
+  assert.equal(lastSyncLine(null, now), 'No import yet. Open Orbiter Link and import your chats.');
+  assert.equal(resyncNotice({ chats: 1240, projects: 0, last_import: now - 120_000 }, now), '1,240 chats indexed. Last sync 2 minutes ago.');
+  assert.equal(countIndex([{ type: 'chat' }, { type: 'project' }, { type: 'chat' }]).chats, 2);
+  assert.equal(countIndex([{ type: 'chat' }, { type: 'project' }]).projects, 1);
 });
 
 test('the URL copy has no token and the connection copy is the only one that does', () => {

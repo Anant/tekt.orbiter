@@ -1,32 +1,53 @@
 /** Preference groups. The headings and the enabled rule live here so a test can hold them
- *  without rendering the panel. Sync is never enabled: the control is visible and inert. */
+ *  without rendering the panel.
+ *
+ *  Sync is not a control. It was labelled Coming soon and had no handler. A provider import
+ *  runs in Orbiter Link, because those lists are read in the signed-in browser. Re-sync
+ *  re-reads the index on this computer. It does not pretend to scan a provider. */
 
 export const groups = [
   {
-    id: 'connect-link',
-    title: 'Connect Link',
+    id: 'apps',
+    title: 'Apps',
+    controls: [
+      { id: 'claude', label: 'Claude' },
+      { id: 'chatgpt', label: 'ChatGPT' },
+      { id: 'grok', label: 'Grok' },
+    ],
+  },
+  {
+    id: 'connect',
+    title: 'Connect',
     controls: [
       { id: 'install-link', label: 'Install Orbiter Link' },
       { id: 'pair', label: 'Pair a browser' },
       { id: 'forget-pairing', label: 'Forget pairing' },
-    ],
-  },
-  {
-    id: 'mcp',
-    title: 'MCP',
-    controls: [
       { id: 'connect-claude', label: 'Connect with Claude' },
       { id: 'copy-connection', label: 'Copy connection JSON' },
       { id: 'copy-url', label: 'Copy MCP URL' },
     ],
   },
   {
-    id: 'save',
-    title: 'Save',
+    id: 'index',
+    title: 'Import and index',
     controls: [
+      { id: 'resync', label: 'Re-sync now' },
       { id: 'backup', label: 'Backup' },
-      { id: 'sync', label: 'Sync', note: 'Coming soon' },
       { id: 'restore', label: 'Restore' },
+    ],
+  },
+  {
+    id: 'updates',
+    title: 'Updates',
+    controls: [
+      { id: 'check-updates', label: 'Check now' },
+    ],
+  },
+  {
+    id: 'about',
+    title: 'About',
+    controls: [
+      { id: 'robot', label: '3D robot' },
     ],
   },
 ];
@@ -49,12 +70,92 @@ export function controlEnabled(id, state = {}) {
     case 'backup':
       return true;
     case 'restore':
+    case 'resync':
+    case 'robot':
       return !!state.ready;
+    case 'check-updates':
+      return native;
     case 'sync':
+      // Kept so a leftover id cannot become a button. The panel does not render it.
       return false;
     default:
       return false;
   }
+}
+
+export function countIndex(items) {
+  const list = Array.isArray(items) ? items : [];
+  const chats = list.filter(item => item && item.type === 'chat').length;
+  return { chats, projects: list.length - chats, last_import: null };
+}
+
+export function formatCount(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return '0';
+  return Math.trunc(n).toLocaleString('en-US');
+}
+
+/** "1,240 chats indexed", or a loud nothing. A silent zero is how a failed import hides. */
+export function indexLine(status) {
+  const chats = Math.max(0, Math.trunc(Number(status?.chats) || 0));
+  const projects = Math.max(0, Math.trunc(Number(status?.projects) || 0));
+  if (!chats && !projects) return 'Nothing indexed yet.';
+  const chatsText = `${formatCount(chats)} chat${chats === 1 ? '' : 's'} indexed`;
+  if (!projects) return chatsText;
+  return `${chatsText} and ${formatCount(projects)} project${projects === 1 ? '' : 's'}`;
+}
+
+export function ago(then, now) {
+  if (!Number.isFinite(then) || then <= 0 || !Number.isFinite(now)) return '';
+  const seconds = Math.round((now - then) / 1000);
+  if (seconds < 45) return 'just now';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return minutes === 1 ? '1 minute ago' : `${minutes} minutes ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
+  const days = Math.round(hours / 24);
+  if (days < 14) return days === 1 ? '1 day ago' : `${days} days ago`;
+  const date = new Date(then);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function seenAt(client) {
+  const last = Number(client?.last_seen);
+  if (Number.isFinite(last) && last > 0) return last;
+  const paired = Number(client?.paired_at);
+  return Number.isFinite(paired) && paired > 0 ? paired : 0;
+}
+
+function joinNames(names) {
+  if (names.length <= 1) return names[0] || '';
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
+}
+
+/** "Paired with Chrome, last seen 2 minutes ago." */
+export function pairingLine(clients, now) {
+  const list = (Array.isArray(clients) ? clients : []).filter(client => client && client.label);
+  if (!list.length) return 'Not paired. Pair a browser once, then chats you save there appear here.';
+  const who = joinNames(list.map(client => client.label));
+  const latest = Math.max(0, ...list.map(seenAt));
+  const when = ago(latest, now);
+  if (!when) return `Paired with ${who}.`;
+  if (list.length === 1) return `Paired with ${who}, last seen ${when}.`;
+  return `Paired with ${who}. Last seen ${when}.`;
+}
+
+export function lastSyncLine(at, now) {
+  const when = ago(Number(at), now);
+  if (!when) return 'No import yet. Open Orbiter Link and import your chats.';
+  return `Last sync ${when}.`;
+}
+
+export function resyncNotice(status, now) {
+  const counts = indexLine(status);
+  const sync = lastSyncLine(status?.last_import, now);
+  if (counts === 'Nothing indexed yet.') return `${counts} ${sync}`;
+  return `${counts}. ${sync}`;
 }
 
 const LOOPBACK_MCP = /^http:\/\/127\.0\.0\.1:\d+\/mcp$/;

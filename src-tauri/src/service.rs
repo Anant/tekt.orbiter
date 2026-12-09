@@ -48,6 +48,8 @@ pub struct PairedClient {
     /// page can still tell Chrome from Firefox after the person names the row.
     kind: String,
     paired_at: i64,
+    /// The last extension call from this browser, or the pairing time when none has followed.
+    last_seen: i64,
 }
 
 #[derive(Serialize)]
@@ -64,9 +66,10 @@ type Reply = Response<std::io::Cursor<Vec<u8>>>;
 pub fn prepare(db: &Connection) -> rusqlite::Result<String> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS service (id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS paired (origin TEXT PRIMARY KEY, label TEXT NOT NULL, paired_at INTEGER NOT NULL);",
+         CREATE TABLE IF NOT EXISTS paired (origin TEXT PRIMARY KEY, label TEXT NOT NULL, paired_at INTEGER NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);",
     )?;
     ensure_paired_kind(db)?;
+    ensure_paired_last_seen(db)?;
     if let Some(token) = db
         .query_row("SELECT token FROM service WHERE id = 1", [], |row| {
             row.get::<_, String>(0)
@@ -99,6 +102,30 @@ fn ensure_paired_kind(db: &Connection) -> rusqlite::Result<()> {
         )?;
     }
     db.execute("UPDATE paired SET kind = label WHERE kind = ''", [])?;
+    Ok(())
+}
+
+/// Older databases recorded only when a browser paired. `last_seen` starts as that time, and
+/// moves when that browser calls again. A zero is not a real sighting.
+fn ensure_paired_last_seen(db: &Connection) -> rusqlite::Result<()> {
+    let has_seen = {
+        let mut statement = db.prepare("PRAGMA table_info(paired)")?;
+        let names: Vec<String> = statement
+            .query_map([], |row| row.get(1))?
+            .filter_map(Result::ok)
+            .collect();
+        names.iter().any(|name| name == "last_seen")
+    };
+    if !has_seen {
+        db.execute(
+            "ALTER TABLE paired ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    db.execute(
+        "UPDATE paired SET last_seen = paired_at WHERE last_seen = 0 AND paired_at > 0",
+        [],
+    )?;
     Ok(())
 }
 
@@ -247,9 +274,9 @@ fn paired_clients(app: &AppHandle) -> Vec<PairedClient> {
     let Ok(db) = state.0.lock() else {
         return Vec::new();
     };
-    let mut statement = match db
-        .prepare("SELECT origin, label, kind, paired_at FROM paired ORDER BY paired_at DESC")
-    {
+    let mut statement = match db.prepare(
+        "SELECT origin, label, kind, paired_at, last_seen FROM paired ORDER BY paired_at DESC",
+    ) {
         Ok(statement) => statement,
         Err(_) => return Vec::new(),
     };
@@ -259,6 +286,7 @@ fn paired_clients(app: &AppHandle) -> Vec<PairedClient> {
             label: row.get(1)?,
             kind: row.get(2)?,
             paired_at: row.get(3)?,
+            last_seen: row.get(4)?,
         })
     });
     rows.map(|rows| rows.filter_map(Result::ok).collect())
@@ -441,7 +469,15 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
             .with_header(header("Access-Control-Max-Age", "600"))
             .with_header(header("Vary", "Origin"))
     } else {
-        match route_for(&method, &path) {
+        let route = route_for(&method, &path);
+        if extension_route(&route) && authorized(service, authorization.as_deref()) {
+            match &caller {
+                Caller::Extension(origin) => note_seen(app, Some(origin)),
+                Caller::Headless => note_seen(app, None),
+                Caller::Web => {}
+            }
+        }
+        match route {
             Route::Page => {
                 let clients = paired_clients(app);
                 let paired = clients.iter().any(|client| {
@@ -958,11 +994,55 @@ fn remember_paired(app: &AppHandle, caller: &Caller, agent: Option<&str>) {
     let locked = state.0.lock();
     if let Ok(db) = locked {
         let _ = db.execute(
-            "INSERT INTO paired (origin, label, kind, paired_at) VALUES (?1, ?2, ?2, ?3)
-             ON CONFLICT(origin) DO UPDATE SET paired_at = excluded.paired_at",
+            "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES (?1, ?2, ?2, ?3, ?3)
+             ON CONFLICT(origin) DO UPDATE SET paired_at = excluded.paired_at, last_seen = excluded.last_seen",
             rusqlite::params![origin, label, now_ms()],
         );
     }
+}
+
+/// A Chromium extension sends its origin. Firefox does not, and neither does an MCP client.
+/// Only the extension's own routes move `last_seen`, so a copied MCP connection is not a
+/// sighting of the paired browser.
+fn extension_route(route: &Route) -> bool {
+    matches!(
+        route,
+        Route::Search
+            | Route::Apps
+            | Route::Chats
+            | Route::Renames
+            | Route::RenamesClaim
+            | Route::RenamesResult
+    )
+}
+
+pub fn touch_seen(db: &Connection, origin: &str) -> Result<(), String> {
+    db.execute(
+        "UPDATE paired SET last_seen = ?1 WHERE origin = ?2",
+        rusqlite::params![now_ms(), origin],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub fn touch_headless(db: &Connection) -> Result<(), String> {
+    db.execute(
+        "UPDATE paired SET last_seen = ?1 WHERE origin LIKE 'browser:%'",
+        rusqlite::params![now_ms()],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn note_seen(app: &AppHandle, origin: Option<&str>) {
+    let state: State<Database> = app.state();
+    let Ok(db) = state.0.lock() else {
+        return;
+    };
+    let _ = match origin {
+        Some(origin) => touch_seen(&db, origin),
+        None => touch_headless(&db),
+    };
 }
 
 /// Normalises one posted conversation or project into a workspace item, rejecting anything the
@@ -1385,12 +1465,16 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     let added = merged.added.iter().filter(|item| kept(item)).count();
     let linked = merged.linked.iter().filter(|item| kept(item)).count();
     let renamed = merged.renamed.iter().filter(|item| kept(item)).count();
+    let stamped = crate::store::note_import(&db, now_ms());
     // Released before the window is told, so the UI's own read does not wait on this request.
     drop(db);
 
     if !persisted.is_empty() {
         // Only rows the store kept. A tombstone can refuse a scan that merge_chats accepted.
         let _ = app.emit("chats-added", &persisted);
+    }
+    if let Err(reason) = stamped {
+        return error(500, &reason, origin);
     }
     json(
         200,
@@ -1453,10 +1537,82 @@ mod tests {
         )
         .unwrap();
         prepare(&db).unwrap();
-        let kind: String = db
-            .query_row("SELECT kind FROM paired", [], |row| row.get(0))
+        let (kind, seen): (String, i64) = db
+            .query_row("SELECT kind, last_seen FROM paired", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .unwrap();
         assert_eq!(kind, "Firefox");
+        assert_eq!(seen, 1);
+    }
+
+    #[test]
+    fn a_later_call_from_that_browser_moves_last_seen_and_leaves_the_others() {
+        let db = Connection::open_in_memory().unwrap();
+        prepare(&db).unwrap();
+        db.execute(
+            "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES
+             ('chrome-extension://abcdefghijklmnopabcdefghijklmnop', 'Chrome', 'Chrome', 1, 1),
+             ('browser:firefox', 'Firefox', 'Firefox', 1, 1)",
+            [],
+        )
+        .unwrap();
+        touch_seen(&db, "chrome-extension://abcdefghijklmnopabcdefghijklmnop").unwrap();
+        let chrome: i64 = db
+            .query_row(
+                "SELECT last_seen FROM paired WHERE origin LIKE 'chrome-extension:%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let firefox: i64 = db
+            .query_row(
+                "SELECT last_seen FROM paired WHERE origin = 'browser:firefox'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(chrome > 1);
+        assert_eq!(firefox, 1);
+        touch_seen(&db, "chrome-extension://not-paired").unwrap();
+        let still: i64 = db
+            .query_row(
+                "SELECT last_seen FROM paired WHERE origin LIKE 'chrome-extension:%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(still, chrome);
+    }
+
+    #[test]
+    fn a_headless_extension_call_moves_only_browsers_that_sent_no_origin() {
+        let db = Connection::open_in_memory().unwrap();
+        prepare(&db).unwrap();
+        db.execute(
+            "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES
+             ('chrome-extension://abcdefghijklmnopabcdefghijklmnop', 'Chrome', 'Chrome', 1, 1),
+             ('browser:firefox', 'Firefox', 'Firefox', 1, 1)",
+            [],
+        )
+        .unwrap();
+        touch_headless(&db).unwrap();
+        let chrome: i64 = db
+            .query_row(
+                "SELECT last_seen FROM paired WHERE label = 'Chrome'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let firefox: i64 = db
+            .query_row(
+                "SELECT last_seen FROM paired WHERE label = 'Firefox'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(chrome, 1);
+        assert!(firefox > 1);
     }
 
     /// The provider follows the link's host, so a helper call is never a mismatch by accident.
