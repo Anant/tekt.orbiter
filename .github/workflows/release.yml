@@ -237,8 +237,26 @@ jobs:
           node scripts/assemble-update-manifest.mjs updater-fragments latest.json
           node scripts/verify-update-signatures.mjs latest.json
           gh release upload "$RELEASE_TAG" latest.json --clobber
+          # The versioned release always gets this manifest. The standing feed is what
+          # installed apps poll, so an older tag must not replace a newer one there.
           if gh release view updater >/dev/null 2>&1; then
-            gh release upload updater latest.json --clobber
+            feed=$(mktemp -d)
+            gh release download updater --dir "$feed" --pattern latest.json
+            action=$(node scripts/updater-feed.mjs latest.json "$feed/latest.json")
           else
-            gh release create updater latest.json --prerelease --title "Orbiter update manifest" --notes "Stable address for Orbiter's update check. Replaced on every release, including prereleases. This is not an installer."
+            action=create
           fi
+          case "$action" in
+            replace)
+              gh release upload updater latest.json --clobber
+              ;;
+            create)
+              gh release create updater latest.json --prerelease --title "Orbiter update manifest" --notes "Stable address for Orbiter's update check. Replaced on every release, including prereleases. This is not an installer."
+              ;;
+            keep)
+              ;;
+            *)
+              echo "The updater feed action was ${action}." >&2
+              exit 1
+              ;;
+          esac

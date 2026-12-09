@@ -9,6 +9,7 @@ import {
   extensionOffer,
   updateFailure,
 } from '../src/updates.mjs';
+import { updaterFeedAction } from '../scripts/updater-feed.mjs';
 import {
   UPDATE_PLATFORMS,
   assembleManifest,
@@ -232,6 +233,18 @@ test('an alpha.3 install still matches this build: same identity, same binary, r
   assert.match(app, /orbit-backup\.json/);
   assert.match(main, /orbiter-backup\.json/);
   assert.match(main, /orbit-backup\.json/);
+});
+
+test('an older tag does not replace a newer updater feed', () => {
+  assert.equal(updaterFeedAction('0.3.0-alpha.4', '0.3.0-alpha.3'), 'replace');
+  assert.equal(updaterFeedAction('0.3.0-alpha.4', '0.3.0-alpha.4'), 'replace');
+  assert.equal(updaterFeedAction('0.3.0-alpha.4', ''), 'replace');
+  assert.equal(updaterFeedAction('0.3.0-alpha.4', null), 'replace');
+  assert.equal(updaterFeedAction('0.3.0', '0.3.0-alpha.10'), 'replace');
+  assert.equal(updaterFeedAction('0.3.0-alpha.10', '0.3.0-alpha.4'), 'replace');
+  assert.equal(updaterFeedAction('0.3.0-alpha.3', '0.3.0-alpha.4'), 'keep');
+  assert.equal(updaterFeedAction('0.3.0-alpha.4', '0.3.0'), 'keep');
+  assert.throws(() => updaterFeedAction('', '0.3.0-alpha.4'), /candidate/);
 });
 
 test('the manifest is refused until every platform has signed', () => {
