@@ -502,6 +502,19 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                     }
                 }
             }
+            Route::Apps => {
+                if !loopback_host(host.as_deref()) {
+                    error(403, "Orbiter only answers on 127.0.0.1.", None)
+                } else {
+                    match caller {
+                        Caller::Web => error(403, "A web page cannot read Orbiter.", None),
+                        _ if !authorized(service, authorization.as_deref()) => {
+                            error(401, "Pair this browser with Orbiter first.", origin)
+                        }
+                        _ => apps_reply(app, origin),
+                    }
+                }
+            }
             Route::Chats => match caller {
                 Caller::Web => error(403, "A web page cannot save to Orbiter.", None),
                 _ if !authorized(service, authorization.as_deref()) => {
@@ -557,6 +570,7 @@ enum Route {
     Pair,
     Chats,
     Search,
+    Apps,
     McpGet,
     McpPost,
     Renames,
@@ -572,6 +586,7 @@ fn route_for(method: &Method, path: &str) -> Route {
         (Method::Get, "/pair") => Route::Pair,
         (Method::Post, "/chats") => Route::Chats,
         (Method::Get, "/search") => Route::Search,
+        (Method::Get, "/apps") => Route::Apps,
         (Method::Get, "/mcp") => Route::McpGet,
         (Method::Post, "/mcp") => Route::McpPost,
         (Method::Get, "/renames") => Route::Renames,
@@ -973,7 +988,7 @@ fn workspace_item(raw: &serde_json::Value) -> Result<serde_json::Value, String> 
         _ => String::new(),
     };
     let updated = raw["updated"].as_i64().filter(|value| *value > 0);
-    Ok(serde_json::json!({
+    let mut item = serde_json::json!({
         "id": id,
         "type": kind,
         "title": title,
@@ -984,7 +999,16 @@ fn workspace_item(raw: &serde_json::Value) -> Result<serde_json::Value, String> 
         "projectId": project_id,
         "pinned": false,
         "updated": updated.unwrap_or_else(now_ms),
-    }))
+    });
+    // The only tag a browser may set. A custom bot is a project carrying `bot`; anything else
+    // would let an import invent labels the person did not ask for.
+    if raw["tags"]
+        .as_array()
+        .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some("bot")))
+    {
+        item["tags"] = serde_json::json!(["bot"]);
+    }
+    Ok(item)
 }
 
 /// An id Orbiter will store: short, and only the characters its own ids use.
@@ -1180,6 +1204,28 @@ fn known_provider(provider: &str) -> bool {
         || providers::PROVIDER_HOSTS
             .iter()
             .any(|(id, _)| *id == provider)
+}
+
+/// Which apps are on, so an import can skip one the person turned off. A web page never reaches this.
+fn apps_reply(app: &AppHandle, origin: Option<&str>) -> Reply {
+    let state: State<Database> = app.state();
+    let Ok(db) = state.0.lock() else {
+        return error(500, "Orbiter could not reach its own storage.", origin);
+    };
+    let settings = match crate::store::load_value(&db) {
+        Ok(document) => document
+            .get("settings")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({})),
+        Err(fail) => {
+            return error(
+                500,
+                &format!("Orbiter could not read which apps are on: {fail}"),
+                origin,
+            );
+        }
+    };
+    json(200, providers::launch_apps(&settings).to_string(), origin)
 }
 
 /// Titles, links, notes and tags from the row store. A web page never reaches this.
@@ -1899,6 +1945,27 @@ mod tests {
         assert_eq!(untitled["title"], "Saved conversation");
         assert_eq!(untitled["provider"], "grok");
 
+        let tagged = workspace_item(&serde_json::json!({
+            "id": "chatgpt-g-abc",
+            "type": "project",
+            "title": "A custom GPT",
+            "provider": "chatgpt",
+            "url": "https://chatgpt.com/g/g-abc",
+            "tags": ["bot", "secret"],
+        }))
+        .expect("bot");
+        assert_eq!(tagged["tags"], serde_json::json!(["bot"]));
+        let plain = workspace_item(&serde_json::json!({
+            "id": "chatgpt-g-nope",
+            "type": "project",
+            "title": "Not a bot",
+            "provider": "chatgpt",
+            "url": "https://chatgpt.com/g/g-nope",
+            "tags": ["secret"],
+        }))
+        .expect("project");
+        assert!(plain.get("tags").is_none());
+
         // An id the extension did not supply, or one that is not a plain token, is replaced.
         let generated = workspace_item(&serde_json::json!({
             "type": "chat", "title": "t", "provider": "claude", "url": "https://claude.ai/chat/1"
@@ -1910,6 +1977,7 @@ mod tests {
     #[test]
     fn mcp_and_the_rename_queue_have_routes_and_the_install_page_is_the_only_loopback_url() {
         assert!(matches!(route_for(&Method::Get, "/search"), Route::Search));
+        assert!(matches!(route_for(&Method::Get, "/apps"), Route::Apps));
         assert!(matches!(route_for(&Method::Post, "/mcp"), Route::McpPost));
         assert!(matches!(route_for(&Method::Get, "/mcp"), Route::McpGet));
         assert!(matches!(

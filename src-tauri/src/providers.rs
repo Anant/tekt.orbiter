@@ -39,6 +39,44 @@ pub fn validate_chat_url(raw: &str, provider: &str) -> Result<url::Url, String> 
     Ok(parsed)
 }
 
+/// Which launcher apps are on. Mirrors `appSettings` in `src/providers.mjs`.
+///
+/// An older workspace has no `apps` object: Claude, ChatGPT, and Grok all stay on. The old
+/// Show Grok flag only hid the launcher, so it is not read as an off switch. A save that turned
+/// every app off is repaired to Claude.
+pub fn launch_apps(settings: &serde_json::Value) -> serde_json::Value {
+    let stored = settings.get("apps").filter(|value| value.is_object());
+    let on = |id: &str, fallback: bool| -> bool {
+        match stored {
+            Some(apps) => apps
+                .get(id)
+                .and_then(|value| value.as_bool())
+                .unwrap_or(fallback),
+            None => fallback,
+        }
+    };
+    let mut claude = on("claude", true);
+    let chatgpt = on("chatgpt", true);
+    let grok = on("grok", true);
+    if !claude && !chatgpt && !grok {
+        claude = true;
+    }
+    let requested = settings
+        .get("defaultApp")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let default_app = match requested {
+        "claude" if claude => "claude",
+        "chatgpt" if chatgpt => "chatgpt",
+        "grok" if grok => "grok",
+        _ => "",
+    };
+    serde_json::json!({
+        "apps": { "claude": claude, "chatgpt": chatgpt, "grok": grok },
+        "defaultApp": default_app,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +120,41 @@ mod tests {
         // Unknown provider ids and hostile links stay rejected.
         assert!(validate_chat_url("https://claude.ai/chat/abc", "pirate").is_err());
         assert!(validate_chat_url("http://claude.ai/chat/abc", "claude").is_err());
+    }
+
+    #[test]
+    fn launch_apps_follow_the_saved_choice_and_keep_one_on() {
+        let fresh = launch_apps(&serde_json::json!({}));
+        assert_eq!(fresh["apps"]["claude"], true);
+        assert_eq!(fresh["apps"]["chatgpt"], true);
+        assert_eq!(fresh["apps"]["grok"], true);
+        assert_eq!(fresh["defaultApp"], "");
+
+        // The old Show Grok flag does not hide Grok once the app list is the control.
+        let legacy = launch_apps(&serde_json::json!({ "grok": false }));
+        assert_eq!(legacy["apps"]["grok"], true);
+        let hidden = launch_apps(&serde_json::json!({
+            "apps": { "claude": true, "chatgpt": true, "grok": false }
+        }));
+        assert_eq!(hidden["apps"]["grok"], false);
+
+        let repaired = launch_apps(&serde_json::json!({
+            "apps": { "claude": false, "chatgpt": false, "grok": false }
+        }));
+        assert_eq!(repaired["apps"]["claude"], true);
+        assert_eq!(repaired["apps"]["chatgpt"], false);
+
+        let cleared = launch_apps(&serde_json::json!({
+            "apps": { "claude": true, "chatgpt": false, "grok": true },
+            "defaultApp": "chatgpt"
+        }));
+        assert_eq!(cleared["defaultApp"], "");
+
+        let kept = launch_apps(&serde_json::json!({
+            "apps": { "claude": false, "chatgpt": true, "grok": false },
+            "defaultApp": "chatgpt"
+        }));
+        assert_eq!(kept["apps"]["claude"], false);
+        assert_eq!(kept["defaultApp"], "chatgpt");
     }
 }

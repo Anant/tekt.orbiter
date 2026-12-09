@@ -58,7 +58,8 @@ row_density:
     about as many here; an early build showed four.
 project_detail_actions: [Add related chat, Open project, Open coding tool (code providers only)]
 preferences:
-  - { id: grok,       control: switch, label: Show Grok }
+  - { id: apps,      control: switches, label: Apps, note: "Claude, ChatGPT, Grok. At least one on. Optional default. Icons on each row." }
+  - { id: grok-bot,  control: note, label: Grok Bot, note: "No list or open link observed, so it cannot be turned on." }
   - { id: robot,      control: switch, label: 3D robot }
   groups:
     - id: connect-link

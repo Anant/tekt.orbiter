@@ -6,8 +6,8 @@
 // runs again inside a tab on the provider, where the requests are same-origin with the signed-in
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
-import { api, findOrbit, sendInBatches, stored } from './orbit.js';
-import { SCANNERS, agreedChatSweep, asker, isIncomplete, newContext, notesOf, projectSweep } from './providers.js';
+import { api, findOrbit, readApps, sendInBatches, stored } from './orbit.js';
+import { NEW_CHATS, SCANNERS, agreedChatSweep, asker, isIncomplete, newContext, notesOf, projectSweep, scannersFor } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -184,9 +184,22 @@ async function runImport() {
     const problems = [];
     const counts = [];
     const trace = [];
+    let appChoice = null;
+    try {
+      appChoice = await readApps(port, token);
+    } catch (failure) {
+      // A rejected token has to stop the import. Any other miss still reads every app, and says so.
+      if (/Pair it again/.test(failure.message ?? '')) throw failure;
+      problems.push(`could not read which apps are on (${failure.message}), so every app was read.`);
+    }
+    if (appChoice?.apps) {
+      for (const provider of NEW_CHATS) {
+        if (appChoice.apps[provider.id] === false) problems.push(`${provider.name} is off, so it was not read.`);
+      }
+    }
     // Shared across the lists of one import: a project list often knows which chats belong to it.
     const context = newContext();
-    for (const scanner of SCANNERS) {
+    for (const scanner of scannersFor(appChoice?.apps)) {
       const progress = extra =>
         report({ running: true, provider: scanner.label, added, skipped, linked, renamed, removed, ...extra });
       await progress({ found: 0 });

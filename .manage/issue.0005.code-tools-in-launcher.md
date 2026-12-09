@@ -25,7 +25,14 @@ tool still keeps its **Open coding tool** button.
 
 ## Ruled out
 
-Nothing yet. The question is sequencing, not design.
+Guessing a session file format or a web list. Neither has been specified. The open questions
+in the issue comments are why this stays unbuilt.
+
+## Gap recorded 2026-12-09
+
+Not built in the provider-parity slice. The decisions in the issue comments are still open: a
+stable session id, how local sessions would be enumerated, and what open means for a saved
+coding session. The launcher still shows web chat only. No importer was added.
 
 ## Done when
 

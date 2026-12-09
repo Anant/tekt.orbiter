@@ -73,6 +73,31 @@ export const NEW_CHATS = [
   { id: 'grok', name: 'Grok', url: 'https://grok.com/' },
 ];
 
+/** Same paths as `src/provider-mark.tsx`. A test fails if the two copies drift. */
+export const MARKS = {
+  claude: 'M12 2.4 13.7 9.1 20.6 12 13.7 14.9 12 21.6 10.3 14.9 3.4 12 10.3 9.1Z',
+  chatgpt: 'M5 5.5h14a2 2 0 0 1 2 2v7.2a2 2 0 0 1-2 2H10l-4.2 3.6v-3.6H5a2 2 0 0 1-2-2V7.5a2 2 0 0 1 2-2Z',
+  grok: 'M12 3.2 19.2 7.4 19.2 16.6 12 20.8 4.8 16.6 4.8 7.4Z',
+  'grok-bot': 'M8 7.2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM9.2 11.2h1.6v1.6H9.2ZM13.2 11.2h1.6v1.6H13.2Z',
+};
+
+/** Shown on an import report. These lists have not been observed, so nothing is requested. */
+export const NOT_INDEXED = 'Not indexed: Grok projects, Grok Bot, and Claude bots. No list or bot field has been observed.';
+
+export function providerMark(id) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '12');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('fill', 'currentColor');
+  path.setAttribute('fill-rule', 'evenodd');
+  path.setAttribute('d', MARKS[id] || '');
+  svg.append(path);
+  return svg;
+}
+
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /** Keys these services have been seen to hold their lists under, most likely first. */
@@ -174,7 +199,7 @@ function rememberLinks(context, projectId, row) {
 }
 
 /** A fresh set of cross-list findings for one import. */
-export const newContext = () => ({ links: new Map() });
+export const newContext = () => ({ links: new Map(), bots: new Set() });
 
 /** Accepts an ISO string or epoch seconds, which the two services use interchangeably. */
 function toMillis(value) {
@@ -330,15 +355,22 @@ async function chatgptHeaders(ask) {
 async function chatgptChats(ask, onProgress, context = newContext()) {
   const headers = await chatgptHeaders(ask);
   const signed = (url, extra) => ask(url, { ...headers, ...extra });
-  return pages(
+  let looseBots = 0;
+  const found = await pages(
     signed,
     'https://chatgpt.com/backend-api/conversations?order=updated',
     row => {
       if (typeof row?.id !== 'string') return null;
       const id = `chatgpt-${row.id}`;
       const gizmo = projectReference(row);
-      // Only a project gizmo files a chat; a custom GPT is not a project.
-      const project = gizmo.startsWith('g-p-') ? `chatgpt-${gizmo}` : (context.links.get(id) ?? '');
+      // A project gizmo files the chat under that project. A custom bot files it only when the
+      // project list already named that bot — a gizmo id on its own is not a second request.
+      const botId = isCustomGizmo(gizmo) ? `chatgpt-${gizmo}` : '';
+      let project = '';
+      if (gizmo.startsWith('g-p-')) project = `chatgpt-${gizmo}`;
+      else if (botId && context.bots?.has(botId)) project = botId;
+      else project = context.links.get(id) ?? '';
+      if (!project && botId) looseBots += 1;
       return {
         id,
         type: 'chat',
@@ -353,31 +385,46 @@ async function chatgptChats(ask, onProgress, context = newContext()) {
     [],
     new Set(),
   );
+  if (looseBots) {
+    const one = looseBots === 1;
+    annotate(found, `${looseBots} chat${one ? '' : 's'} started in a custom bot the project list did not name, so ${one ? 'it was' : 'they were'} not filed under a bot`);
+  }
+  return found;
 }
 
 /**
  * ChatGPT projects are gizmos whose ids begin `g-p-`, listed by the same endpoint the sidebar uses.
  * No public source documents it, so more than one known path is tried and only `g-p-` ids are
- * accepted — a custom GPT is never mistaken for a project. If none of them answers, the import says
- * so instead of quietly skipping them.
+ * accepted. A gizmo id that does not start `g-p-` is a custom bot already in that same response,
+ * saved as a project with a bot tag. Anything else is left out. If none of the paths answers,
+ * the import says so instead of quietly skipping them.
  */
 const PROJECT_PATHS = [
   'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar',
   'https://chatgpt.com/backend-api/gizmos/bootstrap',
 ];
+const GIZMO_ID = /^g-[A-Za-z0-9-]{1,48}$/;
+
+function isCustomGizmo(id) {
+  return typeof id === 'string' && GIZMO_ID.test(id) && !id.startsWith('g-p-');
+}
 
 function chatgptProject(row) {
   const gizmo = row?.gizmo?.gizmo ?? row?.gizmo ?? row;
   const id = gizmo?.id ?? row?.id;
-  if (typeof id !== 'string' || !id.startsWith('g-p-')) return null;
-  return {
+  if (typeof id !== 'string' || !GIZMO_ID.test(id)) return null;
+  const bot = isCustomGizmo(id);
+  if (!bot && !id.startsWith('g-p-')) return null;
+  const item = {
     id: `chatgpt-${id}`,
     type: 'project',
     provider: 'chatgpt',
-    title: title(gizmo?.display?.name ?? gizmo?.name ?? row?.title, 'Project'),
-    url: `https://chatgpt.com/g/${id}/project`,
+    title: title(gizmo?.display?.name ?? gizmo?.name ?? row?.title, bot ? 'Bot' : 'Project'),
+    url: bot ? `https://chatgpt.com/g/${id}` : `https://chatgpt.com/g/${id}/project`,
     updated: toMillis(gizmo?.updated_at ?? row?.update_time ?? row?.updated_at),
   };
+  if (bot) item.tags = ['bot'];
+  return item;
 }
 
 async function chatgptProjects(ask, onProgress, context = newContext()) {
@@ -401,6 +448,7 @@ async function chatgptProjects(ask, onProgress, context = newContext()) {
           if (!item || seen.has(item.id)) continue;
           seen.add(item.id);
           found.push(item);
+          if (item.tags?.includes('bot')) context.bots?.add(item.id);
           rememberLinks(context, item.id, row);
         }
         onProgress(found.length);
@@ -432,8 +480,9 @@ async function chatgptProjects(ask, onProgress, context = newContext()) {
 
 /**
  * grok.com pages its history with `pageToken` / `nextPageToken`, not offset. The page size is the
- * one the grok.com app itself asks for. Only the conversation id, title and timestamps are read;
- * a response that is not that list fails here rather than being mined for some other array.
+ * one the grok.com app itself asks for. Only the conversation id, title and timestamps are read.
+ * No project list and no bot field have been observed, so neither is requested. A response that
+ * is not the conversation list fails here rather than being mined for some other array.
  */
 const GROK_PAGE = 60;
 
@@ -537,9 +586,16 @@ export function agreedChatSweep(provider, first, second) {
   return { items: second, sweep: { provider, type: 'chat' }, reason: null };
 }
 
+/** Scanners whose app is on. A missing choice reads every app and the caller says why. */
+export function scannersFor(apps) {
+  if (!apps || typeof apps !== 'object') return SCANNERS;
+  return SCANNERS.filter(scanner => apps[scanner.provider] !== false);
+}
+
 export const SCANNERS = [
   {
     id: 'claude-projects',
+    provider: 'claude',
     sweeps: { provider: 'claude', type: 'project' },
     label: 'Claude projects',
     origin: 'https://claude.ai/*',
@@ -549,6 +605,7 @@ export const SCANNERS = [
   },
   {
     id: 'claude-chats',
+    provider: 'claude',
     confirm: 'claude',
     label: 'Claude chats',
     origin: 'https://claude.ai/*',
@@ -558,6 +615,7 @@ export const SCANNERS = [
   },
   {
     id: 'chatgpt-projects',
+    provider: 'chatgpt',
     sweeps: { provider: 'chatgpt', type: 'project' },
     label: 'ChatGPT projects',
     origin: 'https://chatgpt.com/*',
@@ -567,6 +625,7 @@ export const SCANNERS = [
   },
   {
     id: 'chatgpt-chats',
+    provider: 'chatgpt',
     confirm: 'chatgpt',
     label: 'ChatGPT chats',
     origin: 'https://chatgpt.com/*',
@@ -576,6 +635,7 @@ export const SCANNERS = [
   },
   {
     id: 'grok-chats',
+    provider: 'grok',
     confirm: 'grok',
     label: 'Grok chats',
     origin: 'https://grok.com/*',

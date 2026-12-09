@@ -15,6 +15,82 @@ export function validateChatUrl(value, provider) {
 }
 export function searchItems(items, query, provider = 'all', type = 'all') {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return items.filter(item => (provider === 'all' || item.provider === provider) && (type === 'all' || item.type === type) && words.every(word => `${item.title} ${item.note || ''} ${item.provider} ${item.folder || ''}`.toLowerCase().includes(word)))
+  return items.filter(item => (provider === 'all' || item.provider === provider) && (type === 'all' || item.type === type) && words.every(word => `${item.title} ${item.note || ''} ${item.provider} ${item.folder || ''} ${tagsOf(item)}`.toLowerCase().includes(word)))
     .sort((a,b) => (b.pinned - a.pinned) || b.updated - a.updated);
+}
+
+const LAUNCH_IDS = ['claude', 'chatgpt', 'grok'];
+
+function tagsOf(item) {
+  return Array.isArray(item?.tags) ? item.tags.join(' ') : '';
+}
+
+/** A project row that is a bot. The icon is the marker; the title stays the provider's name. */
+export function isBot(item) {
+  return Array.isArray(item?.tags) && item.tags.includes('bot');
+}
+
+/**
+ * Which launcher apps are on.
+ *
+ * An older workspace has no `apps` object. Claude, ChatGPT, and Grok all start on: Grok chats
+ * were already imported while the old Show Grok switch only hid the launcher, and that switch
+ * is not a choice we can tell from the default. Turning an app off in `apps` is what hides it.
+ * A save that turned every app off is repaired to Claude: one app has to stay on.
+ */
+export function appSettings(settings) {
+  const stored = settings?.apps;
+  const hasStored = !!stored && typeof stored === 'object' && !Array.isArray(stored);
+  const apps = {
+    claude: hasStored ? stored.claude !== false : true,
+    chatgpt: hasStored ? stored.chatgpt !== false : true,
+    grok: hasStored ? stored.grok !== false : true,
+  };
+  if (!apps.claude && !apps.chatgpt && !apps.grok) apps.claude = true;
+  const requested = typeof settings?.defaultApp === 'string' ? settings.defaultApp : '';
+  const defaultApp = apps[requested] ? requested : '';
+  return { apps, defaultApp, grok: apps.grok };
+}
+
+const APP_NAMES = { claude: 'Claude', chatgpt: 'ChatGPT', grok: 'Grok' };
+
+/** Turn an app on or off, or set the optional default. Refuses to turn the last one off. */
+export function changeApp(settings, id, action) {
+  const current = appSettings(settings);
+  const apps = { ...current.apps };
+  if (!LAUNCH_IDS.includes(id)) {
+    return { apps, defaultApp: current.defaultApp, grok: apps.grok, ok: false, reason: 'That app is not one Orbiter can turn on.' };
+  }
+  if (action === 'default') {
+    if (!apps[id]) {
+      return { apps, defaultApp: current.defaultApp, grok: apps.grok, ok: false, reason: `Turn ${APP_NAMES[id]} on before making it the default.` };
+    }
+    const defaultApp = current.defaultApp === id ? '' : id;
+    return { apps, defaultApp, grok: apps.grok, ok: true, reason: '' };
+  }
+  if (apps[id]) {
+    if (LAUNCH_IDS.filter(app => apps[app]).length <= 1) {
+      return { apps, defaultApp: current.defaultApp, grok: apps.grok, ok: false, reason: 'At least one app stays on.' };
+    }
+    apps[id] = false;
+    return { apps, defaultApp: current.defaultApp === id ? '' : current.defaultApp, grok: apps.grok, ok: true, reason: '' };
+  }
+  apps[id] = true;
+  return { apps, defaultApp: current.defaultApp, grok: apps.grok, ok: true, reason: '' };
+}
+
+/** Web apps that are on, with the default first. New chat uses this list. */
+export function launchApps(settings) {
+  const { apps, defaultApp } = appSettings(settings);
+  const list = providers.filter(provider => provider.kind === 'web' && apps[provider.id]);
+  if (!defaultApp) return list;
+  return [...list.filter(provider => provider.id === defaultApp), ...list.filter(provider => provider.id !== defaultApp)];
+}
+
+/** Find filters: apps that are on, plus an app that is off but still has saved rows. */
+export function filterApps(settings, items) {
+  const launch = launchApps(settings);
+  const seen = new Set(launch.map(provider => provider.id));
+  const extra = providers.filter(provider => provider.kind === 'web' && !seen.has(provider.id) && items.some(item => item.provider === provider.id));
+  return [...launch, ...extra];
 }

@@ -49,3 +49,10 @@ The original intent stays: Grok conversations imported and saved like Claude and
 - Still open here: Grok projects (#83) and Grok Bot, which #83 tracks as a project with a `bot:` prefix or a bot icon.
 - The ruled-out line about scheduling Grok ahead of ChatGPT and Claude no longer applies: Grok is scheduled alongside them in roadmap chunk C.
 - Check progress against the #90 provider × feature checklist.
+
+## Gap recorded 2026-12-09
+
+Grok chat import is in the extension. Grok projects and Grok Bot were not given a scanner:
+`.knowledge/provider.web.endpoints.md` still has no observed list for either, and a guessed
+endpoint is ruled out. A custom bot is represented with a bot icon where a provider list already
+names it (ChatGPT gizmos in the project sidebar). That signal does not exist for Grok.

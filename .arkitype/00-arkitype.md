@@ -44,7 +44,9 @@ SITE PROFILE:
   launcher_shows: web                          # kind == web only; see open_decisions in 04
 
   feature_toggles:
-    grok:    { default: false, effect: "adds Grok to the launcher" }
+    grok:    { default: true, effect: "mirrored from apps.grok. The old Show Grok switch is not read as an off switch" }
+    apps:    { default: { claude: true, chatgpt: true, grok: true }, effect: "each launcher app can be turned off; one stays on" }
+    defaultApp: { default: "", effect: "optional; that app is offered first. Cleared when the app is off" }
     robot:   { default: true,  effect: "3D robot; off loads a flat mark and never fetches Three.js" }
     compact: { default: false, effect: "derived from window width, not user-set" }
 
