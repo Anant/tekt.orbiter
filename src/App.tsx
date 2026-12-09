@@ -66,7 +66,7 @@ export default function App() {
   const [settle,setSettle]=useState(0);
   const expandedRef=useRef(expanded);expandedRef.current=expanded;
   const [placement,setPlacement]=useState({above:false,shift:0,pill:0});
-  const placed=useRef({above:false,shift:0}),clickTimer=useRef<number|undefined>(undefined),home=useRef<{x:number;y:number;shift:number;above:boolean;opened:{x:number;y:number}}|null>(null),lastSet=useRef<{x:number;y:number}|null>(null),lastSize=useRef<{w:number;h:number}|null>(null),holdPlace=useRef(false),holdTimer=useRef<number|undefined>(undefined);
+  const placed=useRef({above:false,shift:0}),clickTimer=useRef<number|undefined>(undefined),home=useRef<{x:number;y:number;shift:number;above:boolean;opened:{x:number;y:number}}|null>(null),lastSet=useRef<{x:number;y:number}|null>(null),lastSize=useRef<{w:number;h:number}|null>(null),holdPlace=useRef(false),holdTimer=useRef<number|undefined>(undefined),placeStamp=useRef(0);
   const [modal,setModal]=useState<'chat'|'project'|null>(null);
   const [draft,setDraft]=useState(blank);
   const [error,setError]=useState('');
@@ -105,6 +105,7 @@ export default function App() {
   const removedIds=useRef<string[]>([]);
   const dataRef=useRef(data); dataRef.current=data;
   const capsRef=useRef(caps); capsRef.current=caps;
+  const hostOs=()=>capsRef.current?.os??(mac?'macos':/Win/i.test(navigator.platform||'')?'windows':'linux');
   const readyRef=useRef(ready); readyRef.current=ready;
   // Web chat only for now. The Claude Code and Codex launcher stays in the native code and in
   // saved projects; showing it again is tracked in issue #5.
@@ -181,6 +182,8 @@ export default function App() {
     if(!native)return;
     void (async()=>{
       const w=getCurrentWindow();
+      const stamp=placeStamp.current;
+      const stale=()=>placeStamp.current!==stamp;
       try{
         // A window opened taller than the screen is maximised by KWin and others, and a maximised
         // window ignores every setSize after it. Start collapsed (tauri.conf.json), and undo it anyway.
@@ -225,21 +228,23 @@ export default function App() {
         placed.current={above:next.above,shift:next.shift};
         setPlacement({...placed.current,pill:Math.max(-limit,Math.min(next.shift,limit))});
         lastSet.current={x:next.x,y:next.y};lastSize.current={w:width,h:next.height};
-        if(settled)return;
+        if(settled||stale())return;
         if(sized){if(!positioned)await w.setPosition(new LogicalPosition(next.x,next.y));}
         // The window manager keeps a window inside the screen by the size it last saw, so a window that
         // is still tall when moved low gets pushed back up: shrink, wait for the size to land, then move.
+        // A shortcut during that wait has already moved the pill; this pass must not put it back.
         else if(next.height<before.height){
           await w.setSize(new LogicalSize(width,next.height));
-          for(let i=0;i<15&&Math.abs((await w.outerSize()).toLogical(s).height-next.height)>1;i++)await new Promise(r=>setTimeout(r,16));
+          for(let i=0;i<15&&!stale()&&Math.abs((await w.outerSize()).toLogical(s).height-next.height)>1;i++)await new Promise(r=>setTimeout(r,16));
+          if(stale())return;
           await w.setPosition(new LogicalPosition(next.x,next.y));
         }
-        else{await w.setPosition(new LogicalPosition(next.x,next.y));await w.setSize(new LogicalSize(width,next.height));}
+        else{await w.setPosition(new LogicalPosition(next.x,next.y));if(stale())return;await w.setSize(new LogicalSize(width,next.height));}
         // Remember the collapsed robot, which is the place a later launch should come back to.
         // On Windows the logical value is not enough: restore multiplies it by whichever screen
         // the window starts on, so the physical corner is remembered beside it.
-        if(!expanded&&readyRef.current){
-          const physical=capsRef.current?.os==='windows'?{windowPhysicalX:Math.round(next.x*s),windowPhysicalY:Math.round(next.y*s)}:null;
+        if(!expanded&&readyRef.current&&!stale()){
+          const physical=hostOs()==='windows'?{windowPhysicalX:Math.round(next.x*s),windowPhysicalY:Math.round(next.y*s)}:null;
           setData(d=>{
             const same=d.settings.windowX===next.x&&d.settings.windowY===next.y&&(!physical||(d.settings.windowPhysicalX===physical.windowPhysicalX&&d.settings.windowPhysicalY===physical.windowPhysicalY));
             return same?d:{...d,settings:{...d.settings,windowX:next.x,windowY:next.y,...physical}};
@@ -254,9 +259,12 @@ export default function App() {
     // component made itself are ignored, so placing the window never feeds back into another pass.
     let timer:number|undefined;
     const moved=getCurrentWindow().onMoved(({payload})=>{window.clearTimeout(timer);timer=window.setTimeout(async()=>{
-      if(holdPlace.current||expandedRef.current)return;
+      if(expandedRef.current)return;
       const q=payload.toLogical(await getCurrentWindow().scaleFactor()),l=lastSet.current;
-      if(!l||Math.abs(q.x-l.x)>=2||Math.abs(q.y-l.y)>=2){const physical=capsRef.current?.os==='windows'?{windowPhysicalX:payload.x,windowPhysicalY:payload.y}:null;setSettle(n=>n+1);setData(d=>({...d,settings:{...d.settings,windowX:q.x,windowY:q.y,...physical}}));}
+      // The shortcut's own report can disagree by a few pixels on GTK. A drag in the same moment
+      // does not: it leaves the place the shortcut asked for. Only the near echo is dropped.
+      if(holdPlace.current&&l&&Math.abs(q.x-l.x)<8&&Math.abs(q.y-l.y)<8)return;
+      if(!l||Math.abs(q.x-l.x)>=2||Math.abs(q.y-l.y)>=2){const physical=hostOs()==='windows'?{windowPhysicalX:payload.x,windowPhysicalY:payload.y}:null;setSettle(n=>n+1);setData(d=>({...d,settings:{...d.settings,windowX:q.x,windowY:q.y,...physical}}));}
     },250);});
     return()=>{window.clearTimeout(timer);void moved.then(stop=>stop());};
   },[]);
@@ -286,7 +294,8 @@ export default function App() {
       const scale=await w.scaleFactor();
       const size=(await w.outerSize()).toLogical(scale);
       const {windowPhysicalX,windowPhysicalY}=dataRef.current.settings;
-      if(capsRef.current?.os==='windows'&&Number.isFinite(windowPhysicalX)&&Number.isFinite(windowPhysicalY)){
+      const os=hostOs();
+      if(os==='windows'&&Number.isFinite(windowPhysicalX)&&Number.isFinite(windowPhysicalY)){
         const physical=found.map(monitor=>({
           scale:monitor.scaleFactor||1,
           bounds:{x:monitor.position.x,y:monitor.position.y,width:monitor.size.width,height:monitor.size.height},
@@ -338,9 +347,10 @@ export default function App() {
   useEffect(()=>{
     if(!native)return;
     const w=getCurrentWindow();
-    let stop:(()=>void)|undefined;
     const move=async()=>{
-      const os=capsRef.current?.os??(mac?'macos':/Win/i.test(navigator.platform)?'windows':'linux');
+      if(!readyRef.current){setNotice('Orbiter is still opening, so the pill stayed put. Press the shortcut again.');return;}
+      placeStamp.current+=1;
+      const os=hostOs();
       const wayland=capsRef.current?.session==='wayland';
       let pointer:{x:number;y:number}|null=null;
       let pointerScale:number|null=os==='windows'?null:1;
@@ -384,12 +394,12 @@ export default function App() {
           }catch{anchor={x:rect.left+rect.width/2,y:rect.top+rect.height/2};}
         }
       }
-      const place=pillPlace(dataRef.current.settings.pillPlace);
-      const next=placePill({place,monitors,pointer,focus,window:{width:outer.width,height:outer.height},anchor,pointerScale,macosBounds:os==='macos'});
+      const chosen=pillPlace(dataRef.current.settings.pillPlace);
+      const next=placePill({place:chosen,monitors,pointer,focus,window:{width:outer.width,height:outer.height},anchor,pointerScale,macosBounds:os==='macos'});
       if(!next){
         setNotice(wayland&&!pointer
           ?'On this Wayland session the cursor position is not available, so the pill stayed put.'
-          :place==='cursor'&&!pointer
+          :chosen==='cursor'&&!pointer
             ?'Could not read the cursor, so the pill stayed put.'
             :'Could not tell which screen is active, so the pill stayed put.');
         return;
@@ -413,12 +423,13 @@ export default function App() {
       const kept=expandedRef.current?place({anchor:anchorOf({x:next.logicalX,y:next.logicalY,width:outer.width,height:outer.height,stage,pad:WINDOW_PAD,shift:placed.current.shift,above:placed.current.above}),pad:WINDOW_PAD,width:outer.width,height:collapsedHeight,stage,expanded:false,area:next.area,reach:(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth??outer.width)*ROBOT_REACH,keep:Math.round(stage*ROBOT_REACH)}):{x:next.logicalX,y:next.logicalY};
       const physical=os==='windows'?(expandedRef.current?{windowPhysicalX:Math.round(kept.x*next.scale),windowPhysicalY:Math.round(kept.y*next.scale)}:{windowPhysicalX:next.x,windowPhysicalY:next.y}):null;
       setData(d=>d.settings.windowX===kept.x&&d.settings.windowY===kept.y&&(!physical||(d.settings.windowPhysicalX===physical.windowPhysicalX&&d.settings.windowPhysicalY===physical.windowPhysicalY))?d:{...d,settings:{...d.settings,windowX:kept.x,windowY:kept.y,...physical}});
+      if(next.fellBack)setNotice('Could not read the cursor, so the pill went to the center of that screen.');
       // Show and unminimize are not granted to the webview. The native side reveals a window
-      // the tray hid, without opening the panel or taking the keyboard.
-      await invoke('reveal_pill').catch(()=>{});
+      // the tray hid, without opening the panel. A reveal failure leaves the new position.
+      await invoke('reveal_pill').catch(error=>setNotice(`The pill was moved, but it could not be shown: ${error instanceof Error?error.message:String(error)}`));
     };
-    void listen('move-pill',()=>{void move().catch(error=>setNotice(`Could not move the pill: ${error instanceof Error?error.message:String(error)}`));}).then(unlisten=>{stop=unlisten;});
-    return()=>{window.clearTimeout(holdTimer.current);holdPlace.current=false;stop?.();};
+    const subscription=listen('move-pill',()=>{void move().catch(error=>setNotice(`Could not move the pill: ${error instanceof Error?error.message:String(error)}`));});
+    return()=>{window.clearTimeout(holdTimer.current);holdPlace.current=false;void subscription.then(unlisten=>unlisten());};
   },[]);
   useEffect(()=>{
     if(!native)return;

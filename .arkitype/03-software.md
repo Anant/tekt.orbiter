@@ -10,7 +10,7 @@ commands:
   capabilities:     { returns: "{ os, shortcut, shortcut_label, move_shortcut, move_shortcut_label }", purpose: what this platform supports }
   screen_pointer:   { returns: "{ x, y, points } or null", purpose: "the cursor, in points on macOS and physical pixels on Windows. Null on Linux; the window then asks Tao, and ignores Wayland's false (0, 0)." }
   focused_point:    { returns: "{ x, y, points } or null", purpose: "center of the focused window, physical pixels, Windows only. Elsewhere null — the pointer is the active screen." }
-  reveal_pill:      { behaviour: "show a window the tray hid. Does not open Find and does not take the keyboard. The webview is not granted show or unminimize." }
+  reveal_pill:      { behaviour: "show a window the tray hid. Does not open Find. On Windows the show does not activate the window. macOS and Linux use the platform show, which may focus it. The webview is not granted show or unminimize." }
   load_data:        { returns: workspace JSON, purpose: read the whole workspace }
   save_data:
     args: { json: string, removed: "string[]" }

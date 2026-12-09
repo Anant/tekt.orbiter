@@ -221,7 +221,7 @@ function activeScreen(monitors, pointer, focus) {
  *   pointerScale?: number | null,
  *   macosBounds?: boolean,
  * }} args
- * @returns {{ x: number, y: number, logicalX: number, logicalY: number, scale: number, place: string, area: { left: number, top: number, right: number, bottom: number } } | null}
+ * @returns {{ x: number, y: number, logicalX: number, logicalY: number, scale: number, place: string, fellBack: boolean, area: { left: number, top: number, right: number, bottom: number } } | null}
  */
 export function placePill({
   place,
@@ -237,7 +237,11 @@ export function placePill({
   if (!PILL_PLACES.some(item => item.id === place)) return null;
   if (!Array.isArray(monitors) || !monitors.length) return null;
   if (!(win?.width > 0) || !(win?.height > 0)) return null;
-  if (place === 'cursor' && !finitePoint(pointer)) return null;
+  // Under the cursor needs a pointer. When only the focused window is known, the pill goes to
+  // the centre of that screen instead of staying on the old one. Neither point means no move.
+  const cursorFallback = place === 'cursor' && !finitePoint(pointer);
+  if (cursorFallback && !finitePoint(focus)) return null;
+  const mode = cursorFallback ? 'center' : place;
   const scaleOfPointer = pointerScale == null ? null : (pointerScale > 0 ? pointerScale : 1);
   const into = (point) => {
     if (!finitePoint(point)) return null;
@@ -264,11 +268,11 @@ export function placePill({
   const bottom = top + workHeight;
   let x;
   let y;
-  if (place === 'cursor') {
+  if (mode === 'cursor') {
     const at = into(pointer);
     x = at.x - anchorX;
     y = at.y - anchorY;
-  } else if (place === 'center') {
+  } else if (mode === 'center') {
     x = left + (workWidth - width) / 2;
     y = top + (workHeight - height) / 2;
   } else {
@@ -276,10 +280,15 @@ export function placePill({
     x = place.endsWith('right') ? right - width - inset : left + inset;
     y = place.startsWith('bottom') ? bottom - height - inset : top + inset;
   }
-  x = clamp(x, left, right - width);
-  y = clamp(y, top, bottom - height);
-  x = Math.round(x);
-  y = Math.round(y);
+  // Round inside the integer range that still fits. Rounding the clamped edge of a fractional
+  // scale (412.5px in a work area that ends at 1920) would step one pixel back out.
+  const snapInside = (value, low, limit) => {
+    if (!(limit >= low)) return Math.round(low);
+    const rounded = Math.round(clamp(value, low, limit));
+    return Math.min(Math.floor(limit), Math.max(Math.ceil(low), rounded));
+  };
+  x = snapInside(x, left, right - width);
+  y = snapInside(y, top, bottom - height);
   const logicalX = scaleOfPointer == null ? x / host.scale : x;
   const logicalY = scaleOfPointer == null ? y / host.scale : y;
   const toLogical = (value) => scaleOfPointer == null ? value / host.scale : value;
@@ -290,6 +299,7 @@ export function placePill({
     logicalY,
     scale: host.scale,
     place,
+    fellBack: cursorFallback,
     area: { left: toLogical(left), top: toLogical(top), right: toLogical(right), bottom: toLogical(bottom) },
   };
 }
@@ -311,7 +321,9 @@ export function restorePhysical({ saved, monitors, width, height }) {
     const tall = height * scale;
     const ax = saved.x + wide / 2;
     const ay = saved.y + Math.min(48 * scale, tall);
-    const area = monitor.bounds && monitor.bounds.width > 0 ? monitor.bounds : monitor.work;
+    // The work area is the bar the window has to clear. Full bounds would accept a corner the
+    // taskbar has since grown over, and the logical path used to reject that.
+    const area = monitor.work && monitor.work.width > 0 && monitor.work.height > 0 ? monitor.work : monitor.bounds;
     return !!area && ax >= area.x && ax <= area.x + area.width && ay >= area.y && ay <= area.y + area.height;
   });
   if (!host) return null;

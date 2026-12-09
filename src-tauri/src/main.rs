@@ -124,18 +124,48 @@ fn focused_point() -> Option<screen::ScreenPoint> {
 
 /// Shows a window the tray hid. The webview is not allowed to show or unminimize itself, and
 /// this must not emit `open-launcher` — the move shortcut places the pill, it does not open Find.
+/// On Windows the show does not activate the window, so it does not take the keyboard.
 #[tauri::command]
-fn reveal_pill(app: tauri::AppHandle) {
+fn reveal_pill(app: tauri::AppHandle) -> Result<(), String> {
     let Some(window) = app.get_webview_window("main") else {
-        return;
+        return Err("The companion window is not open.".into());
     };
-    let minimized = window.is_minimized().unwrap_or(false);
-    if minimized {
-        let _ = window.unminimize();
+    #[cfg(windows)]
+    {
+        show_without_activating(&window)?;
     }
-    if minimized || !window.is_visible().unwrap_or(false) {
-        let _ = window.show();
+    #[cfg(not(windows))]
+    {
+        if window.is_minimized().unwrap_or(false) {
+            window.unminimize().map_err(|e| e.to_string())?;
+        }
+        if !window.is_visible().unwrap_or(false) {
+            window.show().map_err(|e| e.to_string())?;
+        }
     }
+    if !window.is_visible().unwrap_or(false) {
+        return Err("The pill was moved, but the window could not be shown.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn show_without_activating(window: &tauri::WebviewWindow) -> Result<(), String> {
+    const SW_SHOWNOACTIVATE: i32 = 4;
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd: i32) -> i32;
+    }
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    // `HWND` is a pointer-sized handle. Copying the bits avoids taking the `windows` crate
+    // on as a direct dependency just to name the type.
+    let raw: *mut std::ffi::c_void = unsafe { std::mem::transmute_copy(&hwnd) };
+    // The return is the previous visibility, not a failure. A still-hidden window is the failure.
+    unsafe { ShowWindow(raw, SW_SHOWNOACTIVATE) };
+    if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(false) {
+        return Err("The pill was moved, but the window could not be shown.".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]

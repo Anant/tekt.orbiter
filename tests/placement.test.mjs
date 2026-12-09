@@ -387,8 +387,12 @@ test('a monitor to the left, with its own scale, and a focus fallback when the p
     pointerScale: 1,
   });
   assert.equal(pointed.scale, 2);
-  // Under the cursor cannot invent a pointer from the focused window.
-  assert.equal(placePill({ place: 'cursor', monitors, pointer: null, focus: { x: 400, y: 400 }, window: pill, anchor, pointerScale: 1 }), null);
+  // No pointer: the focused window's screen still gets the pill, at its centre, and that is said.
+  const aimed = placePill({ place: 'cursor', monitors, pointer: null, focus: { x: 400, y: 400 }, window: pill, anchor, pointerScale: 1 });
+  assert.equal(aimed.fellBack, true);
+  assert.equal(aimed.scale, 1);
+  assert.equal(aimed.logicalX, Math.round((1920 - 330) / 2));
+  assert.equal(placePill({ place: 'cursor', monitors, pointer: null, focus: null, window: pill, anchor, pointerScale: 1 }), null);
   assert.equal(placePill({ place: 'center', monitors: [], pointer: { x: 1, y: 1 }, window: pill, anchor }), null);
   assert.equal(placePill({ place: 'nope', monitors, pointer: { x: 1, y: 1 }, window: pill, anchor, pointerScale: 1 }), null);
 });
@@ -431,6 +435,17 @@ test('a Windows physical memory comes back on the 150% screen it was moved to', 
   // The logical reading of that corner is 1296. Restoring it on the 100% screen would not be this.
   assert.ok(1944 / 1.5 < 1920);
   assert.equal(restorePhysical({ saved: { x: -8000, y: 24 }, monitors, width: 330, height: 270 }), null);
+  // A taskbar that has since taken the top of the screen: the probe sits in the bounds but not
+  // the work area, so the physical memory is not used.
+  const barred = [{ scale: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, work: { x: 0, y: 80, width: 1920, height: 1000 } }];
+  assert.equal(restorePhysical({ saved: { x: 16, y: 16 }, monitors: barred, width: 330, height: 270 }), null);
+});
+
+test('rounding a fractional scale does not step back out of the work area', () => {
+  const monitors = [{ scale: 1.25, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, work: { x: 0, y: 0, width: 1920, height: 1080 } }];
+  const at = placePill({ place: 'top-right', monitors, pointer: { x: 100, y: 100 }, window: { width: 330, height: 200 }, anchor, margin: 0 });
+  assert.equal(at.x, Math.floor(1920 - 330 * 1.25));
+  assert.ok(at.x + 330 * 1.25 <= 1920);
 });
 
 test('Linux uses the logical top-left, like macOS', () => {

@@ -14,7 +14,7 @@ prerequisites: []
 
 ## What
 
-A second global shortcut moves the floating pill onto the screen the person is using — the monitor under the mouse cursor, or the one holding the focused window when the cursor cannot be read. About chooses where on that screen:
+A second global shortcut moves the floating pill onto the screen the person is using — the monitor under the mouse cursor. On Windows, when the cursor cannot be read, it is the monitor holding the focused window, and the pill goes to the centre of that screen. macOS and Linux have no reading of another app's window, and the shortcut says the cursor could not be read. About chooses where on that screen:
 
 - Under the cursor. The pill's center goes to the pointer, then the whole window is clamped inside that monitor's work area.
 - Center of the screen.
