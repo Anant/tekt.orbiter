@@ -612,8 +612,8 @@ async function grokWorkspaceList(ask, shared, onProgress) {
       more = false;
       continue;
     }
-    // A repeated token is the end, not a page we failed to read.
-    more = !next && rows.length >= pageSize && pageSize >= GROK_PROJECT_PAGE_MAX;
+    // A repeated token is not proof the list ended. A short page with no token is.
+    more = Boolean(next) || (rows.length >= pageSize && pageSize >= GROK_PROJECT_PAGE_MAX);
     break;
   }
   return { found, more };

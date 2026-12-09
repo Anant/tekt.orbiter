@@ -124,7 +124,10 @@ chats:
 projects:
   path: /rest/workspaces?pageSize=50&orderBy=ORDER_BY_LAST_USE_TIME&kind=WORKSPACE_KIND_ALL
   shared: /rest/workspaces/shared?pageSize=50&orderBy=ORDER_BY_LAST_USE_TIME
-  paging: nextPageToken when present. A full page with no token is read again at pageSize 200.
+  paging: >
+    nextPageToken when present. A full page with no token is read again at pageSize 200.
+    A repeated token stops the walk and marks the list unfinished. A short page with no
+    token is the end.
   status: confirmed (own list and an empty shared list). The token and the larger page are inferred from the bundle plus the instruction to handle a token and otherwise raise pageSize.
   shape: "{ workspaces }"
   row: >

@@ -602,6 +602,21 @@ test('Grok projects use the session workspace list and do not guess which are bo
   assert.ok(ask.seen.every(url => !/\/rest\/workspaces\/[0-9a-f-]{8}/.test(url)));
 });
 
+test('a repeated Grok workspace token leaves the list unfinished', async () => {
+  const ask = asker({
+    'https://grok.com/rest/workspaces/shared': { body: { workspaces: [] } },
+    'https://grok.com/rest/workspaces': () => ({
+      body: { workspaces: [{ workspaceId: 'ws-1', name: 'One' }], nextPageToken: 'again' },
+    }),
+  });
+  const context = newContext();
+  const found = await scanner('grok-projects').scan(ask, nothing, context);
+  assert.deepEqual(found.map(item => item.id), ['grok-project-ws-1']);
+  assert.equal(isIncomplete(found), true);
+  assert.equal(context.grokProjectsIncomplete, true);
+  assert.equal(ask.seen.filter(url => !url.includes('/shared')).length, 2);
+});
+
 test('Grok follows a project page token, and a full page with none is read again larger', async () => {
   let calls = 0;
   const tokened = asker({
