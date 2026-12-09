@@ -136,10 +136,10 @@ function BrowserNameForm({ client, onRefresh, onNotice }: {
     void invoke('rename_browser', { origin: client.origin, label: draft.trim() }).then(() => onRefresh()).then(() => {
       onNotice('Browser name saved.');
     }).catch(failure => {
-      submitted.current = null;
-      editedAfterSubmit.current = false;
       const message = failure instanceof Error ? failure.message : '';
       if (message.startsWith('Could not refresh the companion service')) return;
+      submitted.current = null;
+      editedAfterSubmit.current = false;
       onNotice(renameNotice(failure));
     }).finally(() => setSaving(false));
   }}>
