@@ -17,7 +17,7 @@
     load_data: () => JSON.stringify(WORKSPACE),
     save_data: () => undefined,
     capabilities: () => ({ os: 'linux', shortcut: true, shortcut_label: 'Ctrl + Shift + Space' }),
-    service_info: () => ({
+    service_info: () => window.__ORBIT_SERVICE__ || ({
       port: 41479, pairing_seconds: 0,
       paired: [{ origin: 'browser:firefox', label: 'Firefox' }, { origin: 'browser:chrome', label: 'Chrome' }],
     }),
@@ -29,6 +29,18 @@
     'plugin:window|outer_position': () => ({ x: 120, y: 120 }),
     'plugin:window|inner_size': () => ({ width: window.innerWidth * SCALE, height: window.innerHeight * SCALE }),
     'plugin:window|outer_size': () => ({ width: window.innerWidth * SCALE, height: window.innerHeight * SCALE }),
+  };
+  // The app asks GitHub for a newer Orbiter Link on launch. A real answer would cover the panel
+  // with a toast, and a hanging request would make the shot wait on the network.
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (url.includes('/releases/download/updater/latest.json')) {
+      return Promise.resolve(new Response(JSON.stringify({ version: '0.0.0', extensionVersion: '0.3.2' }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      }));
+    }
+    return nativeFetch(input, init);
   };
   window.isTauri = true;          // what isTauri() actually looks at
   window.__TAURI_INTERNALS__ = {
@@ -53,7 +65,7 @@
   // layout appears below 430. So the viewport is reported as the real widget's size instead, and
   // the root is pinned to it — the app's own layout is driven by that size, so what renders is
   // what the desktop window renders.
-  const VIEW = { width: 330, height: 529 };
+  const VIEW = window.__ORBIT_VIEW__ || { width: 330, height: 529 };
   for (const [axis, value] of [['innerWidth', VIEW.width], ['innerHeight', VIEW.height]]) {
     try {
       Object.defineProperty(window, axis, { get: () => value, configurable: true });
