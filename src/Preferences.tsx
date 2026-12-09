@@ -1,5 +1,7 @@
+import { useEffect, useRef, useState } from 'react';
 import { Download, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
 import { controlEnabled, copiedValue, groups, writeClipboard } from './preference-groups.mjs';
 
 type Paired = { origin: string; label: string; paired_at: number };
@@ -24,7 +26,7 @@ export default function Preferences({
   onOpen: (url: string) => void;
   onNotice: (message: string) => void;
   onPairing: (seconds: number) => void;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
 }) {
   const state = { native, ready, service: !!service, paired: !!service?.paired.length };
   const enabled = (id: string) => controlEnabled(id, state);
@@ -64,9 +66,9 @@ export default function Preferences({
   };
   const action = (id: string) => {
     if (id === 'install-link') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => service && onOpen(`http://127.0.0.1:${service.port}/`)}>Open steps</button>;
-    if (id === 'pair' && pairing > 0) return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); onRefresh(); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>;
-    if (id === 'pair') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); onRefresh(); onNotice('Pairing is open for 60 seconds. Open Orbiter Link in your browser and choose Pair with Orbiter.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>;
-    if (id === 'forget-pairing') return <button type="button" className="icon-button" aria-label="Forget pairing" disabled={!enabled(id)} onClick={() => { void invoke('unpair_browsers').then(() => { onPairing(0); onRefresh(); onNotice('The pairing token was replaced. Browsers have to pair again, and a copied MCP connection has to be copied again.'); }).catch(() => onNotice('Could not forget the paired browsers.')); }}><Trash2 size={18} /></button>;
+    if (id === 'pair' && pairing > 0) return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>;
+    if (id === 'pair') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('Pairing is open for 60 seconds. Open Orbiter Link in your browser and choose Pair with Orbiter.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>;
+    if (id === 'forget-pairing') return <button type="button" className="icon-button" aria-label="Forget pairing" disabled={!enabled(id)} onClick={() => { void invoke('unpair_browsers').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('The pairing token was replaced. Browsers have to pair again, and a copied MCP connection has to be copied again.'); }).catch(() => onNotice('Could not forget the paired browsers.')); }}><Trash2 size={18} /></button>;
     if (id === 'connect-claude') return <button type="button" className="outline-button" disabled={!enabled(id)} onClick={() => { void invoke<string>('connect_claude_desktop').then(message => onNotice(message)).catch(() => onNotice('Could not connect Claude Desktop.')); }}>Connect</button>;
     if (id === 'copy-connection') return <button type="button" className="outline-button" aria-label="Copy connection JSON" disabled={!enabled(id)} onClick={() => void copy(id)}>Copy</button>;
     if (id === 'copy-url') return <button type="button" className="outline-button" aria-label="Copy MCP URL" disabled={!enabled(id)} onClick={() => void copy(id)}>Copy</button>;
@@ -83,6 +85,7 @@ export default function Preferences({
       <h3 id={`pref-${group.id}`}>{group.title}</h3>
       {group.controls.map(control => <div className="setting" key={control.id}><span><strong>{control.label}</strong><small>{detail(control.id)}</small></span>{action(control.id)}</div>)}
       {group.id === 'connect-link' && extensionNotice && <div className="setting"><span><strong>Orbiter Link {extensionNotice}</strong><small>A newer extension is on this release. Load the new zip or xpi. Orbiter does not install it for you.</small></span></div>}
+      {group.id === 'connect-link' && native && !!service?.paired.length && <div className="setting browser-names"><span><strong>Browser names</strong><small>Rename a browser after it connects. The name is only a label in Orbiter.</small></span><div>{service.paired.map(client => <BrowserNameForm key={client.origin} client={client} onRefresh={onRefresh} onNotice={onNotice} />)}</div></div>}
     </section>)}
     <div className="settings-note"><ShieldCheck size={20} /><p>Orbiter opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
     <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
@@ -92,4 +95,58 @@ export default function Preferences({
 
 function mcpUrl(port: number) {
   return `http://127.0.0.1:${port}/mcp`;
+}
+
+function BrowserNameForm({ client, onRefresh, onNotice }: {
+  client: Paired;
+  onRefresh: () => void | Promise<void>;
+  onNotice: (message: string) => void;
+}) {
+  const [draft, setDraft] = useState(client.label);
+  const [saving, setSaving] = useState(false);
+  const previousSaved = useRef(client.label);
+  const submitted = useRef<string | null>(null);
+  const editedAfterSubmit = useRef(false);
+  useEffect(() => {
+    setDraft(current => {
+      const next = nextBrowserDraft({
+        draft: current,
+        saved: client.label,
+        previousSaved: previousSaved.current,
+        submitted: submitted.current,
+        editedAfterSubmit: editedAfterSubmit.current,
+      });
+      if (submitted.current !== null) {
+        submitted.current = null;
+        editedAfterSubmit.current = false;
+      }
+      previousSaved.current = client.label;
+      return next;
+    });
+  }, [client.origin, client.label]);
+  return <form onSubmit={event => {
+    event.preventDefault();
+    if (saving) return;
+    const problem = browserNameError(draft);
+    if (problem) { onNotice(problem); return; }
+    const sent = draft;
+    submitted.current = sent;
+    editedAfterSubmit.current = false;
+    setSaving(true);
+    void invoke('rename_browser', { origin: client.origin, label: draft.trim() }).then(() => onRefresh()).then(() => {
+      onNotice('Browser name saved.');
+    }).catch(failure => {
+      const message = failure instanceof Error ? failure.message : '';
+      if (message.startsWith('Could not refresh the companion service')) return;
+      submitted.current = null;
+      editedAfterSubmit.current = false;
+      onNotice(renameNotice(failure));
+    }).finally(() => setSaving(false));
+  }}>
+    <label>
+      <span className="browser-origin" title={client.origin}>{client.origin}</span>
+      <input aria-label={`Name for ${client.origin}`} value={draft} onChange={event => { if (submitted.current !== null) editedAfterSubmit.current = true; setDraft(clampBrowserName(event.target.value)); }} required />
+    </label>
+    <button className="outline-button" type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Saving…' : 'Rename'}</button>
+  </form>;
 }

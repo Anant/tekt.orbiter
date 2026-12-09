@@ -305,7 +305,7 @@ export default function App() {
     const subscription=listen<View>('open-view',event=>{
       if(!['new','find','projects','settings'].includes(event.payload))return;
       setExpanded(true);setView(event.payload);setProject(null);setFilter('all');
-      if(event.payload==='settings')refreshService();
+      if(event.payload==='settings')void refreshService().catch(()=>{});
     });
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
@@ -329,7 +329,7 @@ export default function App() {
     });
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
-  const refreshService=()=>{void invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setPairing(info?.pairing_seconds??0);}).catch(()=>setService(null));};
+  const refreshService=()=>invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setPairing(info?.pairing_seconds??0);}).catch(failure=>{const message=failure instanceof Error&&failure.message?`Could not refresh the companion service: ${failure.message}`:'Could not refresh the companion service.';setNotice(message);throw Error(message);});
   useEffect(()=>{
     if(!native)return;
     let stopped=false;
@@ -371,12 +371,12 @@ export default function App() {
       setUpdateError(error instanceof Error?error.message:String(error));
     }finally{setUpdating(false);}
   };
-  useEffect(()=>{if(native)refreshService();},[]);
+  useEffect(()=>{if(native)void refreshService().catch(()=>{});},[]);
   useEffect(()=>{
     if(pairing<=0)return;
     // Counts the pairing window down so the panel never claims to be open longer than it is.
     const timer=setInterval(()=>setPairing(left=>{
-      if(left<=1){refreshService();return 0;}
+      if(left<=1){void refreshService().catch(()=>{});return 0;}
       return left-1;
     }),1000);
     return()=>clearInterval(timer);
