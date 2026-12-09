@@ -16,6 +16,7 @@ test('an older workspace keeps every launcher app on, and one app stays on', () 
   assert.equal(appSettings({ apps: { claude: false, chatgpt: false, grok: false } }).apps.claude, true);
   assert.equal(appSettings({ apps: { claude: true, chatgpt: false, grok: true }, defaultApp: 'chatgpt' }).defaultApp, '');
   assert.equal(appSettings({ apps: { claude: false, chatgpt: true, grok: false }, defaultApp: 'chatgpt' }).defaultApp, 'chatgpt');
+  assert.equal(appSettings({ apps: { claude: true, chatgpt: true, grok: true }, defaultApp: 'constructor' }).defaultApp, '');
 });
 
 test('turning apps on and off refuses the last one and can set a default', () => {

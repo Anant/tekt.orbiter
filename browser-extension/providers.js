@@ -368,7 +368,7 @@ async function chatgptHeaders(ask) {
 async function chatgptChats(ask, onProgress, context = newContext()) {
   const headers = await chatgptHeaders(ask);
   const signed = (url, extra) => ask(url, { ...headers, ...extra });
-  let looseBots = 0;
+  const looseIds = new Set();
   const found = await pages(
     signed,
     'https://chatgpt.com/backend-api/conversations?order=updated',
@@ -383,7 +383,7 @@ async function chatgptChats(ask, onProgress, context = newContext()) {
       if (gizmo.startsWith('g-p-')) project = `chatgpt-${gizmo}`;
       else if (botId && context.bots?.has(botId)) project = botId;
       else project = context.links.get(id) ?? '';
-      if (!project && botId) looseBots += 1;
+      if (!project && botId) looseIds.add(id);
       return {
         id,
         type: 'chat',
@@ -398,6 +398,7 @@ async function chatgptChats(ask, onProgress, context = newContext()) {
     [],
     new Set(),
   );
+  const looseBots = looseIds.size;
   if (looseBots) {
     const one = looseBots === 1;
     annotate(found, `${looseBots} chat${one ? '' : 's'} started in a custom bot the project list did not name, so ${one ? 'it was' : 'they were'} not filed under a bot`);

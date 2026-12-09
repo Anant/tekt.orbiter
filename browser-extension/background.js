@@ -181,13 +181,12 @@ async function runImport() {
     const problems = [];
     const counts = [];
     const trace = [];
-    let appChoice = null;
+    let appChoice;
     try {
       appChoice = await readApps(port, token);
     } catch (failure) {
-      // A rejected token has to stop the import. Any other miss still reads every app, and says so.
-      if (/Pair it again/.test(failure.message ?? '')) throw failure;
-      problems.push(`could not read which apps are on (${failure.message}), so every app was read.`);
+      // A missing answer must not fall through to every scanner. An app that is off would be read.
+      throw Error(`could not read which apps are on (${failure.message}). Nothing was imported.`);
     }
     if (appChoice?.apps) {
       for (const provider of NEW_CHATS) {

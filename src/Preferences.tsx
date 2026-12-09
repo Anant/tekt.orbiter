@@ -91,7 +91,7 @@ export default function Preferences({
       return <div className="setting app-row" key={id}>
         <span className="app-name"><ProviderMark id={id} /><span><strong>{name}</strong><small>{isDefault ? 'Default for a new chat. Opens the official site.' : 'Opens the official site, signed in as you already are.'}</small></span></span>
         <span className="app-controls">
-          <button type="button" className="text-button" aria-pressed={isDefault} disabled={!ready || !on} onClick={() => onApps(changeApp(settings, id, 'default'))}>{isDefault ? 'Default' : 'Set default'}</button>
+          <button type="button" className="text-button" aria-pressed={isDefault} aria-label={isDefault ? `Clear ${name} as the default` : `Set ${name} as the default`} disabled={!ready || !on} onClick={() => onApps(changeApp(settings, id, 'default'))}>{isDefault ? 'Default' : 'Set default'}</button>
           <button type="button" role="switch" aria-checked={on} aria-label={name} disabled={!ready} className={`toggle ${on ? 'on' : ''}`} onClick={() => onApps(changeApp(settings, id, 'toggle'))}><span /></button>
         </span>
       </div>;

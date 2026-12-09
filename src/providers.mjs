@@ -63,7 +63,7 @@ export function appSettings(settings) {
   };
   if (!apps.claude && !apps.chatgpt && !apps.grok) apps.claude = true;
   const requested = typeof settings?.defaultApp === 'string' ? settings.defaultApp : '';
-  const defaultApp = apps[requested] ? requested : '';
+  const defaultApp = LAUNCH_IDS.includes(requested) && apps[requested] === true ? requested : '';
   return { apps, defaultApp, grok: apps.grok };
 }
 
