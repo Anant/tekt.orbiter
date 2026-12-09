@@ -173,9 +173,11 @@ bots:
     carries prompt text and is not requested.
   chats: >
     A conversation row can carry botAgentId and kind CONVERSATION_KIND_BOT. The history
-    view drops kind CONVERSATION_KIND_BOT from the main list, so the import also asks
-    for kind=CONVERSATION_KIND_BOT. A chat is filed under the bot only when that agent
-    was in the roster. A botAgentId the roster did not name is counted and left unfiled.
+    view drops kind CONVERSATION_KIND_BOT from the main list, so the import always asks
+    for kind=CONVERSATION_KIND_BOT, including when the roster imported no bots.
+    A chat is filed under the bot only when that agent was in the roster. A botAgentId
+    the roster did not name, including a hidden bot, is counted and left unfiled.
+    The chat itself is still saved.
 x.com/i/grok:
   status: not used
   note: >

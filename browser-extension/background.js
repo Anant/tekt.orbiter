@@ -7,7 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from './orbit.js';
-import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, agreedChatSweep, asker, grokRosterStep, isIncomplete, newContext, notesOf, projectSweep, scannersFor, upgradeImportStamp } from './providers.js';
+import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, grokRosterStep, isIncomplete, newContext, notesOf, projectSweep, scannersFor, upgradeImportStamp } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -333,9 +333,13 @@ async function runImport(providers, options = {}) {
       if (await api.permissions.contains({ origins: [scanner.origin] })) runnable.push(scanner);
       else problems.push(`${scanner.label}: permission to read that list was not granted.`);
     }
+    const grokWanted = !providers || providers.includes('grok');
+    const grokOff = appChoice?.apps?.grok === false;
+    const grokRan = new Map();
     if (!runnable.length) {
       if (problems.length) {
-        return await rememberImport({ running: false, added, skipped, linked, renamed, removed, counts, problems, trace });
+        const grok = !grokWanted ? undefined : grokOff ? 'off' : 'blocked';
+        return await rememberImport({ running: false, added, skipped, linked, renamed, removed, counts, problems, trace, grok });
       }
       throw Error('Permission to read your chat lists was not granted.');
     }
@@ -351,8 +355,12 @@ async function runImport(providers, options = {}) {
         counts.push({ label: scanner.label, found: result.found.length });
         if (result.reason) problems.push(`${scanner.label}: ${result.reason}`);
         for (const note of result.notes ?? []) problems.push(`${scanner.label}: ${note}`);
+        if (scanner.provider === 'grok') {
+          grokRan.set(scanner.id, { failed: false, incomplete: isIncomplete(result.found) });
+        }
         if (!result.found.length) {
           // A zero is never silent: it is the one thing that cannot be told apart from a bug.
+          // An empty list that finished is still a finished read.
           problems.push(`${scanner.label}: nothing came back to import.`);
           continue;
         }
@@ -381,11 +389,22 @@ async function runImport(providers, options = {}) {
         // so Orbiter is still showing entries the provider may no longer have.
         if (sent.refused) problems.push(`${scanner.label}: ${sent.refused}`);
       } catch (failure) {
+        if (scanner.provider === 'grok') grokRan.set(scanner.id, { failed: true, incomplete: true });
         trace.push({ scanner: scanner.id, requests: failure.trace ?? [] });
         problems.push(`${scanner.label}: ${failure.message}`);
       }
     }
-    return await rememberImport({ running: false, added, skipped, linked, renamed, removed, counts, problems, trace });
+    let grok;
+    if (grokWanted) {
+      const grokIds = SCANNERS.filter(scanner => scanner.provider === 'grok').map(scanner => scanner.id);
+      const blocked = grokOff ? false : grokIds.some(id => !runnable.some(scanner => scanner.id === id));
+      const unfinished = grokIds.some(id => {
+        const outcome = grokRan.get(id);
+        return !outcome || outcome.failed || outcome.incomplete;
+      });
+      grok = grokOff ? 'off' : blocked || unfinished ? 'failed' : 'done';
+    }
+    return await rememberImport({ running: false, added, skipped, linked, renamed, removed, counts, problems, trace, grok });
   } catch (failure) {
     return await rememberImport({ running: false, error: failure.message });
   } finally {

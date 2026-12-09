@@ -112,9 +112,14 @@ export function upgradeImportPending(saved) {
   return typeof saved?.token === 'string' && saved.token.length > 0 && saved.importEpoch !== IMPORT_EPOCH;
 }
 
-/** A finished import can be remembered. An error, or one still running, has to be tried again. */
+/**
+ * The upgrade catch-up is remembered only when Grok was off on purpose, or every Grok list
+ * finished. A sign-in failure, a missing permission, or a list that stopped early stays pending,
+ * so the next time the popup opens it tries again. An empty bot roster is finished.
+ */
 export function upgradeImportStamp(state) {
-  return !!state && state.error == null && state.running !== true && state.skipped !== true;
+  if (!state || state.error != null || state.running === true || state.skipped === true) return false;
+  return state.grok === 'done' || state.grok === 'off';
 }
 
 export function providerMark(id) {
@@ -892,12 +897,13 @@ async function grokChats(ask, onProgress, context = newContext()) {
   }
   let botMore = false;
   let botFailure = null;
-  if (knownBots.size) {
-    try {
-      botMore = await grokChatPages(ask, '', projectFor, onProgress, found, seen, GROK_BOT_KIND);
-    } catch (failure) {
-      botFailure = failure;
-    }
+  // The history view drops CONVERSATION_KIND_BOT, so those chats are not on the main list.
+  // Read them even when the roster imported nothing (every bot hidden, or none at all).
+  // The roster only decides which of them get a bot link.
+  try {
+    botMore = await grokChatPages(ask, '', projectFor, onProgress, found, seen, GROK_BOT_KIND);
+  } catch (failure) {
+    botFailure = failure;
   }
   if (looseBots.size) {
     const one = looseBots.size === 1;

@@ -408,6 +408,7 @@ test('a project that lists its own conversations files them', async () => {
 test('Grok chats page by token and keep only the link', async () => {
   const ask = asker({
     'https://grok.com/rest/app-chat/conversations': url => {
+      if (url.includes('kind=CONVERSATION_KIND_BOT')) return { body: { conversations: [] } };
       if (!url.includes('pageToken=')) {
         return {
           body: {
@@ -446,15 +447,17 @@ test('Grok chats page by token and keep only the link', async () => {
   assert.equal(found[0].updated, Date.parse('2026-12-01T00:00:00.000Z'));
   assert.equal('response' in found[0], false);
   assert.deepEqual(Object.keys(found[0]).sort(), ['id', 'provider', 'title', 'type', 'updated', 'url']);
-  assert.equal(ask.seen.length, 2);
+  assert.equal(ask.seen.length, 3);
   assert.match(ask.seen[0], /pageSize=60/);
   assert.match(ask.seen[1], /pageToken=page-2/);
+  assert.match(ask.seen[2], /kind=CONVERSATION_KIND_BOT/);
 });
 
 test('Grok stops when the next page token repeats, and refuses a response that is not the list', async () => {
   let page = 0;
   const looping = asker({
-    'https://grok.com/rest/app-chat/conversations': () => {
+    'https://grok.com/rest/app-chat/conversations': url => {
+      if (url.includes('kind=CONVERSATION_KIND_BOT')) return { body: { conversations: [] } };
       page += 1;
       return {
         body: {
@@ -466,7 +469,7 @@ test('Grok stops when the next page token repeats, and refuses a response that i
   });
   const found = await scanner('grok-chats').scan(looping, nothing);
   assert.deepEqual(found.map(item => item.id), ['grok-id-1', 'grok-id-2']);
-  assert.equal(looping.seen.length, 2);
+  assert.equal(looping.seen.length, 3);
   assert.equal(isIncomplete(found), true);
 
   const messages = asker({
@@ -556,7 +559,8 @@ test('a list that never ends is reported instead of looking complete', async () 
 test('Grok keeps reading until the page token runs out', async () => {
   let page = 0;
   const ask = asker({
-    'https://grok.com/rest/app-chat/conversations': () => {
+    'https://grok.com/rest/app-chat/conversations': url => {
+      if (url.includes('kind=CONVERSATION_KIND_BOT')) return { body: { conversations: [] } };
       page += 1;
       const last = page === 31;
       return {
@@ -847,11 +851,15 @@ test('Grok does not stop on a duplicate page when the next token is new', async 
   ];
   let page = 0;
   const ask = asker({
-    'https://grok.com/rest/app-chat/conversations': () => ({ body: pages[page++] }),
+    'https://grok.com/rest/app-chat/conversations': url => {
+      if (url.includes('kind=CONVERSATION_KIND_BOT')) return { body: { conversations: [] } };
+      return { body: pages[page++] };
+    },
   });
   const found = await scanner('grok-chats').scan(ask, nothing);
   assert.deepEqual(found.map(item => item.id), ['grok-aaaa', 'grok-bbbb']);
-  assert.equal(ask.seen.length, 3);
+  assert.equal(ask.seen.length, 4);
+  assert.match(ask.seen[3], /kind=CONVERSATION_KIND_BOT/);
 });
 
 test('the import report names how many each list returned', () => {
@@ -865,6 +873,38 @@ test('the import report names how many each list returned', () => {
 const BOT = 'b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0';
 const UNLISTED_BOT = 'a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1';
 const LOOSE = '11111111-1111-4111-8111-111111111111';
+
+test('a hidden Grok bot still keeps the chats that exist only on the bot list', async () => {
+  const ask = asker({
+    [GROK_BOT_URL]: {
+      body: { agents: [{ agentId: BOT, name: 'Hidden bot', hiddenFromSidebar: true, status: 'idle', viewerIsOwner: true }] },
+    },
+    'https://grok.com/rest/app-chat/conversations': url => {
+      if (!url.includes('kind=CONVERSATION_KIND_BOT')) return { body: { conversations: [] } };
+      return {
+        body: {
+          conversations: [{
+            conversationId: 'f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0',
+            title: 'Only on the bot list',
+            modifyTime: '2026-12-06T00:00:00.000Z',
+            kind: 'CONVERSATION_KIND_BOT',
+            botAgentId: BOT,
+            response: 'the words of the chat',
+          }],
+        },
+      };
+    },
+  });
+  const context = newContext();
+  const bots = await scanner('grok-bots').scan(ask, nothing, context);
+  assert.equal(bots.length, 0);
+  const chats = await scanner('grok-chats').scan(ask, nothing, context);
+  const chat = chats.find(item => item.title === 'Only on the bot list');
+  assert.equal(chat.projectId, undefined);
+  assert.equal(chat.url, 'https://grok.com/c/f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0');
+  assert.equal('response' in chat, false);
+  assert.match(notesOf(chats).join(' '), /not filed under a bot/);
+});
 
 test('the bot socket hello is answered with bot.roster, and a ping is not the list', () => {
   assert.deepEqual(GROK_ROSTER_HELLO, { protocol_version: '1.0.0', kind: 'bot_client' });
@@ -882,13 +922,23 @@ test('the bot socket hello is answered with bot.roster, and a ping is not the li
 });
 
 test('an upgrade catch-up reuses a stored pairing token and does not ask to pair again', () => {
-  assert.equal(upgradeImportPending({ token: 'abc', importEpoch: undefined }), true);
+  let saved = { token: 'abc' };
+  assert.equal(upgradeImportPending(saved), true);
   assert.equal(upgradeImportPending({ token: 'abc', importEpoch: IMPORT_EPOCH }), false);
   assert.equal(upgradeImportPending({ importEpoch: undefined }), false);
   assert.equal(upgradeImportPending({ token: '' }), false);
-  assert.equal(upgradeImportStamp({ running: false, added: 1 }), true);
+  const signedOut = { running: false, grok: 'failed', problems: ['Grok chats: Open grok.com, sign in, and try again.'] };
+  assert.equal(upgradeImportStamp(signedOut), false);
+  assert.equal(upgradeImportPending(saved), true);
+  const denied = { running: false, grok: 'blocked', problems: ['Grok bots: permission to read that list was not granted.'] };
+  assert.equal(upgradeImportStamp(denied), false);
+  assert.equal(upgradeImportStamp({ running: false, grok: 'off' }), true);
+  assert.equal(upgradeImportStamp({ running: false, grok: 'done' }), true);
+  saved = { token: 'abc', importEpoch: IMPORT_EPOCH };
+  assert.equal(upgradeImportPending(saved), false);
   assert.equal(upgradeImportStamp({ running: false, error: 'Orbiter is not running.' }), false);
   assert.equal(upgradeImportStamp({ running: true, skipped: true }), false);
+  assert.equal(upgradeImportStamp({ running: false, added: 1 }), false);
 });
 
 test('Grok projects, bots, and their chats go through the scanner from the session shape', async () => {
