@@ -161,6 +161,29 @@ export function held(data) {
 }
 
 /**
+ * The path stored in the copied import report. A Grok workspace id and a project-list page
+ * token are private identifiers, so those query values are not what gets pasted. A chat page
+ * token stays: that cursor was already in the chat trace before projects were imported.
+ */
+function reportedUrl(url) {
+  const bare = url.replace(/^https:\/\/[^/]+/, '');
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return bare;
+  }
+  const workspaceList = parsed.pathname === '/rest/workspaces' || parsed.pathname === '/rest/workspaces/shared';
+  const hideWorkspace = parsed.searchParams.has('workspaceId');
+  const hideCursor = workspaceList && parsed.searchParams.has('pageToken');
+  if (!hideWorkspace && !hideCursor) return bare;
+  if (hideWorkspace) parsed.searchParams.set('workspaceId', 'redacted');
+  if (hideCursor) parsed.searchParams.set('pageToken', 'redacted');
+  const query = parsed.searchParams.toString();
+  return `${parsed.pathname}${query ? `?${query}` : ''}`;
+}
+
+/**
  * Turns a transport — one GET reported as `{ status, data }`, never throwing for an HTTP status —
  * into the `ask` a scanner uses. It records every request for the import report, and turns a status
  * into a sentence that says what to do about it.
@@ -168,7 +191,7 @@ export function held(data) {
 export function asker(transport, trace, signIn) {
   return async (url, headers) => {
     const { status, data } = await transport(url, headers);
-    trace.push({ url: url.replace(/^https:\/\/[^/]+/, ''), status, held: held(data) });
+    trace.push({ url: reportedUrl(url), status, held: held(data) });
     if (status === 401 || status === 403) throw Error(signIn);
     if (status === 429) throw Error('that service asked us to slow down. Try again in a minute.');
     if (status < 200 || status >= 300) throw Error(`that request came back as ${status}.`);

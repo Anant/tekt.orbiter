@@ -617,6 +617,34 @@ test('a repeated Grok workspace token leaves the list unfinished', async () => {
   assert.equal(ask.seen.filter(url => !url.includes('/shared')).length, 2);
 });
 
+test('the import report redacts a Grok project cursor and a workspace id', async () => {
+  const trace = [];
+  const transport = async url => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/rest/workspaces/shared') return { status: 200, data: { workspaces: [] } };
+    if (parsed.pathname === '/rest/workspaces') {
+      if (parsed.searchParams.get('pageToken') === 'project-cursor') {
+        return { status: 200, data: { workspaces: [{ workspaceId: 'ws-2', name: 'Two' }] } };
+      }
+      return {
+        status: 200,
+        data: { workspaces: [{ workspaceId: 'ws-1', name: 'One' }], nextPageToken: 'project-cursor' },
+      };
+    }
+    return { status: 200, data: { conversations: [{ conversationId: 'aaaa', title: 'A' }] } };
+  };
+  const ask = makeAsker(transport, trace, 'sign in');
+  const context = newContext();
+  await scanner('grok-projects').scan(ask, nothing, context);
+  await scanner('grok-chats').scan(ask, nothing, context);
+  const copied = trace.map(row => `${row.status} ${row.url} -> ${row.held}`).join('\n');
+  assert.doesNotMatch(copied, /project-cursor/);
+  assert.doesNotMatch(copied, /ws-1/);
+  assert.doesNotMatch(copied, /ws-2/);
+  assert.match(copied, /pageToken=redacted/);
+  assert.match(copied, /workspaceId=redacted/);
+});
+
 test('Grok follows a project page token, and a full page with none is read again larger', async () => {
   let calls = 0;
   const tokened = asker({
