@@ -17,6 +17,10 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Grok projects import from grok.com** ([#120](https://github.com/Anant/tekt.orbiter/issues/120)).
+  Orbiter Link reads the workspace list and files each project's chats under it. A workspace
+  opens at `https://grok.com/project/…`. The list does not say which rows are bots, so none
+  are marked as bots.
 - **Grok chats import from grok.com** ([#78](https://github.com/Anant/tekt.orbiter/issues/78)).
   Orbiter Link reads the conversation list and stores titles and `https://grok.com/c/…` links.
   x.com/i/grok is not scanned. Orbiter Link for this build is 0.3.1.

@@ -96,25 +96,72 @@ project_link_on_a_chat:
 
 ## Grok
 
+Confirmed below means seen on a signed-in grok.com session on 2026-12-09 (keys and types only)
+or read from the public `cdn.grok.com` bundle the same day. Inferred means the bundle names it
+and the session did not return that case.
+
 ```yaml
+auth:
+  status: confirmed
+  note: >
+    Same-origin cookies. No Authorization header. The page also sends x-xai-request-id,
+    baggage, and sentry-trace. Which of those are required was not tested. The scanner
+    sends none of them, and retries a failed read once with x-xai-request-id set to a
+    random UUID.
 chats:
   path: /rest/app-chat/conversations?pageSize=60
-  paging: pageToken from the previous nextPageToken; stop when it is missing or repeats
-  status: documented (xAI grok-build and current browser clients), not yet confirmed on a live Orbiter import
-  accepts: conversationId, title, modifyTime, createTime
+  also: pageToken from the previous nextPageToken; workspaceId to list one project; excludeProjects=true for chats in no project
+  paging: confirmed — a next page with pageToken worked
+  status: confirmed
+  shape: "{ conversations, nextPageToken, textSearchMatches }"
+  accepts: conversationId, title, modifyTime, createTime, workspaceId, workspaces
+  ignores: systemPromptName, kind, creationSource, starred, temporary, hasUnreadCheckin, mediaTypes, taskResult, latestAssetMetadata, and any message body
   link: https://grok.com/c/<conversationId>
+  sweep: not swept
   note: >
-    Cookie session from a grok.com page. Do not call load-responses or response-node; those are
-    message bodies. Do not sweep: the list is cursor-paged. No project list is known. No bot
-    field has been observed on a conversation row, so a bot is not read off this list.
+    Do not call load-responses, response-node, or conversations_v2 for the import. Those carry
+    message bodies. A chat is filed under a workspace only when that workspace was imported.
+    Chats are not deleted against this list. A row does not record which account it came from,
+    so a sweep of one signed-in session would remove another account's chats, including one
+    that appears only inside a workspace. A repeated page token marks the read unfinished.
+    A missing token is the end.
 projects:
-  status: no project list is known
-  rule: the importer does not call a guessed path
-grok_bot:
-  status: no list endpoint and no open link have been observed
+  path: /rest/workspaces?pageSize=50&orderBy=ORDER_BY_LAST_USE_TIME&kind=WORKSPACE_KIND_ALL
+  shared: /rest/workspaces/shared?pageSize=50&orderBy=ORDER_BY_LAST_USE_TIME
+  paging: >
+    nextPageToken when present. A full page with no token is read again at pageSize 200.
+    A repeated token stops the walk and marks the list unfinished. A short page with no
+    token is the end.
+  status: confirmed (own list and an empty shared list). The token and the larger page are inferred from the bundle plus the instruction to handle a token and otherwise raise pageSize.
+  shape: "{ workspaces }"
+  row: >
+    workspaceId (UUID), name, createTime, lastUseTime, accessLevel, kind, viewCount,
+    conversationsCreatedCount, cloneCount (those three are numeric strings), isPublic,
+    conversationStarters (array; not stored — it can hold prompt text), shareDecisionTime
+  detail: "GET /rest/workspaces/{workspaceId} adds isReadonly. Not called."
+  link: https://grok.com/project/<workspaceId>
+  sweep: not swept
   note: >
-    Grok Bot is not a launcher app. Its connectors run on its own computer, not this one
-    (INSTALL.md). Pasting the loopback MCP URL there does not connect.
+    Every row in the session was kind WORKSPACE_KIND_UNIFIED. A shareDecision of
+    SHARE_DECISION_REJECTED is skipped; that value is from the sidebar bundle, and the
+    session's shared list was empty. The detail route is not called. Owned and shared
+    lists are read independently. If either fails or stops early, the project ids from
+    that read are not treated as the whole set. Projects are not deleted against this
+    list: a row does not record which account it came from, and a sweep would remove
+    another account's projects. Chats are not deleted for the same reason.
+bots:
+  status: not separated
+  ruled_out: >
+    The session's project list and bot list are the same workspace response. No key on a
+    row tells them apart (conversationStarters, isPublic, and kind were checked; kind did
+    not vary). The public bundle's Bots sidebar is a websocket command named listAgents,
+    not a field on this list, and its route is /bot/{agentId}. The session's bot URL is
+    /bot/{workspaceId}. Guessing which rows use /bot/ would open the wrong page, so every
+    workspace is saved as a project at /project/{workspaceId}, with no bot tag.
+    TODO(#120): mark bots when a row says which it is.
+  not_called: >
+    POST /rest/system-prompt/list is named in the bundle and returns prompt content.
+    It is not the workspace list, so it is not requested.
 x.com/i/grok:
   status: not used
   note: >

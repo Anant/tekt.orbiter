@@ -263,8 +263,12 @@ under it, so opening a project in Orbiter shows the conversations that live ther
 had gains that link the next time you import — nothing else about it is touched, so a title you
 edited or an entry you pinned stays as you left it.
 
-The five lists — Claude projects, Claude chats, ChatGPT projects, ChatGPT chats, and Grok chats —
-are read independently, so one failing never costs the others. Grok projects are not imported.
+The six lists — Claude projects, Claude chats, ChatGPT projects, ChatGPT chats, Grok projects,
+and Grok chats — are requested separately, and a failure in one is reported while the others
+still run. Filing a Grok chat under its workspace uses the workspace ids from the project scan.
+If that scan fails, a chat that appears only inside a workspace is left until the next import
+and is not deleted. Grok workspaces are saved as projects. The list does not say which of them
+are bots, so none are marked as bots.
 Three details are worth knowing, because all three have bitten a real import:
 
 - A Claude account usually has **more than one organization** — a Console one beside the claude.ai

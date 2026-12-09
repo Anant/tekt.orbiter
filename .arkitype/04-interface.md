@@ -59,7 +59,7 @@ row_density:
 project_detail_actions: [Add related chat, Open project, Open coding tool (code providers only)]
 preferences:
   - { id: apps,      control: switches, label: Apps, note: "Claude, ChatGPT, Grok. At least one on. Optional default. Icons on each row." }
-  - { id: grok-bot,  control: note, label: Grok Bot, note: "No list or open link observed, so it cannot be turned on." }
+  - { id: grok-bot,  control: note, label: Grok Bot, note: "Workspaces import as projects. The list does not say which are bots, so this stays off." }
   - { id: robot,      control: switch, label: 3D robot }
   groups:
     - id: connect-link

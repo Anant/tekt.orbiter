@@ -94,8 +94,11 @@ export const MARKS = {
   'grok-bot': 'M8 7.2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM9.2 11.2h1.6v1.6H9.2ZM13.2 11.2h1.6v1.6H13.2Z',
 };
 
-/** Shown on an import report. These lists have not been observed, so nothing is requested. */
-export const NOT_INDEXED = 'Not indexed: Grok projects, Grok Bot, and Claude bots. No list or bot field has been observed.';
+/**
+ * Shown on an import report. Grok workspaces are indexed as projects. The list does not say
+ * which of them the sidebar shows as bots, and Claude chats have no bot field.
+ */
+export const NOT_INDEXED = 'Not indexed separately: Grok bots (the workspace list does not say which rows are bots, so they are saved as projects) and Claude bots (no bot field has been observed).';
 
 export function providerMark(id) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -158,6 +161,29 @@ export function held(data) {
 }
 
 /**
+ * The path stored in the copied import report. A Grok workspace id and a project-list page
+ * token are private identifiers, so those query values are not what gets pasted. A chat page
+ * token stays: that cursor was already in the chat trace before projects were imported.
+ */
+function reportedUrl(url) {
+  const bare = url.replace(/^https:\/\/[^/]+/, '');
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return bare;
+  }
+  const workspaceList = parsed.pathname === '/rest/workspaces' || parsed.pathname === '/rest/workspaces/shared';
+  const hideWorkspace = parsed.searchParams.has('workspaceId');
+  const hideCursor = workspaceList && parsed.searchParams.has('pageToken');
+  if (!hideWorkspace && !hideCursor) return bare;
+  if (hideWorkspace) parsed.searchParams.set('workspaceId', 'redacted');
+  if (hideCursor) parsed.searchParams.set('pageToken', 'redacted');
+  const query = parsed.searchParams.toString();
+  return `${parsed.pathname}${query ? `?${query}` : ''}`;
+}
+
+/**
  * Turns a transport — one GET reported as `{ status, data }`, never throwing for an HTTP status —
  * into the `ask` a scanner uses. It records every request for the import report, and turns a status
  * into a sentence that says what to do about it.
@@ -165,7 +191,7 @@ export function held(data) {
 export function asker(transport, trace, signIn) {
   return async (url, headers) => {
     const { status, data } = await transport(url, headers);
-    trace.push({ url: url.replace(/^https:\/\/[^/]+/, ''), status, held: held(data) });
+    trace.push({ url: reportedUrl(url), status, held: held(data) });
     if (status === 401 || status === 403) throw Error(signIn);
     if (status === 429) throw Error('that service asked us to slow down. Try again in a minute.');
     if (status < 200 || status >= 300) throw Error(`that request came back as ${status}.`);
@@ -212,7 +238,7 @@ function rememberLinks(context, projectId, row) {
 }
 
 /** A fresh set of cross-list findings for one import. */
-export const newContext = () => ({ links: new Map(), bots: new Set() });
+export const newContext = () => ({ links: new Map(), bots: new Set(), grokProjects: [] });
 
 /** Accepts an ISO string or epoch seconds, which the two services use interchangeably. */
 function toMillis(value) {
@@ -493,50 +519,239 @@ async function chatgptProjects(ask, onProgress, context = newContext()) {
 }
 
 /**
- * grok.com pages its history with `pageToken` / `nextPageToken`, not offset. The page size is the
- * one the grok.com app itself asks for. Only the conversation id, title and timestamps are read.
- * No project list and no bot field have been observed, so neither is requested. A response that
- * is not the conversation list fails here rather than being mined for some other array.
+ * grok.com pages with `pageToken` / `nextPageToken`. Cookies only: the same-origin session, no
+ * Authorization header. A request that fails is tried once more with `x-xai-request-id`, because
+ * the page sends that header and a session has not shown which headers are required.
  */
 const GROK_PAGE = 60;
+/** The page size the grok.com sidebar asks for. A full page with no token is read again, larger. */
+const GROK_PROJECT_PAGE = 50;
+const GROK_PROJECT_PAGE_MAX = 200;
 
-function grokConversationId(value) {
-  return typeof value === 'string' && /^[A-Za-z0-9-]{1,59}$/.test(value) ? value : '';
+/** `grok-project-` plus the id has to fit the 64-character id the service stores. */
+const GROK_WORKSPACE_ID = 51;
+
+function grokId(value, limit = 59) {
+  return typeof value === 'string' && value.length >= 1 && value.length <= limit && /^[A-Za-z0-9-]+$/.test(value)
+    ? value
+    : '';
 }
 
-async function grokChats(ask, onProgress) {
+function grokSlowed(failure) {
+  return String(failure?.message ?? '').includes('slow down');
+}
+
+function grokRequestId() {
+  const id = globalThis.crypto?.randomUUID?.();
+  return typeof id === 'string' && id ? id : '';
+}
+
+async function grokAsk(ask, url) {
+  try {
+    return await ask(url);
+  } catch (failure) {
+    if (grokSlowed(failure)) throw failure;
+    const id = grokRequestId();
+    if (!id) throw failure;
+    return ask(url, { 'x-xai-request-id': id });
+  }
+}
+
+function grokWorkspaceUrl(shared, pageSize, token) {
+  const url = new URL(shared ? 'https://grok.com/rest/workspaces/shared' : 'https://grok.com/rest/workspaces');
+  url.searchParams.set('pageSize', String(pageSize));
+  url.searchParams.set('orderBy', 'ORDER_BY_LAST_USE_TIME');
+  // Shared workspaces are a different path. The sidebar does not send `kind` there.
+  if (!shared) url.searchParams.set('kind', 'WORKSPACE_KIND_ALL');
+  if (token) url.searchParams.set('pageToken', token);
+  return url.href;
+}
+
+function grokChatUrl(workspaceId, token) {
+  const url = new URL('https://grok.com/rest/app-chat/conversations');
+  url.searchParams.set('pageSize', String(GROK_PAGE));
+  if (workspaceId) url.searchParams.set('workspaceId', workspaceId);
+  if (token) url.searchParams.set('pageToken', token);
+  return url.href;
+}
+
+/**
+ * Projects and bots are one workspace list. A signed-in session found no field that separates
+ * them, and the sidebar's Bots section is a different roster, not a key on this row.
+ * TODO(#120): mark a row as a bot once the list says which it is. Do not guess from
+ * conversationStarters, isPublic, or kind — every observed row was WORKSPACE_KIND_UNIFIED.
+ */
+function grokProject(row) {
+  const raw = grokId(row?.workspaceId, GROK_WORKSPACE_ID);
+  if (!raw || row?.shareDecision === 'SHARE_DECISION_REJECTED') return null;
+  return {
+    id: `grok-project-${raw}`,
+    type: 'project',
+    provider: 'grok',
+    title: title(row.name, 'Project'),
+    url: `https://grok.com/project/${raw}`,
+    updated: toMillis(row.lastUseTime ?? row.createTime),
+  };
+}
+
+async function grokWorkspaceList(ask, shared, onProgress) {
   const found = [];
   const seen = new Set();
+  const used = new Set();
+  let pageSize = GROK_PROJECT_PAGE;
+  let token = '';
+  let raised = false;
+  let more = false;
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
+    const payload = await grokAsk(ask, grokWorkspaceUrl(shared, pageSize, token));
+    const rows = Array.isArray(payload?.workspaces) ? payload.workspaces : null;
+    if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
+    if (rows.length && rows.every(row => !grokId(row?.workspaceId, GROK_WORKSPACE_ID))) {
+      throw Error(`could not find a workspace id in that response (it held: ${describe(rows[0])}).`);
+    }
+    for (const row of rows) {
+      const item = grokProject(row);
+      if (!item || seen.has(item.id)) continue;
+      seen.add(item.id);
+      found.push(item);
+    }
+    onProgress(found.length);
+    const next = typeof payload?.nextPageToken === 'string' ? payload.nextPageToken : '';
+    if (next && !used.has(next)) {
+      used.add(next);
+      token = next;
+      more = true;
+      await pause();
+      continue;
+    }
+    // Eleven rows and no token means the list ended. A full page and no token may be a cap.
+    if (!next && rows.length >= pageSize && !raised && pageSize < GROK_PROJECT_PAGE_MAX) {
+      raised = true;
+      pageSize = GROK_PROJECT_PAGE_MAX;
+      token = '';
+      used.clear();
+      found.length = 0;
+      seen.clear();
+      more = false;
+      continue;
+    }
+    // A repeated token is not proof the list ended. A short page with no token is.
+    more = Boolean(next) || (rows.length >= pageSize && pageSize >= GROK_PROJECT_PAGE_MAX);
+    break;
+  }
+  return { found, more };
+}
+
+async function grokProjects(ask, onProgress, context = newContext()) {
+  context.grokProjects ??= [];
+  // Stays set if this throws. The chat sweep must not delete chats from a workspace
+  // this read never reached, including one that belongs to another signed-in session.
+  context.grokProjectsIncomplete = true;
+  let own = { found: [], more: false };
+  let shared = { found: [], more: false };
+  let ownFailure = null;
+  let sharedFailure = null;
+  try {
+    own = await grokWorkspaceList(ask, false, onProgress);
+  } catch (failure) {
+    ownFailure = failure;
+  }
+  // A throttle stops the walk. Any other failure of one list still reads the other.
+  if (!grokSlowed(ownFailure)) {
+    try {
+      shared = await grokWorkspaceList(ask, true, count => onProgress(own.found.length + count));
+    } catch (failure) {
+      sharedFailure = failure;
+    }
+  }
+  const seen = new Set();
+  const found = [];
+  for (const item of [...own.found, ...shared.found]) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    found.push(item);
+    const raw = item.id.slice('grok-project-'.length);
+    if (!context.grokProjects.includes(raw)) context.grokProjects.push(raw);
+  }
+  if (found.length) {
+    annotate(found, 'Grok workspaces were saved as projects. The list does not say which are bots, so none were marked as bots.');
+  }
+  if (own.more || shared.more) {
+    annotate(found, `listed ${found.length} and stopped while grok.com still had another page, so later projects were not indexed`);
+  }
+  if (ownFailure) {
+    annotate(found, `could not read your Grok projects (${ownFailure.message}), so what they hold was not indexed`);
+  }
+  if (sharedFailure) {
+    annotate(found, `could not read shared projects (${sharedFailure.message}), so what they hold was not indexed`);
+  }
+  const stopped = own.more || shared.more || ownFailure || sharedFailure;
+  context.grokProjectsIncomplete = Boolean(stopped);
+  if (stopped) markIncomplete(found);
+  if (grokSlowed(ownFailure) || (ownFailure && sharedFailure)) throw ownFailure;
+  return found;
+}
+
+/** The workspace a conversation row names. The filtered list puts it on `workspaceId`. */
+function grokWorkspaceRef(row) {
+  const direct = grokId(row?.workspaceId, GROK_WORKSPACE_ID);
+  if (direct) return direct;
+  if (!Array.isArray(row?.workspaces)) return '';
+  for (const entry of row.workspaces) {
+    const id = grokId(typeof entry === 'string' ? entry : (entry?.workspaceId ?? entry?.id), GROK_WORKSPACE_ID);
+    if (id) return id;
+  }
+  return '';
+}
+
+function grokChat(row, projectId) {
+  const raw = grokId(row?.conversationId);
+  if (!raw) return null;
+  const item = {
+    id: `grok-${raw}`,
+    type: 'chat',
+    provider: 'grok',
+    title: title(row.title, 'Saved conversation'),
+    url: `https://grok.com/c/${raw}`,
+    updated: toMillis(row.modifyTime ?? row.createTime),
+  };
+  if (projectId) item.projectId = projectId;
+  return item;
+}
+
+/**
+ * Walks one conversation list. `workspaceId` set asks for the chats inside that project.
+ * Only an id, a title, and timestamps are kept. A message body on the row is ignored.
+ */
+async function grokChatPages(ask, workspaceId, projectFor, onProgress, found, seen) {
   const used = new Set();
   let token = '';
   let more = false;
   for (let page = 0; page < SAFETY_PAGES; page += 1) {
-    const url = token
-      ? `https://grok.com/rest/app-chat/conversations?pageSize=${GROK_PAGE}&pageToken=${encodeURIComponent(token)}`
-      : `https://grok.com/rest/app-chat/conversations?pageSize=${GROK_PAGE}`;
-    const payload = await ask(url);
+    const payload = await grokAsk(ask, grokChatUrl(workspaceId, token));
     const rows = Array.isArray(payload?.conversations) ? payload.conversations : null;
     if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
     for (const row of rows) {
-      const raw = grokConversationId(row?.conversationId);
-      if (!raw) continue;
-      const id = `grok-${raw}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      found.push({
-        id,
-        type: 'chat',
-        provider: 'grok',
-        title: title(row.title, 'Saved conversation'),
-        url: `https://grok.com/c/${raw}`,
-        updated: toMillis(row.modifyTime ?? row.createTime),
-      });
+      const projectId = projectFor(row);
+      const item = grokChat(row, projectId);
+      if (!item) continue;
+      const existing = seen.get(item.id);
+      if (existing) {
+        if (!existing.projectId && item.projectId) existing.projectId = item.projectId;
+        continue;
+      }
+      seen.set(item.id, item);
+      found.push(item);
     }
     onProgress(found.length);
-    // An advancing token is another page, even when this one was only duplicates or filtered rows.
     const next = typeof payload?.nextPageToken === 'string' ? payload.nextPageToken : '';
-    if (!next || used.has(next)) {
+    // No token is the end. The same token again is not, so the read stays unfinished.
+    if (!next) {
       more = false;
+      break;
+    }
+    if (used.has(next)) {
+      more = true;
       break;
     }
     used.add(next);
@@ -544,10 +759,60 @@ async function grokChats(ask, onProgress) {
     more = true;
     await pause();
   }
-  if (more) {
+  return more;
+}
+
+async function grokChats(ask, onProgress, context = newContext()) {
+  const found = [];
+  const seen = new Map();
+  const known = new Set(context.grokProjects ?? []);
+  const more = await grokChatPages(
+    ask,
+    '',
+    row => {
+      const raw = grokWorkspaceRef(row);
+      return raw && known.has(raw) ? `grok-project-${raw}` : '';
+    },
+    onProgress,
+    found,
+    seen,
+  );
+  let projectMore = false;
+  let projectFailure = null;
+  for (const raw of known) {
+    try {
+      const again = await grokChatPages(
+        ask,
+        raw,
+        () => `grok-project-${raw}`,
+        onProgress,
+        found,
+        seen,
+      );
+      projectMore = projectMore || again;
+    } catch (failure) {
+      // One project refusing must not drop the chats the main list already read.
+      // A throttle stops the walk instead of asking for every remaining workspace.
+      projectFailure = failure;
+      if (grokSlowed(failure)) break;
+    }
+  }
+  if (context.grokProjectsIncomplete) {
+    markIncomplete(annotate(
+      found,
+      'the project list was incomplete, so chats that appear only inside an unread workspace were not indexed',
+    ));
+  }
+  if (more || projectMore) {
     markIncomplete(annotate(
       found,
       `listed ${found.length} and stopped while grok.com still had another page, so later chats were not indexed`,
+    ));
+  }
+  if (projectFailure) {
+    markIncomplete(annotate(
+      found,
+      `could not read chats in a project (${projectFailure.message}), so what it holds was not indexed`,
     ));
   }
   return found;
@@ -659,9 +924,21 @@ export const SCANNERS = [
     scan: chatgptChats,
   },
   {
+    id: 'grok-projects',
+    provider: 'grok',
+    // No sweep. A row does not record which account it came from, so deleting
+    // projects missing from this session would remove another account's projects.
+    label: 'Grok projects',
+    origin: 'https://grok.com/*',
+    home: 'https://grok.com/project',
+    signIn: 'Open grok.com, sign in, and try again.',
+    scan: grokProjects,
+  },
+  {
     id: 'grok-chats',
     provider: 'grok',
-    confirm: 'grok',
+    // No sweep. The list is one signed-in session, and a row does not record the
+    // account, so deleting missing chats would remove another account's chats.
     label: 'Grok chats',
     origin: 'https://grok.com/*',
     home: 'https://grok.com/',

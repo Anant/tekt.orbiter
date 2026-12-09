@@ -96,7 +96,7 @@ export default function Preferences({
         </span>
       </div>;
     })}
-    <div className="setting app-row"><span className="app-name"><ProviderMark id="grok-bot" /><span><strong>Grok Bot</strong><small>No list or open link has been observed, so Grok Bot cannot be turned on.</small></span></span></div>
+    <div className="setting app-row"><span className="app-name"><ProviderMark id="grok-bot" /><span><strong>Grok Bot</strong><small>Workspaces import as projects. The list does not say which are bots, so Grok Bot stays off.</small></span></span></div>
     <div className="setting"><span><strong>3D robot</strong><small>The animated robot. Off leaves a flat mark and never loads the 3D renderer.</small></span><button type="button" role="switch" aria-checked={settings.robot} aria-label="3D robot" disabled={!ready} className={`toggle ${settings.robot ? 'on' : ''}`} onClick={() => onToggle('robot')}><span /></button></div>
     {groups.map(group => <section className="preference-group" key={group.id} aria-labelledby={`pref-${group.id}`}>
       <h3 id={`pref-${group.id}`}>{group.title}</h3>

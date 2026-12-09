@@ -1,0 +1,95 @@
+{
+  "workspaces": {
+    "request": "GET /rest/workspaces?pageSize=50&orderBy=ORDER_BY_LAST_USE_TIME&kind=WORKSPACE_KIND_ALL",
+    "body": {
+      "workspaces": [
+        {
+          "workspaceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "name": "Field notes",
+          "createTime": "2026-05-01T12:00:00.000Z",
+          "lastUseTime": "2026-12-01T12:00:00.000Z",
+          "accessLevel": "ACCESS_LEVEL_ADMIN",
+          "kind": "WORKSPACE_KIND_UNIFIED",
+          "viewCount": "4",
+          "conversationsCreatedCount": "2",
+          "cloneCount": "0",
+          "isPublic": false,
+          "conversationStarters": ["Keep this out of the index"],
+          "shareDecisionTime": null
+        },
+        {
+          "workspaceId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          "name": "Same shape as a bot",
+          "createTime": "2026-05-02T12:00:00.000Z",
+          "lastUseTime": "2026-12-04T12:00:00.000Z",
+          "accessLevel": "ACCESS_LEVEL_ADMIN",
+          "kind": "WORKSPACE_KIND_UNIFIED",
+          "viewCount": "1",
+          "conversationsCreatedCount": "1",
+          "cloneCount": "0",
+          "isPublic": false,
+          "conversationStarters": [],
+          "shareDecisionTime": null
+        }
+      ]
+    }
+  },
+  "workspaceDetail": {
+    "request": "GET /rest/workspaces/{workspaceId}",
+    "note": "Same keys as a list row, plus isReadonly. The scanner does not call it.",
+    "extra": { "isReadonly": false }
+  },
+  "shared": {
+    "request": "GET /rest/workspaces/shared?pageSize=50&orderBy=ORDER_BY_LAST_USE_TIME",
+    "body": { "workspaces": [] }
+  },
+  "projectChats": {
+    "request": "GET /rest/app-chat/conversations?pageSize=60&workspaceId={id}&pageToken={nextPageToken}",
+    "page": {
+      "conversations": [
+        {
+          "conversationId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "title": "Inside the project",
+          "createTime": "2026-06-01T00:00:00.000Z",
+          "modifyTime": "2026-12-02T00:00:00.000Z",
+          "systemPromptName": "do not store",
+          "workspaceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "kind": "CONVERSATION_KIND_UNSPECIFIED",
+          "creationSource": "CONVERSATION_CREATION_SOURCE_STANDALONE",
+          "starred": false,
+          "temporary": false,
+          "hasUnreadCheckin": false,
+          "mediaTypes": [],
+          "workspaces": [{ "workspaceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }],
+          "taskResult": { "status": "do not store" },
+          "latestAssetMetadata": null,
+          "response": "the words of the chat"
+        }
+      ],
+      "nextPageToken": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "textSearchMatches": []
+    },
+    "next": {
+      "conversations": [
+        {
+          "conversationId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          "title": "Second page",
+          "createTime": "2026-06-02T00:00:00.000Z",
+          "modifyTime": "2026-12-03T00:00:00.000Z",
+          "systemPromptName": "",
+          "workspaceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "kind": "CONVERSATION_KIND_UNSPECIFIED",
+          "creationSource": "CONVERSATION_CREATION_SOURCE_STANDALONE",
+          "starred": false,
+          "temporary": false,
+          "hasUnreadCheckin": true,
+          "mediaTypes": [],
+          "workspaces": [],
+          "taskResult": {},
+          "latestAssetMetadata": null
+        }
+      ],
+      "textSearchMatches": []
+    }
+  }
+}
