@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, findProviders, grokRosterStep, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, scanOrigins, scannersFor, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
+import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, findProviders, grokRosterStep, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -873,6 +873,22 @@ test('the import report names how many each list returned', () => {
 const BOT = 'b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0';
 const UNLISTED_BOT = 'a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1';
 const LOOSE = '11111111-1111-4111-8111-111111111111';
+
+test('a failed page retry keeps a finished empty bot roster finished', () => {
+  const context = newContext();
+  context.grokBotsIncomplete = false;
+  const saved = snapshotContext(context);
+  context.grokBotsIncomplete = true;
+  context.grokBots.push('leaked-from-the-page');
+  context.grokProjects.push('leaked-project');
+  context.bots.add('leaked-bot');
+  restoreContext(context, saved);
+  assert.equal(context.grokBotsIncomplete, false);
+  assert.equal(context.grokProjectsIncomplete, false);
+  assert.deepEqual(context.grokBots, []);
+  assert.deepEqual(context.grokProjects, []);
+  assert.equal(context.bots.size, 0);
+});
 
 test('a hidden Grok bot still keeps the chats that exist only on the bot list', async () => {
   const ask = asker({

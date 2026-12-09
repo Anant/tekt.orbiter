@@ -262,6 +262,30 @@ function rememberLinks(context, projectId, row) {
 /** A fresh set of cross-list findings for one import. */
 export const newContext = () => ({ links: new Map(), bots: new Set(), grokProjects: [], grokBots: [] });
 
+/** The lists one scan attempt has filed, copied so a later attempt can be discarded. */
+export function snapshotContext(context) {
+  return {
+    links: new Map(context?.links ?? []),
+    bots: new Set(context?.bots ?? []),
+    grokProjects: [...(context?.grokProjects ?? [])],
+    grokProjectsIncomplete: context?.grokProjectsIncomplete === true,
+    grokBots: [...(context?.grokBots ?? [])],
+    grokBotsIncomplete: context?.grokBotsIncomplete === true,
+  };
+}
+
+/** Puts a snapshot back. A failed page retry must not leave the worker's flags changed. */
+export function restoreContext(context, saved) {
+  context.links.clear();
+  for (const [id, project] of saved.links) context.links.set(id, project);
+  context.bots.clear();
+  for (const id of saved.bots) context.bots.add(id);
+  context.grokProjects = saved.grokProjects;
+  context.grokProjectsIncomplete = saved.grokProjectsIncomplete;
+  context.grokBots = saved.grokBots;
+  context.grokBotsIncomplete = saved.grokBotsIncomplete;
+}
+
 /** Accepts an ISO string or epoch seconds, which the two services use interchangeably. */
 function toMillis(value) {
   if (typeof value === 'number' && Number.isFinite(value)) {

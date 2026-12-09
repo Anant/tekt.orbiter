@@ -7,7 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from './orbit.js';
-import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, grokRosterStep, isIncomplete, newContext, notesOf, projectSweep, scannersFor, upgradeImportStamp } from './providers.js';
+import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, grokRosterStep, isIncomplete, newContext, notesOf, projectSweep, restoreContext, scannersFor, snapshotContext, upgradeImportStamp } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -212,6 +212,11 @@ async function scan(scanner, onProgress, context) {
   if (!found.length) {
     const tab = await providerTab(scanner);
     if (tab) {
+      // grokBots sets its incomplete flag before the socket answers. If this attempt throws,
+      // that flag has to go back to whatever the worker left, or a finished empty roster
+      // makes the chat import look unfinished.
+      const saved = snapshotContext(context);
+      let adopted = false;
       try {
         const pageFound = await scanner.scan(asker(inPage(tab.id), trace, scanner.signIn), onProgress, context);
         // The page is the signed-in session. An empty list from it is an answer, including when
@@ -220,10 +225,12 @@ async function scan(scanner, onProgress, context) {
         if (pageFound.length || failure) {
           found = pageFound;
           failure = null;
+          adopted = true;
         }
       } catch {
         // Keep the worker's error when both attempts fail. A finished empty worker read stays.
       } finally {
+        if (!adopted) restoreContext(context, saved);
         if (tab.opened) await api.tabs.remove(tab.id).catch(() => {});
       }
     }
