@@ -1,6 +1,12 @@
 //! Official provider hosts. Mirrors `src/providers.mjs`; native code validates again before opening.
 
-pub const OFFICIAL_HOSTS: &[&str] = &["claude.ai", "chatgpt.com", "grok.com", "gemini.google.com"];
+pub const OFFICIAL_HOSTS: &[&str] = &[
+    "claude.ai",
+    "chatgpt.com",
+    "grok.com",
+    "gemini.google.com",
+    "copilot.microsoft.com",
+];
 
 pub fn validate_official_url(raw: &str) -> Result<url::Url, String> {
     let parsed = url::Url::parse(raw).map_err(|_| "Invalid URL".to_string())?;
@@ -24,10 +30,11 @@ pub const PROVIDER_HOSTS: &[(&str, &[&str])] = &[
     ("claude-code", &["claude.ai"]),
     ("grok", &["grok.com"]),
     ("gemini", &["gemini.google.com"]),
+    ("copilot", &["copilot.microsoft.com"]),
 ];
 
 /// Launcher apps, in the same order as `LAUNCH_IDS` in `src/providers.mjs`.
-const LAUNCH_IDS: &[&str] = &["claude", "chatgpt", "grok", "gemini"];
+const LAUNCH_IDS: &[&str] = &["claude", "chatgpt", "grok", "gemini", "copilot"];
 
 /// "claude, chatgpt, and grok" — the services a rejection can name.
 pub fn known_services() -> String {
@@ -105,6 +112,7 @@ mod tests {
             "https://chatgpt.com/codex",
             "https://grok.com/",
             "https://gemini.google.com/app",
+            "https://copilot.microsoft.com/",
             "https://claude.ai/code",
         ] {
             assert!(validate_official_url(url).is_ok(), "{url}");
@@ -138,6 +146,8 @@ mod tests {
         assert!(validate_chat_url("https://gemini.google.com/app/c_abc", "gemini").is_ok());
         assert!(validate_chat_url("https://gemini.google.com/gem/abc", "gemini").is_ok());
         assert!(validate_chat_url("https://gemini.google.com/app/c_abc", "claude").is_err());
+        assert!(validate_chat_url("https://copilot.microsoft.com/chats/abc", "copilot").is_ok());
+        assert!(validate_chat_url("https://copilot.microsoft.com/chats/abc", "gemini").is_err());
         // Unknown provider ids and hostile links stay rejected.
         assert!(validate_chat_url("https://claude.ai/chat/abc", "pirate").is_err());
         assert!(validate_chat_url("http://claude.ai/chat/abc", "claude").is_err());
@@ -150,6 +160,7 @@ mod tests {
         assert_eq!(fresh["apps"]["chatgpt"], true);
         assert_eq!(fresh["apps"]["grok"], true);
         assert_eq!(fresh["apps"]["gemini"], true);
+        assert_eq!(fresh["apps"]["copilot"], true);
         assert_eq!(fresh["defaultApp"], "");
 
         // The old Show Grok flag does not hide Grok once the app list is the control.
@@ -159,15 +170,17 @@ mod tests {
             "apps": { "claude": true, "chatgpt": true, "grok": false }
         }));
         assert_eq!(hidden["apps"]["grok"], false);
-        // A save from before Gemini does not name it, so Gemini stays on and Claude is not forced.
+        // A save from before Gemini and Copilot does not name them, so they stay on.
         assert_eq!(hidden["apps"]["gemini"], true);
+        assert_eq!(hidden["apps"]["copilot"], true);
 
         let repaired = launch_apps(&serde_json::json!({
-            "apps": { "claude": false, "chatgpt": false, "grok": false, "gemini": false }
+            "apps": { "claude": false, "chatgpt": false, "grok": false, "gemini": false, "copilot": false }
         }));
         assert_eq!(repaired["apps"]["claude"], true);
         assert_eq!(repaired["apps"]["chatgpt"], false);
         assert_eq!(repaired["apps"]["gemini"], false);
+        assert_eq!(repaired["apps"]["copilot"], false);
 
         let cleared = launch_apps(&serde_json::json!({
             "apps": { "claude": true, "chatgpt": false, "grok": true },

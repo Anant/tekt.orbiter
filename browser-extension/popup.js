@@ -1,7 +1,7 @@
 // Saves the current conversation into Orbiter's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, readApps, searchChats, sendChats, stored } from './orbit.js';
-import { NEW_CHATS, NOT_INDEXED, findProviders, importSummary, providerMark, scanOrigins } from './providers.js';
+import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins } from './providers.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { isRecentList, openPopup, refreshBridge, sameQuery, selectionAfterApps } from './open.js';
 
@@ -27,12 +27,18 @@ function conversation(tab) {
     : url.hostname === 'chatgpt.com' ? 'chatgpt'
     : url.hostname === 'grok.com' ? 'grok'
     : url.hostname === 'gemini.google.com' ? 'gemini'
+    : url.hostname === 'copilot.microsoft.com' ? 'copilot'
     : null;
   if (url.protocol !== 'https:' || url.username || url.password || url.port || !provider) {
-    throw Error('Open a conversation on Claude, ChatGPT, Grok, or Gemini first.');
+    throw Error('Open a conversation on Claude, ChatGPT, Grok, Gemini, or Copilot first.');
   }
   if (url.pathname.startsWith('/code') || url.pathname.startsWith('/codex')) {
     throw Error('Orbiter saves web chats. Claude Code and Codex are launched from Orbiter itself.');
+  }
+  if (provider === 'copilot') {
+    const saved = copilotChatUrl(url.pathname);
+    if (!saved) throw Error('Open a Copilot conversation first.');
+    return { url: saved, provider, hostname: url.hostname };
   }
   return { url: url.href, provider, hostname: url.hostname };
 }

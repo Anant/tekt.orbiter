@@ -4,12 +4,13 @@ export const providers = [
   { id: 'codex', name: 'Codex', mark: '>', color: '#a7bded', url: 'https://chatgpt.com/codex', kind: 'code' },
   { id: 'claude-code', name: 'Claude Code', mark: '/>', color: '#e2b791', url: 'https://claude.ai/code', kind: 'code' },
   { id: 'grok', name: 'Grok', mark: 'X', color: '#ccd4dc', url: 'https://grok.com/', kind: 'web' },
-  { id: 'gemini', name: 'Gemini', mark: 'Ge', color: '#9bb7f0', url: 'https://gemini.google.com/app', kind: 'web' }
+  { id: 'gemini', name: 'Gemini', mark: 'Ge', color: '#9bb7f0', url: 'https://gemini.google.com/app', kind: 'web' },
+  { id: 'copilot', name: 'Copilot', mark: 'Co', color: '#e7b3d1', url: 'https://copilot.microsoft.com/', kind: 'web' }
 ];
 export function validateChatUrl(value, provider) {
   try {
     const url = new URL(value);
-    const hosts = { claude: ['claude.ai'], chatgpt: ['chatgpt.com'], codex: ['chatgpt.com'], 'claude-code': ['claude.ai'], grok: ['grok.com'], gemini: ['gemini.google.com'] };
+    const hosts = { claude: ['claude.ai'], chatgpt: ['chatgpt.com'], codex: ['chatgpt.com'], 'claude-code': ['claude.ai'], grok: ['grok.com'], gemini: ['gemini.google.com'], copilot: ['copilot.microsoft.com'] };
     if (url.protocol !== 'https:' || url.username || url.password || url.port || !hosts[provider]?.includes(url.hostname)) return null;
     return url.href;
   } catch { return null; }
@@ -20,7 +21,7 @@ export function searchItems(items, query, provider = 'all', type = 'all') {
     .sort((a,b) => (b.pinned - a.pinned) || b.updated - a.updated);
 }
 
-export const LAUNCH_IDS = ['claude', 'chatgpt', 'grok', 'gemini'];
+export const LAUNCH_IDS = ['claude', 'chatgpt', 'grok', 'gemini', 'copilot'];
 
 function tagsOf(item) {
   return Array.isArray(item?.tags) ? item.tags.join(' ') : '';
@@ -60,14 +61,14 @@ export function appSettings(settings) {
   const hasStored = !!stored && typeof stored === 'object' && !Array.isArray(stored);
   const on = id => (hasStored ? stored[id] !== false : true);
   // A literal, so the desktop types stay in step with LAUNCH_IDS.
-  const apps = { claude: on('claude'), chatgpt: on('chatgpt'), grok: on('grok'), gemini: on('gemini') };
+  const apps = { claude: on('claude'), chatgpt: on('chatgpt'), grok: on('grok'), gemini: on('gemini'), copilot: on('copilot') };
   if (LAUNCH_IDS.every(id => !apps[id])) apps.claude = true;
   const requested = typeof settings?.defaultApp === 'string' ? settings.defaultApp : '';
   const defaultApp = LAUNCH_IDS.includes(requested) && apps[requested] === true ? requested : '';
   return { apps, defaultApp, grok: apps.grok };
 }
 
-const APP_NAMES = { claude: 'Claude', chatgpt: 'ChatGPT', grok: 'Grok', gemini: 'Gemini' };
+const APP_NAMES = { claude: 'Claude', chatgpt: 'ChatGPT', grok: 'Grok', gemini: 'Gemini', copilot: 'Copilot' };
 
 /** Turn an app on or off, or set the optional default. Refuses to turn the last one off. */
 export function changeApp(settings, id, action) {

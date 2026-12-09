@@ -111,7 +111,7 @@ endpoints: see .knowledge/provider.web.endpoints.md
 
 ```yaml
 toggles:
-  apps:  { default: { claude: true, chatgpt: true, grok: true, gemini: true }, effect: "Claude, ChatGPT, Grok, and Gemini can each be turned off. One stays on. The old Show Grok flag is not an off switch." }
+  apps:  { default: { claude: true, chatgpt: true, grok: true, gemini: true, copilot: true }, effect: "Claude, ChatGPT, Grok, Gemini, and Copilot can each be turned off. One stays on. The old Show Grok flag is not an off switch." }
   grok:  { default: true, effect: "mirrored from apps.grok so an older reader still sees the flag" }
   robot: { default: true,  effect: "3D robot renders; off, Three.js is never fetched" }
   launcher_shows_web_only:

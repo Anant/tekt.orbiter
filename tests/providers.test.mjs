@@ -8,16 +8,19 @@ test('accepts an official conversation URL only for its provider',()=>{
   assert.equal(validateChatUrl('https://gemini.google.com/app/c_abc','gemini'),'https://gemini.google.com/app/c_abc');
   assert.equal(validateChatUrl('https://gemini.google.com/gem/da23325c2fca','gemini'),'https://gemini.google.com/gem/da23325c2fca');
   assert.equal(validateChatUrl('https://gemini.google.com/app/c_abc','claude'),null);
+  assert.equal(validateChatUrl('https://copilot.microsoft.com/chats/abc','copilot'),'https://copilot.microsoft.com/chats/abc');
+  assert.equal(validateChatUrl('https://copilot.microsoft.com/chats/abc','gemini'),null);
 });
 test('rejects lookalike domains, executable schemes, credentials and custom ports',()=>{
   for(const url of ['javascript:alert(1)','http://claude.ai/chat/123','https://claude.ai.evil.com','https://evil.com/?claude.ai','https://user:pass@claude.ai/chat/123','https://claude.ai:8443/chat/123','file:///C:/Windows']) assert.equal(validateChatUrl(url,'claude'),null);
 });
 test('an older workspace keeps every launcher app on, and one app stays on', () => {
-  assert.deepEqual(appSettings(undefined), { apps: { claude: true, chatgpt: true, grok: true, gemini: true }, defaultApp: '', grok: true });
+  assert.deepEqual(appSettings(undefined), { apps: { claude: true, chatgpt: true, grok: true, gemini: true, copilot: true }, defaultApp: '', grok: true });
   assert.equal(appSettings({ grok: false }).apps.grok, true);
   assert.equal(appSettings({ apps: { claude: true, chatgpt: true, grok: false } }).apps.grok, false);
   assert.equal(appSettings({ apps: { claude: true, chatgpt: true, grok: false } }).apps.gemini, true);
-  assert.equal(appSettings({ apps: { claude: false, chatgpt: false, grok: false, gemini: false } }).apps.claude, true);
+  assert.equal(appSettings({ apps: { claude: true, chatgpt: true, grok: false } }).apps.copilot, true);
+  assert.equal(appSettings({ apps: { claude: false, chatgpt: false, grok: false, gemini: false, copilot: false } }).apps.claude, true);
   assert.equal(appSettings({ apps: { claude: true, chatgpt: false, grok: true }, defaultApp: 'chatgpt' }).defaultApp, '');
   assert.equal(appSettings({ apps: { claude: false, chatgpt: true, grok: false }, defaultApp: 'chatgpt' }).defaultApp, 'chatgpt');
   assert.equal(appSettings({ apps: { claude: true, chatgpt: true, grok: true }, defaultApp: 'constructor' }).defaultApp, '');
@@ -32,10 +35,12 @@ test('turning apps on and off refuses the last one and can set a default', () =>
   assert.equal(claudeOff.apps.claude, false);
   const chatgptOff = changeApp({ apps: claudeOff.apps }, 'chatgpt', 'toggle');
   assert.equal(chatgptOff.ok, true);
-  const refused = changeApp({ apps: chatgptOff.apps }, 'gemini', 'toggle');
+  const geminiOff = changeApp({ apps: chatgptOff.apps }, 'gemini', 'toggle');
+  assert.equal(geminiOff.ok, true);
+  const refused = changeApp({ apps: geminiOff.apps }, 'copilot', 'toggle');
   assert.equal(refused.ok, false);
   assert.match(refused.reason, /At least one app stays on/);
-  assert.equal(refused.apps.gemini, true);
+  assert.equal(refused.apps.copilot, true);
   const unnamed = changeApp({ apps: { claude: true, chatgpt: true, grok: false } }, 'grok', 'default');
   assert.equal(unnamed.ok, false);
   const chosen = changeApp({ apps: { claude: true, chatgpt: true, grok: true } }, 'grok', 'default');
@@ -44,9 +49,9 @@ test('turning apps on and off refuses the last one and can set a default', () =>
   assert.equal(cleared.defaultApp, '');
   const dropped = changeApp({ apps: chosen.apps, defaultApp: 'grok' }, 'grok', 'toggle');
   assert.equal(dropped.defaultApp, '');
-  assert.deepEqual(launchApps({ apps: chosen.apps, defaultApp: 'grok' }).map(provider => provider.id), ['grok', 'claude', 'chatgpt', 'gemini']);
+  assert.deepEqual(launchApps({ apps: chosen.apps, defaultApp: 'grok' }).map(provider => provider.id), ['grok', 'claude', 'chatgpt', 'gemini', 'copilot']);
   const saved = [{ provider: 'grok', type: 'chat' }];
-  assert.deepEqual(filterApps({ apps: { claude: true, chatgpt: true, grok: false } }, saved).map(provider => provider.id), ['claude', 'chatgpt', 'gemini', 'grok']);
+  assert.deepEqual(filterApps({ apps: { claude: true, chatgpt: true, grok: false } }, saved).map(provider => provider.id), ['claude', 'chatgpt', 'gemini', 'copilot', 'grok']);
   assert.equal(isBot({ tags: ['bot'] }), true);
   assert.equal(isBot({ tags: [] }), false);
   assert.deepEqual(keptTags([' bot ', 'finance', 'finance', 'bot', 1, '']), ['bot', 'finance']);

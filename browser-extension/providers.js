@@ -80,7 +80,7 @@ export function importSummary(counts) {
   return counts.map(row => `${row.label} ${row.found}`).join(', ');
 }
 
-export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*', 'wss://grok.com/*', 'https://gemini.google.com/*'];
+export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*', 'wss://grok.com/*', 'https://gemini.google.com/*', 'https://copilot.microsoft.com/*'];
 
 /** New-chat pages. The same urls as `src/providers.mjs`. A click opens the person's own browser. */
 export const NEW_CHATS = [
@@ -88,6 +88,7 @@ export const NEW_CHATS = [
   { id: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com/' },
   { id: 'grok', name: 'Grok', url: 'https://grok.com/' },
   { id: 'gemini', name: 'Gemini', url: 'https://gemini.google.com/app' },
+  { id: 'copilot', name: 'Copilot', url: 'https://copilot.microsoft.com/' },
 ];
 
 /** Same paths as `src/provider-mark.tsx`. A test fails if the two copies drift. */
@@ -97,12 +98,13 @@ export const MARKS = {
   grok: 'M12 3.2 19.2 7.4 19.2 16.6 12 20.8 4.8 16.6 4.8 7.4Z',
   'grok-bot': 'M8 7.2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM9.2 11.2h1.6v1.6H9.2ZM13.2 11.2h1.6v1.6H13.2Z',
   gemini: 'M12 2.2 13.6 9.4 20.8 12 13.6 14.6 12 21.8 10.4 14.6 3.2 12 10.4 9.4Z M12 9.2 12.6 11.2 14.6 12 12.6 12.8 12 14.8 11.4 12.8 9.4 12 11.4 11.2Z',
+  copilot: 'M12 4.5a7.5 7.5 0 1 0 5.6 12.6l-1.7-1.7A5.3 5.3 0 1 1 16.8 8l1.8-1.6A7.5 7.5 0 0 0 12 4.5Z',
 };
 
 /**
  * Shown on an import report. Claude chats have no bot field. Grok bots are a separate roster.
  */
-export const NOT_INDEXED = 'Not indexed separately: Claude bots (no bot field has been observed), and Gemini preset gems (Google\'s catalog, not gems you made). No separate Gemini project list has been documented.';
+export const NOT_INDEXED = 'Not indexed separately: Claude bots (no bot field has been observed), Gemini preset gems (Google\'s catalog, not gems you made), and Copilot Pages and notebooks (they are stored in Microsoft 365, not on a copilot.microsoft.com list). No separate Gemini project list has been documented.';
 
 /**
  * One automatic Grok import after an upgrade from a build that indexed chats only.
@@ -203,11 +205,19 @@ function reportedUrl(url) {
   // f.sid is the Gemini page session. `at` is the batchexecute token. Neither belongs in a paste.
   const hideSid = parsed.hostname === 'gemini.google.com' && parsed.searchParams.has('f.sid');
   const hideAt = parsed.hostname === 'gemini.google.com' && parsed.searchParams.has('at');
-  if (!hideWorkspace && !hideCursor && !hideSid && !hideAt) return bare;
+  // The Copilot continuation cursor is an account-specific token, same as a Grok page token.
+  const hideCopilot = parsed.hostname === 'copilot.microsoft.com' && parsed.pathname === '/c/api/conversations'
+    && [...parsed.searchParams.keys()].some(key => key !== 'api-version');
+  if (!hideWorkspace && !hideCursor && !hideSid && !hideAt && !hideCopilot) return bare;
   if (hideWorkspace) parsed.searchParams.set('workspaceId', 'redacted');
   if (hideCursor) parsed.searchParams.set('pageToken', 'redacted');
   if (hideSid) parsed.searchParams.set('f.sid', 'redacted');
   if (hideAt) parsed.searchParams.set('at', 'redacted');
+  if (hideCopilot) {
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (key !== 'api-version') parsed.searchParams.set(key, 'redacted');
+    }
+  }
   const query = parsed.searchParams.toString();
   return `${parsed.pathname}${query ? `?${query}` : ''}`;
 }
@@ -1362,6 +1372,153 @@ async function geminiChats(ask, onProgress, context = newContext()) {
 }
 
 /**
+ * Consumer Copilot (copilot.microsoft.com) lists conversations at `/c/api/conversations`.
+ * Public exporters describe `{ results, next }` and `?api-version=2`. A `next` value is followed
+ * only when it stays on that path. Pages and notebooks are Microsoft 365 storage, not this host,
+ * so they are not requested. `POST /c/api/start` creates a conversation and is not called.
+ * Message bodies on a row are ignored. The list is not swept: a row does not name the account.
+ */
+const COPILOT_LIST = 'https://copilot.microsoft.com/c/api/conversations';
+
+function copilotListUrl(cursor) {
+  if (!cursor) return `${COPILOT_LIST}?api-version=2`;
+  let url;
+  try {
+    url = new URL(cursor, 'https://copilot.microsoft.com');
+  } catch {
+    return '';
+  }
+  if (url.protocol !== 'https:' || url.hostname !== 'copilot.microsoft.com') return '';
+  // The list only. /conversations/{id}/history is the transcript and is not a page of titles.
+  if (url.pathname !== '/c/api/conversations') return '';
+  return url.href;
+}
+
+/** A Copilot tab is one conversation only at /chats/{id}. The site root is a new chat. */
+export function copilotConversationId(pathname) {
+  const match = /^\/chats\/([A-Za-z0-9_-]+)\/?$/.exec(pathname || '');
+  return match ? match[1] : '';
+}
+
+/** The URL import stores. A trailing slash on the tab must not become a second row. */
+export function copilotChatUrl(pathname) {
+  const id = copilotConversationId(pathname);
+  return id ? `https://copilot.microsoft.com/chats/${id}` : '';
+}
+
+function copilotRows(payload) {
+  if (Array.isArray(payload)) return { rows: payload, next: '' };
+  if (!payload || typeof payload !== 'object') return null;
+  const rows = ['results', 'items', 'conversations', 'value'].map(key => payload[key]).find(Array.isArray);
+  if (!rows) return null;
+  return { rows, next: typeof payload.next === 'string' ? payload.next : '' };
+}
+
+function copilotStored(raw) {
+  if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(raw)) return '';
+  // '_' and '-' are different ids. The row id cannot contain '_', so each is escaped.
+  const body = raw.replace(/[-_]/g, ch => (ch === '_' ? '-1' : '-0'));
+  const id = `copilot-${body}`;
+  return id.length <= 64 && /^[A-Za-z0-9-]+$/.test(id) ? id : '';
+}
+
+function copilotChat(row) {
+  if (!row || typeof row !== 'object') return null;
+  const raw = [row.id, row.conversationId, row.currentConversationId].find(value => typeof value === 'string' && value.trim());
+  const id = copilotStored(typeof raw === 'string' ? raw.trim() : '');
+  if (!id) return null;
+  return {
+    id,
+    type: 'chat',
+    provider: 'copilot',
+    title: title(row.title, 'Saved conversation'),
+    url: `https://copilot.microsoft.com/chats/${raw.trim()}`,
+    updated: toMillis(row.updatedAt ?? row.continuedAt ?? row.createdAt),
+  };
+}
+
+async function copilotChats(ask, onProgress) {
+  const found = [];
+  const seen = new Set();
+  const used = new Set();
+  let cursor = '';
+  let triedPlain = false;
+  let more = false;
+  let failure = null;
+  let skipped = 0;
+  let hitCap = true;
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
+    const url = triedPlain && !cursor ? COPILOT_LIST : copilotListUrl(cursor);
+    if (!url) {
+      more = true;
+      hitCap = false;
+      break;
+    }
+    let payload;
+    try {
+      payload = await ask(url);
+    } catch (error) {
+      failure = error;
+      more = found.length > 0 || slowed(error);
+      hitCap = false;
+      break;
+    }
+    const parsed = copilotRows(payload);
+    if (!parsed) {
+      if (!triedPlain && !cursor) {
+        triedPlain = true;
+        continue;
+      }
+      failure = Error(`could not find a list in that response (it held: ${describe(payload)}).`);
+      more = found.length > 0;
+      hitCap = false;
+      break;
+    }
+    for (const row of parsed.rows) {
+      const item = copilotChat(row);
+      if (!item) {
+        skipped += 1;
+        continue;
+      }
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      found.push(item);
+    }
+    onProgress(found.length);
+    const next = parsed.next.trim();
+    if (!next) {
+      hitCap = false;
+      break;
+    }
+    if (used.has(next) || !copilotListUrl(next)) {
+      more = true;
+      hitCap = false;
+      break;
+    }
+    used.add(next);
+    cursor = next;
+    await pause();
+  }
+  if (hitCap) more = true;
+  if (skipped) {
+    annotate(found, `${skipped} Copilot chats had an id Orbiter cannot store, so they were not indexed`);
+    more = true;
+  }
+  if (more) {
+    markIncomplete(annotate(
+      found,
+      failure && slowed(failure)
+        ? `Copilot asked to slow down (${failure.message}), so later chats were not indexed`
+        : `listed ${found.length} and stopped while Copilot still had another page, so later chats were not indexed`,
+    ));
+  } else if (failure) {
+    markIncomplete(annotate(found, `could not finish the Copilot chat list (${failure.message}), so later chats were not indexed`));
+  }
+  if (!found.length && failure) throw failure;
+  return found;
+}
+
+/**
  * Projects come before chats for each service, and Orbiter saves them in that order, so a chat can be
  * filed under a project that is already there.
  *
@@ -1517,5 +1674,15 @@ export const SCANNERS = [
     home: 'https://gemini.google.com/app',
     signIn: 'Open gemini.google.com, sign in, and try again.',
     scan: geminiChats,
+  },
+  {
+    id: 'copilot-chats',
+    provider: 'copilot',
+    // No sweep. A row does not record which Microsoft account it came from.
+    label: 'Copilot chats',
+    origin: 'https://copilot.microsoft.com/*',
+    home: 'https://copilot.microsoft.com/',
+    signIn: 'Open copilot.microsoft.com, sign in, and try again.',
+    scan: copilotChats,
   },
 ];

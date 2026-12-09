@@ -8,7 +8,7 @@ Repository: tekt.orbiter (formerly Anant/orbit). The app is still called Orbiter
 
 **A tiny robot on your desktop that starts, finds and organises your AI chats.**
 
-Claude · ChatGPT · Grok · Gemini · Grok Bot · Codex · Claude Code. Bring your own subscription or API key. Orbiter does not take one.
+Claude · ChatGPT · Grok · Gemini · Copilot · Grok Bot · Codex · Claude Code. Bring your own subscription or API key. Orbiter does not take one.
 
 [![Latest release](https://img.shields.io/github/v/release/Anant/tekt.orbiter?label=download&color=2ea98f)](https://github.com/Anant/tekt.orbiter/releases/latest)
 [![CI](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml/badge.svg)](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml)
@@ -31,7 +31,7 @@ Your AI conversations are scattered across browser tabs, apps and terminals. Orb
 
 | | |
 | --- | --- |
-| 💬 **New chat in one click** | Open Claude, ChatGPT, Grok, or Gemini on their official sites, already signed in as you. |
+| 💬 **New chat in one click** | Open Claude, ChatGPT, Grok, Gemini, or Copilot on their official sites, already signed in as you. |
 | 🔎 **Find anything you saved** | Save a conversation link once, then search it by title, note, tool or project. Press **Ctrl/Cmd + K** to search. |
 | 📁 **Projects that remember** | Keep a folder and its related chats together. Open the folder or launch your coding tool right there. |
 | 🛡 **Your subscription or your own key** | Orbiter does not take an API key. Claude Code and Codex launch when they are signed in with your plan, or with a key you already have. |
@@ -194,7 +194,7 @@ macOS signing and notarization switch on automatically once the repo has the `AP
 - [x] Native app for Windows, macOS and Linux, with installers on every tag
 - [x] Subscription check before launching Claude Code / Codex
 - [x] Save straight from Chrome, Edge and Firefox into the running app
-- [x] Import your existing Claude, ChatGPT, Grok, and Gemini web chats, Claude and ChatGPT projects, and Gemini gems, in one click
+- [x] Import your existing Claude, ChatGPT, Grok, Gemini, and Copilot web chats, Claude and ChatGPT projects, and Gemini gems, in one click
 - [ ] Per-item storage, so a renamed or deleted conversation can be kept in step
 - [ ] Edit saved chats and re-link moved project folders
 - [ ] One workspace API, and a workspace you can host and share
@@ -248,7 +248,7 @@ Orbiter running.
 
 ### Importing the chats and projects you already have
 
-**Import existing chats and projects** reads your Claude, ChatGPT, Grok, and Gemini conversation lists,
+**Import existing chats and projects** reads your Claude, ChatGPT, Grok, Gemini, and Copilot conversation lists,
 Claude and ChatGPT projects, and Gemini gems, and sends every title and link to Orbiter in one pass.
 A Gemini gem list can come back with a continuation cursor. No public client says how to ask for
 the next page, so later gems are not indexed and the same first page is what the next import reads.

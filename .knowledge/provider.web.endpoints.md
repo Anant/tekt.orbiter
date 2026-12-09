@@ -272,6 +272,52 @@ verify:
   - hl=en and gem language ["en"] on an account whose UI language is not English
 ```
 
+## Copilot (`copilot.microsoft.com`)
+
+Documented from public clients of the consumer site. Not confirmed on a signed-in session from this checkout.
+Microsoft 365 Copilot at `m365.cloud.microsoft` is a different product and is not called.
+Corroboration: [Copilot-Tools-Gateway consumer history](https://github.com/yurilopes/Copilot-Tools-Gateway/blob/a185ae8b/src/copilot_tools_gateway/providers/consumer/history.py)
+and the [Copilot conversation exporter](https://greasyfork.org/en/scripts/532612-copilot-conversation-exporter/code)
+(`api-version=2`, chat URL `/chats/{id}`).
+
+```yaml
+status: documented
+chats:
+  path: GET /c/api/conversations?api-version=2
+  fallback: GET /c/api/conversations
+  fallback_when: the versioned response is not a list. An HTTP error is not retried as the other URL.
+  auth: >
+    Same-origin cookies. No Authorization header is sent. Some clients also send a bearer
+    captured from the page. That token is not scraped here.
+  shape: "{ results, next } — items, conversations, value, or a bare array are also accepted"
+  row: id or conversationId or currentConversationId, title, updatedAt or continuedAt or createdAt
+  ignores: messages and any other field
+  link: https://copilot.microsoft.com/chats/{id}
+  paging: >
+    next is a path or URL on copilot.microsoft.com whose path is exactly /c/api/conversations.
+    /conversations/{id}/history is a transcript and is not followed. A missing next is the end.
+    The same next again, or a next that leaves that path, stops the walk and leaves the list
+    unfinished. The cursor query value is redacted in the report.
+  stored_id: >
+    The row id cannot contain _. '-' is written -0 and '_' is written -1, so chat-one and
+    chat_one stay different rows. The URL keeps the original id.
+  not_called: POST /c/api/start creates a conversation. /c/api/conversations/{id}/history carries the message body.
+pages:
+  status: not requested
+  note: >
+    Copilot Pages and notebooks are stored in a Microsoft 365 SharePoint Embedded container,
+    not on a copilot.microsoft.com list these clients call. Reading them would be the M365
+    target, which is a different host and a different sign-in. Nothing is guessed in its place.
+sweep: not swept
+verify:
+  - GET /c/api/conversations?api-version=2 with the signed-in cookies, and whether the extension's host permission is enough or the in-page retry is what answers
+  - Whether a bearer is required when cookies alone return 401
+  - The results/next field names, the id field, and the timestamp field
+  - That next stays on /c/api/conversations and what a finished list returns instead of next
+  - https://copilot.microsoft.com/chats/{id} opens the conversation the list named
+  - That no consumer list of Pages or notebooks appeared on this host
+```
+
 ## How this was learned
 
 Not by reading a spec — there isn't one. The sequence that worked:
@@ -316,9 +362,10 @@ perplexity:
     Next provider after the four. Launch hosts in .manage/issue.0019 are still a guess, and
     no list endpoint has been observed.
 copilot:
-  status: not built
+  status: documented, not observed
   note: >
-    Named in #83. Not one of the four in #90, and no host or list endpoint is recorded here.
+    Consumer chats are in the Copilot section above. Pages and notebooks, and M365 at
+    m365.cloud.microsoft, are not requested. #125.
 code_sessions:
   status: not built
   note: >

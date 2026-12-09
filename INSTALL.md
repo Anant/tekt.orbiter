@@ -87,14 +87,14 @@ and the address to paste. Those `chrome://` and `about:` addresses cannot be lin
 4. In Orbiter: Preferences → **Pair a browser**. In Orbiter Link: **Allow Orbiter access**, then
    **Pair with Orbiter**.
 
-**Import existing chats** reads Claude, ChatGPT, Grok, and Gemini titles and links from the browser you
-are signed into. The first import asks for `claude.ai`, `chatgpt.com`, `grok.com`, and
-`gemini.google.com`. A Grok chat is `https://grok.com/c/…`, a Grok workspace is
-`https://grok.com/project/…`, and a Grok bot is `https://grok.com/bot/…`. A Gemini chat is
-`https://gemini.google.com/app/…` and a Gem is `https://gemini.google.com/gem/…`. x.com/i/grok
-is not scanned. Message content is never read. A browser that was already paired keeps that
-pairing when Orbiter Link is updated, and the new build reads Grok again without asking you to
-pair a second time.
+**Import existing chats** reads Claude, ChatGPT, Grok, Gemini, and Copilot titles and links from the
+browser you are signed into. The first import asks for `claude.ai`, `chatgpt.com`, `grok.com`,
+`gemini.google.com`, and `copilot.microsoft.com`. A Grok chat is `https://grok.com/c/…`, a Grok
+workspace is `https://grok.com/project/…`, and a Grok bot is `https://grok.com/bot/…`. A Gemini
+chat is `https://gemini.google.com/app/…` and a Gem is `https://gemini.google.com/gem/…`. A
+Copilot chat is `https://copilot.microsoft.com/chats/…`. x.com/i/grok is not scanned. Message
+content is never read. A browser that was already paired keeps that pairing when Orbiter Link is
+updated, and the new build reads Grok again without asking you to pair a second time.
 
 The install page has no pairing token and no workspace in it.
 
@@ -109,7 +109,7 @@ or **Not now**. It does not install by itself. A signature or manifest that does
 shown. A missed network check stays quiet.
 
 Orbiter Link is still the zip or xpi you load yourself. When the manifest names a newer extension
-than the one this app was built with (0.3.2 in this build), Orbiter says so and points at
+than the one this app was built with (0.3.3 in this build), Orbiter says so and points at
 Preferences → Install Orbiter Link.
 
 The v0.3.0-alpha.2 install reports its version as 0.3.0. Semver treats that as newer than

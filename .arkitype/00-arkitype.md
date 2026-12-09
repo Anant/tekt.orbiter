@@ -32,6 +32,7 @@ SITE PROFILE:
     - { id: chatgpt,     name: ChatGPT,     mark: G,  color: "#8fceb7", url: "https://chatgpt.com/",         kind: web }
     - { id: grok,        name: Grok,        mark: X,  color: "#ccd4dc", url: "https://grok.com/",            kind: web }
     - { id: gemini,      name: Gemini,      mark: Ge, color: "#9bb7f0", url: "https://gemini.google.com/app", kind: web }
+    - { id: copilot,     name: Copilot,     mark: Co, color: "#e7b3d1", url: "https://copilot.microsoft.com/", kind: web }
     - { id: codex,       name: Codex,       mark: ">", color: "#a7bded", url: "https://chatgpt.com/codex",   kind: code }
     - { id: claude-code, name: Claude Code, mark: "/>", color: "#e2b791", url: "https://claude.ai/code",     kind: code }
   provider_hosts:
@@ -39,15 +40,16 @@ SITE PROFILE:
     chatgpt: [chatgpt.com, chat.openai.com]
     grok: [grok.com]
     gemini: [gemini.google.com]
+    copilot: [copilot.microsoft.com]
     codex: [chatgpt.com]
     claude-code: [claude.ai]
 
-  importable_providers: [claude, chatgpt, grok, gemini]
+  importable_providers: [claude, chatgpt, grok, gemini, copilot]
   launcher_shows: web                          # kind == web only; see open_decisions in 04
 
   feature_toggles:
     grok:    { default: true, effect: "mirrored from apps.grok. The old Show Grok switch is not read as an off switch" }
-    apps:    { default: { claude: true, chatgpt: true, grok: true, gemini: true }, effect: "each launcher app can be turned off; one stays on" }
+    apps:    { default: { claude: true, chatgpt: true, grok: true, gemini: true, copilot: true }, effect: "each launcher app can be turned off; one stays on" }
     defaultApp: { default: "", effect: "optional; that app is offered first. Cleared when the app is off" }
     robot:   { default: true,  effect: "3D robot; off loads a flat mark and never fetches Three.js" }
     compact: { default: false, effect: "derived from window width, not user-set" }
