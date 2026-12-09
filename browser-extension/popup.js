@@ -2,8 +2,8 @@
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, readApps, searchChats, sendChats, stored } from './orbit.js';
 import { NEW_CHATS, NOT_INDEXED, findProviders, importSummary, providerMark, scanOrigins } from './providers.js';
-import { queuedRenameCount, renameSummary } from './renames.js';
-import { isRecentList, openPopup, refreshBridge, sameQuery } from './open.js';
+import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
+import { isRecentList, openPopup, refreshBridge, sameQuery, selectionAfterApps } from './open.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -152,10 +152,16 @@ function applyShell(partial) {
   if (partial.message) message.textContent = partial.message;
   if (partial.appState !== undefined) {
     appState = partial.appState;
-    savedProviders = partial.savedProviders ?? savedProviders;
-    const list = findProviders(appState?.apps, savedProviders);
-    if (findProvider !== 'all' && !list.some(provider => provider.id === findProvider)) findProvider = 'all';
-    drawTools();
+    if (!partial.probesPending) savedProviders = partial.savedProviders ?? savedProviders;
+    const next = selectionAfterApps(
+      findProvider,
+      findProviders(appState?.apps, savedProviders).map(provider => provider.id),
+      partial.probesPending,
+    );
+    const dropped = next !== findProvider;
+    findProvider = next;
+    if (!partial.probesPending) drawTools();
+    if (dropped) void runFind();
   }
   const renamesHint = el('renames');
   if (partial.renamesSummary != null && renamesHint) {
@@ -190,7 +196,7 @@ function beginOpen() {
         const next = await readApps(nextPort, nextToken);
         appState = next;
         // The button can show before the probes. Those only decide which off app stays in Find.
-        ready?.({ appState: next, savedProviders: [] });
+        ready?.({ appState: next, probesPending: true });
         return { appState: next, savedProviders: await providersWithSavedChats() };
       },
       renames: async (nextPort, nextToken) => ({ summary: renameSummary(await queuedRenameCount(nextPort, nextToken)) }),
@@ -232,8 +238,9 @@ pairButton.addEventListener('click', async () => {
   pairButton.disabled = true;
   try {
     const response = await fetch(`http://127.0.0.1:${port}/pair`, { signal: AbortSignal.timeout(8000) });
-    const body = await response.json().catch(() => ({}));
+    const body = await bodyOf(response);
     if (!response.ok) throw Error(body.error || 'Orbiter refused to pair.');
+    if (typeof body.token !== 'string' || !body.token) throw Error('Orbiter did not return a pairing token.');
     token = body.token;
     await api.storage.local.set({ token });
     pairButton.hidden = true;
@@ -241,7 +248,7 @@ pairButton.addEventListener('click', async () => {
     setStatus('Connected to Orbiter.', 'ok');
     await beginOpen();
   } catch (failure) {
-    message.textContent = failure?.name === 'TimeoutError'
+    message.textContent = failure?.name === 'TimeoutError' || failure?.name === 'AbortError'
       ? 'Orbiter did not answer the pairing request in time.'
       : (failure.message || 'Could not pair with Orbiter.');
   } finally {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PAINT_BUDGET_MS, bridgeError, loadingLabel, openPopup, refreshBridge, sameQuery, shellFromCache } from '../browser-extension/open.js';
+import { PAINT_BUDGET_MS, bridgeError, loadingLabel, openPopup, refreshBridge, sameQuery, selectionAfterApps, shellFromCache } from '../browser-extension/open.js';
 
 const cached = {
   token: 'paired',
@@ -19,6 +19,13 @@ function viewOf(paint) {
     paint: partial => { view = { ...view, ...partial }; },
   };
 }
+
+test('pending probes do not drop a provider the saved-chat check may keep', () => {
+  assert.equal(selectionAfterApps('grok', ['claude', 'chatgpt'], true), 'grok');
+  assert.equal(selectionAfterApps('grok', ['claude', 'chatgpt'], false), 'all');
+  assert.equal(selectionAfterApps('grok', ['claude', 'chatgpt', 'grok'], false), 'grok');
+  assert.equal(selectionAfterApps('all', ['claude'], false), 'all');
+});
 
 test('a remembered port is not treated as a live Orbiter', () => {
   assert.equal(shellFromCache({ ...cached, port: 41480 }).port, null);
@@ -184,6 +191,24 @@ function bridge(over) {
     ...over,
   };
 }
+
+test('a failed search after a queued save keeps the rows and says so', async () => {
+  const ui = viewOf();
+  let searches = 0;
+  await refreshBridge(bridge({
+    search: async () => {
+      searches += 1;
+      if (searches > 1) throw new Error('Orbiter could not search.');
+      return {
+        matches: [{ id: 'a', title: 'Before', type: 'chat', provider: 'claude', url: 'https://claude.ai/chat/a' }],
+        total: 1,
+      };
+    },
+    flush: async () => ({ sent: 1 }),
+  }), shellFromCache({ token: 'paired', queue: [{ url: 'https://claude.ai/chat/a' }] }), ui.paint);
+  assert.equal(ui.view().matches[0].title, 'Before');
+  assert.match(ui.view().hint, /could not search/);
+});
 
 test('a flush of queued saves is searched again before the recent list is cached', async () => {
   const ui = viewOf();

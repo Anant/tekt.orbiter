@@ -21,6 +21,15 @@ export function sameQuery(asked, live) {
     && (asked?.type ?? 'all') === (live?.type ?? 'all');
 }
 
+/**
+ * The filter to keep once app settings arrive. Pending probes are not an empty saved-provider
+ * list: resetting then would drop a search that those probes may still justify.
+ */
+export function selectionAfterApps(selected, ids, probesPending) {
+  if (probesPending || !selected || selected === 'all') return selected || 'all';
+  return ids.includes(selected) ? selected : 'all';
+}
+
 /** The unfiltered recent list. A filtered response must not be stored as that cache. */
 export function isRecentList(query) {
   return !(query?.q ?? '') && (query?.provider ?? 'all') === 'all' && (query?.type ?? 'all') === 'all';
@@ -192,7 +201,16 @@ export async function refreshBridge(env, shell, paint) {
   const flushPromise = timed(env, timings, 'flush', () => env.flush(port, shell.token, shell.queue))
     .then(async result => {
       if (!result?.sent) return result;
-      await showFound(await env.search(port, shell.token, query), query, true);
+      // The queue is already cleared. A failed re-read must say so and leave the rows that are up.
+      try {
+        await showFound(await env.search(port, shell.token, query), query, true);
+      } catch (failure) {
+        paint({
+          hint: bridgeError(failure, true),
+          statusState: 'warn',
+          refreshing: false,
+        });
+      }
       return result;
     });
 
