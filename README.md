@@ -8,7 +8,7 @@ Repository: tekt.orbiter (formerly Anant/orbit). The app is still called Orbiter
 
 **A tiny robot on your desktop that starts, finds and organises your AI chats.**
 
-Claude · ChatGPT · Grok · Grok Bot · Codex · Claude Code. Bring your own subscription or API key. Orbiter does not take one.
+Claude · ChatGPT · Grok · Gemini · Grok Bot · Codex · Claude Code. Bring your own subscription or API key. Orbiter does not take one.
 
 [![Latest release](https://img.shields.io/github/v/release/Anant/tekt.orbiter?label=download&color=2ea98f)](https://github.com/Anant/tekt.orbiter/releases/latest)
 [![CI](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml/badge.svg)](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml)
@@ -31,7 +31,7 @@ Your AI conversations are scattered across browser tabs, apps and terminals. Orb
 
 | | |
 | --- | --- |
-| 💬 **New chat in one click** | Open Claude, ChatGPT or Grok on their official sites, already signed in as you. |
+| 💬 **New chat in one click** | Open Claude, ChatGPT, Grok, or Gemini on their official sites, already signed in as you. |
 | 🔎 **Find anything you saved** | Save a conversation link once, then search it by title, note, tool or project. Press **Ctrl/Cmd + K** to search. |
 | 📁 **Projects that remember** | Keep a folder and its related chats together. Open the folder or launch your coding tool right there. |
 | 🛡 **Your subscription or your own key** | Orbiter does not take an API key. Claude Code and Codex launch when they are signed in with your plan, or with a key you already have. |
@@ -194,7 +194,7 @@ macOS signing and notarization switch on automatically once the repo has the `AP
 - [x] Native app for Windows, macOS and Linux, with installers on every tag
 - [x] Subscription check before launching Claude Code / Codex
 - [x] Save straight from Chrome, Edge and Firefox into the running app
-- [x] Import your existing Claude, ChatGPT, and Grok web chats, and Claude and ChatGPT projects, in one click
+- [x] Import your existing Claude, ChatGPT, Grok, and Gemini web chats, Claude and ChatGPT projects, and Gemini gems, in one click
 - [ ] Per-item storage, so a renamed or deleted conversation can be kept in step
 - [ ] Edit saved chats and re-link moved project folders
 - [ ] One workspace API, and a workspace you can host and share
@@ -248,13 +248,15 @@ Orbiter running.
 
 ### Importing the chats and projects you already have
 
-**Import existing chats and projects** reads your Claude, ChatGPT, and Grok conversation lists,
-and your Claude and ChatGPT project lists, and sends every title and link to Orbiter in one pass.
+**Import existing chats and projects** reads your Claude, ChatGPT, Grok, and Gemini conversation lists,
+Claude and ChatGPT projects, and Gemini gems, and sends every title and link to Orbiter in one pass.
+A Gemini gem list can come back with a continuation cursor. No public client says how to ask for
+the next page, so later gems are not indexed and the same first page is what the next import reads.
 The browser asks for access to those sites the first time, and the import runs in the background,
 so you can close the popup while it works. Anything Orbiter already has is skipped, so running it
 again is safe and costs nothing.
 
-It reads only the lists — titles, ids and dates. Message content is never requested. It uses the
+It stores titles, ids and dates. A Gemini gem list also carries a description and an instruction; those are not stored. Message bodies are not requested. It uses the
 endpoints each site's own sidebar uses, through the session already in your browser, so nothing asks
 for a password and no API key is involved.
 
@@ -292,7 +294,8 @@ browser. [Issue #5](https://github.com/Anant/tekt.orbiter/issues/5) tracks suppo
   port cannot read or write anything.
 - Only conversation titles and links are sent — never message content.
 - Saving one chat uses the active tab alone. Importing your history needs access to `claude.ai`,
-  `chatgpt.com`, and `grok.com`, which the browser asks for at the moment you start an import, not at install.
+  `chatgpt.com`, `grok.com`, and, when Gemini is on, `gemini.google.com`. The browser asks for
+  those sites when you start an import, not at install.
 - An import reads from the extension first. If a list comes back empty it runs the same requests
   inside a tab on the provider, where they are same-origin with your signed-in session; a tab opened
   for that is opened in the background and closed again.

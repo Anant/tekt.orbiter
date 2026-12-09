@@ -13,6 +13,7 @@ export const groups = [
       { id: 'claude', label: 'Claude' },
       { id: 'chatgpt', label: 'ChatGPT' },
       { id: 'grok', label: 'Grok' },
+      { id: 'gemini', label: 'Gemini' },
     ],
   },
   {

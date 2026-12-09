@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, findProviders, grokRosterStep, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
+import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, findProviders, geminiPage, grokRosterStep, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -12,14 +12,14 @@ const nothing = () => {};
 /** Builds an `ask` over a routing table, mirroring what the background page does with statuses. */
 function asker(routes) {
   const seen = [];
-  const ask = async (url, headers) => {
+  const ask = async (url, headers, posted) => {
     seen.push(url);
     // Longest prefix wins, so a specific list route beats the organizations route it sits under.
     const route = Object.keys(routes)
       .filter(key => url.startsWith(key))
       .sort((a, b) => b.length - a.length)[0];
     const answer = route ? routes[route] : { status: 404 };
-    const { status = 200, body } = typeof answer === 'function' ? answer(url, headers) : answer;
+    const { status = 200, body } = typeof answer === 'function' ? answer(url, headers, posted) : answer;
     if (status === 401 || status === 403) throw Error('signed out.');
     if (status < 200 || status >= 300) throw Error(`that request came back as ${status}.`);
     return body;
@@ -237,17 +237,17 @@ test('the extension can be granted every origin a scanner reads', () => {
 
 test('an app that is off is not scanned, and a missing choice scans every app', () => {
   assert.deepEqual(scannersFor({ claude: true, chatgpt: true, grok: false }).map(entry => entry.id), [
-    'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats',
+    'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats', 'gemini-gems', 'gemini-chats',
   ]);
   assert.deepEqual(scannersFor(null).map(entry => entry.id), SCANNERS.map(entry => entry.id));
-  assert.equal(SCANNERS.every(entry => ['claude', 'chatgpt', 'grok'].includes(entry.provider)), true);
-  assert.deepEqual(scanOrigins({ claude: true, chatgpt: true, grok: false }), [
+  assert.equal(SCANNERS.every(entry => ['claude', 'chatgpt', 'grok', 'gemini'].includes(entry.provider)), true);
+  assert.deepEqual(scanOrigins({ claude: true, chatgpt: true, grok: false, gemini: false }), [
     'https://claude.ai/*',
     'https://chatgpt.com/*',
   ]);
   assert.ok(scanOrigins(null).includes('wss://grok.com/*'));
-  assert.deepEqual(findProviders({ claude: true, chatgpt: true, grok: false }, []).map(provider => provider.id), ['claude', 'chatgpt']);
-  assert.deepEqual(findProviders({ claude: true, chatgpt: true, grok: false }, ['grok']).map(provider => provider.id), ['claude', 'chatgpt', 'grok']);
+  assert.deepEqual(findProviders({ claude: true, chatgpt: true, grok: false }, []).map(provider => provider.id), ['claude', 'chatgpt', 'gemini']);
+  assert.deepEqual(findProviders({ claude: true, chatgpt: true, grok: false }, ['grok']).map(provider => provider.id), ['claude', 'chatgpt', 'gemini', 'grok']);
 });
 
 test('provider marks and the unindexed line stay in step with the desktop', () => {
@@ -257,16 +257,21 @@ test('provider marks and the unindexed line stay in step with the desktop', () =
   for (const path of Object.values(MARKS)) assert.ok(desktop.includes(path), path);
   assert.doesNotMatch(NOT_INDEXED, /Grok bots/);
   assert.match(NOT_INDEXED, /Claude bots/);
+  assert.match(NOT_INDEXED, /Gemini preset gems/);
 });
 
 test('each service reads its projects before its chats', () => {
   // A chat can only be filed under a project the service already has.
   assert.deepEqual(SCANNERS.map(entry => entry.id), [
     'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats', 'grok-projects', 'grok-bots', 'grok-chats',
+    'gemini-gems', 'gemini-chats',
   ]);
   assert.equal(scanner('grok-chats').sweeps, undefined);
   assert.equal(scanner('grok-projects').sweeps, undefined);
   assert.equal(scanner('grok-bots').sweeps, undefined);
+  assert.equal(scanner('gemini-chats').sweeps, undefined);
+  assert.equal(scanner('gemini-gems').sweeps, undefined);
+  assert.equal(scanner('gemini-chats').confirm, undefined);
   assert.ok(SCANNERS.findIndex(entry => entry.id === 'grok-bots') < SCANNERS.findIndex(entry => entry.id === 'grok-chats'));
 });
 
@@ -1054,4 +1059,247 @@ test('a list is found wherever these services keep it', () => {
   assert.deepEqual(rowsOf({ wrapped: [{ uuid: 'x' }] }), [{ uuid: 'x' }]);
   assert.equal(rowsOf({ detail: 'no' }), null);
   assert.equal(rowsOf(null), null);
+});
+
+const GEMINI_SESSION = { at: 'session-token', bl: 'boq_test', sid: 'sid-value' };
+const GEMINI_PROMPT = 'DO NOT STORE THIS GEM INSTRUCTION';
+const GEMINI_CHAT = 'c_aaaabbbbccccdddd';
+const GEMINI_GEM = 'da23325c2fca';
+
+function geminiRoutes(byRpc) {
+  return asker({
+    'https://gemini.google.com/app': { body: GEMINI_SESSION },
+    'https://gemini.google.com/_/BardChatUi/data/batchexecute': (url, headers, posted) => {
+      const rpc = new URL(url).searchParams.get('rpcids');
+      const answer = byRpc[rpc];
+      if (!answer) return { status: 404 };
+      return typeof answer === 'function' ? answer(url, headers, posted) : answer;
+    },
+  });
+}
+
+function geminiBody(posted) {
+  const params = new URLSearchParams(posted);
+  const freq = JSON.parse(params.get('f.req'));
+  const tuple = freq[0][0];
+  return { at: params.get('at'), rpc: tuple[0], payload: JSON.parse(tuple[1]) };
+}
+
+test('Gemini gems are bots, preset catalog is not requested, and the prompt is not stored', async () => {
+  const ask = geminiRoutes({
+    CNgdBe: (_url, headers, posted) => {
+      assert.equal(headers['x-goog-ext-73010989-jspb'], '[0]');
+      assert.equal(headers['X-Same-Domain'], '1');
+      const { at, rpc, payload } = geminiBody(posted);
+      assert.equal(at, 'session-token');
+      assert.equal(rpc, 'CNgdBe');
+      assert.notEqual(payload[0], 3);
+      const retired = ['Gone', '', GEMINI_PROMPT];
+      retired[16] = [3];
+      const rows = payload[0] === 2
+        ? [
+          [GEMINI_GEM, ['Field guide', 'a blurb', GEMINI_PROMPT]],
+          ['retiredgem', retired],
+          ['not a valid id', ['Skipped']],
+        ]
+        : [['gem-coding-partner', ['Coding partner', 'preset-like', GEMINI_PROMPT]]];
+      return { body: [null, '', rows] };
+    },
+  });
+  const context = newContext();
+  const found = await scanner('gemini-gems').scan(ask, nothing, context);
+  assert.deepEqual(found.map(item => [item.id, item.title, item.url, item.tags, item.type]), [
+    [`gemini-gem-${GEMINI_GEM}`, 'Field guide', `https://gemini.google.com/gem/${GEMINI_GEM}`, ['bot'], 'project'],
+    ['gemini-gem-gem-coding-partner', 'Coding partner', 'https://gemini.google.com/gem/gem-coding-partner', ['bot'], 'project'],
+  ]);
+  assert.equal(JSON.stringify(found).includes(GEMINI_PROMPT), false);
+  assert.equal(context.geminiGems.has(GEMINI_GEM), true);
+  assert.equal(context.geminiGemsIncomplete, true);
+  assert.match(notesOf(found).join(' '), /cannot store/);
+  assert.equal(scanner('gemini-gems').sweeps, undefined);
+  assert.equal(projectSweep(scanner('gemini-gems').sweeps, found), null);
+  const kinds = ask.seen.filter(url => url.includes('rpcids=CNgdBe'));
+  assert.equal(kinds.length, 2);
+});
+
+test('a bare Gemini gem list of three rows keeps every gem', async () => {
+  const ask = geminiRoutes({
+    CNgdBe: (_url, _headers, posted) => {
+      const kind = geminiBody(posted).payload[0];
+      if (kind !== 2) return { body: [null, '', []] };
+      return { body: [['gem-one', ['First']], ['gem-two', ['Second']], ['gem-three', ['Third']]] };
+    },
+  });
+  const found = await scanner('gemini-gems').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), ['First', 'Second', 'Third']);
+});
+
+test('Gemini chats keep the real URL, file under a gem, and do not store a message', async () => {
+  const context = newContext();
+  context.geminiGems.add(GEMINI_GEM);
+  const ask = geminiRoutes({
+    MaZiqc: () => ({
+      body: [null, '', [[
+        GEMINI_CHAT,
+        'Orbit notes',
+        'message body that must not be stored',
+        null,
+        null,
+        [1760000000, 0],
+        null,
+        GEMINI_GEM,
+      ]]],
+    }),
+  });
+  const found = await scanner('gemini-chats').scan(ask, nothing, context);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].id, 'gemini-c-aaaabbbbccccdddd');
+  assert.equal(found[0].url, 'https://gemini.google.com/app/aaaabbbbccccdddd');
+  assert.equal(found[0].id, 'gemini-c-aaaabbbbccccdddd');
+  assert.equal(found[0].projectId, `gemini-gem-${GEMINI_GEM}`);
+  assert.equal(found[0].updated, 1760000000000);
+  assert.equal(JSON.stringify(found).includes('message body'), false);
+  assert.equal(found[0].id.length <= 64 && /^[A-Za-z0-9-]+$/.test(found[0].id), true);
+  assert.equal(isIncomplete(found), false);
+});
+
+test('a bare Gemini chat list of three rows keeps every chat', async () => {
+  const ask = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      const category = geminiBody(posted).payload[2];
+      if (Array.isArray(category) && category[0] === 1) return { body: [null, '', []] };
+      return { body: [['c_aa', 'A'], ['c_bb', 'B'], ['c_cc', 'C']] };
+    },
+  });
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), ['A', 'B', 'C']);
+});
+
+test('a Gemini rate limit is recorded so the rest of the import can stop', async () => {
+  const context = newContext();
+  const ask = geminiRoutes({
+    CNgdBe: () => { throw Error('that service asked us to slow down. Try again in a minute.'); },
+  });
+  await assert.rejects(() => scanner('gemini-gems').scan(ask, nothing, context), /slow down/);
+  assert.equal(context.rateLimited, true);
+});
+
+test('Gemini imports pinned chats that are not in the regular list', async () => {
+  const ask = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      const category = geminiBody(posted).payload[2];
+      const pinned = Array.isArray(category) && category[0] === 1;
+      const row = pinned ? ['c_pinnedonly', 'Pinned'] : ['c_regularonly', 'Regular'];
+      return { body: [null, '', [row]] };
+    },
+  });
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => [item.title, item.url]), [
+    ['Regular', 'https://gemini.google.com/app/regularonly'],
+    ['Pinned', 'https://gemini.google.com/app/pinnedonly'],
+  ]);
+  assert.equal(isIncomplete(found), false);
+});
+
+test('a failed pinned Gemini list keeps the regular chats already read', async () => {
+  const ask = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      const category = geminiBody(posted).payload[2];
+      if (Array.isArray(category) && category[0] === 1) throw Error('that request came back as 500.');
+      return { body: [null, '', [['c_kept', 'Kept']]] };
+    },
+  });
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.equal(found[0].title, 'Kept');
+  assert.equal(found[0].url, 'https://gemini.google.com/app/kept');
+  assert.equal(isIncomplete(found), true);
+  assert.match(notesOf(found).join(' '), /500/);
+  assert.doesNotMatch(notesOf(found).join(' '), /another page/);
+});
+
+test('Gemini follows a chat cursor, stops on a repeat, and a rate limit stops the walk', async () => {
+  const ask = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      const parsed = geminiBody(posted);
+      const category = parsed.payload[2];
+      if (Array.isArray(category) && category[0] === 1) return { body: [null, '', []] };
+      const cursor = parsed.payload[1];
+      if (cursor == null) return { body: [null, 'cursor-1', [['c_pageone', 'First']]] };
+      if (cursor === 'cursor-1') return { body: [null, 'cursor-1', [['c_pagetwo', 'Second']]] };
+      return { body: [null, 'cursor-2', [['c_pagethree', 'Third']]] };
+    },
+  });
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), ['First', 'Second']);
+  assert.equal(isIncomplete(found), true);
+  assert.match(notesOf(found).join(' '), /another page/);
+
+  let calls = 0;
+  const slow = geminiRoutes({
+    MaZiqc: () => {
+      calls += 1;
+      if (calls === 1) return { body: [null, 'next', [['c_kept', 'Kept']]] };
+      throw Error('that service asked us to slow down. Try again in a minute.');
+    },
+  });
+  const partial = await scanner('gemini-chats').scan(slow, nothing);
+  assert.equal(partial[0].title, 'Kept');
+  assert.equal(calls, 2);
+  assert.equal(isIncomplete(partial), true);
+  assert.match(notesOf(partial).join(' '), /slow down/);
+});
+
+test('a full Gemini page with no cursor stays unfinished, and a short page ends', async () => {
+  const full = geminiRoutes({
+    MaZiqc: () => ({ body: [null, '', Array.from({ length: 20 }, (_, index) => [`c_row${index}`, 'Row'])] }),
+  });
+  const many = await scanner('gemini-chats').scan(full, nothing);
+  assert.equal(many.length, 20);
+  assert.equal(isIncomplete(many), true);
+
+  const short = geminiRoutes({
+    MaZiqc: () => ({ body: [null, null, [['c_only', 'Only']]] }),
+  });
+  const one = await scanner('gemini-chats').scan(short, nothing);
+  assert.equal(one.length, 1);
+  assert.equal(isIncomplete(one), false);
+});
+
+test('the Gemini import report redacts the session and does not record a title or token', async () => {
+  const token = 'SECRET-AT-TOKEN';
+  const sid = 'SECRET-SID';
+  const title = 'SECRET TITLE';
+  const inner = [null, '', [['c_visibleid', title]]];
+  const frame = JSON.stringify([['wrb.fr', 'MaZiqc', JSON.stringify(inner)]]);
+  const text = `)]}'\n${frame.length}\n${frame}`;
+  const trace = [];
+  const transport = async url => {
+    if (new URL(url).pathname === '/app') {
+      return { status: 200, text: `<html>"SNlM0e":"${token}","cfb2h":"boq_test","FdrFJe":"${sid}"</html>` };
+    }
+    return { status: 200, text };
+  };
+  const ask = makeAsker(transport, trace, 'Open gemini.google.com, sign in, and try again.');
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.equal(found[0].title, title);
+  assert.equal(found[0].url, 'https://gemini.google.com/app/visibleid');
+  const copied = trace.map(row => `${row.status} ${row.url} -> ${row.held}`).join('\n');
+  assert.doesNotMatch(copied, /SECRET/);
+  assert.doesNotMatch(copied, /visibleid/);
+  assert.match(copied, /f\.sid=redacted/);
+  assert.match(copied, /rpcids=MaZiqc/);
+  const session = geminiPage(`"SNlM0e":"${token}","cfb2h":"boq_test","FdrFJe":"${sid}"`);
+  assert.equal(session.at, token);
+  assert.equal(batchEnvelope(text).batch.MaZiqc[2][0][1], title);
+});
+
+test('Gemini says when the list is not a list, and a missing page token is not a silent success', async () => {
+  const ask = geminiRoutes({
+    MaZiqc: () => ({ body: { detail: 'nope' } }),
+    CNgdBe: () => ({ body: { detail: 'nope' } }),
+  });
+  await assert.rejects(() => scanner('gemini-chats').scan(ask, nothing), /could not find a list/);
+  await assert.rejects(() => scanner('gemini-gems').scan(geminiRoutes({
+    CNgdBe: () => ({ body: { detail: 'nope' } }),
+  }), nothing), /could not find a list/);
 });

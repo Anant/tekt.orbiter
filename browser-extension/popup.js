@@ -26,9 +26,10 @@ function conversation(tab) {
     url.hostname === 'claude.ai' ? 'claude'
     : url.hostname === 'chatgpt.com' ? 'chatgpt'
     : url.hostname === 'grok.com' ? 'grok'
+    : url.hostname === 'gemini.google.com' ? 'gemini'
     : null;
   if (url.protocol !== 'https:' || url.username || url.password || url.port || !provider) {
-    throw Error('Open a conversation on Claude, ChatGPT or Grok first.');
+    throw Error('Open a conversation on Claude, ChatGPT, Grok, or Gemini first.');
   }
   if (url.pathname.startsWith('/code') || url.pathname.startsWith('/codex')) {
     throw Error('Orbiter saves web chats. Claude Code and Codex are launched from Orbiter itself.');

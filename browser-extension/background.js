@@ -69,20 +69,23 @@ function readGrokRoster(url) {
   });
 }
 
-/** A GET from this page: the extension's own origin, with the granted host permission's cookies. */
-async function direct(url, headers) {
+/** A request from this page: the extension's own origin, with the granted host permission's cookies. */
+async function direct(url, headers, body) {
   if (url.startsWith('wss://')) return readGrokRoster(url);
   const response = await fetch(url, {
+    method: body ? 'POST' : 'GET',
     credentials: 'include',
-    headers: { Accept: 'application/json', ...headers },
+    headers: { Accept: body ? '*/*' : 'application/json', ...headers },
+    body: body || undefined,
     signal: AbortSignal.timeout(REQUEST_MS),
   });
-  return { status: response.status, data: parse(await response.text()) };
+  const text = await response.text();
+  return { status: response.status, data: parse(text), text };
 }
 
-/** The same GET, run inside a tab on the provider, so it is same-origin with the live session. */
+/** The same request, run inside a tab on the provider, so it is same-origin with the live session. */
 function inPage(tabId) {
-  return async (url, headers) => {
+  return async (url, headers, body) => {
     if (url.startsWith('wss://')) {
       const [injected] = await api.scripting.executeScript({
         target: { tabId },
@@ -153,12 +156,14 @@ function inPage(tabId) {
     }
     const [injected] = await api.scripting.executeScript({
       target: { tabId },
-      args: [url, headers ?? {}],
-      func: async (target, extra) => {
+      args: [url, headers ?? {}, body ?? null],
+      func: async (target, extra, posted) => {
         try {
           const response = await fetch(target, {
+            method: posted ? 'POST' : 'GET',
             credentials: 'include',
-            headers: { Accept: 'application/json', ...extra },
+            headers: { Accept: posted ? '*/*' : 'application/json', ...extra },
+            body: posted || undefined,
           });
           return { status: response.status, text: await response.text() };
         } catch (failure) {
@@ -170,7 +175,7 @@ function inPage(tabId) {
     if (!result || result.status === 0) {
       throw Error(result?.failure || 'that page could not be reached.');
     }
-    return { status: result.status, data: parse(result.text) };
+    return { status: result.status, data: parse(result.text), text: result.text };
   };
 }
 
@@ -209,14 +214,19 @@ async function scan(scanner, onProgress, context) {
   } catch (error) {
     failure = error;
   }
-  if (!found.length) {
+  // A 429 is the service asking to stop. Retrying it in the page, or walking the next list, spends the same limit.
+  if (!found.length && !slowedMessage(failure)) {
     const tab = await providerTab(scanner);
     if (tab) {
       // grokBots sets its incomplete flag before the socket answers. If this attempt throws,
       // that flag has to go back to whatever the worker left, or a finished empty roster
       // makes the chat import look unfinished.
       const saved = snapshotContext(context);
+      // The worker's Gemini page token is not the tab's. A rejected RPC is tried again
+      // with the token the signed-in tab reads.
+      context.geminiSession = undefined;
       let adopted = false;
+      let pageSlow = null;
       try {
         const pageFound = await scanner.scan(asker(inPage(tab.id), trace, scanner.signIn), onProgress, context);
         // The page is the signed-in session. An empty list from it is an answer, including when
@@ -227,10 +237,15 @@ async function scan(scanner, onProgress, context) {
           failure = null;
           adopted = true;
         }
-      } catch {
-        // Keep the worker's error when both attempts fail. A finished empty worker read stays.
+      } catch (error) {
+        // A throttle from the tab is the result. Restoring the worker's context must not clear it.
+        if (slowedMessage(error)) pageSlow = error;
       } finally {
         if (!adopted) restoreContext(context, saved);
+        if (pageSlow) {
+          context.rateLimited = true;
+          failure = pageSlow;
+        }
         if (tab.opened) await api.tabs.remove(tab.id).catch(() => {});
       }
     }
@@ -244,6 +259,10 @@ async function scan(scanner, onProgress, context) {
  * Orbiter is asked to remove what is missing only when both reads are complete and name the same
  * ids. The row store is what that removal edits.
  */
+function slowedMessage(failure) {
+  return String(failure?.message ?? '').includes('slow down');
+}
+
 function scanNotes(...lists) {
   const seen = new Set();
   const notes = [];
@@ -395,10 +414,22 @@ async function runImport(providers, options = {}) {
         // A refused sweep is the one thing here the user has to hear about: the list read short,
         // so Orbiter is still showing entries the provider may no longer have.
         if (sent.refused) problems.push(`${scanner.label}: ${sent.refused}`);
+        if (context.rateLimited || (result.notes ?? []).some(note => note.includes('slow down'))) {
+          context.rateLimited = true;
+          problems.push('That service asked to slow down, so the rest of the import was not read.');
+          break;
+        }
       } catch (failure) {
         if (scanner.provider === 'grok') grokRan.set(scanner.id, { failed: true, incomplete: true });
         trace.push({ scanner: scanner.id, requests: failure.trace ?? [] });
         problems.push(`${scanner.label}: ${failure.message}`);
+        // The list may already have recorded a throttle, then the save of those rows failed.
+        // That save error is still reported. It does not start the next list.
+        if (context.rateLimited || slowedMessage(failure)) {
+          context.rateLimited = true;
+          problems.push('That service asked to slow down, so the rest of the import was not read.');
+          break;
+        }
       }
     }
     let grok;

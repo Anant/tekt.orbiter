@@ -66,7 +66,7 @@ project_detail_actions: [Add related chat, Open project, Open coding tool (code 
 preferences:
   - id: apps
     title: Apps
-    controls: [Claude, ChatGPT, Grok]
+    controls: [Claude, ChatGPT, Grok, Gemini]
     note: "Each can be off. One stays on. One can be the default. Icons on each row. Grok bots are not a row: they import with Grok."
   - id: connect
     title: Connect

@@ -27,7 +27,7 @@ tables:
 
 workspace_document:
   items: [Item]
-  settings: { grok: bool, compact: bool, robot: bool, apps: { claude: bool, chatgpt: bool, grok: bool }, defaultApp: string }
+  settings: { grok: bool, compact: bool, robot: bool, apps: { claude: bool, chatgpt: bool, grok: bool, gemini: bool }, defaultApp: string }
   limit_bytes: 2000000      # a save beyond this is refused with an explanation, not truncated
 
 Item:

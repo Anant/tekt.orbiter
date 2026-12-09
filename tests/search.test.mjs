@@ -21,5 +21,6 @@ test('a new chat is a link to the provider, including Grok', () => {
     ['claude', 'https://claude.ai/new'],
     ['chatgpt', 'https://chatgpt.com/'],
     ['grok', 'https://grok.com/'],
+    ['gemini', 'https://gemini.google.com/app'],
   ]);
 });

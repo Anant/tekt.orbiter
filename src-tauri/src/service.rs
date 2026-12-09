@@ -1314,7 +1314,8 @@ fn search_chats(app: &AppHandle, query: &str, origin: Option<&str>) -> Reply {
         return error(
             400,
             &format!(
-                "Unknown service '{provider_name}'. Orbiter knows claude, chatgpt, codex, claude-code, and grok."
+                "Unknown service '{provider_name}'. Orbiter knows {}.",
+                providers::known_services()
             ),
             origin,
         );
