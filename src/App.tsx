@@ -5,7 +5,7 @@ import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, Lo
 import { listen } from '@tauri-apps/api/event';
 import { providers, searchItems, validateChatUrl } from './providers.mjs';
 import { anchorOf, fittedOpenSize, place, positionFits, restorePosition } from './placement.mjs';
-import { filterWantsFocus, focusFilter } from './focus.mjs';
+import { filterWantsFocus, focusFilter, searchScopeShortcut } from './focus.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
 import { menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mjs';
 import { writeClipboard } from './preference-groups.mjs';
@@ -59,6 +59,7 @@ export default function App() {
   const [view,setView]=useState<View>('new');
   const [query,setQuery]=useState('');
   const [filter,setFilter]=useState('all');
+  const [scope,setScope]=useState<'all'|'chat'|'project'>('all');
   const [expanded,setExpanded]=useState(false);
   const [settle,setSettle]=useState(0);
   const expandedRef=useRef(expanded);expandedRef.current=expanded;
@@ -157,7 +158,9 @@ export default function App() {
   useEffect(()=>{if(native)void invoke<typeof caps>('capabilities').then(setCaps).catch(()=>{});},[]);
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{
-      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setExpanded(true);setView('find');setTimeout(()=>focusFilter(searchRef.current),30);}
+      const scopeKey=searchScopeShortcut(e,!!(modal||remove));
+      if(scopeKey){e.preventDefault();setScope(scopeKey);setExpanded(true);setProject(null);setView(scopeKey==='project'?'projects':'find');setTimeout(()=>focusFilter(searchRef.current),30);return;}
+      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setScope('all');setExpanded(true);setView('find');setTimeout(()=>focusFilter(searchRef.current),30);}
       if(e.key==='Escape'){if(modal)setModal(null);else if(remove)setRemove(null);else if(project)setProject(null);else setExpanded(false);}
     }; window.addEventListener('keydown',key); return()=>window.removeEventListener('keydown',key);
   },[modal,remove,project]);
@@ -290,7 +293,7 @@ export default function App() {
   },[ready]);
   useEffect(()=>{
     if(!native)return;
-    const subscription=listen('open-launcher',()=>{setExpanded(true);setView('find');setTimeout(()=>focusFilter(searchRef.current),60);});
+    const subscription=listen('open-launcher',()=>{setExpanded(true);setView('find');setScope('all');setProject(null);setTimeout(()=>focusFilter(searchRef.current),60);});
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
   useEffect(()=>{
@@ -305,6 +308,7 @@ export default function App() {
     const subscription=listen<View>('open-view',event=>{
       if(!['new','find','projects','settings'].includes(event.payload))return;
       setExpanded(true);setView(event.payload);setProject(null);setFilter('all');
+      if(event.payload==='projects')setScope('project');else if(event.payload==='find')setScope('all');
       if(event.payload==='settings')void refreshService().catch(()=>{});
     });
     return()=>{void subscription.then(unlisten=>unlisten());};
@@ -382,7 +386,7 @@ export default function App() {
     return()=>clearInterval(timer);
   },[pairing>0]);
   const updateItems=(fn:(items:Item[])=>Item[])=>setData(current=>({...current,items:fn(current.items)}));
-  const navigate=(next:View)=>{setView(next);setExpanded(true);setProject(null);setFilter('all');};
+  const navigate=(next:View)=>{setView(next);setExpanded(true);setProject(null);setFilter('all');if(next==='projects')setScope('project');else if(next==='find')setScope('all');};
   useEffect(()=>{
     if(!filterWantsFocus({expanded,view,projectOpen:!!project,dialogOpen:!!(modal||remove)}))return;
     // The box is rendered in this commit; focusing on the next frame avoids a layout scroll.
@@ -439,7 +443,7 @@ export default function App() {
     }catch(e){setNotice(e instanceof Error?e.message:'Could not import this file.');}
     if(importRef.current)importRef.current.value='';
   };
-  const results:Item[]=searchItems(data.items,query,filter,view==='projects'?'project':'all');
+  const results:Item[]=searchItems(data.items,query,filter,view==='find'||view==='projects'?scope:'all');
   const add=listAdd(view);
   const linked=data.items.filter(i=>i.type==='chat'&&i.projectId===project?.id);
   const openRowMenu=(item:Item,x:number,y:number,opener:HTMLElement|null)=>{
@@ -458,7 +462,7 @@ export default function App() {
         {project?<div className="project-detail"><button className="text-button" onClick={()=>setProject(null)}><ArrowLeft size={14}/> All projects</button><p>{project.note||'A home for related chats and coding work.'}</p>{project.folder&&<div className="folder-path"><Folder size={16}/><span>{project.folder}</span>{native&&<button className="icon-button" aria-label="Open project folder" onClick={()=>void invoke('open_folder',{folder:project.folder}).catch(()=>setNotice('Could not open this folder.'))}><ArrowUpRight size={15}/></button>}</div>}<div className="project-actions"><button className="primary-button" onClick={()=>showAdd('chat')} disabled={!ready}><Plus size={15}/> Add related chat</button>{project.url&&<button className="outline-button" onClick={()=>void openLink(project.url,project.provider)}><ArrowUpRight size={15}/> Open project</button>}{['codex','claude-code'].includes(project.provider)&&<button className="outline-button" disabled={busy} onClick={()=>void launchCode(project.provider,project.folder)}><Terminal size={15}/> Open coding tool</button>}</div><div className="section-label">RELATED CHATS <span>{linked.length}</span></div><div className="results">{linked.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!linked.length&&<div className="empty compact-empty">No chats linked yet. Add a chat to keep this project together.</div>}</div></div>
         :view==='new'?<><p className="panel-description">Choose a tool. Continue with your own signed-in account.</p><div className="provider-grid">{available.map(provider=><div className="provider-card" key={provider.id}><button className="provider-launch" onClick={()=>void tryOpen(provider.url)}><span className="provider-mark" style={{color:provider.color}}>{provider.mark}</span><span><strong>{provider.name}</strong><small>{provider.kind==='code'?'Coding workspace':'New conversation'}</small></span><ArrowUpRight size={16}/></button>{provider.kind==='code'&&<button className="local-launch" disabled={busy} onClick={()=>void launchCode(provider.id,'')}><Terminal size={12}/> {native?'Open local terminal':'Local tool · desktop app'}</button>}</div>)}</div><div className="save-callout"><span><MessageSquare size={19}/><span><strong>Already have a conversation?</strong><small>Save its link so you can find it again.</small></span></span><button className="icon-button" aria-label="Save a chat link" disabled={!ready} onClick={()=>showAdd('chat')}><Plus size={19}/></button></div><div className="account-note"><ShieldCheck size={14}/> No API keys. Provider usage limits still apply.</div></>
         :view==='settings'?<Preferences native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} onToggle={key=>setData(d=>({...d,settings:{...d.settings,[key]:!d.settings[key]}}))} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService}/>
-        :<><div className="search-box"><Search size={18}/><input ref={searchRef} aria-label="Search saved chats and projects" placeholder={view==='projects'?'Search projects…':'Search saved chats and projects…'} value={query} onChange={e=>setQuery(e.target.value)}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div><div className="filters"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{available.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}>{p.name}</button>)}</div><div className="section-label">{query?'RESULTS':view==='projects'?'PROJECTS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{view==='projects'?<Folder size={26}/>:<Search size={26}/>}</span><strong>{query||filter!=='all'?'Nothing matches yet.':view==='projects'?'Room for your next idea.':'Your work starts here.'}</strong><p>{emptyDetail(view,Boolean(query)||filter!=='all')}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div></>}
+        :<><div className="search-box"><Search size={18}/><input ref={searchRef} aria-label="Search saved chats and projects" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats…':'Search saved chats and projects…'} value={query} onChange={e=>setQuery(e.target.value)}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div><div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="filters"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{available.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}>{p.name}</button>)}</div><div className="section-label">{query?'RESULTS':scope==='project'?'PROJECTS':scope==='chat'?'CHATS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:<Search size={26}/>}</span><strong>{query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':'Your work starts here.'}</strong><p>{emptyDetail(view,Boolean(query)||filter!=='all')}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div></>}
         </div>
         <footer className="panel-footer"><span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span><span>{data.items.length} saved <span className="footer-divider">/</span> <button onClick={()=>navigate('settings')}>Settings</button></span></footer>
       </section>}
