@@ -26,27 +26,32 @@ function parse(text) {
   }
 }
 
-/** A GET from this page: the extension's own origin, with the granted host permission's cookies. */
-async function direct(url, headers) {
+/** A request from this page: the extension's own origin, with the granted host permission's cookies. */
+async function direct(url, headers, body) {
   const response = await fetch(url, {
+    method: body ? 'POST' : 'GET',
     credentials: 'include',
-    headers: { Accept: 'application/json', ...headers },
+    headers: { Accept: body ? '*/*' : 'application/json', ...headers },
+    body: body || undefined,
     signal: AbortSignal.timeout(REQUEST_MS),
   });
-  return { status: response.status, data: parse(await response.text()) };
+  const text = await response.text();
+  return { status: response.status, data: parse(text), text };
 }
 
-/** The same GET, run inside a tab on the provider, so it is same-origin with the live session. */
+/** The same request, run inside a tab on the provider, so it is same-origin with the live session. */
 function inPage(tabId) {
-  return async (url, headers) => {
+  return async (url, headers, body) => {
     const [injected] = await api.scripting.executeScript({
       target: { tabId },
-      args: [url, headers ?? {}],
-      func: async (target, extra) => {
+      args: [url, headers ?? {}, body ?? null],
+      func: async (target, extra, posted) => {
         try {
           const response = await fetch(target, {
+            method: posted ? 'POST' : 'GET',
             credentials: 'include',
-            headers: { Accept: 'application/json', ...extra },
+            headers: { Accept: posted ? '*/*' : 'application/json', ...extra },
+            body: posted || undefined,
           });
           return { status: response.status, text: await response.text() };
         } catch (failure) {
@@ -58,7 +63,7 @@ function inPage(tabId) {
     if (!result || result.status === 0) {
       throw Error(result?.failure || 'that page could not be reached.');
     }
-    return { status: result.status, data: parse(result.text) };
+    return { status: result.status, data: parse(result.text), text: result.text };
   };
 }
 

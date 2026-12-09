@@ -15,7 +15,7 @@ const link = { url, connection };
 
 test('preferences are Apps, Connect, Import and index, Updates, and About', () => {
   assert.deepEqual(groups.map(group => group.title), ['Apps', 'Connect', 'Import and index', 'Updates', 'About']);
-  assert.deepEqual(groups[0].controls.map(control => control.label), ['Claude', 'ChatGPT', 'Grok']);
+  assert.deepEqual(groups[0].controls.map(control => control.label), ['Claude', 'ChatGPT', 'Grok', 'Gemini']);
   assert.deepEqual(groups[1].controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing', 'Connect with Claude', 'Copy connection JSON', 'Copy MCP URL']);
   assert.deepEqual(groups[2].controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
   assert.deepEqual(groups[3].controls.map(control => control.label), ['Check now']);

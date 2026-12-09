@@ -97,7 +97,7 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "provider": { "type": "string", "description": "claude, chatgpt, codex, claude-code, or grok" },
+                    "provider": { "type": "string", "description": "claude, chatgpt, codex, claude-code, grok, or gemini" },
                     "type": { "type": "string", "enum": ["chat", "project"] },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
                 },
@@ -288,7 +288,8 @@ fn provider_of(arguments: &Value) -> Result<Option<String>, String> {
                 Ok(Some(provider.to_string()))
             } else {
                 Err(format!(
-                    "Unknown service '{provider}'. Orbiter knows claude, chatgpt, codex, claude-code, and grok."
+                    "Unknown service '{provider}'. Orbiter knows {}.",
+                    crate::providers::known_services()
                 ))
             }
         }

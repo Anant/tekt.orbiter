@@ -3,6 +3,7 @@ const PATHS: Record<string, string> = {
   chatgpt: 'M5 5.5h14a2 2 0 0 1 2 2v7.2a2 2 0 0 1-2 2H10l-4.2 3.6v-3.6H5a2 2 0 0 1-2-2V7.5a2 2 0 0 1 2-2Z',
   grok: 'M12 3.2 19.2 7.4 19.2 16.6 12 20.8 4.8 16.6 4.8 7.4Z',
   'grok-bot': 'M8 7.2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM9.2 11.2h1.6v1.6H9.2ZM13.2 11.2h1.6v1.6H13.2Z',
+  gemini: 'M12 2.2 13.6 9.4 20.8 12 13.6 14.6 12 21.8 10.4 14.6 3.2 12 10.4 9.4Z M12 9.2 12.6 11.2 14.6 12 12.6 12.8 12 14.8 11.4 12.8 9.4 12 11.4 11.2Z',
 };
 
 const COLORS: Record<string, string> = {
@@ -10,6 +11,7 @@ const COLORS: Record<string, string> = {
   chatgpt: '#8fceb7',
   grok: '#ccd4dc',
   'grok-bot': '#ccd4dc',
+  gemini: '#9bb7f0',
 };
 
 /** The same paths as `MARKS` in browser-extension/providers.js. */

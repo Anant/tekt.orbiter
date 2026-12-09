@@ -169,6 +169,89 @@ x.com/i/grok:
     that host. A chat that exists only there is still absent.
 ```
 
+## Gemini (`gemini.google.com`)
+
+Documented from public clients. Not confirmed on a signed-in session from this checkout.
+Corroboration: [gemini-usage internals (April 2026)](https://github.com/EricAndrechek/gemini-usage/blob/main/_docs/GEMINI_API_INTERNALS.md),
+[Gemini-Web2API protocol](https://github.com/Mag1cFall/Gemini-Web2API/blob/main/docs/protocol.md),
+[HanaokaYuzu/Gemini-API](https://github.com/HanaokaYuzu/Gemini-API) (`MaZiqc` / `CNgdBe`),
+and the chat-list pagination in [dotCipher/ai-vault](https://github.com/dotCipher/ai-vault/blob/3dde18d2/src/providers/gemini/index.ts).
+
+```yaml
+status: documented
+auth:
+  page: GET https://gemini.google.com/app
+  note: >
+    HTML, not JSON. The batchexecute token is "SNlM0e" (sent as form field at).
+    The build label is "cfb2h" (query bl). The session id is "FdrFJe" (query f.sid).
+    Cookies only. No Authorization header. f.sid and at are redacted in the import report.
+    The default /app session is the one that is read. /u/N/ is another Google account and is
+    not requested: a row does not record the account, so those lists are not swept either.
+rpc: POST https://gemini.google.com/_/BardChatUi/data/batchexecute
+query:
+  rpcids: MaZiqc or CNgdBe
+  source-path: /app
+  bl: build label, omitted when the page did not carry one
+  f.sid: session id, omitted when the page did not carry one
+  hl: en
+  _reqid: increments by 100000
+  rt: c
+headers:
+  Content-Type: application/x-www-form-urlencoded;charset=UTF-8
+  X-Same-Domain: "1"
+  x-goog-ext-73010989-jspb: "[0]"
+form: f.req=[[["RPC","PAYLOAD_JSON_STRING",null,"generic"]]]&at=TOKEN&
+response: >
+  )]}' then length-prefixed JSON frames. The wrb.fr tuple's third value is a JSON string,
+  the inner list. Index 2 of that list is the rows. Index 1, when it is a string, is the
+  next cursor. A bare array of rows is also accepted.
+chats:
+  rpc: MaZiqc
+  first_payload: "[20, null, [0, null, 1]]"
+  next_payload: "[20, cursor, [0, null, 1]]"
+  fallback_payload: "[200]"
+  fallback_when: the first response is not a list. Not used when the list is empty.
+  row: "[id, title, …, [epoch_seconds, nanos] at index 5]"
+  id_shape: c_ plus hex, in the public notes. An underscore is kept in the URL and stored as a hyphen, because a row id cannot contain _.
+  link: https://gemini.google.com/app/{id}
+  paging: >
+    A new cursor is another page. The same cursor again stops the walk and marks the list
+    unfinished. No cursor and a short page is the end. No cursor and a full page (20, or 200
+    on the fallback) is treated as a cap and left unfinished.
+  not_called: hNvQHb reads one chat and carries the message body. GzXR5e deletes a chat.
+gems:
+  rpc: CNgdBe
+  payload: "[kind, [\"en\"], 0]"
+  kinds_read: "2 custom, then 1 other gems on the account"
+  kinds_not_read: "3 and 6 are Google's preset catalog, not gems the person made"
+  row: "[id, [name, description, …], [instruction]]"
+  ignored: description, instruction, and any other string that is not the id or the name
+  skip: meta[16][0] >= 2 (read-only, migrated, or retired in the public client). A list whose index 4 state is >= 4 is retired as a whole.
+  link: https://gemini.google.com/gem/{id}
+  tag: bot
+  paging: >
+    Public clients request each kind once. A string cursor at index 1 is not followed: no
+    client documented the next payload. The list is left unfinished and the report says so.
+filing: >
+  A chat is filed under a gem only when a nested string on the chat row equals a gem id this
+  import already stored. The chat id and the title are not that string. No public note names
+  the index, so this is a guess until a live row shows it.
+sweep: not swept
+projects: >
+  No project list RPC was found. Tasks that the sidebar mixes into MaZiqc are not requested
+  separately. The pagination payload above is the regular-conversation form.
+verify:
+  - GET /app while signed in, and that SNlM0e, cfb2h, and FdrFJe are still those keys
+  - POST MaZiqc with [20, null, [0, null, 1]], then the cursor form, and whether a full page without a cursor means the list ended
+  - Whether [200] is still a working list, and whether it pages
+  - POST CNgdBe kinds 2 and 1, and whether kind 1 is the person's gems or a catalog
+  - The gem row's name index, the retired state, and https://gemini.google.com/gem/{id}
+  - Which index on a chat row is the gem id, if any
+  - Whether cookies from the extension are enough, or the in-page retry is what answers
+  - Whether X-Same-Domain and x-goog-ext-73010989-jspb are required
+  - hl=en and gem language ["en"] on an account whose UI language is not English
+```
+
 ## How this was learned
 
 Not by reading a spec — there isn't one. The sequence that worked:
@@ -197,7 +280,7 @@ desktop_apps:
   status: not probed
   note: >
     Open uses the official https URL. Orbiter does not look up an installed Claude, ChatGPT,
-    Grok, or Grok Bot binary, or a custom URL scheme. None has been recorded. The operating
+    Grok, Gemini, or Grok Bot binary, or a custom URL scheme. None has been recorded. The operating
     system may still hand that https URL to an app that registered for it.
 claude_bots:
   status: no bot field observed on a chat row

@@ -87,11 +87,12 @@ and the address to paste. Those `chrome://` and `about:` addresses cannot be lin
 4. In Orbiter: Preferences → **Pair a browser**. In Orbiter Link: **Allow Orbiter access**, then
    **Pair with Orbiter**.
 
-**Import existing chats** reads Claude, ChatGPT, and Grok titles and links from the browser you
-are signed into. The first import asks for `claude.ai`, `chatgpt.com`, and `grok.com`. A Grok
-chat is `https://grok.com/c/…` and a Grok workspace is `https://grok.com/project/…`. The
-workspace list does not say which rows are bots. x.com/i/grok is not scanned. Message content
-is never read.
+**Import existing chats** reads Claude, ChatGPT, Grok, and Gemini titles and links from the browser you
+are signed into. The first import asks for `claude.ai`, `chatgpt.com`, `grok.com`, and
+`gemini.google.com`. A Grok chat is `https://grok.com/c/…` and a Grok workspace is
+`https://grok.com/project/…`. The workspace list does not say which rows are bots. A Gemini chat
+is `https://gemini.google.com/app/…` and a Gem is `https://gemini.google.com/gem/…`. x.com/i/grok
+is not scanned. Message content is never read.
 
 The install page has no pairing token and no workspace in it.
 

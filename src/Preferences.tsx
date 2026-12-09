@@ -4,17 +4,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
 import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, lastSyncLine, pairingLine, resyncNotice, writeClipboard } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
-import { changeApp } from './providers.mjs';
+import { changeApp, LAUNCH_IDS } from './providers.mjs';
 import ProviderMark from './provider-mark';
-import type { Item, Settings } from './types';
+import type { Item, LaunchId, Settings } from './types';
 
 type Paired = { origin: string; label: string; paired_at: number; last_seen?: number };
 type ServiceInfo = { port: number; pairing_seconds: number; paired: Paired[] } | null;
 type Caps = { shortcut_label: string; shortcut: boolean } | null;
 type IndexStatus = { chats: number; projects: number; last_import: number | null };
-type LaunchId = 'claude' | 'chatgpt' | 'grok';
-
-const APP_NAMES: Record<LaunchId, string> = { claude: 'Claude', chatgpt: 'ChatGPT', grok: 'Grok' };
+const APP_NAMES: Record<LaunchId, string> = { claude: 'Claude', chatgpt: 'ChatGPT', grok: 'Grok', gemini: 'Gemini' };
 
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
@@ -115,7 +113,7 @@ export default function Preferences({
     <section className="preference-group" aria-labelledby="pref-apps">
       <h3 id="pref-apps">{title('apps')}</h3>
       <p className="pref-note">Turn a provider on or off. One stays on. One can be the default for a new chat.</p>
-      {(['claude', 'chatgpt', 'grok'] as const).map(id => {
+      {(LAUNCH_IDS as readonly LaunchId[]).map(id => {
         const on = settings.apps[id];
         const name = APP_NAMES[id];
         const isDefault = settings.defaultApp === id;
@@ -161,7 +159,7 @@ export default function Preferences({
       <h3 id="pref-index">{title('index')}</h3>
       <p className="pref-status" aria-live="polite">{native && indexError && !index ? 'The index could not be read.' : indexLine(counted)}</p>
       {!(native && indexError && !index) && <p className="pref-status">{native && indexError ? `${lastSyncLine(counted.last_import, now)} The latest read failed, so this may be stale.` : lastSyncLine(counted.last_import, now)}</p>}
-      <p className="pref-note">Re-sync reads the index on this computer again. A new import from Claude, ChatGPT, or Grok runs in Orbiter Link.</p>
+      <p className="pref-note">Re-sync reads the index on this computer again. A new import from Claude, ChatGPT, Grok, or Gemini runs in Orbiter Link.</p>
       <div className="pref-actions">
         <button type="button" className="outline-button" disabled={!enabled('resync') || reading} aria-busy={reading} onClick={() => void resync()}>{reading ? 'Reading…' : 'Re-sync now'}</button>
         <button type="button" className="outline-button" onClick={onExport}>Backup</button>
