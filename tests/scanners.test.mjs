@@ -1429,6 +1429,45 @@ test('Copilot does not follow a transcript URL as the next page', async () => {
   assert.equal(ask.seen.some(url => url.includes('/history')), false);
 });
 
+test('a Copilot row that cannot be stored is reported, and a duplicate is not', async () => {
+  const ask = asker({
+    [COPILOT]: {
+      body: {
+        results: [
+          { id: 'ok', title: 'Kept' },
+          { id: 'ok', title: 'Kept again' },
+          { id: '', conversationId: 'bad id', title: 'Rejected' },
+        ],
+        next: null,
+      },
+    },
+  });
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), ['Kept']);
+  assert.equal(isIncomplete(found), true);
+  assert.match(notesOf(found).join(' '), /1 Copilot chat/);
+});
+
+test('a Copilot continuation token is redacted whatever it is called', async () => {
+  const trace = [];
+  const transport = async url => {
+    if (url.includes('continuationToken=')) return { status: 200, data: { results: [], next: null } };
+    return {
+      status: 200,
+      data: {
+        results: [{ id: 'visible', title: 'Kept' }],
+        next: '/c/api/conversations?continuationToken=SECRET-TOKEN',
+      },
+    };
+  };
+  const ask = makeAsker(transport, trace, 'sign in');
+  await scanner('copilot-chats').scan(ask, nothing);
+  const copied = trace.map(row => row.url).join('\n');
+  assert.doesNotMatch(copied, /SECRET-TOKEN/);
+  assert.match(copied, /continuationToken=redacted/);
+  assert.match(copied, /api-version=2/);
+});
+
 test('a Copilot tab is saved only when it is one conversation', () => {
   assert.equal(copilotConversationId('/chats/chat_one'), 'chat_one');
   assert.equal(copilotConversationId('/'), '');

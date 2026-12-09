@@ -206,13 +206,18 @@ function reportedUrl(url) {
   const hideSid = parsed.hostname === 'gemini.google.com' && parsed.searchParams.has('f.sid');
   const hideAt = parsed.hostname === 'gemini.google.com' && parsed.searchParams.has('at');
   // The Copilot continuation cursor is an account-specific token, same as a Grok page token.
-  const hideCopilot = parsed.hostname === 'copilot.microsoft.com' && parsed.searchParams.has('cursor');
+  const hideCopilot = parsed.hostname === 'copilot.microsoft.com' && parsed.pathname === '/c/api/conversations'
+    && [...parsed.searchParams.keys()].some(key => key !== 'api-version');
   if (!hideWorkspace && !hideCursor && !hideSid && !hideAt && !hideCopilot) return bare;
   if (hideWorkspace) parsed.searchParams.set('workspaceId', 'redacted');
   if (hideCursor) parsed.searchParams.set('pageToken', 'redacted');
   if (hideSid) parsed.searchParams.set('f.sid', 'redacted');
   if (hideAt) parsed.searchParams.set('at', 'redacted');
-  if (hideCopilot) parsed.searchParams.set('cursor', 'redacted');
+  if (hideCopilot) {
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (key !== 'api-version') parsed.searchParams.set(key, 'redacted');
+    }
+  }
   const query = parsed.searchParams.toString();
   return `${parsed.pathname}${query ? `?${query}` : ''}`;
 }
@@ -1464,10 +1469,12 @@ async function copilotChats(ask, onProgress) {
       break;
     }
     for (const row of parsed.rows) {
-      const raw = row?.id ?? row?.conversationId ?? row?.currentConversationId;
-      if (typeof raw === 'string' && raw.trim() && !copilotStored(raw.trim())) skipped += 1;
       const item = copilotChat(row);
-      if (!item || seen.has(item.id)) continue;
+      if (!item) {
+        skipped += 1;
+        continue;
+      }
+      if (seen.has(item.id)) continue;
       seen.add(item.id);
       found.push(item);
     }
