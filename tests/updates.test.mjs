@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   BUNDLED_EXTENSION_VERSION,
   UPDATE_ENDPOINT,
@@ -9,6 +11,7 @@ import {
   extensionOffer,
   updateFailure,
 } from '../src/updates.mjs';
+import { publishUpdaterFeed } from '../scripts/publish-updater-feed.mjs';
 import { updaterFeedAction } from '../scripts/updater-feed.mjs';
 import {
   UPDATE_PLATFORMS,
@@ -245,6 +248,66 @@ test('an older tag does not replace a newer updater feed', () => {
   assert.equal(updaterFeedAction('0.3.0-alpha.3', '0.3.0-alpha.4'), 'keep');
   assert.equal(updaterFeedAction('0.3.0-alpha.4', '0.3.0'), 'keep');
   assert.throws(() => updaterFeedAction('', '0.3.0-alpha.4'), /candidate/);
+});
+
+test('a dispatch of an older tag uploads that release and leaves a newer feed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-dispatch-'));
+  const manifest = join(root, 'latest.json');
+  writeFileSync(manifest, `${JSON.stringify({ version: '0.3.0-alpha.3' })}\n`);
+  const calls = [];
+  const action = publishUpdaterFeed({
+    tag: 'v0.3.0-alpha.3',
+    manifestPath: manifest,
+    gh(args) {
+      calls.push(args);
+      if (args[1] === 'download') {
+        const dir = args[args.indexOf('--dir') + 1];
+        writeFileSync(join(dir, 'latest.json'), `${JSON.stringify({ version: '0.3.0-alpha.4' })}\n`);
+      }
+    },
+  });
+  assert.equal(action, 'keep');
+  assert.deepEqual(calls.map(args => args.slice(0, 3).join(' ')), [
+    'release upload v0.3.0-alpha.3',
+    'release view updater',
+    'release download updater',
+  ]);
+  const releaseYml = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const manifestJob = releaseYml.slice(releaseYml.indexOf('  manifest:'));
+  assert.match(manifestJob, /node scripts\/publish-updater-feed\.mjs "\$RELEASE_TAG" latest\.json/);
+  assert.doesNotMatch(manifestJob, /gh release upload updater/);
+});
+
+test('a dispatch replaces the feed when the tag is current, and stops if the feed moves ahead', () => {
+  function publish(tag, version, feeds) {
+    const root = mkdtempSync(join(tmpdir(), 'orbit-dispatch-'));
+    const manifest = join(root, 'latest.json');
+    writeFileSync(manifest, `${JSON.stringify({ version })}\n`);
+    const calls = [];
+    let reads = 0;
+    const action = publishUpdaterFeed({
+      tag,
+      manifestPath: manifest,
+      gh(args) {
+        calls.push(args);
+        if (args[1] === 'download') {
+          const dir = args[args.indexOf('--dir') + 1];
+          writeFileSync(join(dir, 'latest.json'), `${JSON.stringify({ version: feeds[reads] })}\n`);
+          reads += 1;
+        }
+      },
+    });
+    return { action, calls };
+  }
+  const forward = publish('v0.3.0-alpha.4', '0.3.0-alpha.4', ['0.3.0-alpha.3', '0.3.0-alpha.3']);
+  assert.equal(forward.action, 'replace');
+  assert.equal(forward.calls.filter(args => args[1] === 'upload' && args[2] === 'updater').length, 1);
+  const repair = publish('v0.3.0-alpha.4', '0.3.0-alpha.4', ['0.3.0-alpha.4', '0.3.0-alpha.4']);
+  assert.equal(repair.action, 'replace');
+  const moved = publish('v0.3.0-alpha.4', '0.3.0-alpha.4', ['0.3.0-alpha.3', '0.3.0-alpha.5']);
+  assert.equal(moved.action, 'keep');
+  assert.equal(moved.calls.some(args => args[1] === 'upload' && args[2] === 'updater'), false);
+  assert.equal(moved.calls.some(args => args[1] === 'upload' && args[2] === 'v0.3.0-alpha.4'), true);
 });
 
 test('the manifest is refused until every platform has signed', () => {
