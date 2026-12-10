@@ -104,7 +104,7 @@ Provide a drag handle, collapse button, hide control, and clear Quit action. Tra
 
 **Preferences:** optional Grok, animation/reduced-motion behavior, tested desktop capabilities, restore/shortcut status, terminal selection, backup/import, and basic local diagnostics. Do not display unverified “Connected,” subscription, billing, or usage status.
 
-Support keyboard navigation, visible focus, accessible names, dialog focus trapping/restoration, Enter to submit/open the focused item, and Escape to close a dialog before collapsing the panel. Ctrl+K opens Find on Windows/Linux and Cmd+K on macOS while Orbiter is focused. Aim for WCAG AA text contrast.
+Support keyboard navigation, visible focus, accessible names, dialog focus trapping/restoration, Enter to submit/open the focused item, and Escape that closes a dialog or an open project first, then clears search text, then hides the search, then hides the pill — one level per press, including while the search field is focused. Ctrl+K opens Find on Windows/Linux and Cmd+K on macOS while Orbiter is focused. Aim for WCAG AA text contrast.
 
 ## 7. Provider and subscription contract
 

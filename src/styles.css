@@ -62,6 +62,10 @@ html:has(.native),body:has(.native){overflow:hidden}
 .flat .robot-halo{width:150px;height:70px;bottom:4px}
 .flat .robot-caption{display:none}
 .native .robot-stage{transform:translateX(var(--shift,0px))}.native .pill{transform:translateX(var(--pill-shift,0px))}.native .companion.above{flex-direction:column-reverse}.native .companion.above .pill{margin:12px auto 4px}.native .companion.collapsed .pill{opacity:0;pointer-events:none;transition:opacity .18s ease}.native .companion.collapsed:hover .pill,.native .companion.collapsed .pill:has(:focus-visible){opacity:1;pointer-events:auto}
+/* Escape closes the search and leaves the pill up. The next press hides it until the pointer comes back; keyboard focus can still show it. */
+.companion.collapsed.pill-held .pill,.native .companion.collapsed.pill-held .pill{opacity:1;pointer-events:auto}
+.companion.collapsed.pill-hidden .pill,.companion.collapsed.pill-hidden:hover .pill,.native .companion.collapsed.pill-hidden .pill,.native .companion.collapsed.pill-hidden:hover .pill{opacity:0;pointer-events:none}
+.companion.collapsed.pill-hidden .pill:has(:focus-visible),.native .companion.collapsed.pill-hidden .pill:has(:focus-visible){opacity:1;pointer-events:auto}
 .native .companion.collapsed{justify-content:flex-start}.native .companion.collapsed .robot-stage{flex:0 0 auto}
 .preference-group{margin-top:var(--space-5);padding-top:var(--space-4);border-top:1px solid var(--line)}.preference-group:first-child{margin-top:0;padding-top:0;border-top:0}.preference-group h3{font-family:'Manrope',sans-serif;font-size:13px;font-weight:500;letter-spacing:-.2px;color:#d5e4e2;margin:0}.pref-status{font-size:12px;line-height:1.5;color:#d7e6e3;margin:var(--space-2) 0 0}.pref-note{font-size:10px;line-height:1.6;color:#81979f;margin:var(--space-2) 0 0}.pref-url{font-family:ui-monospace,monospace;font-size:11px;line-height:1.5;color:#b7ddd2;margin:var(--space-1) 0 0;word-break:break-all}.pref-actions{display:flex;flex-wrap:wrap;gap:var(--space-2);margin:var(--space-3) 0 0}.preferences{padding-bottom:var(--space-4)}
 .outline-button:disabled{cursor:not-allowed}
