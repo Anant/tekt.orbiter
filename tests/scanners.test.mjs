@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotChatUrl, copilotConversationId, coverImport, findProviders, geminiPage, grokRosterStep, hasOrgGap, held, isClaudeOrgId, newContext, notesOf, importSummary, isIncomplete, markIncomplete, markOrgGap, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
+import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotChatUrl, copilotConversationId, coverImport, findProviders, geminiPage, grokRosterStep, hasOrgGap, held, isClaudeOrgId, isThrottled, newContext, notesOf, importSummary, isIncomplete, markIncomplete, markOrgGap, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -164,6 +164,74 @@ test('a chat organization that still refuses is named and does not stop the othe
   assert.equal(decision.sweep, null);
   assert.equal(decision.reason, null);
   assert.equal(found[0].id, 'claude-new');
+});
+
+test('a refusal on a later Claude page is retried from the start', async () => {
+  const TEAM = '33333333-3333-4333-8333-333333333333';
+  const page = (prefix, count) => Array.from({ length: count }, (_, index) => ({ uuid: `${prefix}${index}`, name: 'Row' }));
+  const ask = asker({
+    'https://claude.ai/api/organizations': {
+      body: [
+        { uuid: CHAT_ORG, name: 'Personal', capabilities: ['chat'] },
+        { uuid: TEAM, name: 'Acme', capabilities: ['chat'] },
+      ],
+    },
+    [`https://claude.ai/api/organizations/${CHAT_ORG}/chat_conversations`]: {
+      body: [{ uuid: 'solo', name: 'Solo' }],
+    },
+    [`https://claude.ai/api/organizations/${TEAM}/chat_conversations`]: (url, headers) => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      if (headers?.['x-organization-uuid'] !== TEAM) {
+        if (offset === 0) return { body: page('a', 100) };
+        return { status: 403 };
+      }
+      if (offset === 0) return { body: page('a', 100) };
+      return { body: [{ uuid: 'tail', name: 'Tail' }] };
+    },
+  });
+  const found = await scanner('claude-chats').scan(ask, nothing);
+  assert.equal(found.filter(item => item.id.startsWith('claude-a')).length, 100);
+  assert.ok(found.some(item => item.id === 'claude-tail'));
+  assert.equal(isIncomplete(found), false);
+  assert.equal(hasOrgGap(found), false);
+});
+
+test('a later page that still refuses is kept and not swept', async () => {
+  const TEAM = '33333333-3333-4333-8333-333333333333';
+  const ask = asker({
+    'https://claude.ai/api/organizations': {
+      body: [{ uuid: TEAM, name: 'Acme', capabilities: ['chat'] }],
+    },
+    [`https://claude.ai/api/organizations/${TEAM}/projects`]: url => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      if (offset === 0) return { body: Array.from({ length: 100 }, (_, index) => ({ uuid: `a${index}`, name: 'Row' })) };
+      return { status: 403 };
+    },
+  });
+  const found = await scanner('claude-projects').scan(ask, nothing);
+  assert.equal(found.length, 100);
+  assert.equal(isIncomplete(found), true);
+  assert.equal(projectSweep(scanner('claude-projects').sweeps, found), null);
+});
+
+test('a workspace named slow down does not throttle the import', async () => {
+  const ask = asker({
+    ...twoOrganisations,
+    'https://claude.ai/api/organizations': {
+      body: [
+        { uuid: API_ORG, name: 'slow down studio', capabilities: ['api'] },
+        { uuid: CHAT_ORG, name: 'Personal', capabilities: ['chat'] },
+      ],
+    },
+    [`https://claude.ai/api/organizations/${CHAT_ORG}/chat_conversations`]: {
+      body: [{ uuid: 'abc', name: 'Recent' }],
+    },
+    [`https://claude.ai/api/organizations/${API_ORG}/chat_conversations`]: { status: 403 },
+  });
+  const found = await scanner('claude-chats').scan(ask, nothing);
+  assert.match(notesOf(found).join(' '), /slow down studio has no claude.ai chats/);
+  assert.equal(isThrottled(found), false);
+  assert.equal(isIncomplete(found), false);
 });
 
 test('chats from several Claude organizations are gathered together without repeats', async () => {

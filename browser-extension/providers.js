@@ -48,6 +48,16 @@ export function isIncomplete(list) {
   return list?.incomplete === true;
 }
 
+/** A real 429. Separate from the note text, so a workspace named "slow down" is not a throttle. */
+export function markThrottled(list) {
+  Object.defineProperty(list, 'throttled', { value: true, writable: true, configurable: true });
+  return list;
+}
+
+export function isThrottled(list) {
+  return list?.throttled === true;
+}
+
 /**
  * One Claude organization refused while another was read to the end. The finished pages are not
  * "stopped early". A sweep still must not run: the refused organization may hold chats of its own.
@@ -433,48 +443,76 @@ function withOrgHeader(ask, uuid) {
 }
 
 /**
+ * One attempt, on its own pages. A retry must not reuse ids the previous attempt already
+ * counted: `pages` stops when a full page adds nothing new, so a second walk of offset 0
+ * would never ask for the offset that refused.
+ */
+async function orgAttempt(askForOrg, org, read) {
+  const batch = [];
+  try {
+    await read(org, batch, new Set(), askForOrg);
+    return { ok: true, batch, failure: null };
+  } catch (failure) {
+    return { ok: false, batch, failure };
+  }
+}
+
+function mergeOrg(found, seen, batch) {
+  for (const item of batch) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    found.push(item);
+  }
+  if (isIncomplete(batch)) markIncomplete(found);
+}
+
+/**
  * Reads one organization. A refusal is retried with `x-organization-uuid`, then once more after
  * the caller switches `lastActiveOrg` to this organization. claude.ai authorizes the chat list
  * for the active organization; a team organization the account can open otherwise answers 403
- * while the personal one reads cleanly. The other organization's pages are left as they were.
+ * while the personal one reads cleanly. Each try starts at offset 0. Only a try that finishes
+ * is the list. A try that dies mid-page is kept only as a gap, so those missing rows are not swept.
  */
 async function tryOrg(ask, org, read, found, seen) {
-  try {
-    await read(org, found, seen, ask);
-    return null;
-  } catch (failure) {
-    if (slowed(failure) || !orgRefused(failure)) return failure;
-    try {
-      await read(org, found, seen, withOrgHeader(ask, org.uuid));
+  const attempts = [];
+  const take = async (askForOrg) => {
+    const attempt = await orgAttempt(askForOrg, org, read);
+    attempts.push(attempt);
+    if (attempt.ok) {
+      mergeOrg(found, seen, attempt.batch);
       return null;
-    } catch (headerFailure) {
-      if (slowed(headerFailure) || !orgRefused(headerFailure)) return headerFailure;
-      let switched = false;
-      if (typeof ask.activateOrg === 'function' && isClaudeOrgId(org.uuid)) {
-        try {
-          switched = (await ask.activateOrg(org.uuid)) === true;
-        } catch {
-          switched = false;
-        }
-      }
-      if (!switched) return Object.assign(headerFailure, { switched: false });
-      // The cookie alone, then the cookie and the header. A header the server rejects
-      // must not hide a switch that would have answered.
-      try {
-        await read(org, found, seen, ask);
-        return null;
-      } catch (cookieFailure) {
-        if (slowed(cookieFailure) || !orgRefused(cookieFailure)) return cookieFailure;
-        try {
-          await read(org, found, seen, withOrgHeader(ask, org.uuid));
-          return null;
-        } catch (again) {
-          if (slowed(again)) return again;
-          return Object.assign(again, { switched: true });
-        }
-      }
+    }
+    return attempt.failure;
+  };
+  const unfinished = failure => {
+    const longest = attempts.reduce((best, item) => (item.batch.length > best.batch.length ? item : best), attempts[0]);
+    if (longest?.batch.length) mergeOrg(found, seen, longest.batch);
+    return Object.assign(failure, { partial: Boolean(longest?.batch.length) });
+  };
+  const first = await take(ask);
+  if (!first) return null;
+  if (slowed(first) || !orgRefused(first)) return unfinished(first);
+  const headerFailure = await take(withOrgHeader(ask, org.uuid));
+  if (!headerFailure) return null;
+  if (slowed(headerFailure) || !orgRefused(headerFailure)) return unfinished(headerFailure);
+  let switched = false;
+  if (typeof ask.activateOrg === 'function' && isClaudeOrgId(org.uuid)) {
+    try {
+      switched = (await ask.activateOrg(org.uuid)) === true;
+    } catch {
+      switched = false;
     }
   }
+  if (!switched) return unfinished(Object.assign(headerFailure, { switched: false }));
+  // The cookie alone, then the cookie and the header. A header the server rejects
+  // must not hide a switch that would have answered.
+  const cookieFailure = await take(ask);
+  if (!cookieFailure) return null;
+  if (slowed(cookieFailure) || !orgRefused(cookieFailure)) return unfinished(cookieFailure);
+  const again = await take(withOrgHeader(ask, org.uuid));
+  if (!again) return null;
+  if (slowed(again)) return unfinished(again);
+  return unfinished(Object.assign(again, { switched: true }));
 }
 
 function orgNote(org, failure) {
@@ -510,10 +548,12 @@ async function eachOrganisation(ask, onProgress, read) {
       }
       if (slowed(failure)) {
         if (!found.length) throw failure;
-        markIncomplete(annotate(found, failure.message));
+        markThrottled(markIncomplete(annotate(found, failure.message)));
         return found;
       }
       failed.push({ org, failure });
+      // Rows kept from a page that later refused are not the end of that organization.
+      if (failure.partial) markIncomplete(found);
     }
   } finally {
     if (typeof ask.finishOrg === 'function') {
@@ -1122,12 +1162,14 @@ async function grokChats(ask, onProgress, context = newContext()) {
     ));
   }
   if (botFailure) {
+    if (grokSlowed(botFailure)) markThrottled(found);
     markIncomplete(annotate(
       found,
       `could not read chats in a bot (${botFailure.message}), so what it holds was not indexed`,
     ));
   }
   if (projectFailure) {
+    if (grokSlowed(projectFailure)) markThrottled(found);
     markIncomplete(annotate(
       found,
       `could not read chats in a project (${projectFailure.message}), so what it holds was not indexed`,
@@ -1365,7 +1407,7 @@ async function geminiGems(ask, onProgress, context = newContext()) {
   }
   if (slowed(failure)) {
     context.rateLimited = true;
-    annotate(found, `Gemini asked to slow down (${failure.message}), so later gems were not indexed`);
+    markThrottled(annotate(found, `Gemini asked to slow down (${failure.message}), so later gems were not indexed`));
   }
   const stopped = Boolean(failure) || cursorLeft || skipped > 0;
   context.geminiGemsIncomplete = stopped;
@@ -1483,7 +1525,10 @@ async function geminiChats(ask, onProgress, context = newContext()) {
     ? { more: false, failure: null }
     : await geminiChatCategory(ask, session, [1, null, 1], false, gems, onProgress, found, seen, skipped);
   const failure = slowed(regular.failure) ? regular.failure : (pinned.failure || regular.failure);
-  if (slowed(failure)) context.rateLimited = true;
+  if (slowed(failure)) {
+    context.rateLimited = true;
+    markThrottled(found);
+  }
   let more = regular.more || pinned.more || slowed(pinned.failure);
   if (context.geminiGemsIncomplete) {
     annotate(found, 'the gem list was incomplete, so a chat may not be filed under its gem');
@@ -1640,6 +1685,7 @@ async function copilotChats(ask, onProgress) {
     more = true;
   }
   if (more) {
+    if (failure && slowed(failure)) markThrottled(found);
     markIncomplete(annotate(
       found,
       failure && slowed(failure)

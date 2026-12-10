@@ -455,11 +455,14 @@ were not a short page on the organization that answered: they are not in those 5
 are in the organization that returned 403, if that organization is one claude.ai can open.
 
 Before giving up, the import retries that organization with the header `x-organization-uuid`,
-then sets the `lastActiveOrg` cookie to its uuid and retries once more. claude.ai authorizes
-the chat list for the active organization. A team organization the account can open otherwise
-403s while the personal one reads cleanly. The retry is an extension fetch. A fetch from a
-page on claude.ai is refused even for an organization the extension can read; that is the note
-below, and it is why the cookie is written from the page and the list is read from the extension.
+then sets the `lastActiveOrg` cookie to its uuid and retries once more. Each try starts at
+offset 0 on its own pages. A try that dies after a full page is not treated as the end of the
+list: `pages` would otherwise see no new ids and stop. A partial try is kept only with the
+sweep blocked. claude.ai authorizes the chat list for the active organization. A team
+organization the account can open otherwise 403s while the personal one reads cleanly. The
+cookie written from the page is one host-only `lastActiveOrg`, then put back. A domain-scoped
+copy is not added. The list itself is an extension fetch: a fetch from a page on claude.ai is
+refused even for an organization the extension can read.
 
 The summary names the organization. It does not say to sign in when another organization on the
 same session was read. The name is the account label, not a conversation title. An organization

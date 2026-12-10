@@ -7,7 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from './orbit.js';
-import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, coverImport, grokRosterStep, isClaudeOrgId, isIncomplete, newContext, notesOf, projectSweep, restoreContext, scannersFor, snapshotContext, upgradeImportStamp } from './providers.js';
+import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, coverImport, grokRosterStep, isClaudeOrgId, isIncomplete, isThrottled, newContext, notesOf, projectSweep, restoreContext, scannersFor, snapshotContext, upgradeImportStamp } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -111,19 +111,15 @@ async function writeClaudeOrg(uuid) {
           }
         };
         const previous = read();
-        const rows = id
-          ? [
-              `lastActiveOrg=${encodeURIComponent(id)}; domain=.claude.ai; path=/; max-age=31536000; Secure; SameSite=Lax`,
-              `lastActiveOrg=${encodeURIComponent(id)}; path=/; max-age=31536000; Secure; SameSite=Lax`,
-            ]
-          : [
-              'lastActiveOrg=; domain=.claude.ai; path=/; max-age=0',
-              'lastActiveOrg=; path=/; max-age=0',
-            ];
+        // Host-only. A domain cookie written beside it would still be there after the value
+        // is put back, and the browser can send both.
+        const row = id
+          ? `lastActiveOrg=${encodeURIComponent(id)}; path=/; max-age=31536000; Secure; SameSite=Lax`
+          : 'lastActiveOrg=; path=/; max-age=0';
         if (id && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
           return { previous, now: previous };
         }
-        for (const row of rows) document.cookie = row;
+        document.cookie = row;
         return { previous, now: read() };
       },
     });
@@ -501,7 +497,7 @@ async function runImport(providers, options = {}) {
         // A refused sweep is the one thing here the user has to hear about: the list read short,
         // so Orbiter is still showing entries the provider may no longer have.
         if (sent.refused) problems.push(`${scanner.label}: ${sent.refused}`);
-        if (context.rateLimited || (result.notes ?? []).some(note => note.includes('slow down'))) {
+        if (context.rateLimited || isThrottled(result.found)) {
           context.rateLimited = true;
           problems.push('That service asked to slow down, so the rest of the import was not read.');
           halted = 'an earlier service asked to slow down, so this list was not read.';
