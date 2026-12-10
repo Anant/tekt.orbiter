@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotChatUrl, copilotConversationId, findProviders, geminiPage, grokRosterStep, held, newContext, notesOf, importSummary, isIncomplete, markIncomplete, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
+import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotChatUrl, copilotConversationId, coverImport, findProviders, geminiPage, grokRosterStep, hasOrgGap, held, isClaudeOrgId, newContext, notesOf, importSummary, isIncomplete, markIncomplete, markOrgGap, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -54,11 +54,16 @@ test('a Claude account whose first organization refuses the chat list still impo
   assert.equal(found[0].title, 'Orbit architecture');
   assert.equal(found[0].type, 'chat');
   const note = notesOf(found).join(' ');
-  assert.match(note, /could not read 1 workspace/);
-  assert.doesNotMatch(note, /Console/);
-  assert.equal(isIncomplete(found), true);
+  assert.match(note, /Console has no claude.ai chats/);
+  assert.doesNotMatch(note, /sign in/);
+  assert.equal(isIncomplete(found), false);
+  assert.equal(hasOrgGap(found), false);
   // The chat-capable organization is asked first, so the usual account costs no wasted refusal.
   assert.ok(ask.seen[1].includes(CHAT_ORG), ask.seen[1]);
+  // A finished personal list is safe to sweep. The Console refusal is not "the list stopped early".
+  const decision = agreedChatSweep('claude', found, found);
+  assert.equal(decision.reason, null);
+  assert.deepEqual(decision.sweep, { provider: 'claude', type: 'chat' });
 });
 
 test('every Claude organization refusing is reported, not swallowed', async () => {
@@ -66,7 +71,99 @@ test('every Claude organization refusing is reported, not swallowed', async () =
     ...twoOrganisations,
     'https://claude.ai/api/organizations/': { status: 403 },
   });
-  await assert.rejects(() => scanner('claude-chats').scan(ask, nothing), /signed out/);
+  await assert.rejects(() => scanner('claude-chats').scan(ask, nothing), /could not read Personal/);
+});
+
+test('a team organization is read after the active organization is switched', async () => {
+  const TEAM = '33333333-3333-4333-8333-333333333333';
+  let cookie = '';
+  const ask = asker({
+    'https://claude.ai/api/organizations': {
+      body: [
+        { uuid: CHAT_ORG, name: 'Personal', capabilities: ['chat'] },
+        { uuid: TEAM, name: 'Acme', capabilities: ['chat'] },
+      ],
+    },
+    [`https://claude.ai/api/organizations/${CHAT_ORG}/chat_conversations`]: {
+      body: [{ uuid: 'new', name: 'Recent', updated_at: '2026-12-01T00:00:00Z' }],
+    },
+    [`https://claude.ai/api/organizations/${TEAM}/chat_conversations`]: (_url, headers) => {
+      // The first try is the same request as the personal organization. The header is the retry.
+      if (headers?.['x-organization-uuid'] !== TEAM) return { status: 403 };
+      if (cookie === TEAM) return { body: [{ uuid: 'old', name: 'Years ago', updated_at: '2020-01-01T00:00:00Z' }] };
+      return { status: 403 };
+    },
+  });
+  ask.activateOrg = async uuid => {
+    cookie = uuid;
+    return true;
+  };
+  let finished = 0;
+  ask.finishOrg = async () => { finished += 1; };
+  const found = await scanner('claude-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.id).sort(), ['claude-new', 'claude-old']);
+  assert.equal(cookie, TEAM);
+  assert.equal(finished, 1);
+  assert.equal(isIncomplete(found), false);
+  assert.equal(hasOrgGap(found), false);
+  assert.equal(notesOf(found).length, 0);
+});
+
+test('a team organization the header can read does not switch the active organization', async () => {
+  const TEAM = '33333333-3333-4333-8333-333333333333';
+  let headerTries = 0;
+  const ask = asker({
+    'https://claude.ai/api/organizations': {
+      body: [
+        { uuid: CHAT_ORG, name: 'Personal', capabilities: ['chat'] },
+        { uuid: TEAM, name: 'Acme', capabilities: ['chat'] },
+      ],
+    },
+    [`https://claude.ai/api/organizations/${CHAT_ORG}/chat_conversations`]: {
+      body: [{ uuid: 'new', name: 'Recent' }],
+    },
+    [`https://claude.ai/api/organizations/${TEAM}/chat_conversations`]: (_url, headers) => {
+      if (headers?.['x-organization-uuid'] === TEAM) {
+        headerTries += 1;
+        return { body: [{ uuid: 'old', name: 'Years ago' }] };
+      }
+      return { status: 403 };
+    },
+  });
+  ask.activateOrg = async () => {
+    throw Error('the header already answered');
+  };
+  const found = await scanner('claude-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.id).sort(), ['claude-new', 'claude-old']);
+  assert.equal(headerTries, 1);
+  assert.equal(notesOf(found).length, 0);
+});
+
+test('a chat organization that still refuses is named and does not stop the other list', async () => {
+  const TEAM = '33333333-3333-4333-8333-333333333333';
+  const ask = asker({
+    'https://claude.ai/api/organizations': {
+      body: [
+        { uuid: CHAT_ORG, name: 'Personal', capabilities: ['chat'] },
+        { uuid: TEAM, name: 'Acme', capabilities: ['chat'] },
+      ],
+    },
+    [`https://claude.ai/api/organizations/${CHAT_ORG}/chat_conversations`]: {
+      body: [{ uuid: 'new', name: 'Recent' }],
+    },
+    [`https://claude.ai/api/organizations/${TEAM}/chat_conversations`]: { status: 403 },
+  });
+  ask.activateOrg = async () => true;
+  const found = await scanner('claude-chats').scan(ask, nothing);
+  const note = notesOf(found).join(' ');
+  assert.match(note, /could not read Acme after switching the active organization/);
+  assert.doesNotMatch(note, /sign in|stopped early|stopped before/);
+  assert.equal(isIncomplete(found), false);
+  assert.equal(hasOrgGap(found), true);
+  const decision = agreedChatSweep('claude', found, found);
+  assert.equal(decision.sweep, null);
+  assert.equal(decision.reason, null);
+  assert.equal(found[0].id, 'claude-new');
 });
 
 test('chats from several Claude organizations are gathered together without repeats', async () => {
@@ -125,9 +222,11 @@ test('Claude projects become project entries and archived ones are left behind',
   assert.deepEqual(found.map(item => [item.type, item.title, item.url]), [
     ['project', 'Orbit', 'https://claude.ai/project/p1'],
   ]);
-  assert.equal(isIncomplete(found), true);
-  assert.equal(projectSweep(scanner('claude-projects').sweeps, found), null);
-  assert.doesNotMatch(notesOf(found).join(' '), /Console/);
+  assert.equal(isIncomplete(found), false);
+  assert.equal(hasOrgGap(found), false);
+  assert.deepEqual(projectSweep(scanner('claude-projects').sweeps, found), scanner('claude-projects').sweeps);
+  assert.match(notesOf(found).join(' '), /Console has no claude.ai chats/);
+  assert.doesNotMatch(notesOf(found).join(' '), /sign in/);
 });
 
 test('ChatGPT chats are read with the session token from its own page', async () => {
@@ -868,6 +967,31 @@ test('Grok does not stop on a duplicate page when the next token is new', async 
   assert.deepEqual(found.map(item => item.id), ['grok-aaaa', 'grok-bbbb']);
   assert.equal(ask.seen.length, 4);
   assert.match(ask.seen[3], /kind=CONVERSATION_KIND_BOT/);
+});
+
+test('an organization id is a uuid and not a cookie attribute', () => {
+  assert.equal(isClaudeOrgId('33333333-3333-4333-8333-333333333333'), true);
+  assert.equal(isClaudeOrgId('33333333-3333-4333-8333-333333333333; domain=evil'), false);
+  assert.equal(isClaudeOrgId(''), false);
+});
+
+test('a provider that did not run is still a section of the import report', () => {
+  const trace = coverImport(SCANNERS, [
+    { scanner: 'claude-chats', requests: [{ status: 200, url: '/api/organizations', held: 'array(1)' }] },
+    { scanner: 'grok-chats', requests: [{ status: 200, url: '/rest/app-chat/conversations?pageSize=60', held: 'conversations' }] },
+  ], scanner => `${scanner.label} was not called`);
+  assert.deepEqual(trace.map(row => row.scanner), SCANNERS.map(entry => entry.id));
+  for (const id of ['grok-projects', 'grok-bots', 'gemini-gems', 'gemini-chats', 'copilot-chats']) {
+    const section = trace.find(row => row.scanner === id);
+    assert.equal(section.requests[0].status, 'skipped');
+    assert.equal(section.requests[0].url, 'not called');
+    assert.match(section.requests[0].held, /was not called/);
+  }
+  assert.equal(trace.find(row => row.scanner === 'claude-chats').requests[0].status, 200);
+  const gap = [{ id: 'claude-a' }];
+  markOrgGap(gap);
+  assert.equal(hasOrgGap(gap), true);
+  assert.equal(agreedChatSweep('claude', gap, gap).reason, null);
 });
 
 test('the import report names how many each list returned', () => {

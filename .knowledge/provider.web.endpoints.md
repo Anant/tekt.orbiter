@@ -331,6 +331,38 @@ Not by reading a spec — there isn't one. The sequence that worked:
 
 This is why the trace exists and why **Copy import report** is in the popup. Keep both.
 
+## What issue 136's import log did not call
+
+observed: 2026-12-10, from the report pasted on #136. The running report also lacked the footer
+line Orbiter Link has appended since the provider-parity change, so that browser was not running
+the extension that contains the Grok project, Grok bot, Gemini, and Copilot scanners.
+
+```yaml
+grok_chats:
+  called: /rest/app-chat/conversations?pageSize=60
+  twice: the same url again, with no pageToken
+  rows: 11
+  response_keys: conversations|textSearchMatches
+  nextPageToken: absent
+  note: >
+    A missing token on a short page is the end. There was no second page to request.
+    Pagination follows nextPageToken when the response carries one. A full page with no
+    token is still the end for chats; projects retry a full page at a larger page size.
+grok_projects_and_bots:
+  called: nothing
+  expected_when_the_scanners_run: >
+    GET /rest/workspaces and /rest/workspaces/shared, then wss://grok.com/ws/bot/,
+    then each workspace's chats (workspaceId) and kind=CONVERSATION_KIND_BOT.
+    Those scanners run before Grok chats. Chats that exist only inside a project or a
+    bot are not on the unscoped first page.
+gemini_and_copilot:
+  called: nothing
+  note: >
+    A full import writes a section for every scanner. One that does not run says why
+    (the app is off, or permission to read that list was not granted) instead of
+    leaving the provider out of the report.
+```
+
 ## Gaps recorded 2026-12-09
 
 These were checked against the code and this file. Nothing below was filled in by guessing.
@@ -407,19 +439,37 @@ old endpoint, or its removal, would show up here first.
 
 ## A Console-only Claude organization answers 403, and that is correct
 
-observed: 2026-11-01
+observed: 2026-11-01. Revised 2026-12-10 from the import in #136.
 
 `/api/organizations` returns every organization the session belongs to, and only some can serve
 chat lists. The distinguishing field is `capabilities`: the claude.ai one holds
 `["claude_max", "chat"]`, the API/Console one `["api", "customer_terms:standard"]`. The second
 answers 403 to `/projects` and `/chat_conversations` — it has no claude.ai content at all, so
-nothing is being missed. `eachOrganisation` already tries chat-capable organizations first and
-treats a single refusal as expected; this names *why* the refusal is expected, so the 403 in every
-import trace is not read as a lost workspace.
+nothing is being missed. `eachOrganisation` tries chat-capable organizations first.
 
-A sweep must not trust that refusal, though: a *transient* 403 from the chat-capable organization
-looks identical in the aggregate. That is what the service's ceiling is for — see
-`.manage/issue.0009.upstream-deletes.md`.
+A refusal stays on that organization. It does not mark a sibling list that already ended
+incomplete. Issue 136's chat organization returned pages of 100, 100, 100, 100, 100, and 37.
+That last page is the end of the list. The "list stopped early" and "read stopped before the
+list ended" lines were the Console 403 being applied to the whole read. #137's missing chats
+were not a short page on the organization that answered: they are not in those 537 rows. They
+are in the organization that returned 403, if that organization is one claude.ai can open.
+
+Before giving up, the import retries that organization with the header `x-organization-uuid`,
+then sets the `lastActiveOrg` cookie to its uuid and retries once more. claude.ai authorizes
+the chat list for the active organization. A team organization the account can open otherwise
+403s while the personal one reads cleanly. The retry is an extension fetch. A fetch from a
+page on claude.ai is refused even for an organization the extension can read; that is the note
+below, and it is why the cookie is written from the page and the list is read from the extension.
+
+The summary names the organization. It does not say to sign in when another organization on the
+same session was read. The name is the account label, not a conversation title. An organization
+without `chat` that still refuses is reported as having no claude.ai chats, and that does not
+block a sweep of the organization that was fully read. An organization with `chat` that still
+refuses is a gap: the report names it, and a sweep does not delete chats that may live only
+there. That gap is not described as the list stopping early.
+
+A sweep must not trust a *transient* 403 from the chat-capable organization that was being
+read. That is what the service's ceiling is for — see `.manage/issue.0009.upstream-deletes.md`.
 
 ## A fetch to claude.ai's API from a page on claude.ai is refused; from the extension it is not
 

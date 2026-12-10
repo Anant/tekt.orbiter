@@ -49,12 +49,30 @@ export function isIncomplete(list) {
 }
 
 /**
+ * One Claude organization refused while another was read to the end. The finished pages are not
+ * "stopped early". A sweep still must not run: the refused organization may hold chats of its own.
+ */
+export function markOrgGap(list) {
+  Object.defineProperty(list, 'orgGap', { value: true, writable: true, configurable: true });
+  return list;
+}
+
+export function hasOrgGap(list) {
+  return list?.orgGap === true;
+}
+
+/** An organization uuid, and nothing a cookie assignment could treat as a second attribute. */
+export function isClaudeOrgId(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+/**
  * A project list is safe to delete against only when that one read reached the end.
  * ChatGPT bots ride the same response as projects. A list of only bots is not a project
  * scan: it must not stand in for one and delete projects the sidebar did not name.
  */
 export function projectSweep(sweeps, list) {
-  if (!sweeps || isIncomplete(list)) return null;
+  if (!sweeps || isIncomplete(list) || hasOrgGap(list)) return null;
   if (sweeps.provider === 'chatgpt' && sweeps.type === 'project') {
     const projects = (list ?? []).filter(item => !item?.tags?.includes('bot'));
     if (!projects.length) return null;
@@ -230,8 +248,15 @@ function reportedUrl(url) {
  * and turns a status into a sentence that says what to do about it.
  */
 export function asker(transport, trace, signIn) {
-  return async (url, headers, body) => {
-    const response = await transport(url, headers, body);
+  const ask = async (url, headers, body) => {
+    let response;
+    try {
+      response = await transport(url, headers, body);
+    } catch (failure) {
+      // A socket that never answers still has to show up in the copied report.
+      trace.push({ url: reportedUrl(url), status: 0, held: 'no response' });
+      throw failure;
+    }
     const status = response?.status;
     let data = response?.data;
     if (data === undefined && typeof response?.text === 'string') {
@@ -244,6 +269,10 @@ export function asker(transport, trace, signIn) {
     if (data === undefined) throw Error('that request did not return JSON. Open the service and sign in.');
     return data;
   };
+  // The Claude retry sets the active organization, then reads again through this same ask.
+  if (typeof transport?.activateOrg === 'function') ask.activateOrg = transport.activateOrg;
+  if (typeof transport?.finishOrg === 'function') ask.finishOrg = transport.finishOrg;
+  return ask;
 }
 
 /**
@@ -374,6 +403,7 @@ async function organisations(ask) {
     .filter(row => typeof row?.uuid === 'string')
     .map(row => ({
       uuid: row.uuid,
+      name: typeof row.name === 'string' ? row.name : '',
       capabilities: Array.isArray(row.capabilities) ? row.capabilities : [],
     }));
   if (!all.length) throw Error('could not read your Claude account. Open claude.ai and try again.');
@@ -382,37 +412,142 @@ async function organisations(ask) {
   return [...chatty, ...rest];
 }
 
+/** The name in the import summary. Not a conversation title, and not the uuid. */
+function orgLabel(org) {
+  const name = org?.name?.replace(/\s+/g, ' ').trim() ?? '';
+  if (!name) return 'Unnamed organization';
+  return name.length > 80 ? `${name.slice(0, 79)}…` : name;
+}
+
 /**
- * Runs one read per organization and keeps whatever answers. A 403 from an organization that
- * cannot serve this list is expected, not a failure; only every organization refusing is.
+ * A 401/403 from one organization. The session itself is fine when another organization answered.
+ * "did not return JSON" is the shape a refusal takes when the body is a login page.
+ */
+function orgRefused(failure) {
+  return /sign in|signed out|came back as 403|did not return JSON/i.test(String(failure?.message ?? ''));
+}
+
+/** Retries one organization with the header claude.ai sends for the organization in the path. */
+function withOrgHeader(ask, uuid) {
+  return (url, headers, body) => ask(url, { ...headers, 'x-organization-uuid': uuid }, body);
+}
+
+/**
+ * Reads one organization. A refusal is retried with `x-organization-uuid`, then once more after
+ * the caller switches `lastActiveOrg` to this organization. claude.ai authorizes the chat list
+ * for the active organization; a team organization the account can open otherwise answers 403
+ * while the personal one reads cleanly. The other organization's pages are left as they were.
+ */
+async function tryOrg(ask, org, read, found, seen) {
+  try {
+    await read(org, found, seen, ask);
+    return null;
+  } catch (failure) {
+    if (slowed(failure) || !orgRefused(failure)) return failure;
+    try {
+      await read(org, found, seen, withOrgHeader(ask, org.uuid));
+      return null;
+    } catch (headerFailure) {
+      if (slowed(headerFailure) || !orgRefused(headerFailure)) return headerFailure;
+      let switched = false;
+      if (typeof ask.activateOrg === 'function' && isClaudeOrgId(org.uuid)) {
+        try {
+          switched = (await ask.activateOrg(org.uuid)) === true;
+        } catch {
+          switched = false;
+        }
+      }
+      if (!switched) return Object.assign(headerFailure, { switched: false });
+      // The cookie alone, then the cookie and the header. A header the server rejects
+      // must not hide a switch that would have answered.
+      try {
+        await read(org, found, seen, ask);
+        return null;
+      } catch (cookieFailure) {
+        if (slowed(cookieFailure) || !orgRefused(cookieFailure)) return cookieFailure;
+        try {
+          await read(org, found, seen, withOrgHeader(ask, org.uuid));
+          return null;
+        } catch (again) {
+          if (slowed(again)) return again;
+          return Object.assign(again, { switched: true });
+        }
+      }
+    }
+  }
+}
+
+function orgNote(org, failure) {
+  const name = orgLabel(org);
+  if (!orgRefused(failure)) {
+    return `could not read ${name} (${failure.message}), so what it holds was not indexed`;
+  }
+  // No chat capability, and the active-organization retry still refused: this is the Console
+  // organization. It has no claude.ai chats. Saying "sign in" here sent people to a session that works.
+  if (!org.capabilities.includes('chat')) return `${name} has no claude.ai chats, so it was not indexed`;
+  if (failure?.switched) {
+    return `could not read ${name} after switching the active organization, so what it holds was not indexed`;
+  }
+  return `could not read ${name}, so what it holds was not indexed`;
+}
+
+/**
+ * Runs one read per organization and keeps whatever answers. A refusal stays on that organization:
+ * it must not mark a finished sibling list incomplete, which is what turned a Console 403 into
+ * "the list stopped early". A chat-capable organization that still refuses is a gap, so a sweep
+ * cannot delete chats that may live only there.
  */
 async function eachOrganisation(ask, onProgress, read) {
   const found = [];
   const seen = new Set();
-  const refusals = [];
-  for (const org of await organisations(ask)) {
-    try {
-      await read(org.uuid, found, seen);
-      onProgress(found.length);
-    } catch (failure) {
-      refusals.push(failure);
+  const failed = [];
+  try {
+    for (const org of await organisations(ask)) {
+      const failure = await tryOrg(ask, org, read, found, seen);
+      if (!failure) {
+        onProgress(found.length);
+        continue;
+      }
+      if (slowed(failure)) {
+        if (!found.length) throw failure;
+        markIncomplete(annotate(found, failure.message));
+        return found;
+      }
+      failed.push({ org, failure });
+    }
+  } finally {
+    if (typeof ask.finishOrg === 'function') {
+      try {
+        await ask.finishOrg();
+      } catch {
+        // Putting the previous organization back is best-effort. The lists are already in hand.
+      }
     }
   }
-  if (!found.length && refusals.length) throw refusals[0];
-  if (refusals.length) {
-    // The workspace name stays out of the report. Copy import report pastes this note.
-    const which = refusals.length === 1 ? '1 workspace' : `${refusals.length} workspaces`;
-    const why = refusals[0]?.message ? ` (${refusals[0].message})` : '';
-    markIncomplete(annotate(found, `could not read ${which}${why}, so what they hold was not indexed`));
+  if (!found.length && failed.length) {
+    const unexpected = failed.find(item => !orgRefused(item.failure));
+    if (unexpected) throw unexpected.failure;
+    const chatFailed = failed.filter(item => item.org.capabilities.includes('chat'));
+    const named = chatFailed.length ? chatFailed : failed;
+    const names = named.map(item => orgLabel(item.org)).join(', ');
+    if (!chatFailed.length) {
+      throw Error(`${names} ${named.length === 1 ? 'has' : 'have'} no claude.ai chats.`);
+    }
+    throw Error(`could not read ${names}.`);
+  }
+  for (const item of failed) {
+    annotate(found, orgNote(item.org, item.failure));
+    // A Console organization has nothing to sweep away. A chat organization we could not read might.
+    if (!orgRefused(item.failure) || item.org.capabilities.includes('chat')) markOrgGap(found);
   }
   return found;
 }
 
 function claudeChats(ask, onProgress, context = newContext()) {
-  return eachOrganisation(ask, onProgress, (uuid, found, seen) =>
+  return eachOrganisation(ask, onProgress, (org, found, seen, askForOrg) =>
     pages(
-      ask,
-      `https://claude.ai/api/organizations/${uuid}/chat_conversations`,
+      askForOrg,
+      `https://claude.ai/api/organizations/${org.uuid}/chat_conversations`,
       row => {
         if (typeof row?.uuid !== 'string') return null;
         const id = `claude-${row.uuid}`;
@@ -436,10 +571,10 @@ function claudeChats(ask, onProgress, context = newContext()) {
 }
 
 function claudeProjects(ask, onProgress, context = newContext()) {
-  return eachOrganisation(ask, onProgress, (uuid, found, seen) =>
+  return eachOrganisation(ask, onProgress, (org, found, seen, askForOrg) =>
     pages(
-      ask,
-      `https://claude.ai/api/organizations/${uuid}/projects`,
+      askForOrg,
+      `https://claude.ai/api/organizations/${org.uuid}/projects`,
       // Archived projects stay in the service rather than cluttering Orbiter.
       row => {
         if (typeof row?.uuid !== 'string' || row.archived_at || row.is_archived) return null;
@@ -1555,6 +1690,10 @@ export function agreedChatSweep(provider, first, second) {
       reason: 'a read stopped before the list ended, so nothing was removed.',
     };
   }
+  // A refused organization is named on the list. It is not a page that stopped early.
+  if (same && (hasOrgGap(first) || hasOrgGap(second))) {
+    return { items: second, sweep: null, reason: null };
+  }
   if (!same) {
     return {
       items: second,
@@ -1580,6 +1719,31 @@ export function findProviders(apps, savedProviders) {
 export function scannersFor(apps) {
   if (!apps || typeof apps !== 'object') return SCANNERS;
   return SCANNERS.filter(scanner => apps[scanner.provider] !== false);
+}
+
+/**
+ * Every scanner in this import gets a section. One that never ran still says why, so a provider
+ * cannot vanish from the copied report the way Gemini and Copilot did.
+ */
+export function coverImport(scanners, trace, reasonFor) {
+  const order = new Map(scanners.map((scanner, index) => [scanner.id, index]));
+  const seen = new Set();
+  const covered = [];
+  for (const entry of trace ?? []) {
+    if (!entry || seen.has(entry.scanner)) continue;
+    seen.add(entry.scanner);
+    covered.push(entry);
+  }
+  for (const scanner of scanners) {
+    if (seen.has(scanner.id)) continue;
+    covered.push({
+      scanner: scanner.id,
+      requests: [{ status: 'skipped', url: 'not called', held: reasonFor(scanner) }],
+    });
+  }
+  covered.sort((left, right) =>
+    (order.get(left.scanner) ?? scanners.length) - (order.get(right.scanner) ?? scanners.length));
+  return covered;
 }
 
 export const SCANNERS = [
