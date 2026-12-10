@@ -79,5 +79,11 @@ test('search sorts by recency unless alphabetical is chosen, and pins stay first
   assert.deepEqual(searchItems(items, '', 'all', 'chat').map(item => item.title), ['Beta', 'Gamma', 'Alpha', 'alpha']);
   assert.deepEqual(searchItems(items, '', 'all', 'chat', 'recent').map(item => item.title), ['Beta', 'Gamma', 'Alpha', 'alpha']);
   assert.deepEqual(searchItems(items, '', 'all', 'chat', 'alpha').map(item => item.title), ['Beta', 'Alpha', 'alpha', 'Gamma']);
+  const accented = [
+    { title: 'Zebra', provider: 'claude', type: 'chat', note: '', pinned: false, updated: 1 },
+    { title: 'Éclair', provider: 'claude', type: 'chat', note: '', pinned: false, updated: 2 },
+    { title: 'echo', provider: 'claude', type: 'chat', note: '', pinned: false, updated: 3 },
+  ];
+  assert.deepEqual(searchItems(accented, '', 'all', 'chat', 'alpha').map(item => item.title), ['echo', 'Éclair', 'Zebra']);
   assert.deepEqual(searchItems(items, '', 'all', 'chat', 'sideways').map(item => item.title), ['Beta', 'Gamma', 'Alpha', 'alpha']);
 });

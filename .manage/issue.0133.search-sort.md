@@ -19,7 +19,8 @@ after pins, but nothing said so, and there was no alphabetical order.
 
 Find and Projects now have Recent and Alphabetical. Recent is the default: pins first, then most
 recently updated. Alphabetical is pins first, then title, ignoring case, with a newer chat first
-when two titles match. The choice is `chatSort` on the workspace settings, so it is still there
+when two titles match. An accent stays with its letter, so “Éclair” is not filed after “Zebra”.
+The choice is `chatSort` on the workspace settings, so it is still there
 after a restart. An older workspace, or any other value, stays on Recent.
 
 ## Why it matters

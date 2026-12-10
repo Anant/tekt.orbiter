@@ -20,12 +20,11 @@ export function chatSort(value) {
   return value === 'alpha' ? 'alpha' : 'recent';
 }
 
+// Code-unit order puts “Éclair” after “Zebra”. English dictionary order keeps the accent with its letter, and does not follow the machine locale.
+const titleCollator = new Intl.Collator('en', { sensitivity: 'accent' });
+
 function byTitle(a, b) {
-  const left = String(a.title || '').toLowerCase();
-  const right = String(b.title || '').toLowerCase();
-  if (left < right) return -1;
-  if (left > right) return 1;
-  return b.updated - a.updated;
+  return titleCollator.compare(String(a.title || ''), String(b.title || '')) || b.updated - a.updated;
 }
 
 export function searchItems(items, query, provider = 'all', type = 'all', sort = 'recent') {
