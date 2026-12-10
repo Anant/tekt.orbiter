@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appSettings, changeApp, filterApps, isBot, keptTags, launchApps, searchItems, validateChatUrl } from '../src/providers.mjs';
+import { appSettings, changeApp, chatSort, filterApps, isBot, keptTags, launchApps, searchItems, validateChatUrl } from '../src/providers.mjs';
 test('accepts an official conversation URL only for its provider',()=>{
   assert.equal(validateChatUrl('https://claude.ai/chat/123','claude'),'https://claude.ai/chat/123');
   assert.equal(validateChatUrl('https://chatgpt.com/c/123','chatgpt'),'https://chatgpt.com/c/123');
@@ -64,4 +64,26 @@ test('search uses every query word and respects provider and item type',()=>{
   assert.equal(searchItems(items,'nonexistent').length,0);
   const bots=[{title:'Helper',provider:'chatgpt',type:'project',note:'',folder:'',pinned:false,updated:1,tags:['bot']}];
   assert.deepEqual(searchItems(bots,'bot').map(item=>item.title),['Helper']);
+});
+
+test('search sorts by recency unless alphabetical is chosen, and pins stay first', () => {
+  const items = [
+    { title: 'Gamma', provider: 'claude', type: 'chat', note: '', pinned: false, updated: 30 },
+    { title: 'alpha', provider: 'claude', type: 'chat', note: '', pinned: false, updated: 10 },
+    { title: 'Beta', provider: 'claude', type: 'chat', note: '', pinned: true, updated: 5 },
+    { title: 'Alpha', provider: 'claude', type: 'chat', note: '', pinned: false, updated: 20 },
+  ];
+  assert.equal(chatSort(undefined), 'recent');
+  assert.equal(chatSort('nope'), 'recent');
+  assert.equal(chatSort('alpha'), 'alpha');
+  assert.deepEqual(searchItems(items, '', 'all', 'chat').map(item => item.title), ['Beta', 'Gamma', 'Alpha', 'alpha']);
+  assert.deepEqual(searchItems(items, '', 'all', 'chat', 'recent').map(item => item.title), ['Beta', 'Gamma', 'Alpha', 'alpha']);
+  assert.deepEqual(searchItems(items, '', 'all', 'chat', 'alpha').map(item => item.title), ['Beta', 'Alpha', 'alpha', 'Gamma']);
+  const accented = [
+    { title: 'Zebra', provider: 'claude', type: 'chat', note: '', pinned: false, updated: 1 },
+    { title: 'Éclair', provider: 'claude', type: 'chat', note: '', pinned: false, updated: 2 },
+    { title: 'echo', provider: 'claude', type: 'chat', note: '', pinned: false, updated: 3 },
+  ];
+  assert.deepEqual(searchItems(accented, '', 'all', 'chat', 'alpha').map(item => item.title), ['echo', 'Éclair', 'Zebra']);
+  assert.deepEqual(searchItems(items, '', 'all', 'chat', 'sideways').map(item => item.title), ['Beta', 'Gamma', 'Alpha', 'alpha']);
 });

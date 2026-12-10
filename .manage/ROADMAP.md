@@ -31,6 +31,7 @@ Never archived. Sequence and dependencies; the detail is in the issue file each 
       Endpoints are documented from public clients and still need a signed-in check
 - [ ] `issue.0130.move-pill-to-active-screen.md` — a shortcut moves the pill to the active screen
 - [ ] `issue.0132.escape-steps.md` — Escape clears the search, then hides it, then hides the pill
+- [ ] `issue.0133.search-sort.md` — Find can sort by recency or alphabetically, and the choice is kept
 - [ ] `issue.0125.copilot-provider.md` — Consumer Copilot chats. Pages and M365 stay out until a list exists
 - [ ] `issue.0074.local-mcp.md`, `issue.0075.installable-build.md` — local MCP (stdio and
       loopback), Claude Desktop config, and a prerelease with DMG / EXE / MSI / tar.gz / curl.
