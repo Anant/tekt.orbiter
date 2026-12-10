@@ -27,3 +27,61 @@ export function focusFilter(input) {
   const value = typeof input.value === 'string' ? input.value : '';
   if (value && typeof input.setSelectionRange === 'function') input.setSelectionRange(0, value.length);
 }
+
+/**
+ * One Escape used to dismiss the search and the pill together.
+ * Each press steps back one level. Focus in the search field is not a level of its own:
+ * clear the text, then hide the search, then hide the pill.
+ * A dialog or an open project sits in front of the search, so it closes first.
+ */
+export function escapeDismiss(state) {
+  if (state?.modal) return 'close-modal';
+  if (state?.remove) return 'close-remove';
+  if (state?.project) return 'close-project';
+  if (state?.searchOpen && typeof state.query === 'string' && state.query !== '') return 'clear-search';
+  if (state?.panelOpen) return 'hide-search';
+  if (state?.pillVisible) return 'hide-pill';
+  return 'none';
+}
+
+/** Hover does not bring a pill back while `hidden` is set. Keyboard focus still can. */
+export function pillIsVisible(state) {
+  if (!state || (state.hidden && !state.focused)) return false;
+  if (state.panelOpen || state.held) return true;
+  if (!state.native) return true;
+  return !!(state.hovered || state.focused);
+}
+
+/** The screen after one Escape, including whether the pill stays up. */
+export function escapeStep(state) {
+  const current = {
+    modal: !!state?.modal,
+    remove: !!state?.remove,
+    project: !!state?.project,
+    searchOpen: !!state?.searchOpen,
+    query: typeof state?.query === 'string' ? state.query : '',
+    panelOpen: !!state?.panelOpen,
+    held: !!state?.held,
+    hidden: !!state?.hidden,
+    native: !!state?.native,
+    hovered: !!state?.hovered,
+    focused: !!state?.focused,
+  };
+  const action = escapeDismiss({ ...current, pillVisible: pillIsVisible(current) });
+  const next = { ...current };
+  if (action === 'close-modal') next.modal = false;
+  else if (action === 'close-remove') next.remove = false;
+  else if (action === 'close-project') next.project = false;
+  else if (action === 'clear-search') next.query = '';
+  else if (action === 'hide-search') {
+    next.panelOpen = false;
+    next.searchOpen = false;
+    next.held = true;
+    next.hidden = false;
+  } else if (action === 'hide-pill') {
+    next.held = false;
+    next.hidden = true;
+    next.focused = false;
+  }
+  return { action, state: next };
+}

@@ -43,7 +43,12 @@ shortcuts:
     corner with a small margin inside the work area. The pointer picks the screen; the focused
     window is the fallback when the pointer cannot be read. The chord is not rebindable — the
     summon chord is not either. It is not Ctrl/Cmd+Shift+Space, and not Cmd+Option+M.
-  in_window: SITE PROFILE.window.search_shortcut focuses Find; Escape closes
+  in_window: >
+    SITE PROFILE.window.search_shortcut focuses Find. Escape steps back one level:
+    clear the search text, then hide the search (the panel closes and the pill stays),
+    then hide the pill. The same order applies while the caret is in the search field.
+    A dialog, the row menu, or an open project closes before any of those. Hover or
+    keyboard focus shows the pill again after it was hidden.
 tray_menu: [Show/Hide, Preferences, Pair a browser, Quit]
 tray_double_click: >
   Windows only — opens robot, pill and panel on Find, with the menu moved to the right button.
