@@ -7,7 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from './orbit.js';
-import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, grokRosterStep, isIncomplete, newContext, notesOf, projectSweep, restoreContext, scannersFor, snapshotContext, upgradeImportStamp } from './providers.js';
+import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, coverImport, grokRosterStep, isClaudeOrgId, isIncomplete, isThrottled, isThrottleError, newContext, notesOf, projectSweep, restoreContext, scannersFor, snapshotContext, upgradeImportStamp } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -83,9 +83,81 @@ async function direct(url, headers, body) {
   return { status: response.status, data: parse(text), text };
 }
 
+/**
+ * claude.ai answers chat and project lists for the organization in `lastActiveOrg`.
+ * A second organization, including a team one the account can open, otherwise 403s while the
+ * active one reads to the end. The cookie is set from a claude.ai page — the extension fetch
+ * cannot write it — and put back when the Claude lists are done. The value is an organization
+ * uuid and nothing else, so it cannot become a second cookie attribute.
+ */
+let claudeOrgRestore;
+
+async function writeClaudeOrg(uuid) {
+  if (uuid !== '' && !isClaudeOrgId(uuid)) return null;
+  const tab = await providerTab({ origin: 'https://claude.ai/*', home: 'https://claude.ai/new' });
+  if (!tab) return null;
+  try {
+    const [injected] = await api.scripting.executeScript({
+      target: { tabId: tab.id },
+      args: [uuid],
+      func: id => {
+        const read = () => {
+          const match = document.cookie.match(/(?:^|;\s*)lastActiveOrg=([^;]*)/);
+          if (!match) return '';
+          try {
+            return decodeURIComponent(match[1]);
+          } catch {
+            return match[1];
+          }
+        };
+        const previous = read();
+        // Host-only. A domain cookie written beside it would still be there after the value
+        // is put back, and the browser can send both.
+        const row = id
+          ? `lastActiveOrg=${encodeURIComponent(id)}; path=/; max-age=31536000; Secure; SameSite=Lax`
+          : 'lastActiveOrg=; path=/; max-age=0';
+        if (id && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+          return { previous, now: previous };
+        }
+        document.cookie = row;
+        return { previous, now: read() };
+      },
+    });
+    return injected?.result ?? null;
+  } catch {
+    return null;
+  } finally {
+    if (tab.opened) await api.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
+async function activateClaudeOrg(uuid) {
+  if (!isClaudeOrgId(uuid)) return false;
+  const result = await writeClaudeOrg(uuid);
+  if (!result || result.now !== uuid) return false;
+  if (claudeOrgRestore === undefined) claudeOrgRestore = result.previous;
+  return true;
+}
+
+async function finishClaudeOrg() {
+  if (claudeOrgRestore === undefined) return;
+  const previous = claudeOrgRestore;
+  if (previous !== '' && !isClaudeOrgId(previous)) {
+    claudeOrgRestore = undefined;
+    return;
+  }
+  const result = await writeClaudeOrg(previous);
+  const restored = previous === '' ? result?.now === '' : result?.now === previous;
+  // Keep the saved value when the write does not stick, so the next Claude list can try again.
+  if (restored) claudeOrgRestore = undefined;
+}
+
+direct.activateOrg = activateClaudeOrg;
+direct.finishOrg = finishClaudeOrg;
+
 /** The same request, run inside a tab on the provider, so it is same-origin with the live session. */
 function inPage(tabId) {
-  return async (url, headers, body) => {
+  const request = async (url, headers, body) => {
     if (url.startsWith('wss://')) {
       const [injected] = await api.scripting.executeScript({
         target: { tabId },
@@ -177,6 +249,9 @@ function inPage(tabId) {
     }
     return { status: result.status, data: parse(result.text), text: result.text };
   };
+  request.activateOrg = activateClaudeOrg;
+  request.finishOrg = finishClaudeOrg;
+  return request;
 }
 
 function sleep(ms) {
@@ -260,7 +335,7 @@ async function scan(scanner, onProgress, context) {
  * ids. The row store is what that removal edits.
  */
 function slowedMessage(failure) {
-  return String(failure?.message ?? '').includes('slow down');
+  return isThrottleError(failure);
 }
 
 function scanNotes(...lists) {
@@ -278,7 +353,9 @@ function scanNotes(...lists) {
 
 async function readScanner(scanner, onProgress, context) {
   const first = await scan(scanner, onProgress, context);
-  if (!scanner.confirm) {
+  if (!scanner.confirm || isThrottled(first.found)) {
+    // A 429 on the first read is the service asking to stop. The confirmation read would spend it again,
+    // and a second list that came back clean would hide the throttle.
     return {
       ...first,
       notes: scanNotes(first.found),
@@ -354,18 +431,32 @@ async function runImport(providers, options = {}) {
     }
     let selected = scannersFor(appChoice?.apps);
     if (providers) selected = selected.filter(scanner => providers.includes(scanner.provider));
+    const considered = SCANNERS.filter(scanner => !providers || providers.includes(scanner.provider));
     const runnable = [];
     for (const scanner of selected) {
       if (await api.permissions.contains({ origins: [scanner.origin] })) runnable.push(scanner);
       else problems.push(`${scanner.label}: permission to read that list was not granted.`);
     }
+    const runnableIds = new Set(runnable.map(scanner => scanner.id));
+    let halted = '';
+    const reportedTrace = () => coverImport(considered, trace, scanner => {
+      if (appChoice?.apps?.[scanner.provider] === false) {
+        const name = NEW_CHATS.find(provider => provider.id === scanner.provider)?.name ?? scanner.label;
+        return `${name} is off, so it was not read.`;
+      }
+      if (!runnableIds.has(scanner.id)) return 'permission to read that list was not granted.';
+      if (halted) return halted;
+      return 'this list was not read.';
+    });
     const grokWanted = !providers || providers.includes('grok');
     const grokOff = appChoice?.apps?.grok === false;
     const grokRan = new Map();
     if (!runnable.length) {
       if (problems.length) {
         const grok = !grokWanted ? undefined : grokOff ? 'off' : 'blocked';
-        return await rememberImport({ running: false, added, skipped, linked, renamed, removed, counts, problems, trace, grok });
+        return await rememberImport({
+          running: false, added, skipped, linked, renamed, removed, counts, problems, trace: reportedTrace(), grok,
+        });
       }
       throw Error('Permission to read your chat lists was not granted.');
     }
@@ -414,9 +505,10 @@ async function runImport(providers, options = {}) {
         // A refused sweep is the one thing here the user has to hear about: the list read short,
         // so Orbiter is still showing entries the provider may no longer have.
         if (sent.refused) problems.push(`${scanner.label}: ${sent.refused}`);
-        if (context.rateLimited || (result.notes ?? []).some(note => note.includes('slow down'))) {
+        if (context.rateLimited || isThrottled(result.found)) {
           context.rateLimited = true;
           problems.push('That service asked to slow down, so the rest of the import was not read.');
+          halted = 'an earlier service asked to slow down, so this list was not read.';
           break;
         }
       } catch (failure) {
@@ -428,6 +520,7 @@ async function runImport(providers, options = {}) {
         if (context.rateLimited || slowedMessage(failure)) {
           context.rateLimited = true;
           problems.push('That service asked to slow down, so the rest of the import was not read.');
+          halted = 'an earlier service asked to slow down, so this list was not read.';
           break;
         }
       }
@@ -442,7 +535,9 @@ async function runImport(providers, options = {}) {
       });
       grok = grokOff ? 'off' : blocked || unfinished ? 'failed' : 'done';
     }
-    return await rememberImport({ running: false, added, skipped, linked, renamed, removed, counts, problems, trace, grok });
+    return await rememberImport({
+      running: false, added, skipped, linked, renamed, removed, counts, problems, trace: reportedTrace(), grok,
+    });
   } catch (failure) {
     return await rememberImport({ running: false, error: failure.message });
   } finally {
