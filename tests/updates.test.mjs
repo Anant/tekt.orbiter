@@ -35,9 +35,9 @@ test('a prerelease is older than the next prerelease, and older than the release
 });
 
 test('the extension notice is only for a newer zip', () => {
+  assert.equal(extensionOffer({ extensionVersion: '0.3.4' }), '');
   assert.equal(extensionOffer({ extensionVersion: '0.3.3' }), '');
-  assert.equal(extensionOffer({ extensionVersion: '0.3.2' }), '');
-  assert.equal(extensionOffer({ extensionVersion: '0.3.4' }), '0.3.4');
+  assert.equal(extensionOffer({ extensionVersion: '0.3.5' }), '0.3.5');
   assert.equal(extensionOffer({}), '');
   assert.equal(BUNDLED_EXTENSION_VERSION, extension.version);
 });
