@@ -7,7 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from './orbit.js';
-import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, coverImport, grokRosterStep, isClaudeOrgId, isIncomplete, isThrottled, newContext, notesOf, projectSweep, restoreContext, scannersFor, snapshotContext, upgradeImportStamp } from './providers.js';
+import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, coverImport, grokRosterStep, isClaudeOrgId, isIncomplete, isThrottled, isThrottleError, newContext, notesOf, projectSweep, restoreContext, scannersFor, snapshotContext, upgradeImportStamp } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -142,8 +142,14 @@ async function activateClaudeOrg(uuid) {
 async function finishClaudeOrg() {
   if (claudeOrgRestore === undefined) return;
   const previous = claudeOrgRestore;
-  claudeOrgRestore = undefined;
-  if (previous === '' || isClaudeOrgId(previous)) await writeClaudeOrg(previous);
+  if (previous !== '' && !isClaudeOrgId(previous)) {
+    claudeOrgRestore = undefined;
+    return;
+  }
+  const result = await writeClaudeOrg(previous);
+  const restored = previous === '' ? result?.now === '' : result?.now === previous;
+  // Keep the saved value when the write does not stick, so the next Claude list can try again.
+  if (restored) claudeOrgRestore = undefined;
 }
 
 direct.activateOrg = activateClaudeOrg;
@@ -329,7 +335,7 @@ async function scan(scanner, onProgress, context) {
  * ids. The row store is what that removal edits.
  */
 function slowedMessage(failure) {
-  return String(failure?.message ?? '').includes('slow down');
+  return isThrottleError(failure);
 }
 
 function scanNotes(...lists) {
@@ -347,7 +353,9 @@ function scanNotes(...lists) {
 
 async function readScanner(scanner, onProgress, context) {
   const first = await scan(scanner, onProgress, context);
-  if (!scanner.confirm) {
+  if (!scanner.confirm || isThrottled(first.found)) {
+    // A 429 on the first read is the service asking to stop. The confirmation read would spend it again,
+    // and a second list that came back clean would hide the throttle.
     return {
       ...first,
       notes: scanNotes(first.found),

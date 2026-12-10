@@ -58,6 +58,19 @@ export function isThrottled(list) {
   return list?.throttled === true;
 }
 
+/** The 429 we throw. A workspace name in some other sentence is not this. */
+export function throttleError(message = 'that service asked us to slow down. Try again in a minute.') {
+  const error = Error(message);
+  error.throttled = true;
+  return error;
+}
+
+export function isThrottleError(failure) {
+  if (failure?.throttled === true) return true;
+  const message = String(failure?.message ?? '');
+  return message.includes('asked us to slow down') || message.includes('asked to slow down');
+}
+
 /**
  * One Claude organization refused while another was read to the end. The finished pages are not
  * "stopped early". A sweep still must not run: the refused organization may hold chats of its own.
@@ -274,7 +287,7 @@ export function asker(transport, trace, signIn) {
     }
     trace.push({ url: reportedUrl(url), status, held: held(data) });
     if (status === 401 || status === 403) throw Error(signIn);
-    if (status === 429) throw Error('that service asked us to slow down. Try again in a minute.');
+    if (status === 429) throw throttleError();
     if (status < 200 || status >= 300) throw Error(`that request came back as ${status}.`);
     if (data === undefined) throw Error('that request did not return JSON. Open the service and sign in.');
     return data;
@@ -823,7 +836,7 @@ function grokId(value, limit = 59) {
 }
 
 function grokSlowed(failure) {
-  return String(failure?.message ?? '').includes('slow down');
+  return isThrottleError(failure);
 }
 
 function grokRequestId() {
@@ -969,8 +982,9 @@ async function grokProjects(ask, onProgress, context = newContext()) {
   }
   const stopped = own.more || shared.more || ownFailure || sharedFailure;
   context.grokProjectsIncomplete = Boolean(stopped);
+  if (grokSlowed(ownFailure) || grokSlowed(sharedFailure)) markThrottled(found);
   if (stopped) markIncomplete(found);
-  if (grokSlowed(ownFailure) || (ownFailure && sharedFailure)) throw ownFailure;
+  if (grokSlowed(ownFailure) || (ownFailure && sharedFailure)) throw ownFailure ?? sharedFailure;
   return found;
 }
 
@@ -1193,7 +1207,7 @@ const GEMINI_GEM_KINDS = [2, 1];
 let geminiReq = 0;
 
 function slowed(failure) {
-  return String(failure?.message ?? '').includes('slow down');
+  return isThrottleError(failure);
 }
 
 /** The app HTML holds the batchexecute token. Values stay out of the import report. */

@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotChatUrl, copilotConversationId, coverImport, findProviders, geminiPage, grokRosterStep, hasOrgGap, held, isClaudeOrgId, isThrottled, newContext, notesOf, importSummary, isIncomplete, markIncomplete, markOrgGap, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
+import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotChatUrl, copilotConversationId, coverImport, findProviders, geminiPage, grokRosterStep, hasOrgGap, held, isClaudeOrgId, isThrottled, isThrottleError, newContext, notesOf, importSummary, isIncomplete, markIncomplete, markOrgGap, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -232,6 +232,19 @@ test('a workspace named slow down does not throttle the import', async () => {
   assert.match(notesOf(found).join(' '), /slow down studio has no claude.ai chats/);
   assert.equal(isThrottled(found), false);
   assert.equal(isIncomplete(found), false);
+  assert.equal(isThrottleError(Error('could not read slow down studio.')), false);
+  assert.equal(isThrottleError(Error('that service asked us to slow down. Try again in a minute.')), true);
+});
+
+test('a throttled Grok shared list keeps the projects already read', async () => {
+  const ask = async url => {
+    if (url.includes('/shared')) throw Error('that service asked us to slow down. Try again in a minute.');
+    return { workspaces: [{ workspaceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Field notes' }] };
+  };
+  const found = await scanner('grok-projects').scan(ask, nothing);
+  assert.equal(found[0].title, 'Field notes');
+  assert.equal(isThrottled(found), true);
+  assert.equal(isIncomplete(found), true);
 });
 
 test('chats from several Claude organizations are gathered together without repeats', async () => {
