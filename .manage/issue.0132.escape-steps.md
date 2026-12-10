@@ -34,6 +34,7 @@ the person start over, and it does it from inside the field they are typing in.
 ## Ruled out
 
 - One press still closing the panel and the pill together. That is the bug.
+- Counting key-repeat as another press. Holding Escape would walk every level in one gesture.
 - A blur step while the caret is in the search field. Focus there is not its own level.
 - Clearing the tool filter or the chat/project scope. Only the text.
 - Letting a query that is not on screen consume the press. Preferences, New chat, and an open

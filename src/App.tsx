@@ -6,7 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import { appSettings, filterApps, isBot, launchApps, providers, searchItems, validateChatUrl } from './providers.mjs';
 import ProviderMark from './provider-mark';
 import { anchorOf, fittedOpenSize, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from './placement.mjs';
-import { escapeStep, filterWantsFocus, focusFilter, searchScopeShortcut } from './focus.mjs';
+import { dismissEscape, escapeStep, filterWantsFocus, focusFilter, searchScopeShortcut } from './focus.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
 import { menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mjs';
 import { countIndex, itemsAfterResync, writeClipboard } from './preference-groups.mjs';
@@ -179,7 +179,7 @@ export default function App() {
   const onEscapeRef=useRef<(event:KeyboardEvent)=>void>(()=>{});
   onEscapeRef.current=(event)=>{
     // The search field and the window listener both call this. The second one must not take the next level.
-    if(event.key!=='Escape'||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||seenEscape.current===event.timeStamp)return;
+    if(!dismissEscape(event)||seenEscape.current===event.timeStamp)return;
     seenEscape.current=event.timeStamp;
     const ui=uiRef.current;
     const companion=document.querySelector('.companion');

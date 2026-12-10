@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { escapeStep, filterWantsFocus, focusFilter, pillIsVisible, searchScopeShortcut } from '../src/focus.mjs';
+import { dismissEscape, escapeStep, filterWantsFocus, focusFilter, pillIsVisible, searchScopeShortcut } from '../src/focus.mjs';
 
 const open = (view, extra = {}) => filterWantsFocus({ expanded: true, view, projectOpen: false, dialogOpen: false, ...extra });
 
@@ -53,6 +53,17 @@ test('c and p follow the typed letter, and a dialog keeps the chord', () => {
 
 test('focusFilter ignores a missing box', () => {
   assert.doesNotThrow(() => focusFilter(null));
+});
+
+test('a held Escape is one press, not a walk through every level', () => {
+  assert.equal(dismissEscape({ key: 'Escape' }), true);
+  assert.equal(dismissEscape({ key: 'Escape', repeat: true }), false);
+  assert.equal(dismissEscape({ key: 'Escape', isComposing: true }), false);
+  assert.equal(dismissEscape({ key: 'Escape', altKey: true }), false);
+  assert.equal(dismissEscape({ key: 'Escape', ctrlKey: true }), false);
+  assert.equal(dismissEscape({ key: 'Escape', metaKey: true }), false);
+  assert.equal(dismissEscape({ key: 'Enter' }), false);
+  assert.equal(dismissEscape(null), false);
 });
 
 // The caret is in the search field. That is not its own step: the field is simply open.

@@ -28,6 +28,11 @@ export function focusFilter(input) {
   if (value && typeof input.setSelectionRange === 'function') input.setSelectionRange(0, value.length);
 }
 
+/** A held Escape repeats and would walk every level. One physical press is one step. */
+export function dismissEscape(event) {
+  return !!event && event.key === 'Escape' && !event.repeat && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey;
+}
+
 /**
  * One Escape used to dismiss the search and the pill together.
  * Each press steps back one level. Focus in the search field is not a level of its own:
