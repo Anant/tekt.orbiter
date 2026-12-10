@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Orbiter Link",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Save chat titles and links straight into your Orbiter companion. No login or chat content access.",
   "permissions": [
     "activeTab",
