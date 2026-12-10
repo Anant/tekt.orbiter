@@ -15,10 +15,25 @@ export function validateChatUrl(value, provider) {
     return url.href;
   } catch { return null; }
 }
-export function searchItems(items, query, provider = 'all', type = 'all') {
+/** Recent is the list people already have. Anything else, including a missing value, stays recent. */
+export function chatSort(value) {
+  return value === 'alpha' ? 'alpha' : 'recent';
+}
+
+function byTitle(a, b) {
+  const left = String(a.title || '').toLowerCase();
+  const right = String(b.title || '').toLowerCase();
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return b.updated - a.updated;
+}
+
+export function searchItems(items, query, provider = 'all', type = 'all', sort = 'recent') {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  // Pins stay first in either order. Alphabetical does not bury a chat someone pinned.
+  const order = chatSort(sort) === 'alpha' ? byTitle : (a, b) => b.updated - a.updated;
   return items.filter(item => (provider === 'all' || item.provider === provider) && (type === 'all' || item.type === type) && words.every(word => `${item.title} ${item.note || ''} ${item.provider} ${item.folder || ''} ${tagsOf(item)}`.toLowerCase().includes(word)))
-    .sort((a,b) => (b.pinned - a.pinned) || b.updated - a.updated);
+    .sort((a, b) => (b.pinned - a.pinned) || order(a, b));
 }
 
 export const LAUNCH_IDS = ['claude', 'chatgpt', 'grok', 'gemini', 'copilot'];

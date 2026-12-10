@@ -60,7 +60,7 @@ tray_double_click: >
 ```yaml
 views:
   new:      { purpose: launch a provider, shows: importable and web providers as cards }
-  find:     { purpose: search saved work, shows: one-line rows, filters by provider, pinned first }
+  find:     { purpose: search saved work, shows: one-line rows, filters by provider, order: pinned first, then most recently updated (the default) or alphabetical. The choice is kept in settings. }
   projects: { purpose: list projects, detail: folder, actions, and the chats filed under it }
   settings: { purpose: preferences, see below }
 row_density:
