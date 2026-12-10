@@ -12,7 +12,7 @@ export const UPDATE_ENDPOINT =
 export const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 /** Orbiter Link version shipped beside this app. The manifest's extensionVersion is compared to it. */
-export const BUNDLED_EXTENSION_VERSION = '0.3.3';
+export const BUNDLED_EXTENSION_VERSION = '0.3.4';
 
 /** The version in package.json and tauri.conf.json. The installed app reports its own. */
 export const APP_VERSION = '0.3.0-alpha.3';
