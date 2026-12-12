@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Orbiter Link",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Pairs this browser with the Orbiter desktop app and catalogs chat titles and links. No message content. Stays on this computer.",
   "permissions": [
     "activeTab",
