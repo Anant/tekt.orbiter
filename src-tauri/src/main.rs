@@ -475,7 +475,7 @@ fn toggle(app: &tauri::AppHandle) {
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{MenuItem, PredefinedMenuItem};
     let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
-    let show = item("show", "Open Orbiter")?;
+    let show = item("show", "Open Orbiter desktop")?;
     let new_chat = item("view:new", "New chat…")?;
     let find = item("view:find", "Find saved work…")?;
     let projects = item("view:projects", "Projects…")?;
@@ -501,7 +501,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         ],
     )?;
     let mut tray = tauri::tray::TrayIconBuilder::with_id("orbit")
-        .tooltip("Orbiter")
+        // The extension toolbar says "Orbiter Link". This names the desktop app on hover.
+        .tooltip("Orbiter desktop")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => reveal(app),
@@ -529,7 +530,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         // Windows and macOS report icon clicks; a Linux AppIndicator tray reports none, so there the
-        // menu's Open Orbiter stays the way in.
+        // menu's Open Orbiter desktop stays the way in.
         .on_tray_icon_event(|tray, event| {
             if let tauri::tray::TrayIconEvent::DoubleClick {
                 button: tauri::tray::MouseButton::Left,

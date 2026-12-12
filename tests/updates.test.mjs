@@ -179,6 +179,7 @@ test('an alpha.3 install still matches this build: same identity, same binary, r
   assert.deepEqual(tauri.bundle.linux.deb.conflicts, ['orbit']);
   assert.equal(extension.browser_specific_settings.gecko.id, 'orbit@anant.us');
   assert.equal(extension.name, 'Orbiter Link');
+  assert.equal(extension.action.default_title, 'Orbiter Link');
   // The updater classifies a signature by its bundle directory, not the product prefix,
   // so an alpha.3 Orbit.app.tar.gz and the renamed Orbiter.app.tar.gz are the same platform.
   // The release asset still inserts the architecture, which is what alpha.3 published.
