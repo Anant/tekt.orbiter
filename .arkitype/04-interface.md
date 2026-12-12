@@ -77,25 +77,59 @@ row_density:
     One line per entry. The same screen area that shows 10 threads in Claude or ChatGPT must show
     about as many here; an early build showed four.
 project_detail_actions: [Add related chat, Open project, Open coding tool (code providers only)]
+find_and_projects:
+  apps_filter: >
+    The provider chips (Apps) sit under the saved list, so chats, projects, and bots are the
+    first rows. The list scrolls; the chips stay at the bottom of the panel.
+resize_affordance: >
+  No decorations, and the window is resizable. Edges and corners draw a grip. The bottom-right
+  corner is the clear one. A grip calls startResizeDragging. The footprint pass still owns
+  open and close, and layoutOf stays on the footprint width.
+pair_badge: >
+  While no browser is paired, and only after the service has answered, the robot carries a red
+  Pair bubble. It stays off the pill so the actions stay clickable. It opens Settings on Pairing.
+settings_frame: >
+  Opening Settings borrows a slightly larger frame (src/settings-frame.mjs) and restores the
+  previous size on close. outerSize is not trusted where it still matches the last setSize
+  request within the GTK border. Collapsing clears the borrow. The footprint function is not
+  given a new layout.
+preferences_shape: >
+  A tabbed accordion. Tabs are Setup, Work, and More. One section is open. The order is what
+  has to be set up first.
 preferences:
-  - id: apps
-    title: Apps
+  - id: pairing
+    tab: Setup
+    title: Pairing
+    note: "Live pairing status, Orbiter Link, pair, and forget. The Pair bubble opens here."
+    controls: [Install Orbiter Link, Pair a browser, Forget pairing]
+  - id: connection
+    tab: Setup
+    title: Connection
+    note: "The loopback MCP link."
+    controls: [Connect with Claude, Copy connection JSON, Copy MCP URL]
+  - id: providers
+    tab: Work
+    title: Providers
     controls: [Claude, ChatGPT, Grok, Gemini, Copilot]
     note: "Each can be off. One stays on. One can be the default. Icons on each row. Grok bots are not a row: they import with Grok."
-  - id: connect
-    title: Connect
-    note: "Live pairing status, Orbiter Link, and the MCP link."
-    controls: [Install Orbiter Link, Pair a browser, Forget pairing, Connect with Claude, Copy connection JSON, Copy MCP URL]
-  - id: index
-    title: Import and index
-    note: "Live counts, last sync, re-sync of the local index, backup, and restore."
-  - id: updates
-    title: Updates
-    note: "Current version, the channel named by that version, and Check now. The channel is not a switch."
-  - id: about
-    title: About
+  - id: sync
+    tab: Work
+    title: Sync
+    note: "Live counts, last sync, re-sync of the local index, backup, and restore. A provider import still runs in Orbiter Link."
+  - id: appearance
+    tab: More
+    title: Appearance
     controls: [3D robot]
-    note: "What Orbiter does, the shortcuts, where the move shortcut puts the pill, and the robot."
+    note: "What Orbiter does, and the robot."
+  - id: behavior
+    tab: More
+    title: Behavior
+    controls: [Move the pill]
+    note: "The shortcuts, and where the move shortcut puts the pill."
+  - id: advanced
+    tab: More
+    title: Advanced
+    note: "Current version, the channel named by that version, and Check now. The channel is not a switch."
   removed: ["Sync (Coming soon)", "Show Grok"]
 notices: one toast, naming what happened — "Saved 3 chats from your browser",
          "Filed 7 chats under their projects"

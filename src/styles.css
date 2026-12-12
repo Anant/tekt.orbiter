@@ -92,3 +92,50 @@ html:has(.native),body:has(.native){overflow:hidden}
 .app-controls .text-button{font-size:10px}
 .result-main small{display:flex;align-items:center;gap:4px}
 .result-main small span{min-width:0;overflow:hidden;text-overflow:ellipsis;padding:0}
+/* Find and Projects: the list scrolls, and the provider apps sit under it. */
+.panel-tail .account-note{margin:12px 0 4px}
+.apps-section{margin-top:4px;padding-top:8px;border-top:1px solid var(--line)}
+.apps-section .section-label{margin:0 0 8px}
+.apps-section .filters{margin:0 0 12px}
+.native .panel-body:has(.panel-tail){display:flex;flex-direction:column}
+.native .panel-body:has(.panel-tail) .results{flex:1 1 auto;min-height:88px;overflow:auto}
+.native .panel-body:has(.panel-tail) .panel-tail{flex-shrink:0}
+/* Settings: three tabs, one section open. Setup is first. */
+.settings-tabs{display:flex;gap:3px;margin:0 0 var(--space-3);padding:3px;border-radius:10px;background:#ffffff0a}
+.settings-tabs button{flex:1;min-width:0;padding:6px 4px;border-radius:8px;font-size:11px;color:#9aafb4}
+.settings-tabs button[aria-selected="true"]{background:#94e7d51f;color:#d7f6ec}
+.settings-section{border-top:1px solid var(--line)}
+.settings-section h3{margin:0}
+.settings-section .section-toggle{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:var(--space-3) 0;font-family:'Manrope',sans-serif;font-size:13px;font-weight:500;color:#d5e4e2;text-align:left}
+.settings-section .section-toggle svg{color:#7f969c;transition:transform .15s ease}
+.settings-section.open .section-toggle svg{transform:rotate(180deg)}
+.settings-section .section-body{padding-bottom:var(--space-3)}
+/* The window has no decorations, so the edges and the bottom-right corner have to say they can be grabbed. */
+.resize-grips{position:fixed;inset:0;z-index:25;pointer-events:none}
+button.resize-grip{position:absolute;pointer-events:auto;padding:0;border-radius:2px}
+button.resize-grip.edge-n{top:0;left:18px;right:18px;height:7px;cursor:ns-resize}
+button.resize-grip.edge-s{bottom:0;left:18px;right:18px;height:7px;cursor:ns-resize}
+button.resize-grip.edge-e{right:0;top:18px;bottom:18px;width:7px;cursor:ew-resize}
+button.resize-grip.edge-w{left:0;top:18px;bottom:18px;width:7px;cursor:ew-resize}
+button.resize-grip.edge-n::before,button.resize-grip.edge-s::before{content:'';position:absolute;left:28%;right:28%;height:2px;border-radius:2px;background:#9be6d566}
+button.resize-grip.edge-n::before{top:2px}
+button.resize-grip.edge-s::before{bottom:2px}
+button.resize-grip.edge-e::before,button.resize-grip.edge-w::before{content:'';position:absolute;top:22%;bottom:22%;width:2px;border-radius:2px;background:#9be6d566}
+button.resize-grip.edge-e::before{right:2px}
+button.resize-grip.edge-w::before{left:2px}
+button.resize-grip.is-corner{width:16px;height:16px;z-index:1}
+button.resize-grip.edge-se{right:1px;bottom:1px;cursor:nwse-resize}
+button.resize-grip.edge-sw{left:1px;bottom:1px;cursor:nesw-resize}
+button.resize-grip.edge-ne{right:1px;top:1px;cursor:nesw-resize}
+button.resize-grip.edge-nw{left:1px;top:1px;cursor:nwse-resize}
+button.resize-grip.edge-se::before{content:'';position:absolute;right:2px;bottom:2px;width:11px;height:11px;background:linear-gradient(#c8eee4,#c8eee4) 100% 100%/11px 2px no-repeat,linear-gradient(#c8eee4,#c8eee4) 100% 100%/2px 11px no-repeat,linear-gradient(#9be6d5cc,#9be6d5cc) 100% 5px/7px 2px no-repeat,linear-gradient(#9be6d5cc,#9be6d5cc) 5px 100%/2px 7px no-repeat,linear-gradient(#9be6d588,#9be6d588) 100% 0/4px 2px no-repeat,linear-gradient(#9be6d588,#9be6d588) 0 100%/2px 4px no-repeat}
+button.resize-grip.edge-sw::before,button.resize-grip.edge-ne::before,button.resize-grip.edge-nw::before{content:'';position:absolute;width:8px;height:8px;border:0 solid #9be6d555}
+button.resize-grip.edge-sw::before{left:2px;bottom:2px;border-left-width:2px;border-bottom-width:2px}
+button.resize-grip.edge-ne::before{right:2px;top:2px;border-right-width:2px;border-top-width:2px}
+button.resize-grip.edge-nw::before{left:2px;top:2px;border-left-width:2px;border-top-width:2px}
+/* Unpaired: the bubble sits on the robot, not the pill, so Projects stays clickable. */
+.pair-badge{position:absolute;z-index:4;display:inline-flex;align-items:center;justify-content:center;height:16px;padding:0 6px;border-radius:999px;background:#e23d3d;color:#fff;font-size:9px;font-weight:700;letter-spacing:.2px;line-height:1;box-shadow:0 0 0 2px #182126}
+.pair-badge-bot{top:48px;left:50%;margin-left:32px}
+.native .pair-badge-bot{top:16px;margin-left:40px}
+.native.compact .pair-badge-bot{top:2px;margin-left:28px}
+.native.tiny .pair-badge-bot,.flat .pair-badge-bot{top:0;margin-left:18px}
