@@ -1,0 +1,709 @@
+//! The workspace's read and write, once, over HTTP on loopback.
+//!
+//! The desktop window and the browser preview both speak this. It is a different listener from
+//! the companion service: that one is write-only and will only talk to a paired extension. This
+//! one answers the app itself. A page that is not the app is refused before any read or write,
+//! and it is not given `Access-Control-Allow-Origin`. Nothing here is a pairing token.
+
+use crate::store;
+use crate::Database;
+use serde::Serialize;
+use serde_json::Value;
+use std::io::Read;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tiny_http::{Header, Method, Request, Response, Server};
+use url::Url;
+
+pub const PORTS: &[u16] = &[41489, 41490, 41491, 41492, 41493];
+const BIND_HOST: &str = "127.0.0.1";
+/// A transport ceiling, not the old 2 MB cell. The row store has no document limit; this only
+/// stops one request from reading without end.
+const BODY_LIMIT: usize = 16 * 1024 * 1024;
+
+pub struct Api {
+    pub port: u16,
+}
+
+enum Admission {
+    /// No `Origin`. A browser always sends one on a cross-origin fetch, so this is a local program.
+    Local,
+    /// The app itself. The origin is echoed, not `*`.
+    App(String),
+}
+
+pub fn start(app: &AppHandle) -> Result<Arc<Api>, String> {
+    let (server, port) = bind_ports()?;
+    let api = Arc::new(Api { port });
+    let handle = app.clone();
+    std::thread::Builder::new()
+        .name("orbit-workspace".into())
+        .spawn(move || loop {
+            match server.recv() {
+                Ok(request) => respond_app(&handle, request),
+                Err(error) => {
+                    eprintln!("Workspace service stopped: {error}");
+                    break;
+                }
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(api)
+}
+
+fn bind_ports() -> Result<(Server, u16), String> {
+    PORTS
+        .iter()
+        .find_map(|port| {
+            Server::http((BIND_HOST, *port))
+                .ok()
+                .map(|server| (server, *port))
+        })
+        .ok_or_else(|| "Every workspace port is already in use.".into())
+}
+
+fn respond_app(app: &AppHandle, request: Request) {
+    let state: State<Database> = app.state();
+    respond(
+        &state.0,
+        &|document, write| {
+            let _ = app.emit("workspace-changed", &Changed { write, document });
+        },
+        request,
+    );
+}
+
+fn respond<N>(db: &Mutex<rusqlite::Connection>, notify: &N, mut request: Request)
+where
+    N: Fn(Value, Option<String>),
+{
+    let method = request.method().clone();
+    let raw = request.url().to_string();
+    let path = raw.split('?').next().unwrap_or(raw.as_str());
+    let origin = header_value(request.headers(), "Origin");
+    let host = header_value(request.headers(), "Host");
+    let write =
+        header_value(request.headers(), "X-Orbiter-Write").and_then(|value| write_id(&value));
+    let Some(admission) = admit(origin.as_deref(), host.as_deref()) else {
+        // A public page, including a sandboxed frame whose origin is the string "null", is
+        // refused here. The body is discarded, not applied, and no CORS header is written.
+        discard(&mut request);
+        let _ = request.respond(denied());
+        return;
+    };
+    if method == Method::Options {
+        let _ = request.respond(preflight(&admission));
+        return;
+    }
+    let response = match (&method, path) {
+        (Method::Get, "/health") => reply(
+            200,
+            serde_json::json!({ "workspace": true }).to_string(),
+            "application/json; charset=utf-8",
+            &admission,
+        ),
+        (Method::Get, "/workspace") => match with_db(db, store::load_json) {
+            Ok(document) => reply(
+                200,
+                if document.is_empty() {
+                    "{\"items\":[],\"settings\":{}}".into()
+                } else {
+                    document
+                },
+                "application/json; charset=utf-8",
+                &admission,
+            ),
+            Err(reason) => reply(
+                500,
+                serde_json::json!({ "error": reason }).to_string(),
+                "application/json; charset=utf-8",
+                &admission,
+            ),
+        },
+        (Method::Put, "/workspace") => match put_workspace(db, &mut request, notify, write) {
+            Ok(()) => reply(204, String::new(), "text/plain", &admission),
+            Err(reason) => reply(
+                400,
+                serde_json::json!({ "error": reason }).to_string(),
+                "application/json; charset=utf-8",
+                &admission,
+            ),
+        },
+        _ => reply(
+            404,
+            serde_json::json!({ "error": "Not found." }).to_string(),
+            "application/json; charset=utf-8",
+            &admission,
+        ),
+    };
+    let _ = request.respond(response);
+}
+
+/// Writes, then drops the database lock, then tells the window. The window's own read must not
+/// wait on this request, and this request must not wait on the window.
+fn put_workspace<N>(
+    db: &Mutex<rusqlite::Connection>,
+    request: &mut Request,
+    notify: &N,
+    write: Option<String>,
+) -> Result<(), String>
+where
+    N: Fn(Value, Option<String>),
+{
+    let mut body = String::new();
+    let failed = request
+        .as_reader()
+        .take(BODY_LIMIT as u64 + 1)
+        .read_to_string(&mut body)
+        .is_err()
+        || body.len() > BODY_LIMIT;
+    if failed {
+        return Err("Could not read that workspace.".into());
+    }
+    let mut value: Value =
+        serde_json::from_str(&body).map_err(|_| "Could not read that workspace.".to_string())?;
+    if !value["items"].is_array() {
+        return Err("Invalid workspace data".into());
+    }
+    let removed = value
+        .get("removed")
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| id.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if let Some(object) = value.as_object_mut() {
+        object.remove("removed");
+    }
+    let changed = {
+        let db = db
+            .lock()
+            .map_err(|_| "Orbiter could not reach its own storage.".to_string())?;
+        let before = store::load_value(&db)?;
+        store::save_window(&db, &value, &removed)?;
+        let after = store::load_value(&db)?;
+        (before != after).then_some(after)
+    };
+    if let Some(document) = changed {
+        notify(document, write);
+    }
+    Ok(())
+}
+
+fn with_db<T>(
+    db: &Mutex<rusqlite::Connection>,
+    read: fn(&rusqlite::Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let db = db
+        .lock()
+        .map_err(|_| "Orbiter could not reach its own storage.".to_string())?;
+    read(&db)
+}
+
+#[derive(Serialize)]
+struct Changed {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    write: Option<String>,
+    document: Value,
+}
+
+/// Only the app's own pages. A public host, a suffix of `localhost`, and the origin `null` are not.
+pub fn app_origin(origin: &str) -> bool {
+    if origin
+        .bytes()
+        .any(|byte| byte.is_ascii_whitespace() || byte == b'\r' || byte == b'\n')
+    {
+        return false;
+    }
+    if matches!(
+        origin,
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) {
+        return true;
+    }
+    let Ok(url) = Url::parse(origin) else {
+        return false;
+    };
+    if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return false;
+    }
+    if url.path() != "/" && !url.path().is_empty() {
+        return false;
+    }
+    matches!(url.host_str(), Some("127.0.0.1") | Some("localhost"))
+}
+
+fn admit(origin: Option<&str>, host: Option<&str>) -> Option<Admission> {
+    if !loopback_host(host) {
+        return None;
+    }
+    match origin {
+        None => Some(Admission::Local),
+        Some(origin) if app_origin(origin) => Some(Admission::App(origin.to_string())),
+        Some(_) => None,
+    }
+}
+
+/// A DNS name pointed at loopback still arrives with that name in `Host`.
+fn loopback_host(value: Option<&str>) -> bool {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    let host = match value.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|byte| byte.is_ascii_digit()) => host,
+        _ => value,
+    };
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
+}
+
+/// The id of this write, so the window that saved can ignore its own notice. A pairing token
+/// does not match, and is not copied into the notice.
+fn write_id(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return None;
+    }
+    let groups = [8, 4, 4, 4, 12];
+    let mut offset = 0;
+    for (index, length) in groups.iter().enumerate() {
+        if index > 0 {
+            if bytes.get(offset) != Some(&b'-') {
+                return None;
+            }
+            offset += 1;
+        }
+        if !bytes
+            .get(offset..offset + length)?
+            .iter()
+            .all(|byte| byte.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        offset += length;
+    }
+    Some(value.to_ascii_lowercase())
+}
+
+fn header_value(headers: &[Header], name: &'static str) -> Option<String> {
+    headers
+        .iter()
+        .find(|header| header.field.equiv(name))
+        .map(|header| header.value.as_str().trim().to_string())
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("valid header")
+}
+
+fn reply(
+    status: u16,
+    body: String,
+    content_type: &str,
+    admission: &Admission,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    let mut response = Response::from_string(body)
+        .with_status_code(status)
+        .with_header(header("Content-Type", content_type))
+        .with_header(header("Cache-Control", "no-store"));
+    if let Admission::App(origin) = admission {
+        response = response
+            .with_header(header("Access-Control-Allow-Origin", origin))
+            .with_header(header("Vary", "Origin"));
+    }
+    response
+}
+
+fn discard(request: &mut Request) {
+    let Some(mut left) = request.body_length() else {
+        return;
+    };
+    let mut sink = [0u8; 4096];
+    let reader = request.as_reader();
+    while left > 0 {
+        let want = left.min(sink.len());
+        match reader.read(&mut sink[..want]) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => left -= read,
+        }
+    }
+}
+
+fn denied() -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_string(
+        serde_json::json!({ "error": "Orbiter only answers its own window." }).to_string(),
+    )
+    .with_status_code(403)
+    .with_header(header("Content-Type", "application/json; charset=utf-8"))
+    .with_header(header("Cache-Control", "no-store"))
+}
+
+fn preflight(admission: &Admission) -> Response<std::io::Cursor<Vec<u8>>> {
+    match admission {
+        Admission::App(origin) => Response::from_string(String::new())
+            .with_status_code(204)
+            .with_header(header("Access-Control-Allow-Origin", origin))
+            .with_header(header("Access-Control-Allow-Methods", "GET, PUT, OPTIONS"))
+            .with_header(header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, X-Orbiter-Write",
+            ))
+            .with_header(header("Access-Control-Max-Age", "600"))
+            .with_header(header("Vary", "Origin")),
+        Admission::Local => Response::from_string(String::new()).with_status_code(204),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn an_app_origin_is_the_page_itself() {
+        assert!(app_origin("tauri://localhost"));
+        assert!(app_origin("http://tauri.localhost"));
+        assert!(app_origin("https://tauri.localhost"));
+        assert!(app_origin("http://127.0.0.1:1420"));
+        assert!(app_origin("http://localhost:1420"));
+        assert!(app_origin("http://127.0.0.1"));
+        assert!(!app_origin("null"));
+        assert!(!app_origin("https://example.com"));
+        assert!(!app_origin("http://127.0.0.1.evil.com"));
+        assert!(!app_origin("http://localhost.evil.com"));
+        assert!(!app_origin("http://evil.com"));
+        assert!(!app_origin("https://tauri.localhost.evil.com"));
+        assert!(!app_origin("http://user:secret@127.0.0.1:1420"));
+        assert!(!app_origin("http://127.0.0.1:1420/workspace"));
+    }
+
+    #[test]
+    fn a_pairing_token_is_not_a_write_id() {
+        let token = "ab".repeat(32);
+        assert_eq!(token.len(), 64);
+        assert!(write_id(&token).is_none());
+        assert_eq!(
+            write_id("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").as_deref(),
+            Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        );
+    }
+
+    #[test]
+    fn the_workspace_api_refuses_a_public_page_and_keeps_the_token_out() {
+        let token = "cd".repeat(32);
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE service (id INTEGER PRIMARY KEY, token TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO service (id, token) VALUES (1, ?1)", [&token])
+            .unwrap();
+        let db = Arc::new(Mutex::new(conn));
+        let (server, port) = {
+            let server = Server::http(format!("{BIND_HOST}:0")).expect("bind");
+            let bound = server.server_addr().to_ip().expect("loopback");
+            assert!(bound.ip().is_loopback());
+            (server, bound.port())
+        };
+        let (tx, rx) = mpsc::channel();
+        let notified = db.clone();
+        let thread = std::thread::spawn(move || {
+            for _ in 0..8 {
+                let request = server
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("recv")
+                    .expect("request");
+                let tx = tx.clone();
+                let notified = notified.clone();
+                let guard = Arc::clone(&notified);
+                respond(
+                    &notified,
+                    &move |document, write| {
+                        let free = guard.try_lock().is_ok();
+                        let _ = tx.send((free, write, document));
+                    },
+                    request,
+                );
+            }
+        });
+
+        let (status, headers, body) =
+            exchange(port, "GET", "/health", None, None, None, None, None);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["workspace"],
+            true
+        );
+        assert!(!headers
+            .to_ascii_lowercase()
+            .contains("access-control-allow-origin"));
+        assert!(!body.contains(&token), "{body}");
+
+        let write = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let created = serde_json::json!({
+            "items": [{
+                "id": "c1",
+                "type": "chat",
+                "title": "Budget",
+                "provider": "claude",
+                "url": "https://claude.ai/chat/c1",
+                "pinned": false,
+                "updated": 4
+            }],
+            "settings": { "robot": true },
+            "removed": []
+        })
+        .to_string();
+        let (status, headers, body) = exchange(
+            port,
+            "PUT",
+            "/workspace",
+            Some("http://127.0.0.1:1420"),
+            None,
+            Some(write),
+            None,
+            Some(&created),
+        );
+        assert_eq!(status, 204, "{body}");
+        assert!(headers.contains("access-control-allow-origin: http://127.0.0.1:1420"));
+        assert!(!headers.contains("access-control-allow-origin: *"));
+        assert!(!body.contains(&token));
+        let (free, echoed, document) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(free, "the notice waited on the database lock");
+        assert_eq!(echoed.as_deref(), Some(write));
+        assert_eq!(document["items"][0]["id"], "c1");
+        assert!(!document.to_string().contains(&token));
+
+        let pinned = serde_json::json!({
+            "items": [{
+                "id": "c1",
+                "type": "chat",
+                "title": "Budget",
+                "provider": "claude",
+                "url": "https://claude.ai/chat/c1",
+                "pinned": true,
+                "note": "keep",
+                "updated": 4
+            }],
+            "settings": {}
+        })
+        .to_string();
+        let (status, headers, body) = exchange(
+            port,
+            "PUT",
+            "/workspace",
+            Some("null"),
+            None,
+            None,
+            Some(&token),
+            Some(&pinned),
+        );
+        assert_eq!(status, 403, "{body}");
+        assert!(
+            !headers
+                .to_ascii_lowercase()
+                .contains("access-control-allow-origin"),
+            "{headers}"
+        );
+        assert!(!body.contains(&token), "{body}");
+        let stored = {
+            let db = db.lock().unwrap();
+            store::load_value(&db).unwrap()
+        };
+        assert_eq!(
+            stored["items"][0]["pinned"], false,
+            "a refused origin still wrote"
+        );
+        assert_eq!(stored["items"][0]["note"], "");
+
+        let (status, headers, _) = exchange(
+            port,
+            "OPTIONS",
+            "/workspace",
+            Some("null"),
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(status, 403, "Origin null must not pass the preflight");
+        assert!(!headers
+            .to_ascii_lowercase()
+            .contains("access-control-allow-origin"));
+
+        let (status, headers, _) = exchange(
+            port,
+            "OPTIONS",
+            "/workspace",
+            Some("http://localhost:1420"),
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(status, 204);
+        assert!(headers.contains("access-control-allow-origin: http://localhost:1420"));
+        assert!(!headers.contains("access-control-allow-origin: null"));
+        assert!(!headers.contains("access-control-allow-origin: *"));
+
+        let (status, headers, _) = exchange(
+            port,
+            "GET",
+            "/workspace",
+            Some("https://example.com"),
+            None,
+            None,
+            Some(&token),
+            None,
+        );
+        assert_eq!(status, 403);
+        assert!(!headers
+            .to_ascii_lowercase()
+            .contains("access-control-allow-origin"));
+
+        let intruder = serde_json::json!({
+            "items": [{
+                "id": "c2",
+                "type": "chat",
+                "title": "Intruder",
+                "provider": "claude",
+                "url": "https://claude.ai/chat/c2",
+                "updated": 9
+            }],
+            "settings": {}
+        })
+        .to_string();
+        let (status, headers, body) = exchange(
+            port,
+            "PUT",
+            "/workspace",
+            Some("http://127.0.0.1:1420"),
+            Some("evil.example"),
+            None,
+            None,
+            Some(&intruder),
+        );
+        assert_eq!(status, 403, "{body}");
+        assert!(
+            !headers.contains("access-control-allow-origin"),
+            "{headers}"
+        );
+        let stored = {
+            let db = db.lock().unwrap();
+            store::load_value(&db).unwrap()
+        };
+        assert_eq!(stored["items"].as_array().unwrap().len(), 1);
+        assert_eq!(stored["items"][0]["id"], "c1");
+
+        let (status, headers, body) = exchange(
+            port,
+            "GET",
+            "/workspace",
+            None,
+            None,
+            None,
+            Some(&token),
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(!body.contains(&token), "{body}");
+        assert!(!headers.contains(&token), "{headers}");
+
+        thread.join().unwrap();
+    }
+
+    fn exchange(
+        port: u16,
+        method: &str,
+        path: &str,
+        origin: Option<&str>,
+        host: Option<&str>,
+        write: Option<&str>,
+        authorization: Option<&str>,
+        body: Option<&str>,
+    ) -> (u16, String, String) {
+        let body = body.unwrap_or("");
+        let host = host.unwrap_or("127.0.0.1");
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if let Some(origin) = origin {
+            head.push_str(&format!("Origin: {origin}\r\n"));
+        }
+        if method == "PUT" {
+            head.push_str("Content-Type: application/json\r\n");
+        }
+        if let Some(write) = write {
+            head.push_str(&format!("X-Orbiter-Write: {write}\r\n"));
+        }
+        if let Some(authorization) = authorization {
+            head.push_str(&format!("Authorization: Bearer {authorization}\r\n"));
+        }
+        head.push_str("\r\n");
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(body.as_bytes()).unwrap();
+        read_http(stream)
+    }
+
+    fn read_http(mut stream: std::net::TcpStream) -> (u16, String, String) {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 2048];
+        let mut header_end = None;
+        while header_end.is_none() {
+            let read = stream.read(&mut tmp).expect("read headers");
+            assert_ne!(read, 0, "the server closed before the headers");
+            buf.extend_from_slice(&tmp[..read]);
+            header_end = buf
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .map(|pos| pos + 4);
+        }
+        let header_end = header_end.unwrap();
+        let headers = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
+        let status: u16 = headers
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let length = headers.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.eq_ignore_ascii_case("content-length") {
+                value.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        });
+        if let Some(length) = length {
+            while buf.len() < header_end + length {
+                let read = stream.read(&mut tmp).expect("read body");
+                if read == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..read]);
+            }
+        }
+        let body = String::from_utf8_lossy(&buf[header_end..]).to_string();
+        (status, headers, body)
+    }
+}

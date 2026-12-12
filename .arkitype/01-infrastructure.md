@@ -12,12 +12,12 @@ runtime:
   node: ">=22"
   rust: stable, edition 2021
   database: SQLite via rusqlite (bundled), WAL
-  http: tiny_http 0.12 (companion service)
+  http: tiny_http 0.12 (companion service on 41479–41483; workspace API on 41489–41493)
 
 commands:
   install: pnpm install
   dev_desktop: pnpm tauri dev
-  dev_browser: pnpm dev              # http://127.0.0.1:1420, localStorage instead of SQLite
+  dev_browser: pnpm dev              # http://127.0.0.1:1420; the real workspace when Orbiter is running, otherwise this browser only
   build_frontend: pnpm build         # tsc && vite build
   build_installers: pnpm tauri build
   test_frontend: pnpm test           # node --test tests/
@@ -39,7 +39,10 @@ window_shell:
   csp: >
     default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
     img-src 'self' data: blob:; font-src 'self';
-    connect-src ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420;
+    connect-src ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420
+      http://127.0.0.1:41489 http://127.0.0.1:41490 http://127.0.0.1:41491
+      http://127.0.0.1:41492 http://127.0.0.1:41493
+      https://github.com https://release-assets.githubusercontent.com;
     object-src 'none'; base-uri 'self'
   macos_private_api: true            # required for a transparent window
 

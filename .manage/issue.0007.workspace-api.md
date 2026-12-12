@@ -1,7 +1,7 @@
 ---
 issue: 7
 title: One workspace API, consumed by the desktop frontend itself
-state: open
+state: in-progress
 opened: 2026-10-23
 closed:
 github: https://github.com/Anant/tekt.orbiter/issues/7
@@ -33,6 +33,13 @@ workspace at all.
 Widening the existing companion service to serve this. That service's security model is loopback
 plus one static token plus an extension caller; it is write-only and deliberately narrow. A read
 API is a separate surface.
+
+Also ruled out, once that separate listener existed in review: answering a public origin
+(including the origin `null`) and still applying the write; sending
+`Access-Control-Allow-Origin` to such a page; putting a pairing token in any response; choosing
+the store again on each save, so a preview that had read the real workspace could later write
+the browser's copy; and noticing a change from only `updated`, the title, and the project, which
+misses a pin, a note, a folder, a deletion, and a setting.
 
 ## Done when
 
