@@ -5,7 +5,7 @@ import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, Lo
 import { listen } from '@tauri-apps/api/event';
 import { appSettings, chatSort, filterApps, isBot, launchApps, providers, searchItems, validateChatUrl } from './providers.mjs';
 import ProviderMark from './provider-mark';
-import { footprint } from './footprint.mjs';
+import { footprint, keptClosed, restoreAt } from './footprint.mjs';
 import { anchorOf, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from './placement.mjs';
 import { dismissEscape, escapeStep, filterWantsFocus, focusFilter, searchScopeShortcut } from './focus.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
@@ -91,6 +91,9 @@ export default function App() {
   // Launch puts the closed window back where it was, and the closed width is per monitor, so the
   // remembered top-left only means the same robot once the first sizing pass has run.
   const sizedOnce=useRef<{done:Promise<void>;resolve:()=>void}|null>(null);
+  // The robot stage the window is drawn with, as the last sizing pass applied it. After a move to
+  // another screen it is not that screen's, and the robot has to be read with the one on screen.
+  const drawnStage=useRef<number|null>(null);
   if(!sizedOnce.current){let resolve=()=>{};const done=new Promise<void>(r=>{resolve=r;});sizedOnce.current={done,resolve};}
   const searchRef=useRef<HTMLInputElement>(null);
   const importRef=useRef<HTMLInputElement>(null);
@@ -242,7 +245,8 @@ export default function App() {
         const reach=(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth??width)*ROBOT_REACH;
         // Anchored on the robot rather than the window, so opening and closing never moves it: the
         // panel opens below or above, and the robot slides sideways instead of off a screen edge.
-        const anchor=anchorOf({x:p.x,y:p.y,width:before.width,height:before.height,stage:stageHeight,pad:WINDOW_PAD,...placed.current});
+        const anchor=anchorOf({x:p.x,y:p.y,width:before.width,height:before.height,stage:drawnStage.current??stageHeight,pad:WINDOW_PAD,...placed.current});
+        drawnStage.current=stageHeight;
         // Closing returns to exactly where the robot was put, unless the window was dragged while open.
         const back=!expanded&&home.current&&Math.abs(p.x-home.current.opened.x)<2&&Math.abs(p.y-home.current.opened.y)<2?home.current:null;
         const next=back?{x:back.x,y:back.y,above:back.above,shift:back.shift,height}:place({anchor,pad:WINDOW_PAD,width,height,minHeight:Math.min(height,fit.floor),stage:stageHeight,expanded,area:{left,top,right:left+area.width,bottom:top+area.height},reach,keep:Math.round(stageHeight*ROBOT_REACH)});
@@ -316,6 +320,7 @@ export default function App() {
     };
     // Launch uses a remembered place. A later show only moves the window when that place is no
     // longer on a monitor — hide and show already keeps a position the window manager still has.
+    const drawnNow=(size:{width:number;height:number})=>({width:size.width,height:size.height,stage:drawnStage.current??footprint({workWidth:0,workHeight:0}).stage,...placed.current});
     const moveTo=(x:number,y:number)=>w.setPosition(new LogicalPosition(x,y)).then(()=>{lastSet.current={x,y};});
     const comeBack=async(saved:{x?:number;y?:number}|null)=>{
       const found=await availableMonitors();
@@ -337,14 +342,17 @@ export default function App() {
         }));
         const back=restorePhysical({saved:{x:windowPhysicalX as number,y:windowPhysicalY as number},monitors:physical,width:size.width,height:size.height});
         if(back){
-          const at=await w.outerPosition();
-          if(Math.abs(at.x-back.x)<2&&Math.abs(at.y-back.y)<2)return;
           const host=physical.find(monitor=>back.x>=monitor.bounds.x&&back.x<monitor.bounds.x+monitor.bounds.width)||physical[0];
+          const fit=footprint({workWidth:host.work.width/host.scale,workHeight:host.work.height/host.scale,robot:!!dataRef.current.settings.robot});
+          const to=restoreAt({saved:{x:back.x/host.scale,y:back.y/host.scale},fit,current:drawnNow(size),pad:WINDOW_PAD});
+          const at=await w.outerPosition();
+          if(Math.abs(at.x-to.x*host.scale)<2&&Math.abs(at.y-to.y*host.scale)<2)return;
           holdPlace.current=true;
           window.clearTimeout(holdTimer.current);
           holdTimer.current=window.setTimeout(()=>{holdPlace.current=false;},700);
-          lastSet.current={x:back.x/host.scale,y:back.y/host.scale};
-          await w.setPosition(new PhysicalPosition(back.x,back.y));
+          lastSet.current=to;
+          await w.setPosition(new PhysicalPosition(Math.round(to.x*host.scale),Math.round(to.y*host.scale)));
+          setSettle(n=>n+1);
           return;
         }
       }
@@ -356,9 +364,16 @@ export default function App() {
       }catch{pointer=null;}
       const next=restorePosition({saved,monitors:list,pointer,width:size.width,height:size.height});
       if(!next)return;
+      // A remembered corner is the closed window of its own screen, whose size may not be this one's.
+      const cx=next.x+size.width/2,cy=next.y+Math.min(48,size.height);
+      const host=list.find(area=>cx>=area.left&&cx<=area.right&&cy>=area.top&&cy<=area.bottom)||list[0];
+      const fit=footprint({workWidth:host.right-host.left,workHeight:host.bottom-host.top,robot:!!dataRef.current.settings.robot});
+      const to=next.centred?next:restoreAt({saved:next,fit,current:drawnNow(size),pad:WINDOW_PAD});
       const at=(await w.outerPosition()).toLogical(scale);
-      if(Math.abs(at.x-next.x)<2&&Math.abs(at.y-next.y)<2)return;
-      await moveTo(next.x,next.y);
+      if(Math.abs(at.x-to.x)<2&&Math.abs(at.y-to.y)<2)return;
+      await moveTo(to.x,to.y);
+      // The move listener skips moves made here, so size for the screen it landed on explicitly.
+      setSettle(n=>n+1);
     };
     const savedNow=()=>{
       const {windowX,windowY}=dataRef.current.settings;
@@ -445,17 +460,22 @@ export default function App() {
       holdTimer.current=window.setTimeout(()=>{holdPlace.current=false;},700);
       await w.setPosition(target.physical?new PhysicalPosition(target.x,target.y):new LogicalPosition(target.x,target.y));
       lastSet.current={x:next.logicalX,y:next.logicalY};
-      home.current=null;
       // Launch reads the collapsed robot. An open panel is taller, and quitting from the tray
       // never collapses it, so the remembered place is the collapsed window that keeps this robot.
       const robotOn=dataRef.current.settings.robot!==false;
       // Sized for the screen it is moving to, which may not be the one it was sized on.
       const fit=footprint({workWidth:next.area.right-next.area.left,workHeight:next.area.bottom-next.area.top,robot:robotOn});
       const stage=fit.stage;
-      const kept=expandedRef.current?place({anchor:anchorOf({x:next.logicalX,y:next.logicalY,width:outer.width,height:outer.height,stage,pad:WINDOW_PAD,shift:placed.current.shift,above:placed.current.above}),pad:WINDOW_PAD,width:fit.collapsed.width,height:fit.collapsed.height,stage,expanded:false,area:next.area,reach:(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth??outer.width)*ROBOT_REACH,keep:Math.round(stage*ROBOT_REACH)}):{x:next.logicalX,y:next.logicalY};
-      const physical=os==='windows'?(expandedRef.current?{windowPhysicalX:Math.round(kept.x*next.scale),windowPhysicalY:Math.round(kept.y*next.scale)}:{windowPhysicalX:next.x,windowPhysicalY:next.y}):null;
+      // The robot is read with the stage it is drawn with; the destination's sizes only place the
+      // closed window around it. Closed or open, what is remembered is that closed window.
+      const kept=keptClosed({window:{x:next.logicalX,y:next.logicalY,width:outer.width,height:outer.height},drawn:drawnStage.current??stage,shift:placed.current.shift,above:placed.current.above,fit,area:next.area,pad:WINDOW_PAD,reach:(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth??outer.width)*ROBOT_REACH,keep:Math.round(stage*ROBOT_REACH)});
+      // Closing an open panel returns to this closed window, not to where it was opened on the old screen.
+      home.current=expandedRef.current?{x:kept.x,y:kept.y,shift:kept.shift,above:kept.above,opened:{x:next.logicalX,y:next.logicalY}}:null;
+      const physical=os==='windows'?{windowPhysicalX:Math.round(kept.x*next.scale),windowPhysicalY:Math.round(kept.y*next.scale)}:null;
       setData(d=>d.settings.windowX===kept.x&&d.settings.windowY===kept.y&&(!physical||(d.settings.windowPhysicalX===physical.windowPhysicalX&&d.settings.windowPhysicalY===physical.windowPhysicalY))?d:{...d,settings:{...d.settings,windowX:kept.x,windowY:kept.y,...physical}});
       if(next.fellBack)setNotice('Could not read the cursor, so the pill went to the center of that screen.');
+      // The move listener skips this move, and the screen it landed on may want another size or layout.
+      setSettle(n=>n+1);
       // Show and unminimize are not granted to the webview. The native side reveals a window
       // the tray hid, without opening the panel. A reveal failure leaves the new position.
       await invoke('reveal_pill').catch(error=>setNotice(`The pill was moved, but it could not be shown: ${error instanceof Error?error.message:String(error)}`));

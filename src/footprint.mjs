@@ -1,6 +1,6 @@
 // How big the companion is on a given screen, in both states. Logical pixels; `workWidth` and
 // `workHeight` are the monitor's work area, so the taskbar or Dock is already excluded.
-import { fittedOpenSize } from './placement.mjs';
+import { anchorOf, fittedOpenSize, place } from './placement.mjs';
 
 /** The size the panel was designed at; it scales down from here, never up. */
 export const DESIGN = { width: 510, height: 820 };
@@ -62,4 +62,39 @@ export function footprint({ workWidth, workHeight, robot = true }) {
     open: { width: fitted.width, height: Math.max(WINDOW_MIN.height, fitted.height - relief) },
     collapsed: { width: closedWidth, height: Math.max(WINDOW_MIN.height, spec.collapsed - relief) },
   };
+}
+
+/** The inverse of `anchorOf`: the top-left that puts the robot's stage at `anchor` in a window
+ *  laid out as `width` x `height`, with `stage`, `shift` and `above` as it is drawn now. */
+export function windowFor(anchor, { width, height, stage, shift = 0, above = false, pad = 0 }) {
+  return { x: anchor.cx - width / 2 - shift, y: above ? anchor.top + stage + pad - height : anchor.top - pad };
+}
+
+/**
+ * Where a remembered closed window goes when the window is not yet the size it was remembered at.
+ * The remembered top-left belongs to the closed window of the screen it is on, `fit`, so the robot
+ * is read from that size. The window is then moved so the robot lands there as the window is drawn
+ * now; the sizing pass that follows resizes around the robot and ends on the remembered corner.
+ * Moving the old-size window to the remembered corner would shift the robot by half the width
+ * difference, and the shorter screen's layout would never be applied.
+ */
+export function restoreAt({ saved, fit, current, pad = 0 }) {
+  const robot = anchorOf({ x: saved.x, y: saved.y, width: fit.collapsed.width, height: fit.collapsed.height, stage: fit.stage, pad });
+  const at = windowFor(robot, { ...current, pad });
+  return { x: Math.round(at.x), y: Math.round(at.y) };
+}
+
+/**
+ * The closed window to remember for a window that is open now, possibly on another screen. The
+ * robot is read with the stage the window is drawn with (`drawn`), not the destination's: with the
+ * panel above, the robot's top is the window's bottom less that stage, and the destination's would
+ * put it 26 points off between the compact and tiny layouts. The destination's sizes are used only
+ * for the closed window placed around it.
+ */
+export function keptClosed({ window: win, drawn, shift = 0, above = false, fit, area, pad = 0, reach, keep }) {
+  const robot = anchorOf({ ...win, stage: drawn, shift, above, pad });
+  return place({
+    anchor: robot, pad, width: fit.collapsed.width, height: fit.collapsed.height, stage: fit.stage,
+    expanded: false, area, reach: reach ?? fit.collapsed.width / 2, keep: keep ?? fit.stage,
+  });
 }

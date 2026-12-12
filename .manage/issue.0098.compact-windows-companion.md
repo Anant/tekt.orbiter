@@ -49,6 +49,13 @@ Launch restore waits for the first sizing pass. The remembered place is the clos
 top-left at its closed width; restoring it onto the 510-wide window the app starts with, and
 then narrowing around the centre, would move the robot 78 points on every launch.
 
+Moves made by the app itself (launch restore, the move shortcut) are skipped by the move
+listener, so on their own they never re-sized for the screen they landed on: a robot sent to a
+short screen kept the 354-wide strip and the normal layout. Both now run the sizing pass after
+moving. The robot is read with the stage the window is drawn with (`drawnStage`), not the
+destination's — with the panel above, that difference put the remembered robot 26 points low
+between the compact and tiny layouts. `restoreAt` and `keptClosed` in src/footprint.mjs.
+
 Upgrade note: a place remembered by an older build was the top-left of a wider window, so the
 robot comes back up to 78 points left of where it was, once.
 

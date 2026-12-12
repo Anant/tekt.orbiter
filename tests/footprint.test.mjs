@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { COMPACT_WIDTH, LAYOUTS, SHORT_HEIGHT, WINDOW_MIN, footprint, layoutOf } from '../src/footprint.mjs';
+import { COMPACT_WIDTH, LAYOUTS, SHORT_HEIGHT, WINDOW_MIN, footprint, keptClosed, layoutOf, restoreAt, windowFor } from '../src/footprint.mjs';
 import { anchorOf, place } from '../src/placement.mjs';
 
 // Logical work areas: the screen less the taskbar, Dock or panel.
@@ -111,4 +111,62 @@ test('the stage heights in styles.css match the layouts', () => {
   assert.equal(height('.native .robot-stage'), LAYOUTS.normal.stage);
   assert.equal(height('.native.compact .robot-stage'), LAYOUTS.compact.stage);
   assert.equal(height('.native.tiny .robot-stage'), LAYOUTS.tiny.stage);
+});
+
+// Cross-screen moves (Devin Review on #148).
+const tinyArea = { left: 2560, top: 0, right: 2560 + 1536, bottom: 824 };
+const compactArea = { left: 0, top: 0, right: 1920, bottom: 1040 };
+const pad = 8;
+
+test('windowFor puts the robot back where anchorOf read it, panel below or above', () => {
+  for (const above of [false, true]) {
+    const layout = { width: 386, height: 621, stage: 126, shift: -14, above, pad };
+    const at = windowFor({ cx: 700, top: 300 }, layout);
+    assert.deepEqual(anchorOf({ ...at, ...layout }), { cx: 700, top: 300 });
+  }
+});
+
+test('a remembered corner on a shorter screen is read at that screen\'s closed size, and the next sizing pass lands on it', () => {
+  const big = footprint({ workWidth: 2560, workHeight: 1400 });
+  const tiny = footprint({ workWidth: 1536, workHeight: 824 });
+  assert.notEqual(big.layout, tiny.layout);
+  const saved = { x: 3000, y: 300 };
+  const current = { width: big.collapsed.width, height: big.collapsed.height, stage: big.stage, shift: 0, above: false };
+  const to = restoreAt({ saved, fit: tiny, current, pad });
+  // Moving the 354-wide window straight to the corner would have put the robot 18 points right.
+  assert.equal(to.x, saved.x - (big.collapsed.width - tiny.collapsed.width) / 2);
+  // What the sizing pass then does on the tiny screen: read the robot as drawn, place it at that size.
+  const robot = anchorOf({ ...to, ...current, pad });
+  const pass = place({ anchor: robot, pad, width: tiny.collapsed.width, height: tiny.collapsed.height, stage: tiny.stage, expanded: false, area: tinyArea, reach: 40, keep: 30 });
+  assert.deepEqual({ x: pass.x, y: pass.y }, saved);
+});
+
+test('a remembered corner on the same screen size is left alone', () => {
+  const big = footprint({ workWidth: 2560, workHeight: 1400 });
+  const current = { width: big.collapsed.width, height: big.collapsed.height, stage: big.stage, shift: 0, above: false };
+  assert.deepEqual(restoreAt({ saved: { x: 400, y: 200 }, fit: big, current, pad }), { x: 400, y: 200 });
+});
+
+test('moving an open panel that sits above the robot to a tiny screen remembers the robot it draws', () => {
+  const compact = footprint({ workWidth: 1920, workHeight: 1040 });
+  const tiny = footprint({ workWidth: 1536, workHeight: 824 });
+  assert.equal(compact.stage - tiny.stage, 26);
+  // The open compact window, panel above, just moved by the shortcut onto the tiny screen.
+  const win = { x: 3000, y: 150, width: compact.open.width, height: compact.open.height };
+  const drawnRobot = anchorOf({ ...win, stage: compact.stage, above: true, pad });
+  const kept = keptClosed({ window: win, drawn: compact.stage, above: true, fit: tiny, area: tinyArea, pad, reach: 40, keep: 30 });
+  // The remembered closed window holds the robot where it is drawn, not 26 points lower.
+  const keptRobot = anchorOf({ x: kept.x, y: kept.y, width: tiny.collapsed.width, height: tiny.collapsed.height, stage: tiny.stage, shift: kept.shift, above: kept.above, pad });
+  assert.deepEqual(keptRobot, drawnRobot);
+  const wrong = anchorOf({ ...win, stage: tiny.stage, above: true, pad });
+  assert.equal(wrong.top - drawnRobot.top, 26);
+});
+
+test('a closed window moved to another layout is remembered at the new closed size around the same robot', () => {
+  const big = footprint({ workWidth: 2560, workHeight: 1400 });
+  const compact = footprint({ workWidth: 1920, workHeight: 1040 });
+  const win = { x: 600, y: 400, width: big.collapsed.width, height: big.collapsed.height };
+  const kept = keptClosed({ window: win, drawn: big.stage, fit: compact, area: compactArea, pad, reach: 50, keep: 38 });
+  assert.equal(kept.x + compact.collapsed.width / 2 + kept.shift, win.x + big.collapsed.width / 2);
+  assert.equal(kept.y + pad, win.y + pad);
 });
