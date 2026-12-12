@@ -27,10 +27,10 @@ function byTitle(a, b) {
   return titleCollator.compare(String(a.title || ''), String(b.title || '')) || b.updated - a.updated;
 }
 
-/** Chats, projects, and bots are three lists. A bot is stored as a project, so Projects leaves it out. */
+/** Chats, projects, and bots are three lists. A bot is stored as a project. A chat someone labeled bot stays a chat. */
 function matchesScope(item, type) {
   if (!type || type === 'all') return true;
-  if (type === 'bot') return isBot(item);
+  if (type === 'bot') return item.type === 'project' && isBot(item);
   if (type === 'project') return item.type === 'project' && !isBot(item);
   return item.type === type;
 }
