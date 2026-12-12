@@ -12,7 +12,8 @@ Make downloading, installing, connecting Orbiter to tools, and answering the fir
 
 ## Current State
 
-- `INSTALL.md` and `README.md` exist, and `docs/screenshots/` already has current screenshots (`first-run.png`, `find.png`, `import.png`, `orbiter-link-popup.png`, `resting.png`, etc., refreshed in PR #112).
+- `INSTALL.md` and `README.md` open with a three-step install (desktop app, Orbiter Link, import or new chat) and point at `docs/screenshots/first-run.png`, `orbiter-link-popup.png`, and `import.png`.
+- The New chat empty state in `src/App.tsx` is unchanged: it still asks "Where shall we begin?" and the index count lives in Preferences.
 - `src-tauri/src/install_page.rs` serves `GET /` on the local companion port with browser-specific manual unpacked-extension instructions (`chrome://extensions`, `edge://extensions`, etc.).
 - When Orbiter first opens on `view === 'new'` (`"Where shall we begin?"`), it shows provider launch cards and a small bottom callout (`"Already have a conversation? Save its link..."`), which does not clearly tell a new user whether they already have indexed conversations or how to import their existing history via Orbiter Link.
 

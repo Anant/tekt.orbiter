@@ -386,7 +386,7 @@ claude_bots:
 rename:
   status: queued, not applied
   note: >
-    The queue accepts claude, chatgpt, and grok. Orbit Link counts queued rows and does not
+    The queue accepts claude, chatgpt, and grok. Orbiter Link counts queued rows and does not
     apply them (#76). No Grok Bot rename surface has been observed.
 perplexity:
   status: not built

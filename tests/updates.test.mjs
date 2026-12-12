@@ -11,7 +11,7 @@ import {
   extensionOffer,
   updateFailure,
 } from '../src/updates.mjs';
-import { publishUpdaterFeed } from '../scripts/publish-updater-feed.mjs';
+import { publishUpdaterFeed, UPDATER_TITLE } from '../scripts/publish-updater-feed.mjs';
 import { updaterFeedAction } from '../scripts/updater-feed.mjs';
 import {
   UPDATE_PLATFORMS,
@@ -271,12 +271,40 @@ test('a dispatch of an older tag uploads that release and leaves a newer feed', 
   assert.deepEqual(calls.map(args => args.slice(0, 3).join(' ')), [
     'release upload v0.3.0-alpha.3',
     'release view updater',
+    'release edit updater',
     'release download updater',
   ]);
+  const edit = calls.find(args => args[1] === 'edit');
+  assert.equal(edit[edit.indexOf('--title') + 1], UPDATER_TITLE);
+  assert.equal(/\bOrbit update manifest\b/.test(edit[edit.indexOf('--title') + 1]), false);
   const releaseYml = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   const manifestJob = releaseYml.slice(releaseYml.indexOf('  manifest:'));
   assert.match(manifestJob, /node scripts\/publish-updater-feed\.mjs "\$RELEASE_TAG" latest\.json/);
   assert.doesNotMatch(manifestJob, /gh release upload updater/);
+});
+
+test('a missing updater release is created with the Orbiter title', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-dispatch-'));
+  const manifest = join(root, 'latest.json');
+  writeFileSync(manifest, `${JSON.stringify({ version: '0.3.0-alpha.4' })}\n`);
+  const calls = [];
+  const action = publishUpdaterFeed({
+    tag: 'v0.3.0-alpha.4',
+    manifestPath: manifest,
+    gh(args) {
+      calls.push(args);
+      if (args[1] === 'view') {
+        const error = new Error('not found');
+        error.status = 1;
+        throw error;
+      }
+    },
+  });
+  assert.equal(action, 'create');
+  const create = calls.find(args => args[1] === 'create');
+  assert.equal(create[create.indexOf('--title') + 1], UPDATER_TITLE);
+  assert.match(create[create.indexOf('--notes') + 1], /Orbiter's update check/);
+  assert.equal(calls.some(args => args[1] === 'edit'), false);
 });
 
 test('a dispatch replaces the feed when the tag is current, and stops if the feed moves ahead', () => {
@@ -303,6 +331,7 @@ test('a dispatch replaces the feed when the tag is current, and stops if the fee
   const forward = publish('v0.3.0-alpha.4', '0.3.0-alpha.4', ['0.3.0-alpha.3', '0.3.0-alpha.3']);
   assert.equal(forward.action, 'replace');
   assert.equal(forward.calls.filter(args => args[1] === 'upload' && args[2] === 'updater').length, 1);
+  assert.equal(forward.calls.filter(args => args[1] === 'edit' && args[2] === 'updater').length, 1);
   const repair = publish('v0.3.0-alpha.4', '0.3.0-alpha.4', ['0.3.0-alpha.4', '0.3.0-alpha.4']);
   assert.equal(repair.action, 'replace');
   const moved = publish('v0.3.0-alpha.4', '0.3.0-alpha.4', ['0.3.0-alpha.3', '0.3.0-alpha.5']);
