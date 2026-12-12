@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
-import { ago, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, pairingLine, resyncNotice, settingsTabs, writeClipboard } from './preference-groups.mjs';
+import { ago, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, pairingLine, resyncNotice, settingsTabKey, settingsTabs, writeClipboard } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
 import { changeApp, LAUNCH_IDS } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
@@ -49,7 +49,7 @@ export default function Preferences({
   onOpen: (url: string) => void;
   onNotice: (message: string) => void;
   onPairing: (seconds: number) => void;
-  onRefresh: () => void | Promise<void>;
+  onRefresh: () => void | Promise<unknown>;
   onResync: () => Promise<IndexStatus | null>;
   onCheck: () => void;
   onInstall: () => void;
@@ -210,7 +210,13 @@ export default function Preferences({
     </>;
   };
   return <div className="preferences">
-    <div className="settings-tabs" role="tablist" aria-label="Settings">
+    <div className="settings-tabs" role="tablist" aria-label="Settings" onKeyDown={event => {
+      const next = settingsTabKey(tab.id, event.key);
+      if (!next) return;
+      event.preventDefault();
+      openTab(next);
+      document.getElementById(`settings-tab-${next}`)?.focus();
+    }}>
       {settingsTabs.map(item => <button key={item.id} type="button" role="tab" id={`settings-tab-${item.id}`} aria-selected={tab.id === item.id} aria-controls={`settings-panel-${item.id}`} tabIndex={tab.id === item.id ? 0 : -1} onClick={() => openTab(item.id)}>{item.title}</button>)}
     </div>
     <div role="tabpanel" id={`settings-panel-${tab.id}`} aria-labelledby={`settings-tab-${tab.id}`}>
@@ -235,7 +241,7 @@ function mcpUrl(port: number) {
 
 function BrowserNameForm({ client, onRefresh, onNotice }: {
   client: Paired;
-  onRefresh: () => void | Promise<void>;
+  onRefresh: () => void | Promise<unknown>;
   onNotice: (message: string) => void;
 }) {
   const [draft, setDraft] = useState(client.label);

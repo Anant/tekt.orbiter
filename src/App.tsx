@@ -6,7 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import { appSettings, chatSort, filterApps, isBot, launchApps, providers, searchItems, validateChatUrl } from './providers.mjs';
 import ProviderMark from './provider-mark';
 import { footprint, keptClosed, restoreAt } from './footprint.mjs';
-import { nextSettingsFrame } from './settings-frame.mjs';
+import { nextHome, nextSettingsFrame } from './settings-frame.mjs';
 import { RESIZE_GRIPS, resizeDirection } from './resize-grips.mjs';
 import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, pairBadgeVisible } from './pair-badge.mjs';
 import { anchorOf, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from './placement.mjs';
@@ -65,7 +65,7 @@ export default function App() {
   const [settle,setSettle]=useState(0);
   const expandedRef=useRef(expanded);expandedRef.current=expanded;
   const [placement,setPlacement]=useState({above:false,shift:0,pill:0});
-  const placed=useRef({above:false,shift:0}),clickTimer=useRef<number|undefined>(undefined),home=useRef<{x:number;y:number;shift:number;above:boolean;opened:{x:number;y:number}}|null>(null),lastSet=useRef<{x:number;y:number}|null>(null),lastSize=useRef<{w:number;h:number}|null>(null),holdPlace=useRef(false),holdTimer=useRef<number|undefined>(undefined),placeStamp=useRef(0),sizePass=useRef(0),settingsFrame=useRef<{active:boolean;restore:{width:number;height:number};openWidth:number;openHeight:number}|null>(null);
+  const placed=useRef({above:false,shift:0}),clickTimer=useRef<number|undefined>(undefined),home=useRef<{x:number;y:number;shift:number;above:boolean;opened:{x:number;y:number}}|null>(null),lastSet=useRef<{x:number;y:number}|null>(null),lastSize=useRef<{w:number;h:number}|null>(null),holdPlace=useRef(false),holdTimer=useRef<number|undefined>(undefined),placeStamp=useRef(0),sizePass=useRef(0),settingsFrame=useRef<{active:boolean;restore:{width:number;height:number};openWidth:number;openHeight:number}|null>(null),panelOpen=useRef(false);
   const [modal,setModal]=useState<'chat'|'project'|null>(null);
   const [draft,setDraft]=useState(blank);
   const [error,setError]=useState('');
@@ -237,6 +237,7 @@ export default function App() {
     if(!native)return;
     // A newer pass invalidates this one. Strict mode runs the effect twice; the first must not
     // setSize after the second has already chosen a frame.
+    const fromExpanded=panelOpen.current;
     const pass=++sizePass.current;
     void (async()=>{
       const w=getCurrentWindow();
@@ -264,6 +265,7 @@ export default function App() {
           measured:{width:before.width,height:before.height},
           session:settingsFrame.current,
           work:area?{workWidth:area.width,workHeight:area.height}:null,
+          wasExpanded:fromExpanded,
         });
         settingsFrame.current=frame.session;
         const chosen=!expanded?fit.collapsed:(frame.size??fit.open);
@@ -274,7 +276,8 @@ export default function App() {
         const reach=(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth??width)*ROBOT_REACH;
         // Anchored on the robot rather than the window, so opening and closing never moves it: the
         // panel opens below or above, and the robot slides sideways instead of off a screen edge.
-        const anchor=anchorOf({x:p.x,y:p.y,width:before.width,height:before.height,stage:drawnStage.current??stageHeight,pad:WINDOW_PAD,...placed.current});
+        const drawn=drawnStage.current??stageHeight;
+        const anchor=anchorOf({x:p.x,y:p.y,width:before.width,height:before.height,stage:drawn,pad:WINDOW_PAD,...placed.current});
         drawnStage.current=stageHeight;
         // Closing returns to exactly where the robot was put, unless the window was dragged while open.
         const back=!expanded&&home.current&&Math.abs(p.x-home.current.opened.x)<2&&Math.abs(p.y-home.current.opened.y)<2?home.current:null;
@@ -287,9 +290,9 @@ export default function App() {
         const sized=!!lastSize.current&&lastSize.current.w===width&&lastSize.current.h===next.height;
         const positioned=Math.abs(p.x-next.x)<2&&Math.abs(p.y-next.y)<2;
         const settled=sized&&positioned&&next.above===placed.current.above&&next.shift===placed.current.shift;
-        if(!expanded)home.current=null;
-        else if(home.current)home.current.opened={x:next.x,y:next.y};
-        else home.current={x:p.x,y:p.y,shift:placed.current.shift,above:placed.current.above,opened:{x:next.x,y:next.y}};
+        const moved=!!home.current&&(Math.abs(p.x-home.current.opened.x)>=2||Math.abs(p.y-home.current.opened.y)>=2);
+        const kept=moved?keptClosed({window:{x:p.x,y:p.y,width:before.width,height:before.height},drawn,shift:placed.current.shift,above:placed.current.above,fit,area:{left,top,right:left+area.width,bottom:top+area.height},pad:WINDOW_PAD,reach,keep:Math.round(stageHeight*ROBOT_REACH)}):null;
+        home.current=nextHome({expanded,home:home.current,here:{x:p.x,y:p.y,shift:placed.current.shift,above:placed.current.above},opened:{x:next.x,y:next.y},kept});
         const limit=Math.max(0,width/2-fit.pillHalf);
         placed.current={above:next.above,shift:next.shift};
         setPlacement({...placed.current,pill:Math.max(-limit,Math.min(next.shift,limit))});
@@ -317,7 +320,7 @@ export default function App() {
           });
         }
       }catch{setNotice('Could not resize the companion.');}
-      finally{sizedOnce.current?.resolve();}
+      finally{if(!stale())panelOpen.current=expanded;sizedOnce.current?.resolve();}
     })();
   },[expanded,data.settings.robot,settle,settingsOpen]);
   useEffect(()=>{
@@ -524,7 +527,7 @@ export default function App() {
       if(!['new','find','projects','settings'].includes(event.payload))return;
       setExpanded(true);setView(event.payload);setProject(null);setFilter('all');
       if(event.payload==='projects')setScope('project');else if(event.payload==='find')setScope('all');
-      if(event.payload==='settings')void refreshService().catch(()=>{});
+      if(event.payload==='settings')void refreshService().then(info=>{if((info?.pairing_seconds??0)>0){pairNonce.current+=1;setSettingsFocus({section:PAIR_BADGE_SECTION,nonce:pairNonce.current});}}).catch(()=>{});
     });
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
@@ -549,7 +552,7 @@ export default function App() {
     });
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
-  const refreshService=(quiet=false)=>invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setServiceKnown(true);setPairing(info?.pairing_seconds??0);}).catch(failure=>{setServiceKnown(true);if(quiet)return;const message=failure instanceof Error&&failure.message?`Could not refresh the companion service: ${failure.message}`:'Could not refresh the companion service.';setNotice(message);throw Error(message);});
+  const refreshService=(quiet=false)=>invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setServiceKnown(true);setPairing(info?.pairing_seconds??0);return info;}).catch(failure=>{setServiceKnown(true);if(quiet)return null;const message=failure instanceof Error&&failure.message?`Could not refresh the companion service: ${failure.message}`:'Could not refresh the companion service.';setNotice(message);throw Error(message);});
   const refreshIndex=()=>invoke<IndexStatus>('index_status').then(status=>{setIndex(status);setIndexError('');return status;}).catch(error=>{setIndexError(error instanceof Error&&error.message?error.message:'The index could not be read.');throw error;});
   const updatesStopped=useRef(false);
   // Once at launch, then every six hours. Not now holds for this running app only.

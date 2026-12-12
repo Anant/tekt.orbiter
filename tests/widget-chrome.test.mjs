@@ -4,7 +4,8 @@ import test from 'node:test';
 import { layoutOf } from '../src/footprint.mjs';
 import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, isPaired, pairBadgeVisible } from '../src/pair-badge.mjs';
 import { RESIZE_GRIPS, resizeDirection } from '../src/resize-grips.mjs';
-import { SETTINGS_BUMP, nextSettingsFrame, settingsOpenSize, sizeToRemember } from '../src/settings-frame.mjs';
+import { SETTINGS_BUMP, nextHome, nextSettingsFrame, settingsOpenSize, sizeToRemember } from '../src/settings-frame.mjs';
+import { settingsTabKey } from '../src/preference-groups.mjs';
 
 const open = { width: 510, height: 820 };
 const work = { workWidth: 1920, workHeight: 1040 };
@@ -112,6 +113,50 @@ test('the sizing pass keeps the footprint layout while settings is borrowed', ()
   assert.match(app, /setLayout\(fit\.layout\)/);
   assert.equal(app.includes('setLayout(layoutOf'), false);
   assert.equal(app.includes('nextSettingsFrame'), true);
+});
+
+test('arrow keys reach Work and More from Setup', () => {
+  assert.equal(settingsTabKey('setup', 'ArrowRight'), 'work');
+  assert.equal(settingsTabKey('work', 'ArrowRight'), 'more');
+  assert.equal(settingsTabKey('more', 'ArrowRight'), 'setup');
+  assert.equal(settingsTabKey('setup', 'ArrowLeft'), 'more');
+  assert.equal(settingsTabKey('more', 'End'), 'more');
+  assert.equal(settingsTabKey('more', 'Home'), 'setup');
+  assert.equal(settingsTabKey('work', 'ArrowDown'), 'more');
+  assert.equal(settingsTabKey('work', 'Tab'), null);
+  assert.equal(settingsTabKey('missing', 'ArrowRight'), null);
+});
+
+test('a panel the user shortened is restored, and a collapsed window is not', () => {
+  const shortened = { width: 510, height: 650 };
+  const remembered = sizeToRemember({ lastAsked: open, measured: shortened, open, wasExpanded: true });
+  assert.deepEqual(remembered, shortened);
+  const frame = nextSettingsFrame({
+    expanded: true, settings: true, open, lastAsked: open, measured: shortened, session: null, work, wasExpanded: true,
+  });
+  assert.deepEqual(frame.session.restore, shortened);
+  const closed = nextSettingsFrame({ expanded: true, settings: false, open, session: frame.session, work });
+  assert.deepEqual(closed.size, shortened);
+  const fromCollapsed = nextSettingsFrame({
+    expanded: true, settings: true, open, lastAsked: { width: 354, height: 270 }, measured: { width: 354, height: 270 },
+    session: null, work, wasExpanded: false,
+  });
+  assert.deepEqual(fromCollapsed.session.restore, open);
+});
+
+test('a drag before Settings is the place collapse returns to', () => {
+  const home = { x: 100, y: 200, shift: 0, above: false, opened: { x: 80, y: 40 } };
+  const stayed = nextHome({ expanded: true, home, here: { x: 80, y: 40, shift: 0, above: false }, opened: { x: 70, y: 20 } });
+  assert.equal(stayed.x, 100);
+  assert.deepEqual(stayed.opened, { x: 70, y: 20 });
+  const dragged = nextHome({
+    expanded: true, home, here: { x: 400, y: 300, shift: 4, above: true }, opened: { x: 390, y: 280 },
+    kept: { x: 420, y: 510, shift: 4, above: true },
+  });
+  assert.equal(dragged.x, 420);
+  assert.equal(dragged.y, 510);
+  assert.deepEqual(dragged.opened, { x: 390, y: 280 });
+  assert.equal(nextHome({ expanded: false, home, here: { x: 1, y: 2 }, opened: { x: 3, y: 4 } }), null);
 });
 
 test('provider apps sit under the saved list', () => {

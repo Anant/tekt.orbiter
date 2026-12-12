@@ -43,6 +43,7 @@ test('the panel has no dead Sync or Show Grok control', () => {
   assert.equal(panel.includes('settingsTabs.map'), true);
   assert.equal(panel.includes('role="tablist"'), true);
   assert.equal(panel.includes('aria-expanded'), true);
+  assert.equal(panel.includes('settingsTabKey'), true);
   assert.equal(panel.includes('title(id)'), true);
   for (const label of ['Re-sync now', 'Check now', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill']) {
     assert.equal(panel.includes(label), true, label);
