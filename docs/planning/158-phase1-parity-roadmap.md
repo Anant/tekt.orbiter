@@ -42,6 +42,10 @@ Decisions this asks Rahul for (they are also issue specs in Phase 2):
   - *Rules out:* reading a conversation tree just to find artifact names. That route returns
     bodies. Artifact names are read only from list or library endpoints that do not carry bodies,
     or from row fields Orbiter already receives, such as Grok's `latestAssetMetadata`.
+  - *Phase 2 found:* body-free artifact lists exist for Gemini (`jGArJ`), Perplexity
+    (`/rest/assets/search`) and Grok (row fields). They do **not** exist for ChatGPT canvas or
+    Claude artifacts. Their titles live only inside the conversation tree, so for those two
+    providers the T0 route is the official data export (P-7) or a documented gap.
 - **D2: Are message counts T1-acceptable?** Proposed ruling: **yes, when they come from a list row
   or a send-event counter that never touches the text.**
   - *Rules out:* fetching a transcript "only to count it".
@@ -151,7 +155,7 @@ triaged.
 
 | # | Proposal | Type | Why |
 | --- | --- | --- | --- |
-| P-4 | **Named artifacts, T0**: index artifact names and links where a body-free list exists: Claude artifacts and project files, ChatGPT canvas and the image library, Grok assets (`latestAssetMetadata`), Gemini canvas. Gaps are documented, never guessed | clarify (D1) | The new dimension #158 calls out. No reference product has it |
+| P-4 | **Named artifacts, T0**: index artifact names and links where a body-free list exists: Gemini (`jGArJ`), Grok (`latestAssetMetadata`), Perplexity assets. ChatGPT canvas and Claude artifacts come through P-7 exports. Gaps are documented, never guessed | clarify (D1) | The new dimension #158 calls out. No reference product has it |
 | P-5 | **Message activity, T1**: message count and last-message time where list rows carry them, plus an opt-in in-page **send counter** (counts and timestamps only) | clarify (D2) | "Messages sent" parity without crossing principle 2 |
 | P-6 | **Perplexity provider: threads and Spaces**. Refresh #19 with documented endpoints | execute after a signed-in check | All four reference products support Perplexity; Orbiter only launches it |
 | P-7 | **Official data-export import**: ChatGPT `conversations.json`, Claude export, Google Takeout (Gemini), Grok export. Titles, ids, dates and project links are kept; bodies are dropped in the parser, which never writes them | execute | A second source of truth for completeness (#96), and back history for providers whose list endpoints are unverified |
