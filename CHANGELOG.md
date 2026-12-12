@@ -24,8 +24,10 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 - **Chrome and Edge store packages for Orbiter Link** ([#100](https://github.com/Anant/tekt.orbiter/issues/100), [#101](https://github.com/Anant/tekt.orbiter/issues/101), [#89](https://github.com/Anant/tekt.orbiter/issues/89), [#114](https://github.com/Anant/tekt.orbiter/issues/114)).
   `pnpm package:extension` writes `orbiter-link-chrome-v<version>.zip` and
   `orbiter-link-edge-v<version>.zip` with the Firefox-only manifest keys removed, and
-  `LICENSE` and `NOTICE` in each archive. The Firefox `Orbiter-Link-<version>.zip` and `.xpi`
-  stay as they are. A release attaches all four. Nothing is submitted to a store.
+  `LICENSE` and `NOTICE` in each archive. The archives are written in JavaScript, so the
+  build does not need a `zip` command, and a shared output directory keeps every other file.
+  The Firefox `Orbiter-Link-<version>.zip` and `.xpi` stay as they are. A release attaches
+  all four. Nothing is submitted to a store.
 - **Preferences names what a first run still has to do** ([#89](https://github.com/Anant/tekt.orbiter/issues/89), [#94](https://github.com/Anant/tekt.orbiter/issues/94)).
   Connect lists install, pair, import, and an optional assistant step from pairing and the index.
 - **Grok bots import from grok.com** ([#120](https://github.com/Anant/tekt.orbiter/issues/120)).

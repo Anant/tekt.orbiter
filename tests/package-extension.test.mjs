@@ -1,23 +1,25 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { auditSourceManifest, chromiumManifest, packageExtension } from '../scripts/package-extension.mjs';
+import { readZip, writeZip } from '../scripts/zip-store.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const manifestPath = new URL('../browser-extension/manifest.json', import.meta.url);
 const sourceManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 const sourceText = readFileSync(manifestPath, 'utf8');
 
-function zipEntry(zip, name) {
-  return execFileSync('unzip', ['-p', zip, name], { encoding: 'utf8' });
+function zipFiles(zip) {
+  return readZip(readFileSync(zip));
 }
 
-function zipList(zip) {
-  return execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' });
+function zipText(zip, name) {
+  const data = zipFiles(zip).get(name);
+  assert.ok(data, `${name} is missing from ${zip}`);
+  return data.toString('utf8');
 }
 
 function walk(dir, suffix, acc = []) {
@@ -44,10 +46,30 @@ test('the source manifest stays Firefox-shaped and store-short', () => {
   assert.equal(chrome.name, 'Orbiter Link');
 });
 
+test('a deflated zip round-trips names, text, and bytes', () => {
+  const png = readFileSync(new URL('../browser-extension/icons/16.png', import.meta.url));
+  const archive = writeZip([
+    { name: 'manifest.json', data: '{"name":"Orbiter Link"}\n' },
+    { name: 'icons/16.png', data: png },
+  ]);
+  const files = readZip(archive);
+  assert.deepEqual([...files.keys()], ['manifest.json', 'icons/16.png']);
+  assert.equal(files.get('manifest.json').toString('utf8'), '{"name":"Orbiter Link"}\n');
+  assert.equal(files.get('icons/16.png').equals(png), true);
+  assert.throws(() => writeZip([{ name: '../secret', data: 'no' }]), /relative path/);
+});
+
 test('store zips drop Firefox keys and the Firefox zip keeps them', () => {
   const outDir = mkdtempSync(join(tmpdir(), 'orbiter-link-pkg-'));
+  const keeper = join(outDir, 'Orbiter_0.3.0_amd64.tar.gz');
+  writeFileSync(keeper, 'installer-bytes');
   const before = readFileSync(manifestPath);
   const built = packageExtension({ root: repo, outDir });
+  assert.equal(readFileSync(keeper, 'utf8'), 'installer-bytes');
+  writeFileSync(built.firefoxZip, 'stale-archive');
+  packageExtension({ root: repo, outDir });
+  assert.equal(readFileSync(keeper, 'utf8'), 'installer-bytes');
+  assert.equal(zipFiles(built.firefoxZip).has('manifest.json'), true);
   assert.equal(readFileSync(manifestPath).equals(before), true);
   assert.equal(built.version, sourceManifest.version);
   assert.match(built.firefoxZip, /Orbiter-Link-[\d.]+\.zip$/);
@@ -59,24 +81,24 @@ test('store zips drop Firefox keys and the Firefox zip keeps them', () => {
   const license = readFileSync(new URL('../LICENSE', import.meta.url), 'utf8');
   const notice = readFileSync(new URL('../NOTICE', import.meta.url), 'utf8');
   for (const zip of [built.firefoxZip, built.chromeZip, built.edgeZip]) {
-    const listing = zipList(zip);
-    assert.match(listing, /^manifest\.json$/m);
-    assert.match(listing, /^LICENSE$/m);
-    assert.match(listing, /^NOTICE$/m);
-    assert.match(listing, /^icons\/128\.png$/m);
-    assert.equal(listing.split('\n').some(line => line.startsWith('.')), false);
-    assert.equal(zipEntry(zip, 'LICENSE'), license);
-    assert.equal(zipEntry(zip, 'NOTICE'), notice);
+    const names = [...zipFiles(zip).keys()];
+    assert.equal(names.includes('manifest.json'), true);
+    assert.equal(names.includes('LICENSE'), true);
+    assert.equal(names.includes('NOTICE'), true);
+    assert.equal(names.includes('icons/128.png'), true);
+    assert.equal(names.some(name => name.startsWith('.')), false);
+    assert.equal(zipText(zip, 'LICENSE'), license);
+    assert.equal(zipText(zip, 'NOTICE'), notice);
   }
 
-  const firefox = JSON.parse(zipEntry(built.firefoxZip, 'manifest.json'));
-  assert.equal(zipEntry(built.firefoxZip, 'manifest.json'), sourceText);
+  const firefox = JSON.parse(zipText(built.firefoxZip, 'manifest.json'));
+  assert.equal(zipText(built.firefoxZip, 'manifest.json'), sourceText);
   assert.equal(firefox.browser_specific_settings.gecko.id, 'orbit@anant.us');
   assert.deepEqual(firefox.background.scripts, ['background.js']);
   assert.equal(firefox.background.service_worker, 'background.js');
 
   for (const zip of [built.chromeZip, built.edgeZip]) {
-    const manifest = JSON.parse(zipEntry(zip, 'manifest.json'));
+    const manifest = JSON.parse(zipText(zip, 'manifest.json'));
     assert.equal(Object.hasOwn(manifest, 'browser_specific_settings'), false);
     assert.equal(Object.hasOwn(manifest.background, 'scripts'), false);
     assert.equal(manifest.background.service_worker, 'background.js');

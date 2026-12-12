@@ -4,11 +4,10 @@
 // browser_specific_settings.gecko and background.scripts. Chrome and Edge reject
 // those keys, so their zips are a copy with the keys removed. The two store zips
 // are the same bytes: Edge has no separate tree. Nothing here is uploaded to a store.
-import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { writeZip } from './zip-store.mjs';
 
 export const DESCRIPTION_LIMIT = 132;
 export const HOST_PERMISSIONS = [
@@ -96,28 +95,37 @@ function requireFile(path, label) {
   if (!existsSync(path)) throw Error(`${label} is missing (${path}).`);
 }
 
-function fillStage(stage, extensionDir, root, manifestText) {
-  rmSync(stage, { recursive: true, force: true });
-  mkdirSync(stage, { recursive: true });
-  cpSync(extensionDir, stage, {
-    recursive: true,
-    filter(src) {
-      return !basename(src).startsWith('.');
-    },
-  });
-  writeFileSync(join(stage, 'manifest.json'), manifestText);
-  copyFileSync(join(root, 'LICENSE'), join(stage, 'LICENSE'));
-  copyFileSync(join(root, 'NOTICE'), join(stage, 'NOTICE'));
+function extensionEntries(extensionDir, manifestText) {
+  const entries = [];
+  function walk(dir, prefix) {
+    const listing = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    for (const entry of listing) {
+      if (entry.name.startsWith('.')) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full, rel);
+      else if (rel === 'manifest.json') entries.push({ name: rel, data: Buffer.from(manifestText, 'utf8') });
+      else entries.push({ name: rel, data: readFileSync(full) });
+    }
+  }
+  walk(extensionDir, '');
+  if (!entries.some(entry => entry.name === 'manifest.json')) {
+    throw Error('browser-extension/manifest.json was not packaged.');
+  }
+  return entries;
 }
 
-function zipStage(stage, zipPath) {
-  try {
-    execFileSync('zip', ['-qr', zipPath, '.'], { cwd: stage });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw Error(`Could not zip ${basename(zipPath)}: ${message}`);
-  }
-  if (!existsSync(zipPath)) throw Error(`zip did not write ${zipPath}.`);
+function archiveEntries(extensionDir, root, manifestText) {
+  return [
+    ...extensionEntries(extensionDir, manifestText),
+    { name: 'LICENSE', data: readFileSync(join(root, 'LICENSE')) },
+    { name: 'NOTICE', data: readFileSync(join(root, 'NOTICE')) },
+  ];
+}
+
+function writeArchive(path, entries) {
+  writeFileSync(path, writeZip(entries));
+  if (!existsSync(path)) throw Error(`The archive was not written (${path}).`);
 }
 
 export function packageExtension({ root = repoRoot(), outDir } = {}) {
@@ -131,23 +139,18 @@ export function packageExtension({ root = repoRoot(), outDir } = {}) {
   requireFile(join(root, 'LICENSE'), 'LICENSE');
   requireFile(join(root, 'NOTICE'), 'NOTICE');
   const names = extensionAssetNames(manifest.version);
-  rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
-  const stage = mkdtempSync(join(tmpdir(), 'orbiter-link-'));
   const firefoxZip = join(outDir, names.firefoxZip);
   const firefoxXpi = join(outDir, names.firefoxXpi);
   const chromeZip = join(outDir, names.chromeZip);
   const edgeZip = join(outDir, names.edgeZip);
-  try {
-    fillStage(stage, extensionDir, root, manifestText);
-    zipStage(stage, firefoxZip);
-    copyFileSync(firefoxZip, firefoxXpi);
-    fillStage(stage, extensionDir, root, `${JSON.stringify(chromiumManifest(manifest), null, 2)}\n`);
-    zipStage(stage, chromeZip);
-    copyFileSync(chromeZip, edgeZip);
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
+  // Only these four. A shared release directory also holds installers.
+  for (const file of [firefoxZip, firefoxXpi, chromeZip, edgeZip]) rmSync(file, { force: true });
+  const firefoxEntries = archiveEntries(extensionDir, root, manifestText);
+  writeArchive(firefoxZip, firefoxEntries);
+  copyFileSync(firefoxZip, firefoxXpi);
+  writeArchive(chromeZip, archiveEntries(extensionDir, root, `${JSON.stringify(chromiumManifest(manifest), null, 2)}\n`));
+  copyFileSync(chromeZip, edgeZip);
   if (readFileSync(manifestPath, 'utf8') !== manifestText) {
     throw Error('Packaging rewrote browser-extension/manifest.json.');
   }
