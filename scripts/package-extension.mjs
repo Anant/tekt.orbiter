@@ -1,0 +1,172 @@
+// Builds the Orbiter Link archives for a release.
+//
+// Orbiter-Link-<version>.zip and .xpi keep the Firefox manifest, including
+// browser_specific_settings.gecko and background.scripts. Chrome and Edge reject
+// those keys, so their zips are a copy with the keys removed. The two store zips
+// are the same bytes: Edge has no separate tree. Nothing here is uploaded to a store.
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { writeZip } from './zip-store.mjs';
+
+export const DESCRIPTION_LIMIT = 132;
+export const HOST_PERMISSIONS = [
+  'http://127.0.0.1/*',
+  'https://claude.ai/*',
+  'https://chatgpt.com/*',
+  'https://grok.com/*',
+  'wss://grok.com/*',
+  'https://gemini.google.com/*',
+  'https://copilot.microsoft.com/*',
+];
+
+function repoRoot() {
+  return join(dirname(fileURLToPath(import.meta.url)), '..');
+}
+
+export function extensionAssetNames(version) {
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/.test(String(version))) {
+    throw Error(`Extension version "${version}" cannot be used in a package name.`);
+  }
+  return {
+    firefoxZip: `Orbiter-Link-${version}.zip`,
+    firefoxXpi: `Orbiter-Link-${version}.xpi`,
+    chromeZip: `orbiter-link-chrome-v${version}.zip`,
+    edgeZip: `orbiter-link-edge-v${version}.zip`,
+  };
+}
+
+/** The source manifest, before any store zip strips Firefox keys. */
+export function auditSourceManifest(manifest) {
+  if (manifest?.name !== 'Orbiter Link') {
+    throw Error(`Extension name is "${manifest?.name ?? ''}", not Orbiter Link.`);
+  }
+  const description = String(manifest?.description ?? '');
+  if (!description || description.length > DESCRIPTION_LIMIT) {
+    throw Error(`Extension description is ${description.length} characters. Chrome Web Store allows ${DESCRIPTION_LIMIT}.`);
+  }
+  const permissions = Array.isArray(manifest.permissions) ? [...manifest.permissions].sort() : [];
+  if (permissions.join(',') !== 'activeTab,scripting,storage') {
+    throw Error(`Extension permissions are ${permissions.join(',') || 'missing'}. Expected activeTab, scripting, storage.`);
+  }
+  const hosts = Array.isArray(manifest.optional_host_permissions) ? manifest.optional_host_permissions : [];
+  const expected = new Set(HOST_PERMISSIONS);
+  const actual = new Set(hosts);
+  if (hosts.length !== actual.size) throw Error('A host permission is listed twice.');
+  for (const host of actual) {
+    if (!expected.has(host)) {
+      throw Error(`Unexpected host permission ${host}. A store package cannot gain a host without a written justification.`);
+    }
+  }
+  for (const host of expected) {
+    if (!actual.has(host)) throw Error(`Missing host permission ${host}.`);
+  }
+  if (manifest.browser_specific_settings?.gecko?.id !== 'orbit@anant.us') {
+    throw Error('Firefox id is not orbit@anant.us.');
+  }
+  if (manifest.background?.service_worker !== 'background.js') {
+    throw Error('background.service_worker is not background.js.');
+  }
+  const scripts = manifest.background?.scripts;
+  if (!Array.isArray(scripts) || scripts.length !== 1 || scripts[0] !== 'background.js') {
+    throw Error('Firefox background.scripts is not [background.js].');
+  }
+  if (manifest.background?.type !== 'module') throw Error('background.type is not module.');
+  for (const size of ['16', '32', '48', '128']) {
+    if (manifest.icons?.[size] !== `icons/${size}.png`) throw Error(`Icon ${size} is not icons/${size}.png.`);
+  }
+  if (manifest.manifest_version !== 3 || manifest.update_url) {
+    throw Error('The extension is not a Manifest V3 package without an update_url.');
+  }
+}
+
+/** Chrome and Edge package. Drops Firefox-only keys and leaves the service worker. */
+export function chromiumManifest(manifest) {
+  const next = structuredClone(manifest);
+  delete next.browser_specific_settings;
+  if (next.background) delete next.background.scripts;
+  if (next.browser_specific_settings || next.background?.scripts || next.background?.service_worker !== 'background.js') {
+    throw Error('Chromium manifest still has Firefox keys, or it lost background.service_worker.');
+  }
+  return next;
+}
+
+function requireFile(path, label) {
+  if (!existsSync(path)) throw Error(`${label} is missing (${path}).`);
+}
+
+function extensionEntries(extensionDir, manifestText) {
+  const entries = [];
+  function walk(dir, prefix) {
+    const listing = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    for (const entry of listing) {
+      if (entry.name.startsWith('.')) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full, rel);
+      else if (rel === 'manifest.json') entries.push({ name: rel, data: Buffer.from(manifestText, 'utf8') });
+      else entries.push({ name: rel, data: readFileSync(full) });
+    }
+  }
+  walk(extensionDir, '');
+  if (!entries.some(entry => entry.name === 'manifest.json')) {
+    throw Error('browser-extension/manifest.json was not packaged.');
+  }
+  return entries;
+}
+
+function archiveEntries(extensionDir, root, manifestText) {
+  return [
+    ...extensionEntries(extensionDir, manifestText),
+    { name: 'LICENSE', data: readFileSync(join(root, 'LICENSE')) },
+    { name: 'NOTICE', data: readFileSync(join(root, 'NOTICE')) },
+  ];
+}
+
+function writeArchive(path, entries) {
+  writeFileSync(path, writeZip(entries));
+  if (!existsSync(path)) throw Error(`The archive was not written (${path}).`);
+}
+
+export function packageExtension({ root = repoRoot(), outDir } = {}) {
+  if (!outDir) throw Error('Pass an output directory for the Orbiter Link packages.');
+  const extensionDir = join(root, 'browser-extension');
+  const manifestPath = join(extensionDir, 'manifest.json');
+  const manifestText = readFileSync(manifestPath, 'utf8');
+  const manifest = JSON.parse(manifestText);
+  auditSourceManifest(manifest);
+  for (const size of ['16', '32', '48', '128']) requireFile(join(extensionDir, 'icons', `${size}.png`), `Icon ${size}`);
+  requireFile(join(root, 'LICENSE'), 'LICENSE');
+  requireFile(join(root, 'NOTICE'), 'NOTICE');
+  const names = extensionAssetNames(manifest.version);
+  mkdirSync(outDir, { recursive: true });
+  const firefoxZip = join(outDir, names.firefoxZip);
+  const firefoxXpi = join(outDir, names.firefoxXpi);
+  const chromeZip = join(outDir, names.chromeZip);
+  const edgeZip = join(outDir, names.edgeZip);
+  // Only these four. A shared release directory also holds installers.
+  for (const file of [firefoxZip, firefoxXpi, chromeZip, edgeZip]) rmSync(file, { force: true });
+  const firefoxEntries = archiveEntries(extensionDir, root, manifestText);
+  writeArchive(firefoxZip, firefoxEntries);
+  copyFileSync(firefoxZip, firefoxXpi);
+  writeArchive(chromeZip, archiveEntries(extensionDir, root, `${JSON.stringify(chromiumManifest(manifest), null, 2)}\n`));
+  copyFileSync(chromeZip, edgeZip);
+  if (readFileSync(manifestPath, 'utf8') !== manifestText) {
+    throw Error('Packaging rewrote browser-extension/manifest.json.');
+  }
+  return {
+    version: manifest.version,
+    outDir,
+    firefoxZip,
+    firefoxXpi,
+    chromeZip,
+    edgeZip,
+  };
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  const outDir = resolve(process.argv[2] || join(repoRoot(), 'dist-extension'));
+  const built = packageExtension({ outDir });
+  for (const file of [built.firefoxZip, built.firefoxXpi, built.chromeZip, built.edgeZip]) console.log(file);
+}
