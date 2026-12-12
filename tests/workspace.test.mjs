@@ -58,14 +58,26 @@ test('an untouched pin on the server is not overwritten by a stale copy', () => 
   assert.deepEqual(merged.removed, []);
 });
 
-test('a local deletion is sent, and a server deletion of an untouched entry is not resurrected', () => {
-  const baseline = { items: [chat('keep'), chat('gone'), chat('mine'), chat('stale')], settings };
-  const local = { items: [chat('keep'), chat('mine', { title: 'Renamed' }), chat('stale')], settings };
+test('opening a chat the other window deleted does not bring it back', () => {
+  const baseline = { items: [chat('keep'), chat('gone')], settings };
+  const local = { items: [chat('keep'), chat('gone', { updated: 50, title: 'Renamed' })], settings };
   const fresh = { items: [chat('keep', { pinned: true })], settings };
-  const merged = mergeWorkspace(baseline, local, fresh, ['gone']);
-  assert.deepEqual(merged.removed, ['gone']);
-  assert.deepEqual(merged.items.map(item => item.id), ['mine']);
-  assert.equal(merged.items[0].title, 'Renamed');
+  const merged = mergeWorkspace(baseline, local, fresh, []);
+  assert.deepEqual(merged.items, []);
+  assert.deepEqual(merged.removed, []);
+});
+
+test('a launcher switch keeps the other window\'s switch', () => {
+  const baseApps = { claude: true, chatgpt: true, grok: true, gemini: true, copilot: true };
+  const baseline = { items: [], settings: { ...settings, apps: baseApps, defaultApp: '', grok: true } };
+  const local = { items: [], settings: { ...settings, apps: { ...baseApps, gemini: false }, defaultApp: '', grok: true } };
+  const fresh = { items: [], settings: { ...settings, apps: { ...baseApps, copilot: false }, defaultApp: 'copilot', grok: true } };
+  const merged = mergeWorkspace(baseline, local, fresh, []);
+  assert.equal(merged.settings.apps.gemini, false);
+  assert.equal(merged.settings.apps.copilot, false);
+  assert.equal(merged.settings.apps.claude, true);
+  assert.equal(merged.settings.grok, true);
+  assert.equal(merged.settings.defaultApp, '');
 });
 
 test('a new entry is sent, and a changed setting is the only setting sent', () => {

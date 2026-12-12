@@ -37,10 +37,29 @@ export function sourceCaption(source) {
   return '';
 }
 
+const LAUNCH = ['claude', 'chatgpt', 'grok', 'gemini', 'copilot'];
+
+function plainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** The same repair `appSettings` applies: one app stays on, and the default has to be one that is on. */
+function launcherChoice(settings) {
+  const stored = settings?.apps;
+  const hasStored = plainObject(stored);
+  const apps = {};
+  for (const id of LAUNCH) apps[id] = hasStored ? stored[id] !== false : true;
+  if (LAUNCH.every(id => !apps[id])) apps.claude = true;
+  const requested = typeof settings?.defaultApp === 'string' ? settings.defaultApp : '';
+  const defaultApp = LAUNCH.includes(requested) && apps[requested] === true ? requested : '';
+  return { apps, defaultApp, grok: apps.grok };
+}
+
 /**
  * What this window actually changed, laid over the workspace as it is now.
- * An untouched pin, note, folder, or setting is left out, so a stale copy cannot put it back.
- * An entry the server no longer has is left out too, unless this window just created it.
+ * An untouched pin, note, folder, or launcher switch is left out, so a stale copy cannot put it back.
+ * An entry that was already here and is gone now stays gone, even if this window opened it.
+ * A new entry is still written.
  */
 export function mergeWorkspace(baseline, local, fresh, removed = []) {
   const gone = new Set((removed || []).filter(id => typeof id === 'string' && id));
@@ -52,21 +71,57 @@ export function mergeWorkspace(baseline, local, fresh, removed = []) {
     const base = baseById.get(item.id);
     const server = freshById.get(item.id);
     if (!server) {
-      // A copy this window has not touched must not bring back an entry that was deleted.
-      // A new entry, or one this window has since edited, is still this window's write.
-      if (!base || canonical(base) !== canonical(item)) items.push(item);
+      if (!base) items.push(item);
       continue;
     }
     if (base && canonical(base) === canonical(item)) continue;
     items.push(base ? overlay(base, item, server) : item);
   }
+  return { items, settings: mergeSettings(baseline?.settings, local?.settings, fresh?.settings), removed: [...gone] };
+}
+
+function mergeSettings(baseSettings = {}, localSettings = {}, freshSettings = {}) {
   const settings = {};
-  const baseSettings = baseline?.settings || {};
-  const localSettings = local?.settings || {};
+  const launch = new Set(['apps', 'defaultApp', 'grok']);
   for (const key of Object.keys(localSettings)) {
-    if (canonical(localSettings[key]) !== canonical(baseSettings[key])) settings[key] = localSettings[key];
+    if (launch.has(key) || key === 'storage') continue;
+    if (canonical(localSettings[key]) === canonical(baseSettings[key])) continue;
+    if (plainObject(localSettings[key]) && plainObject(baseSettings[key])) {
+      const merged = plainObject(freshSettings[key]) ? { ...freshSettings[key] } : {};
+      let changed = false;
+      for (const child of new Set([...Object.keys(localSettings[key]), ...Object.keys(baseSettings[key])])) {
+        if (canonical(localSettings[key][child]) !== canonical(baseSettings[key][child])) {
+          merged[child] = localSettings[key][child];
+          changed = true;
+        }
+      }
+      if (changed) settings[key] = merged;
+    } else {
+      settings[key] = localSettings[key];
+    }
   }
-  return { items, settings, removed: [...gone] };
+  const baseChoice = launcherChoice(baseSettings);
+  const localChoice = launcherChoice(localSettings);
+  const freshChoice = launcherChoice(freshSettings);
+  const apps = { ...freshChoice.apps };
+  let touched = false;
+  for (const id of LAUNCH) {
+    if (localChoice.apps[id] !== baseChoice.apps[id]) {
+      apps[id] = localChoice.apps[id];
+      touched = true;
+    }
+  }
+  if (LAUNCH.every(id => !apps[id])) apps.claude = true;
+  const picked = localChoice.defaultApp !== baseChoice.defaultApp ? localChoice.defaultApp : freshChoice.defaultApp;
+  const defaultApp = apps[picked] === true ? picked : '';
+  if (localChoice.defaultApp !== baseChoice.defaultApp) touched = true;
+  const next = { apps, defaultApp, grok: apps.grok === true };
+  if (touched && canonical(next) !== canonical(freshChoice)) {
+    settings.apps = next.apps;
+    settings.defaultApp = next.defaultApp;
+    settings.grok = next.grok;
+  }
+  return settings;
 }
 
 function overlay(base, local, server) {

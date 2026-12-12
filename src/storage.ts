@@ -3,7 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { appSettings, chatSort, keptTags, validateChatUrl } from './providers.mjs';
 import { pillPlace } from './placement.mjs';
-import { PORTS, mergeWorkspace, previewCaption, sourceCaption, stickBackend, watchChanges } from './workspace.mjs';
+import { PORTS, canonical, previewCaption, sourceCaption, stickBackend, watchChanges } from './workspace.mjs';
 export type Data = { items: Item[]; settings: Settings };
 const fresh = appSettings(undefined);
 export const emptyData: Data = { items: [], settings: { grok: fresh.grok, compact: false, robot: true, apps: fresh.apps, defaultApp: '', pillPlace: 'cursor', chatSort: 'recent' } };
@@ -135,16 +135,11 @@ export async function saveData(data: Data, removed: string[] = []) {
 }
 
 async function saveHttp(port: number, data: Data, removed: string[]) {
-  let fresh: Data;
-  try {
-    fresh = await readHttp(port);
-  } catch {
-    throw Error('Orbiter could not read the workspace, so the change was not saved.');
-  }
-  const merged = mergeWorkspace(baseline ?? data, data, fresh, removed) as { items: Item[]; settings: Partial<Settings>; removed: string[] };
-  if (!merged.items.length && !Object.keys(merged.settings).length && !merged.removed.length) {
+  const base = baseline ?? data;
+  // The service merges this over the row it holds, under its lock. Merging here would use a
+  // workspace that can already be out of date by the time the write arrives.
+  if (!removed.length && canonical(data) === canonical(base)) {
     baseline = data;
-    seen = fresh;
     return;
   }
   const write = crypto.randomUUID();
@@ -154,7 +149,7 @@ async function saveHttp(port: number, data: Data, removed: string[]) {
       method: 'PUT',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json', 'X-Orbiter-Write': write },
-      body: JSON.stringify({ items: merged.items, settings: merged.settings, removed: merged.removed }),
+      body: JSON.stringify({ baseline: base, local: data, removed }),
     });
     if (!response.ok) throw Error('Orbiter could not save the workspace.');
     try { seen = await readHttp(port); } catch { /* The next read will say if the save did not land. */ }

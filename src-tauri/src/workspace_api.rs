@@ -139,6 +139,222 @@ where
     let _ = request.respond(response);
 }
 
+const LAUNCH: &[&str] = &["claude", "chatgpt", "grok", "gemini", "copilot"];
+
+/// What this window changed, laid over the workspace held under the write lock.
+fn merge_document(baseline: &Value, local: &Value, fresh: &Value, removed: &[String]) -> Value {
+    let gone: std::collections::HashSet<&str> = removed.iter().map(String::as_str).collect();
+    let mut items = Vec::new();
+    if let Some(local_items) = local.get("items").and_then(Value::as_array) {
+        for item in local_items {
+            let Some(id) = item
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+            else {
+                continue;
+            };
+            if gone.contains(id) {
+                continue;
+            }
+            let base = find_item(baseline, id);
+            match find_item(fresh, id) {
+                None => {
+                    if base.is_none() {
+                        items.push(item.clone());
+                    }
+                }
+                Some(server) => {
+                    if base.is_some_and(|base| base == item) {
+                        continue;
+                    }
+                    items.push(match base {
+                        Some(base) => overlay(base, item, server),
+                        None => item.clone(),
+                    });
+                }
+            }
+        }
+    }
+    serde_json::json!({
+        "items": items,
+        "settings": merge_settings(baseline.get("settings"), local.get("settings"), fresh.get("settings")),
+    })
+}
+
+fn find_item<'a>(document: &'a Value, id: &str) -> Option<&'a Value> {
+    document
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+        })
+}
+
+fn overlay(base: &Value, local: &Value, server: &Value) -> Value {
+    let mut next = server.clone();
+    let Some(object) = next.as_object_mut() else {
+        return local.clone();
+    };
+    let mut keys: Vec<String> = base
+        .as_object()
+        .map(|entries| entries.keys().cloned().collect())
+        .unwrap_or_default();
+    if let Some(entries) = local.as_object() {
+        for key in entries.keys() {
+            if !keys.iter().any(|have| have == key) {
+                keys.push(key.clone());
+            }
+        }
+    }
+    for key in keys {
+        if key == "id" {
+            continue;
+        }
+        let local_value = local.get(&key);
+        if local_value != base.get(&key) {
+            match local_value {
+                Some(value) => {
+                    object.insert(key, value.clone());
+                }
+                None => {
+                    object.remove(&key);
+                }
+            }
+        }
+    }
+    next
+}
+
+fn launcher_choice(settings: Option<&Value>) -> Value {
+    let empty = Value::Null;
+    let settings = settings.unwrap_or(&empty);
+    let stored = settings.get("apps").and_then(Value::as_object);
+    let mut apps = serde_json::Map::new();
+    for id in LAUNCH {
+        let on = match stored {
+            Some(stored) => !matches!(stored.get(*id), Some(Value::Bool(false))),
+            None => true,
+        };
+        apps.insert((*id).to_string(), Value::Bool(on));
+    }
+    if LAUNCH.iter().all(|id| apps[*id] == Value::Bool(false)) {
+        apps.insert("claude".into(), Value::Bool(true));
+    }
+    let requested = settings
+        .get("defaultApp")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let default_app = if LAUNCH.contains(&requested) && apps[requested] == Value::Bool(true) {
+        requested
+    } else {
+        ""
+    };
+    serde_json::json!({
+        "apps": apps,
+        "defaultApp": default_app,
+        "grok": apps["grok"] == Value::Bool(true),
+    })
+}
+
+fn merge_settings(base: Option<&Value>, local: Option<&Value>, fresh: Option<&Value>) -> Value {
+    let empty = Value::Object(serde_json::Map::new());
+    let base = base.unwrap_or(&empty);
+    let local = local.unwrap_or(&empty);
+    let fresh = fresh.unwrap_or(&empty);
+    let mut settings = serde_json::Map::new();
+    if let Some(local_object) = local.as_object() {
+        for (key, local_value) in local_object {
+            if matches!(key.as_str(), "apps" | "defaultApp" | "grok" | "storage") {
+                continue;
+            }
+            let base_value = base.get(key);
+            if Some(local_value) == base_value {
+                continue;
+            }
+            if let (Some(local_children), Some(base_children)) = (
+                local_value.as_object(),
+                base_value.and_then(Value::as_object),
+            ) {
+                let mut merged = fresh
+                    .get(key)
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut changed = false;
+                let mut children: Vec<String> = local_children.keys().cloned().collect();
+                for child in base_children.keys() {
+                    if !children.iter().any(|have| have == child) {
+                        children.push(child.clone());
+                    }
+                }
+                for child in children {
+                    let local_child = local_children.get(&child);
+                    if local_child != base_children.get(&child) {
+                        changed = true;
+                        match local_child {
+                            Some(value) => {
+                                merged.insert(child, value.clone());
+                            }
+                            None => {
+                                merged.remove(&child);
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    settings.insert(key.clone(), Value::Object(merged));
+                }
+            } else {
+                settings.insert(key.clone(), local_value.clone());
+            }
+        }
+    }
+    let base_choice = launcher_choice(Some(base));
+    let local_choice = launcher_choice(Some(local));
+    let fresh_choice = launcher_choice(Some(fresh));
+    let mut apps = fresh_choice["apps"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let mut touched = false;
+    for id in LAUNCH {
+        if local_choice["apps"][*id] != base_choice["apps"][*id] {
+            apps.insert((*id).into(), local_choice["apps"][*id].clone());
+            touched = true;
+        }
+    }
+    if LAUNCH.iter().all(|id| apps[*id] == Value::Bool(false)) {
+        apps.insert("claude".into(), Value::Bool(true));
+    }
+    let local_default = local_choice["defaultApp"].as_str().unwrap_or("");
+    let base_default = base_choice["defaultApp"].as_str().unwrap_or("");
+    let fresh_default = fresh_choice["defaultApp"].as_str().unwrap_or("");
+    if local_default != base_default {
+        touched = true;
+    }
+    let picked = if local_default != base_default {
+        local_default
+    } else {
+        fresh_default
+    };
+    let default_app = if apps.get(picked).is_some_and(|on| *on == Value::Bool(true)) {
+        picked
+    } else {
+        ""
+    };
+    let grok = apps.get("grok") == Some(&Value::Bool(true));
+    let next = serde_json::json!({ "apps": apps, "defaultApp": default_app, "grok": grok });
+    if touched && next != fresh_choice {
+        settings.insert("apps".into(), next["apps"].clone());
+        settings.insert("defaultApp".into(), next["defaultApp"].clone());
+        settings.insert("grok".into(), next["grok"].clone());
+    }
+    Value::Object(settings)
+}
+
 /// Writes, then drops the database lock, then tells the window. The window's own read must not
 /// wait on this request, and this request must not wait on the window.
 fn put_workspace<N>(
@@ -162,9 +378,17 @@ where
     }
     let mut value: Value =
         serde_json::from_str(&body).map_err(|_| "Could not read that workspace.".to_string())?;
-    if !value["items"].is_array() {
+    let merged = value
+        .get("local")
+        .filter(|local| local["items"].is_array())
+        .cloned();
+    if merged.is_none() && !value["items"].is_array() {
         return Err("Invalid workspace data".into());
     }
+    let baseline = value
+        .get("baseline")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({ "items": [], "settings": {} }));
     let removed = value
         .get("removed")
         .and_then(Value::as_array)
@@ -176,13 +400,21 @@ where
         .unwrap_or_default();
     if let Some(object) = value.as_object_mut() {
         object.remove("removed");
+        object.remove("baseline");
+        object.remove("local");
     }
     let changed = {
         let db = db
             .lock()
             .map_err(|_| "Orbiter could not reach its own storage.".to_string())?;
         let before = store::load_value(&db)?;
-        store::save_window(&db, &value, &removed)?;
+        // The client's picture of the row can already be stale. Merge against the row this
+        // lock is holding, then write, before any other save can land in between.
+        let document = match &merged {
+            Some(local) => merge_document(&baseline, local, &before, &removed),
+            None => value,
+        };
+        store::save_window(&db, &document, &removed)?;
         let after = store::load_value(&db)?;
         (before != after).then_some(after)
     };
@@ -382,6 +614,70 @@ mod tests {
         assert!(!app_origin("https://tauri.localhost.evil.com"));
         assert!(!app_origin("http://user:secret@127.0.0.1:1420"));
         assert!(!app_origin("http://127.0.0.1:1420/workspace"));
+    }
+
+    #[test]
+    fn an_open_keeps_a_newer_pin_and_does_not_restore_a_deleted_chat() {
+        let item = |id: &str, pinned: bool, updated: i64, title: &str| {
+            serde_json::json!({
+                "id": id,
+                "type": "chat",
+                "title": title,
+                "provider": "claude",
+                "url": format!("https://claude.ai/chat/{id}"),
+                "pinned": pinned,
+                "updated": updated,
+                "note": "",
+                "folder": ""
+            })
+        };
+        let apps = serde_json::json!({
+            "claude": true, "chatgpt": true, "grok": true, "gemini": true, "copilot": true
+        });
+        let baseline = serde_json::json!({
+            "items": [item("c1", false, 4, "Budget"), item("gone", false, 4, "Old")],
+            "settings": { "apps": apps, "defaultApp": "", "grok": true, "robot": true }
+        });
+        let mut local_apps = apps.clone();
+        local_apps["gemini"] = serde_json::json!(false);
+        let local = serde_json::json!({
+            "items": [item("c1", false, 50, "Budget"), item("gone", false, 80, "Renamed")],
+            "settings": { "apps": local_apps, "defaultApp": "", "grok": true, "robot": true }
+        });
+        let mut fresh_apps = apps.clone();
+        fresh_apps["copilot"] = serde_json::json!(false);
+        let mut pinned = item("c1", true, 4, "Budget");
+        pinned["note"] = serde_json::json!("keep");
+        let fresh = serde_json::json!({
+            "items": [pinned],
+            "settings": { "apps": fresh_apps, "defaultApp": "copilot", "grok": true, "robot": true }
+        });
+        let merged = merge_document(&baseline, &local, &fresh, &[]);
+        assert_eq!(merged["items"].as_array().unwrap().len(), 1);
+        assert_eq!(merged["items"][0]["id"], "c1");
+        assert_eq!(merged["items"][0]["pinned"], true);
+        assert_eq!(merged["items"][0]["updated"], 50);
+        assert_eq!(merged["items"][0]["note"], "keep");
+        assert_eq!(merged["settings"]["apps"]["gemini"], false);
+        assert_eq!(merged["settings"]["apps"]["copilot"], false);
+        assert_eq!(merged["settings"]["apps"]["claude"], true);
+        assert_eq!(merged["settings"]["defaultApp"], "");
+        assert_eq!(merged["settings"]["grok"], true);
+        assert!(merged["settings"].get("robot").is_none());
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        store::save_window(&conn, &fresh, &[]).unwrap();
+        store::save_window(&conn, &merged, &[]).unwrap();
+        let stored = store::load_value(&conn).unwrap();
+        assert_eq!(stored["items"][0]["pinned"], true);
+        assert_eq!(stored["items"][0]["updated"], 50);
+        assert!(stored["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["id"] != "gone"));
     }
 
     #[test]
