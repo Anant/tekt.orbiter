@@ -2,6 +2,7 @@ node_modules/
 .manage/.sync-state.json
 dist/
 dist-release/
+dist-extension/
 src-tauri/target/
 src-tauri/gen/
 docs/screenshots/frames*/

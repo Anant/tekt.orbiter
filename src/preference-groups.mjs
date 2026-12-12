@@ -251,6 +251,78 @@ export function copiedValue(link, action) {
   return null;
 }
 
+function setupCount(value) {
+  const n = Math.trunc(Number(value));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function setupStep(id, done, label, detail, optional = false) {
+  return { id, done, label, detail, optional };
+}
+
+function assistantStep() {
+  return setupStep(
+    'assistant',
+    null,
+    'Connect an assistant',
+    'Optional. Connect with Claude copies the previous config, then adds Orbiter. Other local clients use Copy connection JSON.',
+    true,
+  );
+}
+
+/** What a first run still has to do. Pairing is the only sign Orbiter Link is installed:
+ *  the app cannot see an extension that has not paired. The assistant step stays optional
+ *  because this does not read Claude Desktop's file. */
+export function setupSteps(state = {}) {
+  const native = !!state.native;
+  const service = !!state.service;
+  const paired = !!state.paired;
+  const chats = setupCount(state.chats);
+  const projects = setupCount(state.projects);
+  const saved = chats + projects;
+  const indexed = saved > 0 ? indexLine({ chats, projects }) : '';
+  if (!native) {
+    return [
+      setupStep('install', null, 'Install Orbiter Link', 'Load Orbiter Link from the desktop app.'),
+      setupStep('pair', null, 'Pair this browser', 'Pairing runs in the desktop app.'),
+      setupStep('import', saved > 0, 'Import existing chats', indexed || 'Nothing indexed yet. Import runs in Orbiter Link, in the desktop app.'),
+      assistantStep(),
+    ];
+  }
+  if (!service) {
+    return [
+      setupStep('install', null, 'Install Orbiter Link', 'The companion service is not running, so Orbiter Link cannot be checked.'),
+      setupStep('pair', null, 'Pair this browser', 'The companion service is not running, so pairing cannot be checked.'),
+      setupStep('import', saved > 0 ? true : null, 'Import existing chats', indexed || 'The index cannot be checked until the companion service is running.'),
+      assistantStep(),
+    ];
+  }
+  return [
+    setupStep('install', paired, 'Install Orbiter Link', paired
+      ? 'Orbiter Link has paired, so it is installed.'
+      : 'Open the install steps and load Orbiter Link in this browser.'),
+    setupStep('pair', paired, 'Pair this browser', paired
+      ? 'This browser is paired.'
+      : 'Choose Pair a browser, then Pair with Orbiter in Orbiter Link.'),
+    setupStep('import', saved > 0, 'Import existing chats', indexed || 'Nothing indexed yet. In Orbiter Link, choose Import existing chats and projects.'),
+    assistantStep(),
+  ];
+}
+
+export function setupLine(steps) {
+  const open = (Array.isArray(steps) ? steps : []).find(step => step && !step.optional && step.done !== true);
+  if (!open) return 'Orbiter Link is paired, and the index has saved chats.';
+  if (open.done === null) return open.detail;
+  return `${open.label}. ${open.detail}`;
+}
+
+export function setupMark(step) {
+  if (step?.optional && step.done == null) return 'Optional.';
+  if (step?.done === true) return 'Done.';
+  if (step?.done == null) return 'Not checked.';
+  return 'To do.';
+}
+
 export async function writeClipboard(text) {
   try {
     if (navigator.clipboard?.writeText) {

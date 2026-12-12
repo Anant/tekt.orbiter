@@ -86,6 +86,14 @@ says nothing has been renamed.
   </tr>
 </table>
 
+## Start here
+
+1. **Install Orbiter** from the table below. The first open can warn you, because these builds are not signed yet. Windows: **More info → Run anyway**. Mac: drag Orbiter to Applications, then **System Settings → Privacy & Security → Open Anyway**.
+2. **Connect Orbiter Link** in the browser you already use. Preferences → **Install Orbiter Link**, load the extension, then **Pair with Orbiter**. The [first-run picture](docs/screenshots/first-run.png) is that screen, and the [popup](docs/screenshots/orbiter-link-popup.png) is the extension.
+3. **Import the chats you already have**, or start a new one. In Orbiter Link, **Import existing chats and projects** fills Find ([import](docs/screenshots/import.png)). New chat asks "Where shall we begin?" and opens the provider's own site. Preferences says "Nothing indexed yet" until a save or an import lands, then it shows the count.
+
+The longer version, including the one-line installer and connecting an assistant, is [INSTALL.md](INSTALL.md).
+
 ## Download
 
 Grab the file for your computer from the **[latest release](https://github.com/Anant/tekt.orbiter/releases/latest)**:
@@ -97,7 +105,8 @@ Grab the file for your computer from the **[latest release](https://github.com/A
 | 🍎 Mac with Intel chip | `Orbiter_…_x64.dmg` |
 | 🐧 Linux (any distro) | `Orbiter_…_amd64.AppImage` |
 | 🐧 Ubuntu / Debian | `Orbiter_…_amd64.deb` |
-| 🔗 Browser extension (Chrome / Edge / Firefox) | `Orbiter-Link-….zip` and `Orbiter-Link-….xpi` — see [Orbiter Link](#orbiter-link-the-browser-extension) |
+| 🔗 Browser extension (load it yourself) | `Orbiter-Link-….zip` and `Orbiter-Link-….xpi` — see [Orbiter Link](#orbiter-link-the-browser-extension) |
+| Chrome / Edge store packages (not submitted) | `orbiter-link-chrome-v….zip` and `orbiter-link-edge-v….zip` |
 
 The installable prerelease (DMG, EXE, MSI, Linux tarball, and a one-line installer, plus the local MCP server) is described in [INSTALL.md](INSTALL.md).
 
@@ -214,7 +223,7 @@ The milestone grouping, proposed for review, is [ROADMAP.md](ROADMAP.md).
 ## Orbiter Link, the browser extension
 
 Orbiter runs a small service on `127.0.0.1` while it is open, and Orbiter Link saves straight into it.
-Every release has it as `Orbiter-Link-<version>.zip`; it is not in the browser stores yet.
+Every release has it as `Orbiter-Link-<version>.zip` (and `.xpi` for Firefox). It is not in the browser stores yet. The same release also carries `orbiter-link-chrome-v<version>.zip` and `orbiter-link-edge-v<version>.zip`, which drop the Firefox-only manifest keys for a later store upload. Load the `Orbiter-Link` zip yourself. Listing copy is in [docs/store/orbiter-link.md](docs/store/orbiter-link.md).
 
 Unzip it into a folder you will keep — every browser here loads the **unzipped folder**, not the
 zip, and deleting the folder uninstalls the extension.

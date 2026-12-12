@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { updaterFeedAction } from './updater-feed.mjs';
 
-const UPDATER_NOTES = 'Stable address for Orbiter\'s update check. Replaced on every release, including prereleases. This is not an installer.';
+export const UPDATER_TITLE = 'Orbiter update manifest';
+export const UPDATER_NOTES = 'Stable address for Orbiter\'s update check. Replaced on every release, including prereleases. This is not an installer.';
 
 function statusOf(gh, args) {
   try {
@@ -39,10 +40,13 @@ export function publishUpdaterFeed({ tag, manifestPath, gh }) {
   const candidate = JSON.parse(readFileSync(manifestPath, 'utf8')).version;
   gh(['release', 'upload', tag, manifestPath, '--clobber']);
   if (statusOf(gh, ['release', 'view', 'updater']) !== 0) {
-    gh(['release', 'create', 'updater', manifestPath, '--prerelease', '--title', 'Orbiter update manifest', '--notes', UPDATER_NOTES]);
+    gh(['release', 'create', 'updater', manifestPath, '--prerelease', '--title', UPDATER_TITLE, '--notes', UPDATER_NOTES]);
     console.error(`Publishing ${candidate} as the updater feed.`);
     return 'create';
   }
+  // Created earlier as "Orbit update manifest". A later publish only replaced latest.json,
+  // so the standing release kept the old title. Set it every time, including a keep.
+  gh(['release', 'edit', 'updater', '--title', UPDATER_TITLE, '--notes', UPDATER_NOTES]);
   const current = feedVersion(gh);
   if (updaterFeedAction(candidate, current) === 'keep') {
     console.error(`Leaving the updater feed at ${current}. ${candidate} is older.`);
