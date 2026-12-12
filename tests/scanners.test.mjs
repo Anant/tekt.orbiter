@@ -2118,6 +2118,66 @@ test('a Gemini chat list that is not a list tries the sidebar before giving up',
   assert.equal(found[0].url, 'https://gemini.google.com/app/side');
 });
 
+test('a bare Gemini page hands its cursor to the classic list', async () => {
+  const payloads = [];
+  const ask = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      const { payload } = geminiBody(posted);
+      payloads.push(payload);
+      const pinned = Array.isArray(payload[2]) && payload[2][0] === 1;
+      if (pinned) return { body: [null, '', []] };
+      if (payload[0] === 20 && payload[1] == null) return { body: { detail: 'retired shape' } };
+      if (payload[0] === 29) return { body: { detail: 'retired shape' } };
+      if (payload[0] === 200) return { body: [null, 'next-1', [['c_tripplan', 'Trip plan']]] };
+      if (payload[0] === 20 && payload[1] === 'next-1') return { body: [null, '', [['c_tripbudget', 'Trip budget']]] };
+      return { body: [null, '', []] };
+    },
+  });
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), ['Trip plan', 'Trip budget']);
+  assert.equal(isIncomplete(found), false);
+  assert.deepEqual(payloads.filter(payload => !Array.isArray(payload[2]) || payload[2][0] !== 1), [
+    [20, null, [0, null, 1]],
+    [29, null, [null, null, 1, null, null, null, null, null, null, 1]],
+    [200],
+    [20, 'next-1', [0, null, 1]],
+  ]);
+});
+
+test('an empty Gemini sidebar still tries the bare list when the classic page was not a list', async () => {
+  const payloads = [];
+  const ask = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      const { payload } = geminiBody(posted);
+      payloads.push(payload[0]);
+      const pinned = Array.isArray(payload[2]) && payload[2][0] === 1;
+      if (pinned) return { body: [null, '', []] };
+      if (payload[0] === 20) return { body: { detail: 'retired shape' } };
+      if (payload[0] === 29) return { body: [null, '', []] };
+      if (payload[0] === 200) return { body: [null, '', [['c_tripplan', 'Trip plan']]] };
+      return { body: [null, '', []] };
+    },
+  });
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => [item.title, item.url]), [
+    ['Trip plan', 'https://gemini.google.com/app/tripplan'],
+  ]);
+  assert.equal(isIncomplete(found), false);
+  assert.deepEqual(payloads, [20, 29, 200, 20]);
+
+  let calls = 0;
+  const slow = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      calls += 1;
+      const { payload } = geminiBody(posted);
+      if (payload[0] === 20) return { body: { detail: 'retired shape' } };
+      throw Error('that service asked us to slow down. Try again in a minute.');
+    },
+  });
+  await assert.rejects(() => scanner('gemini-chats').scan(slow, nothing), /slow down/);
+  assert.equal(calls, 2);
+});
+
 test('a Gemini rate limit does not switch shapes or sweep the gems already refused', async () => {
   let calls = 0;
   const ask = geminiRoutes({

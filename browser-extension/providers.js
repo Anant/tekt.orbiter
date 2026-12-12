@@ -1784,6 +1784,9 @@ async function geminiChatCategory(ask, session, category, allowBare, gems, onPro
   let more = false;
   let failure = null;
   let shape = 'classic';
+  // Set only when the classic payload was not a list. An empty sidebar is then
+  // not proof the account has no chats: the bare [200] list is still tried.
+  let classicUnreadable = false;
   let hitCap = true;
   for (let page = 0; page < SAFETY_PAGES; page += 1) {
     const payload = shape === 'bare'
@@ -1798,6 +1801,7 @@ async function geminiChatCategory(ask, session, category, allowBare, gems, onPro
       const missed = /could not find a list/.test(String(error?.message ?? ''));
       if (allowBare && cursor == null && !slowed(error) && missed) {
         if (shape === 'classic') {
+          classicUnreadable = true;
           shape = 'sidebar';
           continue;
         }
@@ -1819,6 +1823,12 @@ async function geminiChatCategory(ask, session, category, allowBare, gems, onPro
       shape = 'sidebar';
       continue;
     }
+    // The sidebar answered nothing after a classic payload that was not a list.
+    // [200] is still the older list, so an empty sidebar must not skip it.
+    if (shape === 'sidebar' && classicUnreadable && cursor == null && !parsed.cursor && parsed.rows.length === 0) {
+      shape = 'bare';
+      continue;
+    }
     const next = parsed.cursor;
     if (!next) {
       const cap = shape === 'bare' ? 200 : shape === 'sidebar' ? GEMINI_SIDEBAR_PAGE : GEMINI_PAGE;
@@ -1833,6 +1843,8 @@ async function geminiChatCategory(ask, session, category, allowBare, gems, onPro
     }
     used.add(next);
     cursor = next;
+    // [200] is only the first page. The cursor belongs on the classic payload.
+    if (shape === 'bare') shape = 'classic';
     await pause();
   }
   if (hitCap) more = true;
