@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
-import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, lastSyncLine, pairingLine, resyncNotice, writeClipboard } from './preference-groups.mjs';
+import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, lastSyncLine, pairingLine, resyncNotice, settingsSection, settingsTabMove, writeClipboard } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
 import { changeApp, LAUNCH_IDS } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
@@ -19,8 +19,12 @@ const APP_NAMES: Record<LaunchId, string> = { claude: 'Claude', chatgpt: 'ChatGP
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
   version, availableUpdate, updateError, checkNote, checking, checkedAt, updating,
+  section = 'connect', onSection, pairFocus = 0,
   onToggle, onApps, onPlace, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
 }: {
+  section?: string;
+  onSection?: (id: string) => void;
+  pairFocus?: number;
   native: boolean;
   ready: boolean;
   mac: boolean;
@@ -54,10 +58,19 @@ export default function Preferences({
 }) {
   const [now, setNow] = useState(() => Date.now());
   const [reading, setReading] = useState(false);
+  const open = settingsSection(section);
+  const choose = (id: string) => { onSection?.(settingsSection(id)); };
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30000);
     return () => window.clearInterval(timer);
   }, []);
+  useEffect(() => {
+    if (!pairFocus || open !== 'connect') return;
+    const block = document.getElementById('pref-pairing');
+    const target = block?.querySelector<HTMLButtonElement>('button:not([disabled])') ?? block;
+    block?.scrollIntoView({ block: 'nearest' });
+    target?.focus();
+  }, [pairFocus, open]);
   const state = { native, ready, service: !!service, paired: !!service?.paired.length };
   const enabled = (id: string) => controlEnabled(id, state);
   const counted = index ?? countIndex(items);
@@ -113,7 +126,14 @@ export default function Preferences({
               ? `Checked ${ago(checkedAt, now)}. This is the current build.`
               : '';
   return <div className="preferences">
-    <section className="preference-group" aria-labelledby="pref-apps">
+    <div className="pref-tabs" role="tablist" aria-label="Settings" onKeyDown={event => {
+      const next = settingsTabMove(open, event.key);
+      if (!next) return;
+      event.preventDefault();
+      choose(next);
+      queueMicrotask(() => document.getElementById(`pref-tab-${next}`)?.focus());
+    }}>{groups.map(group => <button key={group.id} type="button" role="tab" id={`pref-tab-${group.id}`} aria-selected={open === group.id} aria-controls={`pref-panel-${group.id}`} tabIndex={open === group.id ? 0 : -1} className={open === group.id ? 'selected' : ''} onClick={() => choose(group.id)}>{group.tab}</button>)}</div>
+    {open === 'apps' && <section className="preference-group" role="tabpanel" id="pref-panel-apps" aria-labelledby="pref-tab-apps">
       <h3 id="pref-apps">{title('apps')}</h3>
       <p className="pref-note">Turn a provider on or off. One stays on. One can be the default for a new chat.</p>
       {(LAUNCH_IDS as readonly LaunchId[]).map(id => {
@@ -133,11 +153,11 @@ export default function Preferences({
           </span>
         </div>;
       })}
-    </section>
-    <section className="preference-group" aria-labelledby="pref-connect">
+    </section>}
+    {open === 'connect' && <section className="preference-group" role="tabpanel" id="pref-panel-connect" aria-labelledby="pref-tab-connect">
       <h3 id="pref-connect">{title('connect')}</h3>
       <p className="pref-status" aria-live={pairing > 0 ? 'off' : 'polite'}>{pairingStatus}</p>
-      <div className="pref-actions">
+      <div className="pref-actions" id="pref-pairing" tabIndex={-1}>
         <button type="button" className="outline-button" disabled={!enabled('install-link')} onClick={() => service && onOpen(`http://127.0.0.1:${service.port}/`)}>Open steps</button>
         {pairing > 0
           ? <button type="button" className="outline-button" disabled={!enabled('pair')} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>
@@ -156,8 +176,8 @@ export default function Preferences({
         <button type="button" className="outline-button" disabled={!enabled('connect-claude')} onClick={() => { void invoke<string>('connect_claude_desktop').then(message => onNotice(message)).catch(() => onNotice('Could not connect Claude Desktop.')); }}>Connect with Claude</button>
       </div>
       <p className="pref-note">Connect with Claude adds Orbiter as a local MCP server. The previous config file is copied beside it. Restart Claude Desktop after.</p>
-    </section>
-    <section className="preference-group" aria-labelledby="pref-index">
+    </section>}
+    {open === 'index' && <section className="preference-group" role="tabpanel" id="pref-panel-index" aria-labelledby="pref-tab-index">
       <h3 id="pref-index">{title('index')}</h3>
       <p className="pref-status" aria-live="polite">{native && indexError && !index ? 'The index could not be read.' : indexLine(counted)}</p>
       {!(native && indexError && !index) && <p className="pref-status">{native && indexError ? `${lastSyncLine(counted.last_import, now)} The latest read failed, so this may be stale.` : lastSyncLine(counted.last_import, now)}</p>}
@@ -167,8 +187,8 @@ export default function Preferences({
         <button type="button" className="outline-button" onClick={onExport}>Backup</button>
         <button type="button" className="outline-button" disabled={!enabled('restore')} onClick={onImport}>Restore</button>
       </div>
-    </section>
-    <section className="preference-group" aria-labelledby="pref-updates">
+    </section>}
+    {open === 'updates' && <section className="preference-group" role="tabpanel" id="pref-panel-updates" aria-labelledby="pref-tab-updates">
       <h3 id="pref-updates">{title('updates')}</h3>
       <p className="pref-status">Orbiter {version}</p>
       <p className="pref-status">Channel: {channelLabel(updateChannel(version))}</p>
@@ -178,8 +198,8 @@ export default function Preferences({
         <button type="button" className="outline-button" disabled={!enabled('check-updates') || checking || updating} aria-busy={checking} onClick={onCheck}>{checking ? 'Checking…' : 'Check now'}</button>
         {availableUpdate && <button type="button" className="outline-button" disabled={updating} onClick={onInstall}>{updating ? 'Installing…' : 'Install and restart'}</button>}
       </div>
-    </section>
-    <section className="preference-group" aria-labelledby="pref-about">
+    </section>}
+    {open === 'about' && <section className="preference-group" role="tabpanel" id="pref-panel-about" aria-labelledby="pref-tab-about">
       <h3 id="pref-about">{title('about')}</h3>
       <div className="settings-note"><ShieldCheck size={20} /><p>Orbiter opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
       <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
@@ -187,7 +207,7 @@ export default function Preferences({
       <label className="pill-place"><span>Where that shortcut puts it</span><select aria-label="Where the move shortcut puts the pill" value={pillPlace(settings.pillPlace)} disabled={!enabled('pill-place')} onChange={event => onPlace(pillPlace(event.target.value) as PillPlace)}>{PILL_PLACES.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}</select></label>
       <div className="setting"><span><strong>3D robot</strong><small>The animated robot. Off leaves a flat mark and never loads the 3D renderer.</small></span><button type="button" role="switch" aria-checked={settings.robot} aria-label="3D robot" disabled={!enabled('robot')} className={`toggle ${settings.robot ? 'on' : ''}`} onClick={() => onToggle('robot')}><span /></button></div>
       <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbiter removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
-    </section>
+    </section>}
   </div>;
 }
 

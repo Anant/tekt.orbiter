@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, itemsAfterResync, lastSyncLine, pairingLine, resyncNotice } from '../src/preference-groups.mjs';
+import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, itemsAfterResync, lastSyncLine, pairingLine, resyncNotice, settingsSection, settingsTabMove } from '../src/preference-groups.mjs';
 import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure, withTimeout } from '../src/updates.mjs';
 
 const token = 'ab'.repeat(32);
@@ -13,14 +13,23 @@ const connection = JSON.stringify({
 }, null, 2);
 const link = { url, connection };
 
-test('preferences are Apps, Connect, Import and index, Updates, and About', () => {
-  assert.deepEqual(groups.map(group => group.title), ['Apps', 'Connect', 'Import and index', 'Updates', 'About']);
-  assert.deepEqual(groups[0].controls.map(control => control.label), ['Claude', 'ChatGPT', 'Grok', 'Gemini', 'Copilot']);
-  assert.deepEqual(groups[1].controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing', 'Connect with Claude', 'Copy connection JSON', 'Copy MCP URL']);
+test('preferences open on pairing, then providers, sync, appearance, and updates', () => {
+  assert.deepEqual(groups.map(group => group.title), ['Connect', 'Apps', 'Import and index', 'About', 'Updates']);
+  assert.deepEqual(groups.map(group => group.tab), ['Pair', 'Apps', 'Sync', 'About', 'Updates']);
+  assert.deepEqual(groups[0].controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing', 'Connect with Claude', 'Copy connection JSON', 'Copy MCP URL']);
+  assert.deepEqual(groups[1].controls.map(control => control.label), ['Claude', 'ChatGPT', 'Grok', 'Gemini', 'Copilot']);
   assert.deepEqual(groups[2].controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
-  assert.deepEqual(groups[3].controls.map(control => control.label), ['Check now']);
-  assert.deepEqual(groups[4].controls.map(control => control.label), ['Move the pill', '3D robot']);
+  assert.deepEqual(groups[3].controls.map(control => control.label), ['Move the pill', '3D robot']);
+  assert.deepEqual(groups[4].controls.map(control => control.label), ['Check now']);
   assert.equal(groups.some(group => group.controls.some(control => control.id === 'sync' || control.note === 'Coming soon')), false);
+  assert.equal(settingsSection('connect'), 'connect');
+  assert.equal(settingsSection('nope'), 'connect');
+  assert.equal(settingsTabMove('connect', 'ArrowRight'), 'apps');
+  assert.equal(settingsTabMove('updates', 'ArrowRight'), 'connect');
+  assert.equal(settingsTabMove('connect', 'ArrowLeft'), 'updates');
+  assert.equal(settingsTabMove('apps', 'Home'), 'connect');
+  assert.equal(settingsTabMove('apps', 'End'), 'updates');
+  assert.equal(settingsTabMove('apps', 'Enter'), null);
 });
 
 test('the panel has no dead Sync or Show Grok control', () => {
@@ -34,6 +43,9 @@ test('the panel has no dead Sync or Show Grok control', () => {
   for (const label of ['Re-sync now', 'Check now', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill']) {
     assert.equal(panel.includes(label), true, label);
   }
+  assert.equal(panel.includes('role="tablist"'), true);
+  assert.equal(panel.includes('id="pref-pairing"'), true);
+  assert.equal(panel.includes('settingsTabMove'), true);
   assert.equal(panel.includes('PILL_PLACES.map'), true);
   for (const label of ['Under the cursor', 'Center of the screen', 'Top left', 'Top right', 'Bottom left', 'Bottom right']) {
     assert.equal(places.includes(label), true, label);

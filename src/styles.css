@@ -92,3 +92,38 @@ html:has(.native),body:has(.native){overflow:hidden}
 .app-controls .text-button{font-size:10px}
 .result-main small{display:flex;align-items:center;gap:4px}
 .result-main small span{min-width:0;overflow:hidden;text-overflow:ellipsis;padding:0}
+/* The provider chips used to sit above the saved rows and were the whole panel. They stay at the
+   bottom, and on the native window the rows scroll between the search and that strip. */
+.apps-section{margin-top:var(--space-3)}
+.apps-section .section-label{margin-top:0}
+.apps-section .filters{margin-bottom:var(--space-2)}
+.native .panel-body:has(.apps-section){display:flex;flex-direction:column;overflow:hidden}
+.native .panel-body:has(.apps-section) .results{flex:1 1 auto;min-height:80px;overflow:auto;max-height:none}
+.native .panel-body:has(.apps-section) .account-note{margin:8px 0}
+.native .apps-section{flex:0 0 auto;margin-top:0;padding-top:8px;border-top:1px solid var(--line)}
+.native.compact .apps-section{padding-top:6px}
+.pref-tabs{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 var(--space-3)}
+.pref-tabs button{font-size:11px;line-height:1;padding:6px 9px;border-radius:999px;color:#9aafb4;border:1px solid #ffffff14}
+.pref-tabs button.selected{color:#10211c;background:var(--cyan);border-color:var(--cyan)}
+.pref-tabs button:hover:not(.selected){color:#e7f4f0;background:#ffffff0c}
+.native.compact .pref-tabs{gap:3px;margin-bottom:var(--space-2)}
+.native.compact .pref-tabs button{font-size:10px;padding:4px 7px}
+.pair-badge{position:absolute;z-index:6;top:28px;left:50%;transform:translateX(108px);background:#e23d3d;color:#fff;font-size:10px;font-weight:700;letter-spacing:.2px;line-height:1;padding:4px 7px;border-radius:999px;box-shadow:0 0 0 2px #10171c}
+.pair-badge:hover{background:#ff4d4d}
+.native .pair-badge{transform:translateX(86px);top:14px}
+.native.compact .pair-badge{transform:translateX(52px);top:4px}
+.native.tiny .pair-badge{transform:translateX(36px);top:0;font-size:9px;padding:3px 5px}
+.native.flat .pair-badge,.flat .pair-badge{transform:translateX(32px);top:4px}
+.resize-grip{position:absolute;z-index:5;width:18px;height:18px;padding:0;color:#c9f6ea}
+.resize-grip.south-east{right:1px;bottom:1px;cursor:nwse-resize}
+.resize-grip.north-west{left:1px;top:1px;cursor:nesw-resize}
+.resize-grip-mark{display:block;width:11px;height:11px;margin:3px}
+.resize-grip.south-east .resize-grip-mark{background:linear-gradient(135deg,transparent 0 32%,currentColor 32% 46%,transparent 46% 58%,currentColor 58% 72%,transparent 72% 84%,currentColor 84% 100%)}
+.resize-grip.north-west .resize-grip-mark{background:linear-gradient(45deg,transparent 0 32%,currentColor 32% 46%,transparent 46% 58%,currentColor 58% 72%,transparent 72% 84%,currentColor 84% 100%)}
+.resize-grip:before,.resize-grip:after{content:'';position:absolute;background:#9be6d5d0;border-radius:1px}
+.resize-grip.south-east:before{right:1px;bottom:1px;width:2px;height:16px}
+.resize-grip.south-east:after{right:1px;bottom:1px;width:16px;height:2px}
+.resize-grip.north-west:before{left:1px;top:1px;width:2px;height:16px}
+.resize-grip.north-west:after{left:1px;top:1px;width:16px;height:2px}
+.resize-grip:hover{color:#fff}
+.resize-grip:hover:before,.resize-grip:hover:after{background:#fff}

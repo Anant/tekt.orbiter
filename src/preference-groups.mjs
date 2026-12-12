@@ -5,21 +5,16 @@
  *  runs in Orbiter Link, because those lists are read in the signed-in browser. Re-sync
  *  re-reads the index on this computer. It does not pretend to scan a provider. */
 
+/** Setup order. Pairing has to exist before a provider or a sync means anything, and the
+ *  provider list used to be the whole first screen, so Connect was below the fold.
+ *  `tab` is the short label on the tab strip; the title is the heading of the open panel.
+ *  One panel is open at a time — a second stacked header under the tabs would spend the
+ *  height the strip just saved. */
 export const groups = [
-  {
-    id: 'apps',
-    title: 'Apps',
-    controls: [
-      { id: 'claude', label: 'Claude' },
-      { id: 'chatgpt', label: 'ChatGPT' },
-      { id: 'grok', label: 'Grok' },
-      { id: 'gemini', label: 'Gemini' },
-      { id: 'copilot', label: 'Copilot' },
-    ],
-  },
   {
     id: 'connect',
     title: 'Connect',
+    tab: 'Pair',
     controls: [
       { id: 'install-link', label: 'Install Orbiter Link' },
       { id: 'pair', label: 'Pair a browser' },
@@ -30,8 +25,21 @@ export const groups = [
     ],
   },
   {
+    id: 'apps',
+    title: 'Apps',
+    tab: 'Apps',
+    controls: [
+      { id: 'claude', label: 'Claude' },
+      { id: 'chatgpt', label: 'ChatGPT' },
+      { id: 'grok', label: 'Grok' },
+      { id: 'gemini', label: 'Gemini' },
+      { id: 'copilot', label: 'Copilot' },
+    ],
+  },
+  {
     id: 'index',
     title: 'Import and index',
+    tab: 'Sync',
     controls: [
       { id: 'resync', label: 'Re-sync now' },
       { id: 'backup', label: 'Backup' },
@@ -39,21 +47,39 @@ export const groups = [
     ],
   },
   {
-    id: 'updates',
-    title: 'Updates',
-    controls: [
-      { id: 'check-updates', label: 'Check now' },
-    ],
-  },
-  {
     id: 'about',
     title: 'About',
+    tab: 'About',
     controls: [
       { id: 'pill-place', label: 'Move the pill' },
       { id: 'robot', label: '3D robot' },
     ],
   },
+  {
+    id: 'updates',
+    title: 'Updates',
+    tab: 'Updates',
+    controls: [
+      { id: 'check-updates', label: 'Check now' },
+    ],
+  },
 ];
+
+/** An unknown id lands on pairing. That is the section a Pair badge is allowed to open. */
+export function settingsSection(id) {
+  return groups.some(group => group.id === id) ? id : groups[0].id;
+}
+
+/** Horizontal tabs. Left and right move, and the ends wrap, so one key always lands on a section. */
+export function settingsTabMove(current, key) {
+  const ids = groups.map(group => group.id);
+  const index = Math.max(0, ids.indexOf(settingsSection(current)));
+  if (key === 'ArrowRight' || key === 'ArrowDown') return ids[(index + 1) % ids.length];
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return ids[(index - 1 + ids.length) % ids.length];
+  if (key === 'Home') return ids[0];
+  if (key === 'End') return ids[ids.length - 1];
+  return null;
+}
 
 export function controlEnabled(id, state = {}) {
   const native = !!state.native;

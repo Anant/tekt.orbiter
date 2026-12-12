@@ -34,6 +34,15 @@ sizing:
     dragged while open; closed, only the robot must stay on screen, so the window's transparent
     margin may overlap the Dock or an edge, and where the pill would land behind the Dock or taskbar
     it moves above the robot — re-checked after every drag of a closed robot. Chosen when the panel opens or closes, never in use.
+  settings: >
+    While Settings is open the window grows by a fixed amount from the size the layout pass
+    last applied, clamped to the work area and never under the window minimum. Closing Settings
+    restores that size. place() still runs, so the robot stays put. The design footprint does
+    not change. src/companion-affordance.mjs.
+  resize_grip: >
+    The open panel draws a corner grip on its outer corner — south-east when the panel is below
+    the robot, north-west when the panel is above — and that grip starts a resize drag. A closed
+    window has none. The next layout pass still owns the size.
   measured: >
     1280x680 work area: 330x430 open, 318x180 closed. 1536x824 (1080p at 125%): 330x460 and
     318x180. 1920x1040: 386x621 and 318x205. Large screens: 510x820 and 354x270. Unit-tested and
@@ -69,7 +78,7 @@ tray_double_click: >
 ```yaml
 views:
   new:      { purpose: launch a provider, shows: importable and web providers as cards }
-  find:     { purpose: search saved work, shows: one-line rows, filters by provider, order: pinned first, then most recently updated (the default) or alphabetical. The choice is kept in settings. }
+  find:     { purpose: search saved work, shows: one-line rows, then the provider apps at the bottom of the panel. The apps row used to sit above the rows and hid them. order: pinned first, then most recently updated (the default) or alphabetical. The choice is kept in settings. }
   projects: { purpose: list projects, detail: folder, actions, and the chats filed under it }
   settings: { purpose: preferences, see below }
 row_density:
@@ -78,24 +87,31 @@ row_density:
     about as many here; an early build showed four.
 project_detail_actions: [Add related chat, Open project, Open coding tool (code providers only)]
 preferences:
-  - id: apps
-    title: Apps
-    controls: [Claude, ChatGPT, Grok, Gemini, Copilot]
-    note: "Each can be off. One stays on. One can be the default. Icons on each row. Grok bots are not a row: they import with Grok."
+  shape: one tab open at a time. The strip is Pair, Apps, Sync, About, Updates. A second stacked header under the tabs was ruled out.
   - id: connect
     title: Connect
-    note: "Live pairing status, Orbiter Link, and the MCP link."
+    tab: Pair
+    note: "Live pairing status, Orbiter Link, and the MCP link. This is the section Settings opens on, and the one the Pair badge selects."
     controls: [Install Orbiter Link, Pair a browser, Forget pairing, Connect with Claude, Copy connection JSON, Copy MCP URL]
+  - id: apps
+    title: Apps
+    tab: Apps
+    controls: [Claude, ChatGPT, Grok, Gemini, Copilot]
+    note: "Each can be off. One stays on. One can be the default. Icons on each row. Grok bots are not a row: they import with Grok."
   - id: index
     title: Import and index
+    tab: Sync
     note: "Live counts, last sync, re-sync of the local index, backup, and restore."
-  - id: updates
-    title: Updates
-    note: "Current version, the channel named by that version, and Check now. The channel is not a switch."
   - id: about
     title: About
+    tab: About
     controls: [3D robot]
     note: "What Orbiter does, the shortcuts, where the move shortcut puts the pill, and the robot."
+  - id: updates
+    title: Updates
+    tab: Updates
+    note: "Current version, the channel named by that version, and Check now. The channel is not a switch."
+  pair_badge: a red Pair bubble on the robot while the desktop app knows Orbiter Link has no paired browser. It opens Settings on Connect. It stays hidden until the service has answered, and the browser preview does not show it.
   removed: ["Sync (Coming soon)", "Show Grok"]
 notices: one toast, naming what happened — "Saved 3 chats from your browser",
          "Filed 7 chats under their projects"
