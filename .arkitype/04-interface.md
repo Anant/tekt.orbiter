@@ -15,9 +15,15 @@ sizing:
     the design proportions until it no longer fits, then clamped to `minimum`. It scales DOWN from
     the design size, never up.
   ratio: min(1, sqrt(workArea.w * workArea.h * footprint / (design.w * design.h)))
-  compact_below: SITE PROFILE.window.compact_below_width — a tighter layout, not a smaller font alone
-  collapsed_height: design.collapsed, or 205 when compact, less the stage height given back when
-                    the robot is off
+  layouts: >
+    src/footprint.mjs, one per monitor. normal; compact below SITE PROFILE.window.compact_below_width
+    — a tighter layout, not a smaller font alone; tiny when also on a work area under
+    SITE PROFILE.window.short_below_height, with a smaller robot and pill. Chosen by the sizing pass,
+    never from the window's own size, which changes on every open and close.
+  collapsed: >
+    only as wide as the pill with its labels (354, or 318 compact and tiny) — a closed window is
+    transparent but always on top and still takes the clicks under it. Height 270, 205 or 180, less
+    the stage height given back when the robot is off, never under the window minimum.
   placement: >
     Anchored on the robot (src/placement.mjs), so opening and closing never moves it. The panel
     opens below when it fits, above when it does not and there is more room overhead — the pill then
@@ -28,7 +34,10 @@ sizing:
     dragged while open; closed, only the robot must stay on screen, so the window's transparent
     margin may overlap the Dock or an edge, and where the pill would land behind the Dock or taskbar
     it moves above the robot — re-checked after every drag of a closed robot. Chosen when the panel opens or closes, never in use.
-  measured: 330x529 logical open (20.0% of a 1280x680 work area) and 330x205 collapsed
+  measured: >
+    1280x680 work area: 330x430 open, 318x180 closed. 1536x824 (1080p at 125%): 330x460 and
+    318x180. 1920x1040: 386x621 and 318x205. Large screens: 510x820 and 354x270. Unit-tested and
+    rendered in Chromium; not yet seen in a native window at these sizes.
 dragging: from the robot or any empty part of the open panel; a click under 5px still toggles
 double_click: >
   on the robot, hides Orbit to the tray — only when a tray exists, so it can never strand the

@@ -63,10 +63,12 @@ SITE PROFILE:
 
   window:
     design: { width: 510, height: 820, collapsed: 270 }
-    footprint: 0.2            # share of the monitor work area the open widget may occupy
+    footprint: 0.12           # share of the monitor work area the open widget may occupy
     minimum: { width: 330, height: 430 }
-    compact_below_width: 430
-    robot_stage: { normal: 185, tight: 126, flat: 84 }
+    compact_below_width: 480
+    short_below_height: 900   # work area height that also gets the tiny robot
+    robot_stage: { normal: 185, compact: 126, tiny: 100, flat: 84 }
+    collapsed: { normal: [354, 270], compact: [318, 205], tiny: [318, 180] }
     shortcut: "Ctrl/Cmd + Shift + Space"
     move_shortcut: "Ctrl/Cmd + Alt/Option + Shift + M"
     move_places: [cursor, center, top-left, top-right, bottom-left, bottom-right]

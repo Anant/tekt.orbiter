@@ -28,6 +28,13 @@ html:has(.native),body:has(.native){overflow:hidden}
 .native.compact .search-box{height:40px}
 .native.compact .search-box kbd{display:none}
 .native.compact .filters button{padding:5px 8px}
+/* Tiny: a short work area (1366x768, 1080p at 125%) holds the open window at its floor, where the
+   compact robot and pill were still about two fifths of it. Paired with LAYOUTS.tiny in footprint.mjs. */
+.native.tiny .robot-stage{height:100px}
+.native.tiny .robot-button{width:132px;height:104px}
+.native.tiny .pill{margin-bottom:7px;padding:4px}
+.native.tiny .pill button{height:28px;padding:0 8px}
+.native.tiny .companion.above .pill{margin:8px auto 3px}
 .scope-switch{display:flex;flex-wrap:wrap;column-gap:var(--space-1);row-gap:var(--space-3);margin:0 0 var(--space-3)}
 .scope-switch button{padding:4px 8px;border-radius:999px;color:var(--muted);font-size:11px}
 .scope-switch button.active{color:#10171c;background:var(--cyan)}

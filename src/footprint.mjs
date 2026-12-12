@@ -1,0 +1,65 @@
+// How big the companion is on a given screen, in both states. Logical pixels; `workWidth` and
+// `workHeight` are the monitor's work area, so the taskbar or Dock is already excluded.
+import { fittedOpenSize } from './placement.mjs';
+
+/** The size the panel was designed at; it scales down from here, never up. */
+export const DESIGN = { width: 510, height: 820 };
+/** Share of the monitor's work area the open companion may occupy. */
+export const FOOTPRINT = 0.12;
+/** The open panel's floor. */
+export const MIN = { width: 330, height: 430 };
+/** The window's own floor, paired with minWidth/minHeight in tauri.conf.json. A smaller size is
+ *  refused, so `outerSize` never reports it back and a pass that waits for it never settles. */
+export const WINDOW_MIN = { width: 300, height: 180 };
+/** Below this open width the panel switches to its tighter layout. A 1080p window at FOOTPRINT is under it. */
+export const COMPACT_WIDTH = 480;
+/** A work area shorter than this — 1366x768, 1280x720, 1080p at 125% or 150% — also gets the
+ *  smallest robot, because the open window is at its floor and the robot was most of it. */
+export const SHORT_HEIGHT = 900;
+/** The stage with the robot off: the flat mark on its own. */
+export const FLAT_STAGE = 84;
+
+/**
+ * Per layout, paired with .native / .compact / .tiny in styles.css. `stage` is the robot's stage
+ * height, `pillHalf` half the pill with its labels showing (measured at 265 and 259 with DM Sans,
+ * so a wider fallback font still fits), `padX` the window's side padding, and `collapsed` the
+ * closed window's height: padding, stage and pill.
+ */
+export const LAYOUTS = {
+  normal: { stage: 185, pillHalf: 165, padX: 12, collapsed: 270 },
+  compact: { stage: 126, pillHalf: 150, padX: 9, collapsed: 205 },
+  tiny: { stage: 100, pillHalf: 150, padX: 9, collapsed: 180 },
+};
+
+/** @returns {'normal' | 'compact' | 'tiny'} */
+export function layoutOf(openWidth, workHeight) {
+  if (!(openWidth < COMPACT_WIDTH)) return 'normal';
+  return workHeight > 0 && workHeight < SHORT_HEIGHT ? 'tiny' : 'compact';
+}
+
+/**
+ * Both window sizes for a work area. Closed, the window is only as wide as the pill: it is
+ * transparent, but it is always on top and still takes the clicks meant for whatever is under
+ * it, so the open panel's width there was a dead strip across someone else's window. A zero work
+ * area (no monitor) keeps the design size.
+ */
+export function footprint({ workWidth, workHeight, robot = true }) {
+  const fitted = fittedOpenSize({
+    workWidth, workHeight, designWidth: DESIGN.width, designHeight: DESIGN.height,
+    footprint: FOOTPRINT, minWidth: MIN.width, minHeight: MIN.height,
+  });
+  const layout = layoutOf(fitted.width, workHeight);
+  const spec = LAYOUTS[layout];
+  // With the robot off the stage is a flat mark, and the window gives that height back.
+  const relief = robot ? 0 : Math.max(0, spec.stage - FLAT_STAGE);
+  const closedWidth = Math.min(fitted.width, Math.max(WINDOW_MIN.width, 2 * (spec.pillHalf + spec.padX)));
+  return {
+    layout,
+    stage: spec.stage - relief,
+    pillHalf: spec.pillHalf,
+    // The shortest the open panel may be made where neither side of the robot has room.
+    floor: MIN.height - relief,
+    open: { width: fitted.width, height: Math.max(WINDOW_MIN.height, fitted.height - relief) },
+    collapsed: { width: closedWidth, height: Math.max(WINDOW_MIN.height, spec.collapsed - relief) },
+  };
+}
