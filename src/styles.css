@@ -92,15 +92,14 @@ html:has(.native),body:has(.native){overflow:hidden}
 .app-controls .text-button{font-size:10px}
 .result-main small{display:flex;align-items:center;gap:4px}
 .result-main small span{min-width:0;overflow:hidden;text-overflow:ellipsis;padding:0}
-/* The provider chips used to sit above the saved rows and were the whole panel. They stay at the
-   bottom, and on the native window the rows scroll between the search and that strip. */
+/* The provider chips used to sit above the saved rows. They follow the rows, inside the same
+   scrolling panel body. Pinning them with overflow:hidden clipped them on the 330×430 floor:
+   the search, the 80px result minimum, and the strip were taller than the body. */
 .apps-section{margin-top:var(--space-3)}
 .apps-section .section-label{margin-top:0}
 .apps-section .filters{margin-bottom:var(--space-2)}
-.native .panel-body:has(.apps-section){display:flex;flex-direction:column;overflow:hidden}
-.native .panel-body:has(.apps-section) .results{flex:1 1 auto;min-height:80px;overflow:auto;max-height:none}
+.native .apps-section{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
 .native .panel-body:has(.apps-section) .account-note{margin:8px 0}
-.native .apps-section{flex:0 0 auto;margin-top:0;padding-top:8px;border-top:1px solid var(--line)}
 .native.compact .apps-section{padding-top:6px}
 .pref-tabs{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 var(--space-3)}
 .pref-tabs button{font-size:11px;line-height:1;padding:6px 9px;border-radius:999px;color:#9aafb4;border:1px solid #ffffff14}

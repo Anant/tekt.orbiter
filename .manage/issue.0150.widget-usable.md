@@ -32,6 +32,8 @@ Settings is one tab at a time, in setup order: Pair, Apps, Sync, About, Updates.
 - Showing Pair before the service answers, or on the browser preview. A bubble there would be a claim that had not been checked.
 - Reordering the pill. The chips covering the rows were the apps section in the screenshot, not the New chat action.
 - Putting the grip on a closed window. That size belongs to the robot and the pill.
+- Pinning the provider strip with `overflow: hidden`. On the 330×430 floor the search, a result minimum, and the strip are taller than the panel body, so the strip was clipped and could not be scrolled to. The strip stays under the rows, and the panel body keeps its one scrollbar.
+- Calling `startResizeDragging` without `core:window:allow-start-resize-dragging`. `core:default` does not include it, and the drag is refused with no resize. A refused drag says so.
 
 ## Done when
 

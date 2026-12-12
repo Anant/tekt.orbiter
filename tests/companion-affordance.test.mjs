@@ -108,7 +108,13 @@ test('the open panel lists saved work before the apps, and the grip and Pair bad
   const filters = app.indexOf('className="filters"');
   assert.ok(rows > 0 && apps > rows && filters > apps);
   assert.equal(app.includes('aria-label="Resize companion"'), true);
-  assert.equal(app.includes('startResizeDragging'), true);
+  assert.equal(app.includes('startResizeDragging(grip.direction).catch'), true);
+  assert.equal(app.includes('The window refused the drag.'), true);
   assert.equal(app.includes('Pair Orbiter Link'), true);
   assert.equal(app.includes('openPairing'), true);
+  const caps = readFileSync(new URL('../src-tauri/capabilities/default.json', import.meta.url), 'utf8');
+  assert.equal(caps.includes('core:window:allow-start-resize-dragging'), true);
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.equal(/panel-body:has\(\.apps-section\)\{[^}]*overflow:\s*hidden/.test(css), false);
+  assert.equal(css.includes('min-height:80px'), false);
 });
