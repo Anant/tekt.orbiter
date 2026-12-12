@@ -1,6 +1,6 @@
 /**
- * Ctrl/Cmd+Shift+Space is everything, +C is chats, +P is projects.
- * A chord that also holds Space is not a key the OS can register, so C and P are the letter shortcuts.
+ * Ctrl/Cmd+Shift+Space is everything, +C is chats, +P is projects, +B is bots.
+ * A chord that also holds Space is not a key the OS can register, so C, P, and B are the letter shortcuts.
  * Alt is left alone so this does not take another app's chord.
  */
 export function searchScopeShortcut(event, dialogOpen = false) {
@@ -12,6 +12,7 @@ export function searchScopeShortcut(event, dialogOpen = false) {
   const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
   if (key === 'c') return 'chat';
   if (key === 'p') return 'project';
+  if (key === 'b') return 'bot';
   return null;
 }
 

@@ -66,6 +66,21 @@ test('search uses every query word and respects provider and item type',()=>{
   assert.deepEqual(searchItems(bots,'bot').map(item=>item.title),['Helper']);
 });
 
+test('the bots filter lists cataloged bots and leaves them out of projects', () => {
+  const items = [
+    { title: 'Helper', provider: 'chatgpt', type: 'project', note: '', pinned: false, updated: 2, tags: ['bot'] },
+    { title: 'Field bot', provider: 'grok', type: 'project', note: '', pinned: true, updated: 1, tags: ['bot'] },
+    { title: 'Field guide', provider: 'gemini', type: 'project', note: '', pinned: false, updated: 3, tags: ['bot'] },
+    { title: 'Firmware', provider: 'grok', type: 'project', note: '', pinned: false, updated: 4 },
+    { title: 'A chat', provider: 'claude', type: 'chat', note: 'bot mention', pinned: false, updated: 5 },
+  ];
+  assert.deepEqual(searchItems(items, '', 'all', 'bot').map(item => item.title), ['Field bot', 'Field guide', 'Helper']);
+  assert.deepEqual(searchItems(items, '', 'all', 'project').map(item => item.title), ['Firmware']);
+  assert.deepEqual(searchItems(items, '', 'all', 'chat').map(item => item.title), ['A chat']);
+  assert.deepEqual(searchItems(items, 'helper', 'chatgpt', 'bot').map(item => item.title), ['Helper']);
+  assert.deepEqual(searchItems(items, '', 'all', 'all').map(item => item.title), ['Field bot', 'A chat', 'Firmware', 'Field guide', 'Helper']);
+});
+
 test('search sorts by recency unless alphabetical is chosen, and pins stay first', () => {
   const items = [
     { title: 'Gamma', provider: 'claude', type: 'chat', note: '', pinned: false, updated: 30 },

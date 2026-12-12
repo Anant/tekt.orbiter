@@ -27,11 +27,19 @@ function byTitle(a, b) {
   return titleCollator.compare(String(a.title || ''), String(b.title || '')) || b.updated - a.updated;
 }
 
+/** Chats, projects, and bots are three lists. A bot is stored as a project, so Projects leaves it out. */
+function matchesScope(item, type) {
+  if (!type || type === 'all') return true;
+  if (type === 'bot') return isBot(item);
+  if (type === 'project') return item.type === 'project' && !isBot(item);
+  return item.type === type;
+}
+
 export function searchItems(items, query, provider = 'all', type = 'all', sort = 'recent') {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   // Pins stay first in either order. Alphabetical does not bury a chat someone pinned.
   const order = chatSort(sort) === 'alpha' ? byTitle : (a, b) => b.updated - a.updated;
-  return items.filter(item => (provider === 'all' || item.provider === provider) && (type === 'all' || item.type === type) && words.every(word => `${item.title} ${item.note || ''} ${item.provider} ${item.folder || ''} ${tagsOf(item)}`.toLowerCase().includes(word)))
+  return items.filter(item => (provider === 'all' || item.provider === provider) && matchesScope(item, type) && words.every(word => `${item.title} ${item.note || ''} ${item.provider} ${item.folder || ''} ${tagsOf(item)}`.toLowerCase().includes(word)))
     .sort((a, b) => (b.pinned - a.pinned) || order(a, b));
 }
 
