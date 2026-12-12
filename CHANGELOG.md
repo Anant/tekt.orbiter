@@ -10,6 +10,10 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Changed
 
+- **The endpoints note says Orbiter Link** ([#99](https://github.com/Anant/tekt.orbiter/issues/99)).
+  The updater release is retitled Orbiter whenever a later publish touches it, including one
+  that leaves the feed version in place. The manifest description is short enough for the
+  Chrome Web Store (132 characters).
 - **The desktop app is Orbiter and the extension is Orbiter Link** ([#99](https://github.com/Anant/tekt.orbiter/issues/99)).
   Installers, the window and tray, and the extension package use those names. The program stays
   `orbit`. An alpha.3 install updates in place and keeps its saved index and its paired browser.
@@ -17,6 +21,13 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Chrome and Edge store packages for Orbiter Link** ([#100](https://github.com/Anant/tekt.orbiter/issues/100), [#101](https://github.com/Anant/tekt.orbiter/issues/101), [#89](https://github.com/Anant/tekt.orbiter/issues/89), [#114](https://github.com/Anant/tekt.orbiter/issues/114)).
+  `pnpm package:extension` writes `orbiter-link-chrome-v<version>.zip` and
+  `orbiter-link-edge-v<version>.zip` with the Firefox-only manifest keys removed, and
+  `LICENSE` and `NOTICE` in each archive. The Firefox `Orbiter-Link-<version>.zip` and `.xpi`
+  stay as they are. A release attaches all four. Nothing is submitted to a store.
+- **Preferences names what a first run still has to do** ([#89](https://github.com/Anant/tekt.orbiter/issues/89), [#94](https://github.com/Anant/tekt.orbiter/issues/94)).
+  Connect lists install, pair, import, and an optional assistant step from pairing and the index.
 - **Grok bots import from grok.com** ([#120](https://github.com/Anant/tekt.orbiter/issues/120)).
   The sidebar's Bots section is `bot.roster` on `wss://grok.com/ws/bot/`, not a workspace.
   Orbiter Link saves each bot as a project tagged bot, opening `https://grok.com/bot/…`, and

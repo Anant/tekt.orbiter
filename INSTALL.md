@@ -9,6 +9,28 @@ Orbiter never asks for an API key, never reads chat messages, and never drives a
 its own window, and it tells you how to load Orbiter Link. Renames it queues are applied later by
 Orbiter Link in the browser you already use. See [the rename queue](docs/rename-queue.md).
 
+## Start here
+
+Three steps. None of them needs a terminal. The pictures are the current app.
+
+1. **Install Orbiter.** Download the file for your computer in the table below and open it.
+   These builds are not signed yet, so the first open can warn you. Windows: **More info → Run anyway**.
+   Mac: drag Orbiter to Applications, then **System Settings → Privacy & Security → Open Anyway**.
+2. **Connect Orbiter Link.** In Orbiter, Preferences → **Install Orbiter Link**. Load the extension
+   in the browser you already use, then **Pair with Orbiter**. That Preferences screen is
+   [first-run.png](docs/screenshots/first-run.png). The extension popup is
+   [orbiter-link-popup.png](docs/screenshots/orbiter-link-popup.png).
+3. **Bring in the chats you already have, or start a new one.** In Orbiter Link, choose
+   **Import existing chats and projects**. Find lists them, and Preferences says how many are
+   indexed. [import.png](docs/screenshots/import.png) is that pass. New chat is the
+   "Where shall we begin?" screen: it opens Claude, ChatGPT, Grok, Gemini, or Copilot on the
+   provider's own site. If nothing is saved yet, Find is empty and Preferences says
+   "Nothing indexed yet."
+
+Preferences → Connect keeps the same four steps (install, pair, import, and an optional assistant
+connection) and marks each one from pairing and the index. Connect with Claude copies the previous
+config file, then adds Orbiter. Other local clients use **Copy connection JSON**.
+
 ## Download
 
 From the [prerelease](https://github.com/Anant/tekt.orbiter/releases) (a tag such as
@@ -80,10 +102,18 @@ and the address to paste. Those `chrome://` and `about:` addresses cannot be lin
 1. Download `Orbiter-Link-<version>.zip` and unzip it into a folder you keep. Deleting the folder
    uninstalls it. A git checkout can load `browser-extension/` instead.
 2. **Chrome, Edge, Brave, Vivaldi, Opera:** turn on Developer mode, choose **Load unpacked**, and
-   select that folder. The zip is the store-ready archive; the browser still wants the folder.
+   select that folder. Use `Orbiter-Link-<version>.zip` for this. The browser still wants the folder.
 3. **Firefox:** `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** →
    `Orbiter-Link-<version>.xpi`, or the folder's `manifest.json`. Firefox drops a temporary add-on
-   when it quits. The xpi is unsigned, so it is not a permanent install.
+   when it quits. The xpi is unsigned, so it is not a permanent install. That zip and xpi keep the
+   Firefox id `orbit@anant.us`.
+
+`orbiter-link-chrome-v<version>.zip` and `orbiter-link-edge-v<version>.zip` are the store packages.
+They are the same bytes, with the Firefox-only manifest keys removed, and each includes `LICENSE`
+and `NOTICE`. Build them with `pnpm package:extension`. They are prepared for a later store upload
+and are not submitted from this repository. Load `Orbiter-Link-<version>.zip` yourself until a
+listing exists. The listing copy and the permission notes are in
+[docs/store/orbiter-link.md](docs/store/orbiter-link.md).
 4. In Orbiter: Preferences → **Pair a browser**. In Orbiter Link: **Allow Orbiter access**, then
    **Pair with Orbiter**.
 

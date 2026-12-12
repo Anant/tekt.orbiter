@@ -12,7 +12,7 @@ Publish **Orbiter Link** on Microsoft Edge Add-ons so Windows/Edge users can ins
 
 ## Current State
 
-- `browser-extension/manifest.json` is MV3 and already compatible with Chromium/Edge.
+- The Edge zip is the Chrome store zip (`orbiter-link-edge-v<version>.zip`, same bytes), built by `scripts/package-extension.mjs` and attached on release. It is not submitted.
 - `src-tauri/src/install_page.rs` already detects `Edg/` User-Agent and currently directs Edge users to `edge://extensions` + Developer mode + Load unpacked.
 - No Microsoft Partner Center submission pack or Edge Add-ons listing URL exists yet.
 

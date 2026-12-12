@@ -13,7 +13,7 @@ Publish **Orbiter Link** on the Chrome Web Store so Chrome (and Brave/Vivaldi/Op
 ## Current State
 
 - `browser-extension/manifest.json` is already Manifest V3, named `"Orbiter Link"`, version `0.3.4`, with minimal permissions (`activeTab`, `scripting`, `storage`) and `optional_host_permissions` for `http://127.0.0.1/*` plus official provider origins.
-- `.github/workflows/release.yml` builds and attaches `Orbiter-Link-<version>.zip` and `.xpi` to every GitHub release.
+- `.github/workflows/release.yml` attaches `Orbiter-Link-<version>.zip` and `.xpi`, and `orbiter-link-chrome-v<version>.zip` with Firefox-only keys removed (`scripts/package-extension.mjs`). Listing copy is `docs/store/orbiter-link.md`. The package is not submitted.
 - Store listing metadata (privacy policy URL/text, permission justifications, 1280×800 screenshots, promo tiles) and publisher account ownership are not yet finalized in the repo.
 
 ## Acceptance Criteria

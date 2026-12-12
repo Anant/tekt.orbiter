@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
-import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, lastSyncLine, pairingLine, resyncNotice, writeClipboard } from './preference-groups.mjs';
+import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, lastSyncLine, pairingLine, resyncNotice, setupLine, setupMark, setupSteps, writeClipboard } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
 import { changeApp, LAUNCH_IDS } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
@@ -61,6 +61,8 @@ export default function Preferences({
   const state = { native, ready, service: !!service, paired: !!service?.paired.length };
   const enabled = (id: string) => controlEnabled(id, state);
   const counted = index ?? countIndex(items);
+  const steps = setupSteps({ native, service: !!service, paired: !!service?.paired.length, chats: counted.chats, projects: counted.projects });
+  const setupOpen = steps.some(step => !step.optional && step.done !== true);
   const title = (id: string) => groups.find(group => group.id === id)?.title ?? id;
   const copy = async (action: 'copy-url' | 'copy-connection') => {
     const named = action === 'copy-url' ? 'MCP URL' : 'connection JSON';
@@ -136,6 +138,8 @@ export default function Preferences({
     </section>
     <section className="preference-group" aria-labelledby="pref-connect">
       <h3 id="pref-connect">{title('connect')}</h3>
+      <p className="pref-status">{setupLine(steps)}</p>
+      {setupOpen && steps.map(step => <p className="pref-note" key={step.id}>{setupMark(step)} {step.label}. {step.detail}</p>)}
       <p className="pref-status" aria-live={pairing > 0 ? 'off' : 'polite'}>{pairingStatus}</p>
       <div className="pref-actions">
         <button type="button" className="outline-button" disabled={!enabled('install-link')} onClick={() => service && onOpen(`http://127.0.0.1:${service.port}/`)}>Open steps</button>
