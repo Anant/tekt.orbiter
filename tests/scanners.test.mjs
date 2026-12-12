@@ -338,15 +338,16 @@ test('Claude catalogs a legacy project and a Project Coordinator', async () => {
   });
   const context = newContext();
   const found = await scanner('claude-projects').scan(ask, nothing, context);
-  const moved = 'claude-bot-019b4e60-8a1f-4c2e-9d33-0cabe6a77d2e';
+  const moved = 'claude-project-019b4e60-8a1f-4c2e-9d33-0cabe6a77d2e';
   const coordinator = `claude-bot-${channel.replaceAll('_', '-')}`;
   assert.deepEqual(found.map(item => [item.title, item.url, item.tags, item.id]), [
     ['Orbit', 'https://claude.ai/project/p1', undefined, 'claude-project-p1'],
-    ['Moved', 'https://claude.ai/code/project/019b4e60-8a1f-4c2e-9d33-0cabe6a77d2e', ['bot'], moved],
+    ['Moved', 'https://claude.ai/project/019b4e60-8a1f-4c2e-9d33-0cabe6a77d2e', ['bot'], moved],
     ['Locate', `https://claude.ai/code/project/${channel}`, ['bot'], coordinator],
   ]);
   for (const item of found) assert.ok(item.id.length <= 64 && /^[A-Za-z0-9-]+$/.test(item.id), item.id);
   assert.equal(context.bots.has(coordinator), true);
+  assert.equal(context.bots.has(moved), true);
   assert.equal(isIncomplete(found), false);
   assert.equal(ask.seen.some(url => url.includes('/timeline') || url.includes('/sessions')), false);
   const saved = JSON.stringify(found);
@@ -417,6 +418,25 @@ test('a Claude channel cursor is not copied into the import report', async () =>
   const ask = makeAsker(transport, trace, 'Open claude.ai, sign in, and try again.');
   const found = await scanner('claude-projects').scan(ask, nothing);
   assert.equal(found[0].title, 'First');
+  const copied = trace.map(row => `${row.status} ${row.url} -> ${row.held}`).join('\n');
+  assert.doesNotMatch(copied, /SECRET-CURSOR/);
+  assert.match(copied, /cursor=redacted/);
+});
+
+test('a ChatGPT gizmo cursor is not copied into the import report', async () => {
+  const trace = [];
+  const transport = async url => {
+    if (url.includes('/api/auth/session')) return { status: 200, data: { accessToken: 'tok' } };
+    if (url.includes('/discovery/mine')) return { status: 200, data: { items: [] } };
+    if (url.includes('cursor=')) return { status: 200, data: { items: [] } };
+    return {
+      status: 200,
+      data: { items: [{ gizmo: { id: 'g-p-1', display: { name: 'One' } } }], cursor: 'SECRET-CURSOR' },
+    };
+  };
+  const ask = makeAsker(transport, trace, 'Open chatgpt.com, sign in, and try again.');
+  const found = await scanner('chatgpt-projects').scan(ask, nothing);
+  assert.equal(found[0].title, 'One');
   const copied = trace.map(row => `${row.status} ${row.url} -> ${row.held}`).join('\n');
   assert.doesNotMatch(copied, /SECRET-CURSOR/);
   assert.match(copied, /cursor=redacted/);
@@ -760,6 +780,81 @@ test('a repeated cursor ends the list instead of looping', async () => {
   const found = await scanner('chatgpt-projects').scan(ask, nothing, newContext());
   assert.equal(found.length, 1);
   assert.ok(calls <= 2, `asked ${calls} times`);
+  assert.equal(isIncomplete(found), true);
+  assert.equal(projectSweep(scanner('chatgpt-projects').sweeps, found), null);
+});
+
+test('a repeated custom-GPT cursor does not sweep, and a slow-down stops the walk', async () => {
+  const repeated = asker({
+    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
+    'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar': {
+      body: { items: [{ gizmo: { id: 'g-p-1', display: { name: 'One' } } }] },
+    },
+    'https://chatgpt.com/backend-api/gizmos/discovery/mine': () => ({
+      body: {
+        list: {
+          items: [{ resource: { gizmo: { id: 'g-a', display: { name: 'A' } } } }],
+          cursor: 'next',
+        },
+      },
+    }),
+  });
+  const stuck = await scanner('chatgpt-projects').scan(repeated, nothing, newContext());
+  assert.deepEqual(stuck.map(item => item.title), ['One', 'A']);
+  assert.equal(isIncomplete(stuck), true);
+  assert.equal(projectSweep(scanner('chatgpt-projects').sweeps, stuck), null);
+
+  let mine = 0;
+  const slowed = asker({
+    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
+    'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar': {
+      body: { items: [{ gizmo: { id: 'g-p-1', display: { name: 'One' } } }] },
+    },
+    'https://chatgpt.com/backend-api/gizmos/discovery/mine': () => {
+      mine += 1;
+      throw Error('that service asked us to slow down. Try again in a minute.');
+    },
+    'https://chatgpt.com/public-api/gizmos/discovery/mine': () => {
+      throw Error('the public list was asked for');
+    },
+  });
+  const held = await scanner('chatgpt-projects').scan(slowed, nothing, newContext());
+  assert.equal(held[0].title, 'One');
+  assert.equal(mine, 1);
+  assert.equal(isThrottled(held), true);
+  assert.equal(isIncomplete(held), true);
+  assert.equal(slowed.seen.some(url => url.includes('/public-api/')), false);
+});
+
+test('a throttled Claude project list does not go on to ask for coordinators', async () => {
+  const ask = asker({
+    ...twoOrganisations,
+    [`https://claude.ai/api/organizations/${CHAT_ORG}/projects`]: () => {
+      throw Error('that service asked us to slow down. Try again in a minute.');
+    },
+    'https://claude.ai/v1/code/channels': () => {
+      throw Error('channels were asked for');
+    },
+  });
+  await assert.rejects(() => scanner('claude-projects').scan(ask, nothing), /slow down/);
+  assert.equal(ask.seen.some(url => url.includes('/v1/code/channels')), false);
+
+  const partial = asker({
+    ...twoOrganisations,
+    [`https://claude.ai/api/organizations/${CHAT_ORG}/projects`]: url => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      if (offset === 0) return { body: Array.from({ length: 100 }, (_, index) => ({ uuid: `p${index}`, name: 'Row' })) };
+      throw Error('that service asked us to slow down. Try again in a minute.');
+    },
+    [`https://claude.ai/api/organizations/${API_ORG}/projects`]: { body: [] },
+    'https://claude.ai/v1/code/channels': () => {
+      throw Error('channels were asked for');
+    },
+  });
+  const found = await scanner('claude-projects').scan(partial, nothing);
+  assert.equal(found.length, 100);
+  assert.equal(isThrottled(found), true);
+  assert.equal(partial.seen.some(url => url.includes('/v1/code/channels')), false);
 });
 
 test('a project that lists its own conversations files them', async () => {

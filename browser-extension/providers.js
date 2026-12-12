@@ -256,7 +256,9 @@ function reportedUrl(url) {
   // The channel page cursor is an account token, same as a Grok page token.
   const hideChannel = parsed.hostname === 'claude.ai' && parsed.pathname === '/v1/code/channels'
     && parsed.searchParams.has('cursor');
-  if (!hideWorkspace && !hideCursor && !hideSid && !hideAt && !hideCopilot && !hideChannel) return bare;
+  // A ChatGPT gizmo cursor is the same kind of token. Chat lists page by offset, not cursor.
+  const hideGizmo = parsed.hostname === 'chatgpt.com' && parsed.searchParams.has('cursor');
+  if (!hideWorkspace && !hideCursor && !hideSid && !hideAt && !hideCopilot && !hideChannel && !hideGizmo) return bare;
   if (hideWorkspace) parsed.searchParams.set('workspaceId', 'redacted');
   if (hideCursor) parsed.searchParams.set('pageToken', 'redacted');
   if (hideSid) parsed.searchParams.set('f.sid', 'redacted');
@@ -266,7 +268,7 @@ function reportedUrl(url) {
       if (key !== 'api-version') parsed.searchParams.set(key, 'redacted');
     }
   }
-  if (hideChannel) parsed.searchParams.set('cursor', 'redacted');
+  if (hideChannel || hideGizmo) parsed.searchParams.set('cursor', 'redacted');
   const query = parsed.searchParams.toString();
   return `${parsed.pathname}${query ? `?${query}` : ''}`;
 }
@@ -662,7 +664,10 @@ function claudeCoordinator(row) {
 function claudeProjectRow(row, context) {
   // Archived projects stay in the service rather than cluttering Orbiter.
   if (row?.archived_at || row?.is_archived) return null;
-  if (isCoordinatorRow(row)) {
+  const raw = coordinatorRawId(row);
+  // A chan_ id was never a classic project. A uuid that later says is_coordinated keeps
+  // claude-project-<uuid>: a new id would be swept in and the chats filed under the old one dropped.
+  if (typeof raw === 'string' && raw.startsWith('chan_') && isCoordinatorRow(row)) {
     const item = claudeCoordinator(row);
     if (item) context?.bots?.add(item.id);
     return item;
@@ -670,7 +675,7 @@ function claudeProjectRow(row, context) {
   if (typeof row?.uuid !== 'string' || !row.uuid) return null;
   const id = `claude-project-${row.uuid}`;
   rememberLinks(context, id, row);
-  return {
+  const item = {
     id,
     type: 'project',
     provider: 'claude',
@@ -678,6 +683,11 @@ function claudeProjectRow(row, context) {
     url: `https://claude.ai/project/${row.uuid}`,
     updated: toMillis(row.updated_at ?? row.created_at),
   };
+  if (row.is_coordinated === true) {
+    item.tags = ['bot'];
+    context?.bots?.add(id);
+  }
+  return item;
 }
 
 function claudeChats(ask, onProgress, context = newContext()) {
@@ -782,6 +792,8 @@ async function claudeProjects(ask, onProgress, context = newContext()) {
     if (isThrottleError(failure)) throw failure;
     legacyFailure = failure;
   }
+  // A 429 already marked this list. Another request would keep going after the slow-down.
+  if (isThrottled(found)) return found;
   let coordinatorFailure = null;
   try {
     await claudeCoordinators(ask, onProgress, found, context);
@@ -903,8 +915,9 @@ function gizmoPage(payload) {
 
 /**
  * Cursor-paged, not offset-paged: reading only the first page is why an earlier import found
- * five projects and stopped. A cursor that is missing or repeated is the end. A new cursor is
- * another page, even when this page added nothing.
+ * five projects and stopped. A missing cursor is the end. The same cursor again is not — the
+ * list did not move on, so a sweep would delete what the unread page still holds. A new cursor
+ * is another page, even when this page added nothing.
  */
 async function walkGizmos(ask, path, headers, found, seen, onProgress, context) {
   let cursor = '';
@@ -926,7 +939,7 @@ async function walkGizmos(ask, path, headers, found, seen, onProgress, context) 
     onProgress(found.length);
     const next = parsed.cursor;
     if (!next || used.has(next)) {
-      more = false;
+      more = Boolean(next);
       break;
     }
     used.add(next);
@@ -935,6 +948,14 @@ async function walkGizmos(ask, path, headers, found, seen, onProgress, context) 
     await pause();
   }
   return more;
+}
+
+/** A 429 stops the walk. Rows already read are kept and marked so the next list is not asked for. */
+function throttledList(found, failure) {
+  if (!isThrottleError(failure)) return false;
+  if (!found.length) throw failure;
+  markThrottled(markIncomplete(annotate(found, failure.message)));
+  return true;
 }
 
 async function chatgptProjects(ask, onProgress, context = newContext()) {
@@ -959,6 +980,7 @@ async function chatgptProjects(ask, onProgress, context = newContext()) {
       // for when this one named nothing, not a second copy of the same sidebar.
       if (found.length) break;
     } catch (failure) {
+      if (throttledList(found, failure)) return found;
       refusal ??= failure;
     }
   }
@@ -977,6 +999,7 @@ async function chatgptProjects(ask, onProgress, context = newContext()) {
       botFailure = null;
       break;
     } catch (failure) {
+      if (throttledList(found, failure)) return found;
       botFailure = failure;
     }
   }
