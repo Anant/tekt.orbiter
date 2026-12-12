@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Orbiter Link",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Browser extension for the Orbiter desktop app. Pairs this browser and catalogs chat titles and links. No login or chat content access. The robot and preferences stay in the desktop app.",
   "permissions": [
     "activeTab",

@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotChatUrl, copilotConversationId, coverImport, findProviders, geminiPage, grokRosterStep, hasOrgGap, held, isClaudeOrgId, isThrottled, isThrottleError, newContext, notesOf, importSummary, isIncomplete, markIncomplete, markOrgGap, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
+import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotChatUrl, copilotConversationId, coverImport, findProviders, geminiPage, grokBotSocketUrl, grokRosterStep, hasOrgGap, held, isClaudeOrgId, isThrottled, isThrottleError, newContext, notesOf, importSummary, isIncomplete, markIncomplete, markOrgGap, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -630,7 +630,7 @@ test('the extension can be granted every origin a scanner reads', () => {
 
 test('an app that is off is not scanned, and a missing choice scans every app', () => {
   assert.deepEqual(scannersFor({ claude: true, chatgpt: true, grok: false }).map(entry => entry.id), [
-    'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats', 'gemini-gems', 'gemini-chats', 'copilot-chats',
+    'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats', 'gemini-gems', 'gemini-chats', 'copilot-agents', 'copilot-chats',
   ]);
   assert.deepEqual(scannersFor(null).map(entry => entry.id), SCANNERS.map(entry => entry.id));
   assert.equal(SCANNERS.every(entry => ['claude', 'chatgpt', 'grok', 'gemini', 'copilot'].includes(entry.provider)), true);
@@ -659,7 +659,7 @@ test('each service reads its projects before its chats', () => {
   // A chat can only be filed under a project the service already has.
   assert.deepEqual(SCANNERS.map(entry => entry.id), [
     'claude-projects', 'claude-chats', 'chatgpt-projects', 'chatgpt-chats', 'grok-projects', 'grok-bots', 'grok-chats',
-    'gemini-gems', 'gemini-chats', 'copilot-chats',
+    'gemini-gems', 'gemini-chats', 'copilot-agents', 'copilot-chats',
   ]);
   assert.equal(scanner('grok-chats').sweeps, undefined);
   assert.equal(scanner('grok-projects').sweeps, undefined);
@@ -670,6 +670,9 @@ test('each service reads its projects before its chats', () => {
   assert.ok(SCANNERS.findIndex(entry => entry.id === 'grok-bots') < SCANNERS.findIndex(entry => entry.id === 'grok-chats'));
   assert.equal(scanner('copilot-chats').sweeps, undefined);
   assert.equal(scanner('copilot-chats').confirm, undefined);
+  assert.equal(scanner('copilot-agents').sweeps, undefined);
+  assert.equal(scanner('copilot-agents').confirm, undefined);
+  assert.ok(SCANNERS.findIndex(entry => entry.id === 'copilot-agents') < SCANNERS.findIndex(entry => entry.id === 'copilot-chats'));
 });
 
 test('a Claude chat is filed under the project it belongs to', async () => {
@@ -1355,7 +1358,7 @@ test('a provider that did not run is still a section of the import report', () =
     { scanner: 'grok-chats', requests: [{ status: 200, url: '/rest/app-chat/conversations?pageSize=60', held: 'conversations' }] },
   ], scanner => `${scanner.label} was not called`);
   assert.deepEqual(trace.map(row => row.scanner), SCANNERS.map(entry => entry.id));
-  for (const id of ['grok-projects', 'grok-bots', 'gemini-gems', 'gemini-chats', 'copilot-chats']) {
+  for (const id of ['grok-projects', 'grok-bots', 'gemini-gems', 'gemini-chats', 'copilot-agents', 'copilot-chats']) {
     const section = trace.find(row => row.scanner === id);
     assert.equal(section.requests[0].status, 'skipped');
     assert.equal(section.requests[0].url, 'not called');
@@ -1974,3 +1977,302 @@ test('a Copilot tab is saved only when it is one conversation', () => {
   assert.equal(copilotChatUrl('/chats/chat_one/'), 'https://copilot.microsoft.com/chats/chat_one');
   assert.equal(copilotChatUrl('/'), '');
 });
+
+const GROK_USER = 'https://grok.com/rest/auth/get-user';
+const GROK_UID = 'user-abc-123';
+
+test('the bot socket carries the session user id, and that id is not stored or copied', async () => {
+  assert.equal(grokBotSocketUrl(GROK_UID), `${GROK_BOT_URL}?uid=${GROK_UID}`);
+  assert.equal(grokBotSocketUrl(''), GROK_BOT_URL);
+  assert.equal(grokBotSocketUrl('not an id'), GROK_BOT_URL);
+  const email = 'owner@example.com';
+  const trace = [];
+  const transport = async url => {
+    if (url.startsWith(GROK_USER)) {
+      return { status: 200, data: { userId: GROK_UID, email, givenName: 'Owner' } };
+    }
+    assert.equal(url, `${GROK_BOT_URL}?uid=${GROK_UID}`);
+    return {
+      status: 200,
+      data: {
+        agents: [{
+          agentId: BOT,
+          name: 'Field bot',
+          status: 'idle',
+          viewerIsOwner: true,
+          lastTurnAt: 1765324800000,
+          instructions: 'do not store this prompt',
+        }],
+      },
+    };
+  };
+  const ask = makeAsker(transport, trace, 'Open grok.com, sign in, and try again.');
+  const context = newContext();
+  const found = await scanner('grok-bots').scan(ask, nothing, context);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].tags[0], 'bot');
+  assert.equal(found[0].type, 'project');
+  assert.equal(found[0].url, `https://grok.com/bot/${BOT}`);
+  assert.equal(context.grokBotsIncomplete, false);
+  assert.equal(JSON.stringify(found).includes(email), false);
+  assert.equal(JSON.stringify(found).includes('do not store'), false);
+  assert.equal(JSON.stringify(found).includes(GROK_UID), false);
+  const copied = trace.map(row => `${row.status} ${row.url} -> ${row.held}`).join('\n');
+  assert.doesNotMatch(copied, new RegExp(GROK_UID));
+  assert.doesNotMatch(copied, /owner@example.com/);
+  assert.match(copied, /uid=redacted/);
+  assert.equal(projectSweep(scanner('grok-bots').sweeps, found), null);
+});
+
+test('a missing Grok account row still reads the bare bot socket', async () => {
+  const ask = asker({
+    [GROK_USER]: { status: 404 },
+    [GROK_BOT_URL]: { body: { agents: [{ agentId: BOT, name: 'Field bot', lastTurnAt: 1765324800000 }] } },
+  });
+  const found = await scanner('grok-bots').scan(ask, nothing);
+  assert.equal(found[0].id, `grok-bot-${BOT}`);
+  assert.deepEqual(found[0].tags, ['bot']);
+  assert.ok(ask.seen.includes(GROK_BOT_URL));
+  assert.equal(ask.seen.some(url => url.includes('uid=')), false);
+});
+
+test('a Grok account read that is told to slow down does not open the bot socket or sweep', async () => {
+  const context = newContext();
+  const ask = asker({
+    [GROK_USER]: () => {
+      throw Error('that service asked us to slow down. Try again in a minute.');
+    },
+    [GROK_BOT_URL]: { body: { agents: [{ agentId: BOT, name: 'Should not be read' }] } },
+  });
+  await assert.rejects(() => scanner('grok-bots').scan(ask, nothing, context), /slow down/);
+  assert.equal(context.grokBotsIncomplete, true);
+  assert.equal(ask.seen.some(url => url.startsWith('wss:')), false);
+  assert.equal(projectSweep(scanner('grok-bots').sweeps, []), null);
+});
+
+test('a refused uid still keeps bots from the bare socket, and two failures stay unfinished', async () => {
+  const kept = asker({
+    [GROK_USER]: { body: { userId: GROK_UID } },
+    [GROK_BOT_URL]: url => {
+      if (url.includes('uid=')) return { status: 500 };
+      return { body: { agents: [{ agentId: BOT, name: 'Field bot', lastTurnAt: 1 }] } };
+    },
+  });
+  const found = await scanner('grok-bots').scan(kept, nothing);
+  assert.equal(found[0].title, 'Field bot');
+  assert.equal(isIncomplete(found), false);
+
+  const context = newContext();
+  const both = asker({
+    [GROK_USER]: { body: { userId: GROK_UID } },
+    [GROK_BOT_URL]: { status: 500 },
+  });
+  await assert.rejects(() => scanner('grok-bots').scan(both, nothing, context), /500/);
+  assert.equal(context.grokBotsIncomplete, true);
+  assert.equal(projectSweep(scanner('grok-bots').sweeps, []), null);
+});
+
+test('an empty classic Gemini page is not the end when the sidebar list has chats', async () => {
+  const ask = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      const { payload } = geminiBody(posted);
+      const sidebar = payload[0] === 29;
+      const pinned = Array.isArray(payload[2]) && payload[2][0] === 1;
+      if (pinned) return { body: [null, '', []] };
+      if (!sidebar) return { body: [null, '', []] };
+      return {
+        body: [null, '', [[
+          GEMINI_CHAT,
+          'From the sidebar',
+          'message body that must not be stored',
+          null,
+          null,
+          [1760000000, 0],
+          null,
+          GEMINI_GEM,
+        ]]],
+      };
+    },
+  });
+  const context = newContext();
+  context.geminiGems.add(GEMINI_GEM);
+  const found = await scanner('gemini-chats').scan(ask, nothing, context);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].title, 'From the sidebar');
+  assert.equal(found[0].url, 'https://gemini.google.com/app/aaaabbbbccccdddd');
+  assert.equal(found[0].projectId, `gemini-gem-${GEMINI_GEM}`);
+  assert.equal(JSON.stringify(found).includes('message body'), false);
+  assert.equal(isIncomplete(found), false);
+});
+
+test('a Gemini chat list that is not a list tries the sidebar before giving up', async () => {
+  const ask = geminiRoutes({
+    MaZiqc: (_url, _headers, posted) => {
+      const { payload } = geminiBody(posted);
+      if (payload[0] !== 29) return { body: { detail: 'retired shape' } };
+      return { body: [null, '', [['c_side', 'Sidebar only']]] };
+    },
+  });
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), ['Sidebar only']);
+  assert.equal(found[0].url, 'https://gemini.google.com/app/side');
+});
+
+test('a Gemini rate limit does not switch shapes or sweep the gems already refused', async () => {
+  let calls = 0;
+  const ask = geminiRoutes({
+    MaZiqc: () => {
+      calls += 1;
+      throw Error('that service asked us to slow down. Try again in a minute.');
+    },
+  });
+  const context = newContext();
+  await assert.rejects(() => scanner('gemini-chats').scan(ask, nothing, context), /slow down/);
+  assert.equal(calls, 1);
+  assert.equal(context.rateLimited, true);
+  const gems = [];
+  markIncomplete(gems);
+  assert.equal(projectSweep(scanner('gemini-gems').sweeps, gems), null);
+  assert.equal(projectSweep(scanner('gemini-chats').sweeps, gems), null);
+});
+
+test('a failed Gemini gem list keeps the gems it already read and does not sweep', async () => {
+  const ask = geminiRoutes({
+    CNgdBe: (_url, _headers, posted) => {
+      const kind = geminiBody(posted).payload[0];
+      if (kind === 2) return { body: [null, '', [[GEMINI_GEM, ['Kept gem']]]] };
+      throw Error('that request came back as 500.');
+    },
+  });
+  const context = newContext();
+  const found = await scanner('gemini-gems').scan(ask, nothing, context);
+  assert.equal(found[0].title, 'Kept gem');
+  assert.deepEqual(found[0].tags, ['bot']);
+  assert.equal(isIncomplete(found), true);
+  assert.equal(context.geminiGemsIncomplete, true);
+  assert.equal(projectSweep(scanner('gemini-gems').sweeps, found), null);
+  assert.equal(JSON.stringify(found).includes(GEMINI_PROMPT), false);
+});
+
+const COPILOT_AGENTS = 'https://copilot.microsoft.com/c/api/agents';
+const COPILOT_GPTS = 'https://copilot.microsoft.com/c/api/customgpts';
+
+test('Copilot agents are bots, chats file under them, and instructions are not stored', async () => {
+  const prompt = 'DO NOT STORE THIS AGENT INSTRUCTION';
+  const ask = asker({
+    [COPILOT_AGENTS]: {
+      body: {
+        agents: [
+          { id: 'agent_one', name: 'Field agent', updatedAt: '2026-12-01T00:00:00.000Z', instructions: prompt, description: prompt },
+          { id: 'not a valid id', name: 'Skipped' },
+        ],
+        next: null,
+      },
+    },
+    [COPILOT]: {
+      body: {
+        results: [
+          { id: 'chat_one', title: 'With the agent', updatedAt: '2026-12-02T00:00:00.000Z', agentId: 'agent_one', messages: [{ text: prompt }] },
+          { id: 'chat_two', title: 'Unlisted agent', updatedAt: '2026-12-03T00:00:00.000Z', gptId: 'gpt_missing', messages: [{ text: prompt }] },
+          { id: 'chat_three', title: 'Plain', updatedAt: '2026-12-04T00:00:00.000Z' },
+        ],
+        next: null,
+      },
+    },
+  });
+  const context = newContext();
+  const agents = await scanner('copilot-agents').scan(ask, nothing, context);
+  const chats = await scanner('copilot-chats').scan(ask, nothing, context);
+  assert.deepEqual(agents.map(item => [item.id, item.title, item.type, item.url, item.tags]), [
+    ['copilot-bot-agent-1one', 'Field agent', 'project', 'https://copilot.microsoft.com/agents/agent_one', ['bot']],
+  ]);
+  assert.equal(context.copilotAgentsIncomplete, true);
+  assert.equal(context.copilotAgents.has('agent_one'), true);
+  const filed = chats.find(item => item.title === 'With the agent');
+  assert.equal(filed.projectId, 'copilot-bot-agent-1one');
+  assert.equal(filed.url, 'https://copilot.microsoft.com/chats/chat_one');
+  assert.equal(chats.find(item => item.title === 'Unlisted agent').projectId, undefined);
+  assert.equal(chats.find(item => item.title === 'Plain').projectId, undefined);
+  assert.match(notesOf(chats).join(' '), /1 chat started in a Copilot agent the agent list did not name/);
+  assert.match(notesOf(agents).join(' '), /cannot store/);
+  assert.equal(isIncomplete(agents), true);
+  for (const item of [...agents, ...chats]) {
+    assert.equal(JSON.stringify(item).includes(prompt), false, item.id);
+    assert.equal(JSON.stringify(item).includes('messages'), false, item.id);
+  }
+  assert.equal(projectSweep(scanner('copilot-agents').sweeps, agents), null);
+  assert.ok(ask.seen.every(url => !url.includes('customgpts')));
+});
+
+test('Copilot agents fall back when the first list is missing, and a failure is not swept', async () => {
+  const ask = asker({
+    [COPILOT_AGENTS]: { status: 404 },
+    [COPILOT_GPTS]: { body: { gpts: [{ id: 'gpt-one', displayName: 'Custom GPT' }] } },
+  });
+  const found = await scanner('copilot-agents').scan(ask, nothing);
+  assert.equal(found[0].title, 'Custom GPT');
+  assert.deepEqual(found[0].tags, ['bot']);
+  assert.equal(found[0].url, 'https://copilot.microsoft.com/agents/gpt-one');
+  assert.equal(isIncomplete(found), false);
+
+  const context = newContext();
+  const refused = asker({
+    [COPILOT_AGENTS]: { status: 404 },
+    [COPILOT_GPTS]: { status: 500 },
+  });
+  await assert.rejects(() => scanner('copilot-agents').scan(refused, nothing, context), /500/);
+  assert.equal(context.copilotAgentsIncomplete, true);
+  assert.equal(projectSweep(scanner('copilot-agents').sweeps, []), null);
+});
+
+test('a Copilot agent rate limit stops the walk, and a repeated cursor stays unfinished', async () => {
+  let calls = 0;
+  const slow = asker({
+    [COPILOT_AGENTS]: () => {
+      calls += 1;
+      if (calls === 1) return { body: { agents: [{ id: 'agent-one', name: 'Kept' }], next: '/c/api/agents?cursor=next' } };
+      throw Error('that service asked us to slow down. Try again in a minute.');
+    },
+    [COPILOT_GPTS]: { body: { gpts: [{ id: 'should-not', name: 'No' }] } },
+  });
+  const partial = await scanner('copilot-agents').scan(slow, nothing);
+  assert.equal(partial[0].title, 'Kept');
+  assert.equal(calls, 2);
+  assert.equal(isIncomplete(partial), true);
+  assert.equal(isThrottled(partial), true);
+  assert.ok(slow.seen.every(url => !url.includes('customgpts')));
+  assert.equal(projectSweep(scanner('copilot-agents').sweeps, partial), null);
+
+  const repeat = asker({
+    [COPILOT_AGENTS]: url => {
+      if (url.includes('cursor=')) return { body: { agents: [{ id: 'agent-two', name: 'Second' }], next: '/c/api/agents?cursor=SECRET-CURSOR' } };
+      return { body: { agents: [{ id: 'agent-one', name: 'First' }], next: '/c/api/agents?cursor=SECRET-CURSOR' } };
+    },
+  });
+  const stopped = await scanner('copilot-agents').scan(repeat, nothing);
+  assert.deepEqual(stopped.map(item => item.title), ['First', 'Second']);
+  assert.equal(isIncomplete(stopped), true);
+  assert.match(notesOf(stopped).join(' '), /another page of agents/);
+});
+
+test('the Copilot agent report redacts the cursor and not the agent name', async () => {
+  const trace = [];
+  const transport = async url => {
+    if (url.includes('cursor=')) return { status: 200, data: { agents: [], next: '' } };
+    return {
+      status: 200,
+      data: {
+        agents: [{ id: 'agent-one', name: 'Visible agent', instructions: 'SECRET-PROMPT' }],
+        next: '/c/api/agents?cursor=SECRET-CURSOR',
+      },
+    };
+  };
+  const ask = makeAsker(transport, trace, 'Open copilot.microsoft.com, sign in, and try again.');
+  const found = await scanner('copilot-agents').scan(ask, nothing);
+  assert.equal(found[0].title, 'Visible agent');
+  assert.equal(JSON.stringify(found).includes('SECRET-PROMPT'), false);
+  const copied = trace.map(row => `${row.status} ${row.url} -> ${row.held}`).join('\n');
+  assert.doesNotMatch(copied, /SECRET/);
+  assert.match(copied, /cursor=redacted/);
+});
+
