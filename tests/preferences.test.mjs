@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ago, controlEnabled, copiedValue, countIndex, groups, indexLine, itemsAfterResync, lastSyncLine, pairingLine, resyncNotice } from '../src/preference-groups.mjs';
+import { ago, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, pairingLine, resyncNotice, settingsSectionOrder, settingsTabs } from '../src/preference-groups.mjs';
 import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure, withTimeout } from '../src/updates.mjs';
 
 const token = 'ab'.repeat(32);
@@ -13,13 +13,25 @@ const connection = JSON.stringify({
 }, null, 2);
 const link = { url, connection };
 
-test('preferences are Apps, Connect, Import and index, Updates, and About', () => {
-  assert.deepEqual(groups.map(group => group.title), ['Apps', 'Connect', 'Import and index', 'Updates', 'About']);
-  assert.deepEqual(groups[0].controls.map(control => control.label), ['Claude', 'ChatGPT', 'Grok', 'Gemini', 'Copilot']);
-  assert.deepEqual(groups[1].controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing', 'Connect with Claude', 'Copy connection JSON', 'Copy MCP URL']);
-  assert.deepEqual(groups[2].controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
-  assert.deepEqual(groups[3].controls.map(control => control.label), ['Check now']);
-  assert.deepEqual(groups[4].controls.map(control => control.label), ['Move the pill', '3D robot']);
+test('preferences follow setup order: pairing, connection, providers, sync, then the rest', () => {
+  assert.deepEqual(settingsSectionOrder(), ['Pairing', 'Connection', 'Providers', 'Sync', 'Appearance', 'Behavior', 'Advanced']);
+  assert.deepEqual(settingsTabs.map(tab => tab.title), ['Setup', 'Work', 'More']);
+  assert.deepEqual(settingsTabs.map(tab => tab.sections), [
+    ['pairing', 'connection'],
+    ['providers', 'sync'],
+    ['appearance', 'behavior', 'advanced'],
+  ]);
+  assert.deepEqual(defaultSettingsFocus(), { tab: 'setup', section: 'pairing' });
+  assert.deepEqual(focusSettings('pairing'), { tab: 'setup', section: 'pairing' });
+  assert.equal(focusSettings('nope'), null);
+  const providers = groups.find(group => group.id === 'providers');
+  assert.deepEqual(providers.controls.map(control => control.label), ['Claude', 'ChatGPT', 'Grok', 'Gemini', 'Copilot']);
+  assert.deepEqual(groups.find(group => group.id === 'pairing').controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing']);
+  assert.deepEqual(groups.find(group => group.id === 'connection').controls.map(control => control.label), ['Connect with Claude', 'Copy connection JSON', 'Copy MCP URL']);
+  assert.deepEqual(groups.find(group => group.id === 'sync').controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
+  assert.deepEqual(groups.find(group => group.id === 'advanced').controls.map(control => control.label), ['Check now']);
+  assert.deepEqual(groups.find(group => group.id === 'behavior').controls.map(control => control.label), ['Move the pill']);
+  assert.deepEqual(groups.find(group => group.id === 'appearance').controls.map(control => control.label), ['3D robot']);
   assert.equal(groups.some(group => group.controls.some(control => control.id === 'sync' || control.note === 'Coming soon')), false);
 });
 
@@ -28,9 +40,10 @@ test('the panel has no dead Sync or Show Grok control', () => {
   const places = readFileSync(new URL('../src/placement.mjs', import.meta.url), 'utf8');
   assert.equal(panel.includes('Coming soon'), false);
   assert.equal(panel.includes('Show Grok'), false);
-  for (const id of ['apps', 'connect', 'index', 'updates', 'about']) {
-    assert.equal(panel.includes(`title('${id}')`), true, id);
-  }
+  assert.equal(panel.includes('settingsTabs.map'), true);
+  assert.equal(panel.includes('role="tablist"'), true);
+  assert.equal(panel.includes('aria-expanded'), true);
+  assert.equal(panel.includes('title(id)'), true);
   for (const label of ['Re-sync now', 'Check now', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill']) {
     assert.equal(panel.includes(label), true, label);
   }

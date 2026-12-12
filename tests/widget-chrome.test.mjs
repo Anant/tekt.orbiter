@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { layoutOf } from '../src/footprint.mjs';
+import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, isPaired, pairBadgeVisible } from '../src/pair-badge.mjs';
+import { RESIZE_GRIPS, resizeDirection } from '../src/resize-grips.mjs';
+import { SETTINGS_BUMP, nextSettingsFrame, settingsOpenSize, sizeToRemember } from '../src/settings-frame.mjs';
+
+const open = { width: 510, height: 820 };
+const work = { workWidth: 1920, workHeight: 1040 };
+
+test('resize grips cover every edge and corner, and the corner people look for is labelled', () => {
+  const directions = ['East', 'North', 'NorthEast', 'NorthWest', 'South', 'SouthEast', 'SouthWest', 'West'];
+  assert.deepEqual(RESIZE_GRIPS.map(grip => grip.direction).sort(), [...directions].sort());
+  const corner = RESIZE_GRIPS.find(grip => grip.direction === 'SouthEast');
+  assert.equal(corner.corner, true);
+  assert.match(corner.label, /corner/i);
+  for (const grip of RESIZE_GRIPS) {
+    assert.equal(resizeDirection(grip.direction), grip.direction);
+    assert.ok(grip.label.length > 8, grip.edge);
+    assert.ok(grip.edge);
+  }
+  assert.equal(resizeDirection('SouthEastWest'), null);
+  assert.equal(resizeDirection(''), null);
+  const caps = JSON.parse(readFileSync(new URL('../src-tauri/capabilities/default.json', import.meta.url), 'utf8'));
+  assert.equal(caps.permissions.includes('core:window:allow-start-resize-dragging'), true);
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.equal(app.includes('startResizeDragging'), true);
+  assert.equal(app.includes('RESIZE_GRIPS.map'), true);
+});
+
+test('the pair bubble waits until pairing is known, then shows Pair only while unpaired', () => {
+  assert.equal(PAIR_BADGE_LABEL, 'Pair');
+  assert.equal(PAIR_BADGE_SECTION, 'pairing');
+  assert.equal(pairBadgeVisible({ known: false, clients: [] }), false);
+  assert.equal(pairBadgeVisible({ known: false, clients: [{ origin: 'chrome', label: 'Chrome' }] }), false);
+  assert.equal(pairBadgeVisible({ known: true, clients: [] }), true);
+  assert.equal(pairBadgeVisible({ known: true, clients: null }), true);
+  assert.equal(pairBadgeVisible({ known: true, clients: [{}, null] }), true);
+  assert.equal(isPaired([{ origin: 'moz-extension://orbiter', label: '' }]), true);
+  assert.equal(pairBadgeVisible({ known: true, clients: [{ origin: 'moz-extension://orbiter', label: 'Firefox' }] }), false);
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.equal(app.includes('pair-badge-bot'), true);
+  assert.equal(app.includes('pair-badge-pill'), false);
+  assert.equal(app.includes('PAIR_BADGE_SECTION'), true);
+});
+
+test('opening settings grows the frame once, and closing gives the previous size back', () => {
+  const opened = nextSettingsFrame({ expanded: true, settings: true, open, lastAsked: open, measured: open, session: null, work });
+  assert.deepEqual(opened.size, { width: open.width + SETTINGS_BUMP.width, height: open.height + SETTINGS_BUMP.height });
+  assert.deepEqual(opened.session.restore, open);
+  const again = nextSettingsFrame({ expanded: true, settings: true, open, lastAsked: opened.size, measured: opened.size, session: opened.session, work });
+  assert.deepEqual(again.size, opened.size);
+  assert.deepEqual(again.session.restore, open);
+  const closed = nextSettingsFrame({ expanded: true, settings: false, open, lastAsked: again.size, measured: again.size, session: again.session, work });
+  assert.equal(closed.session, null);
+  assert.deepEqual(closed.size, open);
+  const collapsed = nextSettingsFrame({ expanded: false, settings: false, open, lastAsked: open, measured: { width: 354, height: 270 }, session: opened.session, work });
+  assert.equal(collapsed.session, null);
+  assert.equal(collapsed.size, null);
+});
+
+test('a collapsed window is not restored as the settings frame', () => {
+  const collapsed = { width: 354, height: 270 };
+  const frame = nextSettingsFrame({ expanded: true, settings: true, open, lastAsked: collapsed, measured: collapsed, session: null, work });
+  assert.deepEqual(frame.session.restore, open);
+  assert.ok(frame.size.height > open.height);
+});
+
+test('the GTK border is not treated as a resize, and a real drag on one axis is', () => {
+  const asked = { width: 510, height: 820 };
+  const reported = { width: 542, height: 852 };
+  assert.deepEqual(sizeToRemember({ lastAsked: asked, measured: reported, open }), asked);
+  const widened = { width: 640, height: 852 };
+  assert.deepEqual(sizeToRemember({ lastAsked: asked, measured: widened, open }), { width: 640, height: 820 });
+  const frame = nextSettingsFrame({ expanded: true, settings: true, open, lastAsked: asked, measured: reported, session: null, work });
+  assert.deepEqual(frame.session.restore, asked);
+});
+
+test('settings never shrinks the window and never asks past the work area', () => {
+  const tight = { workWidth: 400, workHeight: 500 };
+  const base = { width: 330, height: 430 };
+  const grown = settingsOpenSize(base, tight);
+  assert.ok(grown.width >= base.width);
+  assert.ok(grown.height >= base.height);
+  assert.ok(grown.width <= Math.max(base.width, tight.workWidth));
+  assert.ok(grown.height <= Math.max(base.height, tight.workHeight));
+  const roomy = settingsOpenSize(open, work);
+  assert.deepEqual(roomy, { width: 550, height: 916 });
+  assert.ok(roomy.width < work.workWidth && roomy.height < work.workHeight);
+});
+
+test('turning the robot off while settings is open rebases on the new footprint instead of bumping twice', () => {
+  const first = nextSettingsFrame({ expanded: true, settings: true, open, lastAsked: open, measured: open, session: null, work });
+  const shorter = { width: 510, height: 719 };
+  const rebased = nextSettingsFrame({ expanded: true, settings: true, open: shorter, lastAsked: first.size, measured: first.size, session: first.session, work });
+  assert.deepEqual(rebased.session.restore, shorter);
+  assert.deepEqual(rebased.size, { width: shorter.width + SETTINGS_BUMP.width, height: shorter.height + SETTINGS_BUMP.height });
+  const back = nextSettingsFrame({ expanded: true, settings: false, open: shorter, session: rebased.session, work });
+  assert.deepEqual(back.size, shorter);
+});
+
+test('the sizing pass keeps the footprint layout while settings is borrowed', () => {
+  const narrow = { width: 450, height: 600 };
+  const frame = nextSettingsFrame({
+    expanded: true, settings: true, open: narrow, lastAsked: narrow, measured: narrow, session: null,
+    work: { workWidth: 2560, workHeight: 1400 },
+  });
+  assert.equal(layoutOf(narrow.width, 1400), 'compact');
+  assert.notEqual(layoutOf(frame.size.width, 1400), layoutOf(narrow.width, 1400));
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /setLayout\(fit\.layout\)/);
+  assert.equal(app.includes('setLayout(layoutOf'), false);
+  assert.equal(app.includes('nextSettingsFrame'), true);
+});
+
+test('provider apps sit under the saved list', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const find = app.indexOf('className="search-box"');
+  const results = app.indexOf('className="results"', find);
+  const apps = app.indexOf('className="apps-section"', find);
+  const filters = app.indexOf('aria-label="Apps"', find);
+  assert.ok(find > 0 && results > find && apps > results && filters > apps);
+  assert.equal(app.includes('APPS'), true);
+});

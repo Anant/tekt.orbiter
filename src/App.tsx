@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { Search, Plus, Folder, ArrowUpRight, Pin, Trash2, X, Settings as SettingsIcon, Command, ChevronRight, MessageSquare, ShieldCheck, Minimize2, Terminal, ArrowLeft, Bot } from 'lucide-react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, LogicalPosition, LogicalSize, PhysicalPosition, primaryMonitor } from '@tauri-apps/api/window';
@@ -6,6 +6,9 @@ import { listen } from '@tauri-apps/api/event';
 import { appSettings, chatSort, filterApps, isBot, launchApps, providers, searchItems, validateChatUrl } from './providers.mjs';
 import ProviderMark from './provider-mark';
 import { footprint, keptClosed, restoreAt } from './footprint.mjs';
+import { nextSettingsFrame } from './settings-frame.mjs';
+import { RESIZE_GRIPS, resizeDirection } from './resize-grips.mjs';
+import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, pairBadgeVisible } from './pair-badge.mjs';
 import { anchorOf, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from './placement.mjs';
 import { dismissEscape, escapeStep, filterWantsFocus, focusFilter, searchScopeShortcut } from './focus.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
@@ -22,6 +25,12 @@ const native = isTauri();
 const mac = /Mac/i.test(navigator.platform || navigator.userAgent);
 type View = 'new' | 'find' | 'projects' | 'settings';
 const blank = { title: '', provider: 'claude', url: '', folder: '', note: '', projectId: '' };
+const RESIZE_DIRECTIONS = ['East', 'North', 'NorthEast', 'NorthWest', 'South', 'SouthEast', 'SouthWest', 'West'] as const;
+type ResizeEdge = (typeof RESIZE_DIRECTIONS)[number];
+function startResize(direction: string) {
+  const edge = resizeDirection(direction);
+  if (edge && (RESIZE_DIRECTIONS as readonly string[]).includes(edge)) void getCurrentWindow().startResizeDragging(edge as ResizeEdge);
+}
 // Long enough to tell a double-click from a click; only a collapsed robot waits this long.
 const DOUBLE_CLICK_MS = 220;
 // The drawn robot is about this fraction of its stage's width, so this much of the stage may pass the window's edge.
@@ -56,7 +65,7 @@ export default function App() {
   const [settle,setSettle]=useState(0);
   const expandedRef=useRef(expanded);expandedRef.current=expanded;
   const [placement,setPlacement]=useState({above:false,shift:0,pill:0});
-  const placed=useRef({above:false,shift:0}),clickTimer=useRef<number|undefined>(undefined),home=useRef<{x:number;y:number;shift:number;above:boolean;opened:{x:number;y:number}}|null>(null),lastSet=useRef<{x:number;y:number}|null>(null),lastSize=useRef<{w:number;h:number}|null>(null),holdPlace=useRef(false),holdTimer=useRef<number|undefined>(undefined),placeStamp=useRef(0);
+  const placed=useRef({above:false,shift:0}),clickTimer=useRef<number|undefined>(undefined),home=useRef<{x:number;y:number;shift:number;above:boolean;opened:{x:number;y:number}}|null>(null),lastSet=useRef<{x:number;y:number}|null>(null),lastSize=useRef<{w:number;h:number}|null>(null),holdPlace=useRef(false),holdTimer=useRef<number|undefined>(undefined),placeStamp=useRef(0),sizePass=useRef(0),settingsFrame=useRef<{active:boolean;restore:{width:number;height:number};openWidth:number;openHeight:number}|null>(null);
   const [modal,setModal]=useState<'chat'|'project'|null>(null);
   const [draft,setDraft]=useState(blank);
   const [error,setError]=useState('');
@@ -86,6 +95,9 @@ export default function App() {
   const [checkedAt,setCheckedAt]=useState(0);
   const [checkNote,setCheckNote]=useState('');
   const [pairing,setPairing]=useState(0);
+  const [serviceKnown,setServiceKnown]=useState(!native);
+  const [settingsFocus,setSettingsFocus]=useState<{section:string;nonce:number}|null>(null);
+  const pairNonce=useRef(0);
   // Window sizes and layout come from src/footprint.mjs, chosen per monitor by the sizing pass.
   const [layout,setLayout]=useState<'normal'|'compact'|'tiny'>('normal');
   // Launch puts the closed window back where it was, and the closed width is per monitor, so the
@@ -220,26 +232,43 @@ export default function App() {
     setPillHeld(false);
     setPillHidden(false);
   },[expanded]);
+  const settingsOpen=expanded&&view==='settings';
   useEffect(()=>{
     if(!native)return;
+    // A newer pass invalidates this one. Strict mode runs the effect twice; the first must not
+    // setSize after the second has already chosen a frame.
+    const pass=++sizePass.current;
     void (async()=>{
       const w=getCurrentWindow();
       const stamp=placeStamp.current;
-      const stale=()=>placeStamp.current!==stamp;
+      const stale=()=>sizePass.current!==pass||placeStamp.current!==stamp;
       try{
         // A window opened taller than the screen is maximised by KWin and others, and a maximised
         // window ignores every setSize after it. Start collapsed (tauri.conf.json), and undo it anyway.
         if(await w.isMaximized())await w.unmaximize();
+        if(stale())return;
         const m=await currentMonitor();
         const s=m?.scaleFactor??1;
         const area=m?{width:m.workArea.size.width/s,height:m.workArea.size.height/s}:null;
         // A companion should not take over a small screen. Open, it stays inside a share of the work
         // area; closed, only the robot and pill show, so the window shrinks to their size.
+        // Layout stays on that footprint. Settings borrows a larger frame and gives it back; the
+        // borrowed width is not a new layout, or compact and tiny would flip while it is open.
         const fit=footprint({workWidth:area?.width??0,workHeight:area?.height??0,robot:!!data.settings.robot});
         setLayout(fit.layout);
-        const {width,height}=expanded?fit.open:fit.collapsed;
         const before=(await w.outerSize()).toLogical(s),p=(await w.outerPosition()).toLogical(s);
-        if(!m||!area){await w.setSize(new LogicalSize(width,height));return;}
+        if(stale())return;
+        const frame=nextSettingsFrame({
+          expanded,settings:settingsOpen,open:fit.open,
+          lastAsked:lastSize.current?{width:lastSize.current.w,height:lastSize.current.h}:null,
+          measured:{width:before.width,height:before.height},
+          session:settingsFrame.current,
+          work:area?{workWidth:area.width,workHeight:area.height}:null,
+        });
+        settingsFrame.current=frame.session;
+        const chosen=!expanded?fit.collapsed:(frame.size??fit.open);
+        const {width,height}=chosen;
+        if(!m||!area){if(!stale())await w.setSize(new LogicalSize(width,height));return;}
         const a=m.workArea,left=a.position.x/s,top=a.position.y/s;
         const stageHeight=fit.stage;
         const reach=(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth??width)*ROBOT_REACH;
@@ -290,7 +319,7 @@ export default function App() {
       }catch{setNotice('Could not resize the companion.');}
       finally{sizedOnce.current?.resolve();}
     })();
-  },[expanded,data.settings.robot,settle]);
+  },[expanded,data.settings.robot,settle,settingsOpen]);
   useEffect(()=>{
     if(!native)return;
     // After the user drags a closed robot, re-check whether its pill still fits below it. Moves this
@@ -520,7 +549,7 @@ export default function App() {
     });
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
-  const refreshService=(quiet=false)=>invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setPairing(info?.pairing_seconds??0);}).catch(failure=>{if(quiet)return;const message=failure instanceof Error&&failure.message?`Could not refresh the companion service: ${failure.message}`:'Could not refresh the companion service.';setNotice(message);throw Error(message);});
+  const refreshService=(quiet=false)=>invoke<ServiceInfo|null>('service_info').then(info=>{setService(info);setServiceKnown(true);setPairing(info?.pairing_seconds??0);}).catch(failure=>{setServiceKnown(true);if(quiet)return;const message=failure instanceof Error&&failure.message?`Could not refresh the companion service: ${failure.message}`:'Could not refresh the companion service.';setNotice(message);throw Error(message);});
   const refreshIndex=()=>invoke<IndexStatus>('index_status').then(status=>{setIndex(status);setIndexError('');return status;}).catch(error=>{setIndexError(error instanceof Error&&error.message?error.message:'The index could not be read.');throw error;});
   const updatesStopped=useRef(false);
   // Once at launch, then every six hours. Not now holds for this running app only.
@@ -674,6 +703,8 @@ export default function App() {
     if(importRef.current)importRef.current.value='';
   };
   const sort=chatSort(data.settings.chatSort);
+  const showPair=pairBadgeVisible({known:serviceKnown,clients:service?.paired});
+  const askPair=(event:ReactMouseEvent)=>{event.preventDefault();event.stopPropagation();pairNonce.current+=1;setSettingsFocus({section:PAIR_BADGE_SECTION,nonce:pairNonce.current});navigate('settings');};
   const results:Item[]=searchItems(data.items,query,filter,view==='find'||view==='projects'?scope:'all',sort);
   const add=listAdd(view,scope);
   const linked=data.items.filter(i=>i.type==='chat'&&i.projectId===project?.id);
@@ -682,9 +713,10 @@ export default function App() {
     setMenu({...menuPosition(x,y,window.innerWidth,window.innerHeight),id:item.id});
   };
   return <div className={`${native?`app native${layout==='normal'?'':layout==='tiny'?' compact tiny':' compact'}`:'app browser'}${data.settings.robot?'':' flat'}`}>
+    {native&&<div className="resize-grips">{RESIZE_GRIPS.map(grip=><button key={grip.edge} type="button" className={`resize-grip edge-${grip.edge}${grip.corner?' is-corner':''}`} aria-label={grip.label} title={grip.label} onMouseDown={event=>{if(event.button!==0)return;event.preventDefault();event.stopPropagation();startResize(grip.direction);}}/>)}</div>}
     {!native&&<><header className="page-header"><a className="brand" href="#"><span className="brand-symbol">◉</span> Orbiter<span className="version">EARLY BUILD 01</span></a><span className="header-caption">Your AI workspace, within reach.</span><button className="outline-button" onClick={()=>navigate('settings')}><SettingsIcon size={15}/> Preferences</button></header><aside className="intro"><div className="eyebrow"><span/> DESKTOP COMPANION</div><h1>A small robot. <br/>A doorway to <br/><em>all your work.</em></h1><p>Start a conversation, pick up a thread,<br/>or return to your next big idea.</p><div className="intro-rule"/><div className="principles"><span><ShieldCheck size={16}/> Your accounts. Your subscriptions.</span><span><Folder size={16}/> Chats and projects, together.</span><span><Command size={16}/> One shortcut away.</span></div><div className="preview-label"><span className="status-dot"/> Interactive browser preview <small>The floating companion runs in the desktop app.</small></div></aside></>}
     <main className={`companion ${expanded?'expanded':'collapsed'}${pillHeld?' pill-held':''}${pillHidden?' pill-hidden':''}${placement.above?' above':''}`} style={{'--shift':`${placement.shift}px`,'--pill-shift':`${placement.pill}px`} as CSSProperties} onMouseEnter={event=>{const from=event.relatedTarget;if(from instanceof Node&&event.currentTarget.contains(from))return;setPillHidden(false);}}>
-      <div className="robot-stage" data-tauri-drag-region><div className="robot-halo"/><button className="robot-button" aria-label={expanded?'Collapse companion':'Open companion'} title={native?`Click to open or close.${caps?.tray?' Double-click to hide in the tray.':''} Drag to move.`:undefined} onMouseDown={e=>{if(native&&e.button===0)drag.current={x:e.screenX,y:e.screenY,moved:false};}} onMouseMove={e=>{const d=drag.current;if(!d||d.moved||Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)<5)return;d.moved=true;void getCurrentWindow().startDragging();}} onClick={e=>{const d=drag.current;drag.current=null;if(d?.moved)return;const tray=native&&!!caps?.tray;window.clearTimeout(clickTimer.current);if(tray&&e.detail>1){void getCurrentWindow().hide();return;}if(expanded){setExpanded(false);return;}clickTimer.current=window.setTimeout(()=>setExpanded(true),tray?DOUBLE_CLICK_MS:0);}}>{data.settings.robot?<Suspense fallback={<span className="robot-glyph" aria-hidden="true">◉</span>}><Robot active={expanded}/></Suspense>:<span className="robot-glyph" aria-hidden="true">◉</span>}</button><span className="robot-caption"><span/> ORBITER / 360</span></div>
+      <div className="robot-stage" data-tauri-drag-region><div className="robot-halo"/><button className="robot-button" aria-label={expanded?'Collapse companion':'Open companion'} title={native?`Click to open or close.${caps?.tray?' Double-click to hide in the tray.':''} Drag to move.`:undefined} onMouseDown={e=>{if(native&&e.button===0)drag.current={x:e.screenX,y:e.screenY,moved:false};}} onMouseMove={e=>{const d=drag.current;if(!d||d.moved||Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)<5)return;d.moved=true;void getCurrentWindow().startDragging();}} onClick={e=>{const d=drag.current;drag.current=null;if(d?.moved)return;const tray=native&&!!caps?.tray;window.clearTimeout(clickTimer.current);if(tray&&e.detail>1){void getCurrentWindow().hide();return;}if(expanded){setExpanded(false);return;}clickTimer.current=window.setTimeout(()=>setExpanded(true),tray?DOUBLE_CLICK_MS:0);}}>{data.settings.robot?<Suspense fallback={<span className="robot-glyph" aria-hidden="true">◉</span>}><Robot active={expanded}/></Suspense>:<span className="robot-glyph" aria-hidden="true">◉</span>}</button><span className="robot-caption"><span/> ORBITER / 360</span>{showPair&&<button type="button" className="pair-badge pair-badge-bot" aria-label="Pair Orbiter Link" onMouseDown={event=>event.stopPropagation()} onClick={askPair}>{PAIR_BADGE_LABEL}</button>}</div>
       <nav className={`pill ${expanded?'open':''}`} aria-label="Companion actions">{([['new','New chat',Plus],['find','Find',Search],['projects','Projects',Folder]] as const).map(([id,label,Icon])=><button key={id} aria-label={label} className={view===id&&expanded?'selected':''} onClick={()=>view===id&&expanded&&!project?setExpanded(false):navigate(id)}><Icon size={17}/><span>{label}</span></button>)}</nav>
       {expanded&&<section className="panel" onMouseDown={e=>{if(native&&e.button===0&&!(e.target as Element).closest('button,a,input,select,textarea,label,.result-row'))void getCurrentWindow().startDragging();}}>
         <div className="panel-heading"><div><div className="eyebrow">{project?'PROJECT SPACE':view==='settings'?'MAKE IT YOURS':view==='new'?'PICK YOUR NEXT CONVERSATION':'PICK UP WHERE YOU LEFT OFF'}</div><h2>{project?project.title:view==='new'?'Where shall we begin?':view==='find'?'Find your work.':view==='projects'?'Your project spaces.':'Preferences.'}</h2></div><button className="icon-button" aria-label="Collapse panel" onClick={()=>setExpanded(false)}><Minimize2 size={17}/></button></div>
@@ -692,8 +724,8 @@ export default function App() {
         {!ready&&<div className="inline-error">{loadingError?'Saved data could not be loaded. Reload before making changes.':'Loading your workspace…'}</div>}
         {project?<div className="project-detail"><button className="text-button" onClick={()=>setProject(null)}><ArrowLeft size={14}/> All projects</button><p>{project.note||'A home for related chats and coding work.'}</p>{project.folder&&<div className="folder-path"><Folder size={16}/><span>{project.folder}</span>{native&&<button className="icon-button" aria-label="Open project folder" onClick={()=>void invoke('open_folder',{folder:project.folder}).catch(()=>setNotice('Could not open this folder.'))}><ArrowUpRight size={15}/></button>}</div>}<div className="project-actions"><button className="primary-button" onClick={()=>showAdd('chat')} disabled={!ready}><Plus size={15}/> Add related chat</button>{project.url&&<button className="outline-button" onClick={()=>void openLink(project.url,project.provider)}><ArrowUpRight size={15}/> Open {isBot(project)?'bot':'project'}</button>}{['codex','claude-code'].includes(project.provider)&&<button className="outline-button" disabled={busy} onClick={()=>void launchCode(project.provider,project.folder)}><Terminal size={15}/> Open coding tool</button>}</div><div className="section-label">RELATED CHATS <span>{linked.length}</span></div><div className="results">{linked.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!linked.length&&<div className="empty compact-empty">No chats linked yet. Add a chat to keep this project together.</div>}</div></div>
         :view==='new'?<><p className="panel-description">Choose a tool. Continue with your own signed-in account.</p><div className="provider-grid">{shown.map(provider=><div className={`provider-card${provider.id===chosen?' is-default':''}`} key={provider.id}><button className="provider-launch" onClick={()=>void tryOpen(provider.url)}><ProviderMark id={provider.id}/><span><strong>{provider.name}</strong><small>{provider.id===chosen?'Default · new conversation':'New conversation'}</small></span><ArrowUpRight size={16}/></button>{provider.kind==='code'&&<button className="local-launch" disabled={busy} onClick={()=>void launchCode(provider.id,'')}><Terminal size={12}/> {native?'Open local terminal':'Local tool · desktop app'}</button>}</div>)}</div><div className="save-callout"><span><MessageSquare size={19}/><span><strong>Already have a conversation?</strong><small>Save its link so you can find it again.</small></span></span><button className="icon-button" aria-label="Save a chat link" disabled={!ready} onClick={()=>showAdd('chat')}><Plus size={19}/></button></div><div className="account-note"><ShieldCheck size={14}/> No API keys. Provider usage limits still apply.</div></>
-        :view==='settings'?<Preferences native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>
-        :<><div className="search-box"><Search size={18}/><input ref={searchRef} aria-label="Search saved chats, projects, and bots" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats…':scope==='bot'?'Search bots…':'Search saved chats, projects, and bots…'} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={event=>{if(event.key==='Escape')onEscapeRef.current(event.nativeEvent);}}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div><div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P'],['bot','Bots',mac?'⌘⇧B':'Ctrl Shift B']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="scope-switch" role="group" aria-label="Sort chats">{([['recent','Recent','Most recently updated first'],['alpha','Alphabetical','Alphabetical by title']] as const).map(([id,label,hint])=><button key={id} type="button" className={sort===id?'active':''} aria-pressed={sort===id} title={hint} onClick={()=>setData(d=>d.settings.chatSort===id?d:{...d,settings:{...d.settings,chatSort:id}})}>{label}</button>)}</div><div className="filters"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{filters.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}><ProviderMark id={p.id} size={12}/>{p.name}</button>)}</div><div className="section-label">{query?'RESULTS':scope==='project'?'PROJECTS':scope==='chat'?'CHATS':scope==='bot'?'BOTS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:scope==='bot'?<Bot size={26}/>:<Search size={26}/>}</span><strong>{query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':scope==='bot'?'Room for the bots you use.':'Your work starts here.'}</strong><p>{emptyDetail(view,Boolean(query)||filter!=='all',scope)}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div></>}
+        :view==='settings'?<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>
+        :<><div className="search-box"><Search size={18}/><input ref={searchRef} aria-label="Search saved chats, projects, and bots" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats…':scope==='bot'?'Search bots…':'Search saved chats, projects, and bots…'} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={event=>{if(event.key==='Escape')onEscapeRef.current(event.nativeEvent);}}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div><div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P'],['bot','Bots',mac?'⌘⇧B':'Ctrl Shift B']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="scope-switch" role="group" aria-label="Sort chats">{([['recent','Recent','Most recently updated first'],['alpha','Alphabetical','Alphabetical by title']] as const).map(([id,label,hint])=><button key={id} type="button" className={sort===id?'active':''} aria-pressed={sort===id} title={hint} onClick={()=>setData(d=>d.settings.chatSort===id?d:{...d,settings:{...d.settings,chatSort:id}})}>{label}</button>)}</div><div className="section-label">{query?'RESULTS':scope==='project'?'PROJECTS':scope==='chat'?'CHATS':scope==='bot'?'BOTS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:scope==='bot'?<Bot size={26}/>:<Search size={26}/>}</span><strong>{query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':scope==='bot'?'Room for the bots you use.':'Your work starts here.'}</strong><p>{emptyDetail(view,Boolean(query)||filter!=='all',scope)}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="panel-tail"><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div><div className="apps-section"><div className="section-label">APPS</div><div className="filters" role="group" aria-label="Apps"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{filters.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}><ProviderMark id={p.id} size={12}/>{p.name}</button>)}</div></div></div></>}
         </div>
         <footer className="panel-footer"><span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span><span>{data.items.length} saved <span className="footer-divider">/</span> <button onClick={()=>navigate('settings')}>Settings</button></span></footer>
       </section>}

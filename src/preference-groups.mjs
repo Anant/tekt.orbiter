@@ -5,10 +5,30 @@
  *  runs in Orbiter Link, because those lists are read in the signed-in browser. Re-sync
  *  re-reads the index on this computer. It does not pretend to scan a provider. */
 
+/** Setup first: pairing and the connection, then the providers and the index, then the rest.
+ *  The panel shows these as a tabbed accordion (`settingsTabs`), one section open at a time. */
 export const groups = [
   {
-    id: 'apps',
-    title: 'Apps',
+    id: 'pairing',
+    title: 'Pairing',
+    controls: [
+      { id: 'install-link', label: 'Install Orbiter Link' },
+      { id: 'pair', label: 'Pair a browser' },
+      { id: 'forget-pairing', label: 'Forget pairing' },
+    ],
+  },
+  {
+    id: 'connection',
+    title: 'Connection',
+    controls: [
+      { id: 'connect-claude', label: 'Connect with Claude' },
+      { id: 'copy-connection', label: 'Copy connection JSON' },
+      { id: 'copy-url', label: 'Copy MCP URL' },
+    ],
+  },
+  {
+    id: 'providers',
+    title: 'Providers',
     controls: [
       { id: 'claude', label: 'Claude' },
       { id: 'chatgpt', label: 'ChatGPT' },
@@ -18,20 +38,8 @@ export const groups = [
     ],
   },
   {
-    id: 'connect',
-    title: 'Connect',
-    controls: [
-      { id: 'install-link', label: 'Install Orbiter Link' },
-      { id: 'pair', label: 'Pair a browser' },
-      { id: 'forget-pairing', label: 'Forget pairing' },
-      { id: 'connect-claude', label: 'Connect with Claude' },
-      { id: 'copy-connection', label: 'Copy connection JSON' },
-      { id: 'copy-url', label: 'Copy MCP URL' },
-    ],
-  },
-  {
-    id: 'index',
-    title: 'Import and index',
+    id: 'sync',
+    title: 'Sync',
     controls: [
       { id: 'resync', label: 'Re-sync now' },
       { id: 'backup', label: 'Backup' },
@@ -39,21 +47,51 @@ export const groups = [
     ],
   },
   {
-    id: 'updates',
-    title: 'Updates',
+    id: 'appearance',
+    title: 'Appearance',
+    controls: [
+      { id: 'robot', label: '3D robot' },
+    ],
+  },
+  {
+    id: 'behavior',
+    title: 'Behavior',
+    controls: [
+      { id: 'pill-place', label: 'Move the pill' },
+    ],
+  },
+  {
+    id: 'advanced',
+    title: 'Advanced',
     controls: [
       { id: 'check-updates', label: 'Check now' },
     ],
   },
-  {
-    id: 'about',
-    title: 'About',
-    controls: [
-      { id: 'pill-place', label: 'Move the pill' },
-      { id: 'robot', label: '3D robot' },
-    ],
-  },
 ];
+
+/** Three tabs fit the open panel. The sections inside stay in setup order. */
+export const settingsTabs = [
+  { id: 'setup', title: 'Setup', sections: ['pairing', 'connection'] },
+  { id: 'work', title: 'Work', sections: ['providers', 'sync'] },
+  { id: 'more', title: 'More', sections: ['appearance', 'behavior', 'advanced'] },
+];
+
+export function settingsSectionOrder() {
+  return settingsTabs.flatMap(tab => tab.sections.map(id => groups.find(group => group.id === id)?.title ?? id));
+}
+
+/** Where a section lives. Unknown ids do not move the panel. */
+export function focusSettings(sectionId) {
+  for (const tab of settingsTabs) {
+    if (tab.sections.includes(sectionId)) return { tab: tab.id, section: sectionId };
+  }
+  return null;
+}
+
+export function defaultSettingsFocus() {
+  const tab = settingsTabs[0];
+  return { tab: tab.id, section: tab.sections[0] };
+}
 
 export function controlEnabled(id, state = {}) {
   const native = !!state.native;
