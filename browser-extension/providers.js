@@ -91,8 +91,11 @@ export function isClaudeOrgId(value) {
 
 /**
  * A project list is safe to delete against only when that one read reached the end.
- * ChatGPT bots ride the same response as projects. A list of only bots is not a project
- * scan: it must not stand in for one and delete projects the sidebar did not name.
+ * ChatGPT bots ride the project scan: some in the sidebar response, the rest from the
+ * custom-GPT list. A list of only bots is not a project scan, so it must not stand in
+ * for one and delete projects the sidebar did not name. Claude Project Coordinators are
+ * tagged bot on the Claude project scan. A coordinator read that fails marks that scan
+ * incomplete, so the sweep does not run.
  */
 export function projectSweep(sweeps, list) {
   if (!sweeps || isIncomplete(list) || hasOrgGap(list)) return null;
@@ -143,9 +146,10 @@ export const MARKS = {
 };
 
 /**
- * Shown on an import report. Claude chats have no bot field. Grok bots are a separate roster.
+ * Shown on an import report. A Project Coordinator is catalogued; its threads are cloud
+ * sessions and are not on the chat list. Grok bots are a separate roster.
  */
-export const NOT_INDEXED = 'Not indexed separately: Claude bots (no bot field has been observed), Gemini preset gems (Google\'s catalog, not gems you made), and Copilot Pages and notebooks (they are stored in Microsoft 365, not on a copilot.microsoft.com list). No separate Gemini project list has been documented.';
+export const NOT_INDEXED = 'Not indexed separately: threads inside a Claude Project Coordinator (the coordinator is catalogued; its threads are not on the chat list), Gemini preset gems (Google\'s catalog, not gems you made), and Copilot Pages and notebooks (they are stored in Microsoft 365, not on a copilot.microsoft.com list). No separate Gemini project list has been documented.';
 
 /**
  * One automatic Grok import after an upgrade from a build that indexed chats only.
@@ -249,7 +253,10 @@ function reportedUrl(url) {
   // The Copilot continuation cursor is an account-specific token, same as a Grok page token.
   const hideCopilot = parsed.hostname === 'copilot.microsoft.com' && parsed.pathname === '/c/api/conversations'
     && [...parsed.searchParams.keys()].some(key => key !== 'api-version');
-  if (!hideWorkspace && !hideCursor && !hideSid && !hideAt && !hideCopilot) return bare;
+  // The channel page cursor is an account token, same as a Grok page token.
+  const hideChannel = parsed.hostname === 'claude.ai' && parsed.pathname === '/v1/code/channels'
+    && parsed.searchParams.has('cursor');
+  if (!hideWorkspace && !hideCursor && !hideSid && !hideAt && !hideCopilot && !hideChannel) return bare;
   if (hideWorkspace) parsed.searchParams.set('workspaceId', 'redacted');
   if (hideCursor) parsed.searchParams.set('pageToken', 'redacted');
   if (hideSid) parsed.searchParams.set('f.sid', 'redacted');
@@ -259,6 +266,7 @@ function reportedUrl(url) {
       if (key !== 'api-version') parsed.searchParams.set(key, 'redacted');
     }
   }
+  if (hideChannel) parsed.searchParams.set('cursor', 'redacted');
   const query = parsed.searchParams.toString();
   return `${parsed.pathname}${query ? `?${query}` : ''}`;
 }
@@ -310,6 +318,7 @@ function projectReference(row) {
     row?.project?.uuid,
     row?.project?.id,
     row?.gizmo_id,
+    row?.conversation_template_id,
     row?.conversation_origin?.gizmo_id,
     row?.conversation_origin?.id,
   ];
@@ -596,6 +605,81 @@ async function eachOrganisation(ask, onProgress, read) {
   return found;
 }
 
+/**
+ * Stored ids cannot contain `_`. `chan_` is the coordinator id claude.ai uses; the link
+ * keeps that id. A classic project uuid does not come through here.
+ */
+function claudeStored(raw) {
+  if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]{8,53}$/.test(raw)) return '';
+  const id = `claude-bot-${raw.replace(/_/g, '-')}`;
+  return id.length <= 64 && /^[A-Za-z0-9-]+$/.test(id) ? id : '';
+}
+
+/**
+ * `is_coordinated` is the field that separates a Project Coordinator from a classic project.
+ * The channel list often omits it and uses a `chan_` id instead. A classic uuid is neither.
+ */
+function isCoordinatorRow(row) {
+  if (row?.is_coordinated === true) return true;
+  if (row?.is_coordinated === false) return false;
+  const id = typeof row?.id === 'string' ? row.id : '';
+  const uuid = typeof row?.uuid === 'string' ? row.uuid : '';
+  return id.startsWith('chan_') || uuid.startsWith('chan_');
+}
+
+function coordinatorRawId(row) {
+  const id = typeof row?.id === 'string' ? row.id : '';
+  const uuid = typeof row?.uuid === 'string' ? row.uuid : '';
+  if (id.startsWith('chan_')) return id;
+  if (uuid.startsWith('chan_')) return uuid;
+  return id || uuid;
+}
+
+function claudeProjectId(reference) {
+  if (typeof reference !== 'string' || !reference) return '';
+  if (reference.startsWith('chan_')) return claudeStored(reference);
+  return `claude-project-${reference}`;
+}
+
+/** A Project Coordinator. The channel session id and the goal text are not the title. */
+function claudeCoordinator(row) {
+  if (!row || row.archived_at || row.is_archived) return null;
+  if (!isCoordinatorRow(row)) return null;
+  const raw = coordinatorRawId(row);
+  const id = claudeStored(raw);
+  if (!id) return null;
+  return {
+    id,
+    type: 'project',
+    provider: 'claude',
+    title: title(row.name, 'Project'),
+    url: `https://claude.ai/code/project/${raw}`,
+    updated: toMillis(row.updated_at ?? row.last_message_at ?? row.created_at),
+    tags: ['bot'],
+  };
+}
+
+function claudeProjectRow(row, context) {
+  // Archived projects stay in the service rather than cluttering Orbiter.
+  if (row?.archived_at || row?.is_archived) return null;
+  if (isCoordinatorRow(row)) {
+    const item = claudeCoordinator(row);
+    if (item) context?.bots?.add(item.id);
+    return item;
+  }
+  if (typeof row?.uuid !== 'string' || !row.uuid) return null;
+  const id = `claude-project-${row.uuid}`;
+  rememberLinks(context, id, row);
+  return {
+    id,
+    type: 'project',
+    provider: 'claude',
+    title: title(row.name, 'Project'),
+    url: `https://claude.ai/project/${row.uuid}`,
+    updated: toMillis(row.updated_at ?? row.created_at),
+  };
+}
+
 function claudeChats(ask, onProgress, context = newContext()) {
   return eachOrganisation(ask, onProgress, (org, found, seen, askForOrg) =>
     pages(
@@ -604,7 +688,7 @@ function claudeChats(ask, onProgress, context = newContext()) {
       row => {
         if (typeof row?.uuid !== 'string') return null;
         const id = `claude-${row.uuid}`;
-        const project = projectReference(row);
+        const project = claudeProjectId(projectReference(row));
         return {
           id,
           type: 'chat',
@@ -613,7 +697,7 @@ function claudeChats(ask, onProgress, context = newContext()) {
           url: `https://claude.ai/chat/${row.uuid}`,
           updated: toMillis(row.updated_at ?? row.created_at),
           // Orbiter files a chat under the project it already belongs to in the service.
-          projectId: project ? `claude-project-${project}` : (context.links.get(id) ?? ''),
+          projectId: project || (context.links.get(id) ?? ''),
         };
       },
       onProgress,
@@ -623,30 +707,100 @@ function claudeChats(ask, onProgress, context = newContext()) {
   );
 }
 
-function claudeProjects(ask, onProgress, context = newContext()) {
-  return eachOrganisation(ask, onProgress, (org, found, seen, askForOrg) =>
-    pages(
-      askForOrg,
-      `https://claude.ai/api/organizations/${org.uuid}/projects`,
-      // Archived projects stay in the service rather than cluttering Orbiter.
-      row => {
-        if (typeof row?.uuid !== 'string' || row.archived_at || row.is_archived) return null;
-        const id = `claude-project-${row.uuid}`;
-        rememberLinks(context, id, row);
-        return {
-          id,
-          type: 'project',
-          provider: 'claude',
-          title: title(row.name, 'Project'),
-          url: `https://claude.ai/project/${row.uuid}`,
-          updated: toMillis(row.updated_at ?? row.created_at),
-        };
-      },
-      onProgress,
+/**
+ * Project Coordinators are channels, not rows on the classic project list. Seen on claude.ai
+ * as `GET /v1/code/channels?scope=joined`. The timeline and the session carry the conversation,
+ * so neither is requested. A full page with no cursor is not the end.
+ */
+const CLAUDE_CHANNELS = 'https://claude.ai/v1/code/channels';
+const CLAUDE_CHANNEL_PAGE = 200;
+
+async function claudeCoordinators(ask, onProgress, found, context) {
+  const seen = new Set(found.map(item => item.id));
+  const used = new Set();
+  let cursor = '';
+  let more = false;
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
+    const url = new URL(CLAUDE_CHANNELS);
+    url.searchParams.set('scope', 'joined');
+    url.searchParams.set('include_archived', 'true');
+    url.searchParams.set('limit', String(CLAUDE_CHANNEL_PAGE));
+    if (cursor) url.searchParams.set('cursor', cursor);
+    const payload = await ask(url.href);
+    const rows = rowsOf(payload);
+    if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
+    const kept = row => row?.archived_at || row?.is_archived || claudeCoordinator(row);
+    if (rows.length && !rows.some(kept)) {
+      throw Error(`could not find a project id in that response (it held: ${describe(rows[0])}).`);
+    }
+    for (const row of rows) {
+      const item = claudeCoordinator(row);
+      if (!item || seen.has(item.id)) continue;
+      seen.add(item.id);
+      found.push(item);
+      context?.bots?.add(item.id);
+    }
+    onProgress(found.length);
+    const next = typeof payload?.next_cursor === 'string' ? payload.next_cursor
+      : typeof payload?.cursor === 'string' ? payload.cursor : '';
+    if (!next) {
+      more = rows.length >= CLAUDE_CHANNEL_PAGE;
+      break;
+    }
+    if (used.has(next)) {
+      more = true;
+      break;
+    }
+    used.add(next);
+    cursor = next;
+    more = true;
+    await pause();
+  }
+  if (more) {
+    markIncomplete(annotate(
       found,
-      seen,
-    ),
-  );
+      `listed ${found.length} and stopped while claude.ai still had another page of Project Coordinators, so later ones were not indexed`,
+    ));
+  }
+}
+
+async function claudeProjects(ask, onProgress, context = newContext()) {
+  let found = [];
+  let legacyFailure = null;
+  try {
+    found = await eachOrganisation(ask, onProgress, (org, batch, seen, askForOrg) =>
+      pages(
+        askForOrg,
+        `https://claude.ai/api/organizations/${org.uuid}/projects`,
+        row => claudeProjectRow(row, context),
+        onProgress,
+        batch,
+        seen,
+      ),
+    );
+  } catch (failure) {
+    if (isThrottleError(failure)) throw failure;
+    legacyFailure = failure;
+  }
+  let coordinatorFailure = null;
+  try {
+    await claudeCoordinators(ask, onProgress, found, context);
+  } catch (failure) {
+    if (isThrottleError(failure) && !found.length) throw failure;
+    coordinatorFailure = failure;
+  }
+  if (coordinatorFailure) {
+    if (!found.length && legacyFailure) throw legacyFailure;
+    if (isThrottleError(coordinatorFailure)) markThrottled(found);
+    const note = `could not read Project Coordinators (${coordinatorFailure.message}), so they were not indexed`;
+    if (found.length) markIncomplete(annotate(found, note));
+    else annotate(found, note);
+  }
+  if (legacyFailure) {
+    if (!found.length) throw legacyFailure;
+    markIncomplete(annotate(found, `could not read legacy projects (${legacyFailure.message}), so they were not indexed`));
+  }
+  return found;
 }
 
 /** ChatGPT's own list endpoints are signed with the token its web app holds for the session. */
@@ -701,13 +855,18 @@ async function chatgptChats(ask, onProgress, context = newContext()) {
 /**
  * ChatGPT projects are gizmos whose ids begin `g-p-`, listed by the same endpoint the sidebar uses.
  * No public source documents it, so more than one known path is tried and only `g-p-` ids are
- * accepted. A gizmo id that does not start `g-p-` is a custom bot already in that same response,
- * saved as a project with a bot tag. Anything else is left out. If none of the paths answers,
- * the import says so instead of quietly skipping them.
+ * accepted. A gizmo id that does not start `g-p-` is a custom bot. The sidebar mixes some of
+ * those in with projects. The rest are on the mine list the GPT page calls, read into this same
+ * scan so a project sweep cannot drop them. Anything else is left out. Instructions on a gizmo
+ * are not read. If none of the paths answers, the import says so instead of quietly skipping them.
  */
 const PROJECT_PATHS = [
   'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar',
   'https://chatgpt.com/backend-api/gizmos/bootstrap',
+];
+const GPT_PATHS = [
+  'https://chatgpt.com/backend-api/gizmos/discovery/mine',
+  'https://chatgpt.com/public-api/gizmos/discovery/mine',
 ];
 const GIZMO_ID = /^g-[A-Za-z0-9-]{1,48}$/;
 
@@ -716,7 +875,7 @@ function isCustomGizmo(id) {
 }
 
 function chatgptProject(row) {
-  const gizmo = row?.gizmo?.gizmo ?? row?.gizmo ?? row;
+  const gizmo = row?.gizmo?.gizmo ?? row?.gizmo ?? row?.resource?.gizmo ?? row;
   const id = gizmo?.id ?? row?.id;
   if (typeof id !== 'string' || !GIZMO_ID.test(id)) return null;
   const bot = isCustomGizmo(id);
@@ -733,54 +892,107 @@ function chatgptProject(row) {
   return item;
 }
 
+/** The mine list nests its rows under `list`. The sidebar puts them on the payload. */
+function gizmoPage(payload) {
+  const nested = payload?.list;
+  const page = nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : payload;
+  const rows = rowsOf(page);
+  if (!rows) return null;
+  return { rows, cursor: typeof page?.cursor === 'string' ? page.cursor : '' };
+}
+
+/**
+ * Cursor-paged, not offset-paged: reading only the first page is why an earlier import found
+ * five projects and stopped. A cursor that is missing or repeated is the end. A new cursor is
+ * another page, even when this page added nothing.
+ */
+async function walkGizmos(ask, path, headers, found, seen, onProgress, context) {
+  let cursor = '';
+  const used = new Set();
+  let more = false;
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
+    const joiner = path.includes('?') ? '&' : '?';
+    const payload = await ask(cursor ? `${path}${joiner}cursor=${encodeURIComponent(cursor)}` : path, headers);
+    const parsed = gizmoPage(payload);
+    if (!parsed) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
+    for (const row of parsed.rows) {
+      const item = chatgptProject(row);
+      if (!item || seen.has(item.id)) continue;
+      seen.add(item.id);
+      found.push(item);
+      if (item.tags?.includes('bot')) context.bots?.add(item.id);
+      rememberLinks(context, item.id, row);
+    }
+    onProgress(found.length);
+    const next = parsed.cursor;
+    if (!next || used.has(next)) {
+      more = false;
+      break;
+    }
+    used.add(next);
+    cursor = next;
+    more = true;
+    await pause();
+  }
+  return more;
+}
+
 async function chatgptProjects(ask, onProgress, context = newContext()) {
   const headers = await chatgptHeaders(ask);
   const seen = new Set();
   const found = [];
   let refusal = null;
+  let walked = false;
+  let projectHit = false;
   for (const path of PROJECT_PATHS) {
     try {
-      // This list is cursor-paged, not offset-paged: reading only the first page is why an earlier
-      // import found five projects and stopped. A cursor that is missing or repeated is the end.
-      // A new cursor is another page, even when this page added nothing.
-      let cursor = '';
-      const used = new Set();
-      let more = false;
-      for (let page = 0; page < SAFETY_PAGES; page += 1) {
-        const joiner = path.includes('?') ? '&' : '?';
-        const payload = await ask(cursor ? `${path}${joiner}cursor=${encodeURIComponent(cursor)}` : path, headers);
-        for (const row of rowsOf(payload) ?? []) {
-          const item = chatgptProject(row);
-          if (!item || seen.has(item.id)) continue;
-          seen.add(item.id);
-          found.push(item);
-          if (item.tags?.includes('bot')) context.bots?.add(item.id);
-          rememberLinks(context, item.id, row);
-        }
-        onProgress(found.length);
-        // A new cursor means the list is not finished, even when this page added no projects.
-        const next = typeof payload?.cursor === 'string' ? payload.cursor : '';
-        if (!next || used.has(next)) {
-          more = false;
-          break;
-        }
-        used.add(next);
-        cursor = next;
-        more = true;
-        await pause();
-      }
+      const more = await walkGizmos(ask, path, headers, found, seen, onProgress, context);
+      walked = true;
       if (more) {
         markIncomplete(annotate(
           found,
           `listed ${found.length} and stopped while ChatGPT still had another page, so later projects were not indexed`,
         ));
       }
-      if (found.length) return found;
+      if (found.some(item => !item.tags?.includes('bot'))) projectHit = true;
+      // A page of only bots is still this path's list. The next path is the fallback
+      // for when this one named nothing, not a second copy of the same sidebar.
+      if (found.length) break;
     } catch (failure) {
       refusal ??= failure;
     }
   }
-  if (refusal) throw refusal;
+  let botFailure = null;
+  let botWalked = false;
+  for (const path of GPT_PATHS) {
+    try {
+      const more = await walkGizmos(ask, path, headers, found, seen, onProgress, context);
+      botWalked = true;
+      if (more) {
+        markIncomplete(annotate(
+          found,
+          `listed ${found.length} and stopped while ChatGPT still had another page of custom GPTs, so later bots were not indexed`,
+        ));
+      }
+      botFailure = null;
+      break;
+    } catch (failure) {
+      botFailure = failure;
+    }
+  }
+  if (botFailure && (found.length || walked)) {
+    markIncomplete(annotate(
+      found,
+      `could not read custom GPTs (${botFailure.message}), so bots the project list did not name were not indexed`,
+    ));
+  }
+  // A fallback that answered after an earlier path refused is the list. A refusal with
+  // no project row is not: bots from the mine list must not stand in and delete projects.
+  if (!projectHit && refusal) {
+    if (!found.length) throw refusal;
+    markIncomplete(annotate(found, `could not read ChatGPT projects (${refusal.message}), so they were not indexed`));
+  }
+  if (!found.length && botFailure && !botWalked) throw botFailure;
   return found;
 }
 
