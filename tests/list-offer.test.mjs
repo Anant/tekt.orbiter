@@ -20,12 +20,22 @@ test('the chat list still offers to save a chat', () => {
   assert.equal(emptyDetail('find', true), 'Try a different name or tool.');
 });
 
+test('the bots filter does not offer to save a chat', () => {
+  assert.equal(listAdd('find', 'bot'), null);
+  assert.equal(emptyDetail('find', false, 'bot'), 'Saved bots show up here.');
+  assert.equal(emptyDetail('find', true, 'bot'), 'Try a different name or tool.');
+});
+
 test('the panel never calls showAdd for a project', () => {
   const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.equal(/showAdd\(\s*['"]project['"]\s*\)/.test(source), false);
   assert.equal(/showAdd\(\s*view\s*===\s*['"]projects['"]/.test(source), false);
   assert.equal(source.includes('New project'), false);
   assert.equal(source.includes('Create a project and bring its chats together.'), false);
-  assert.equal(source.includes('listAdd(view)'), true);
+  assert.equal(source.includes('listAdd(view,scope)'), true);
   assert.equal(source.includes('emptyDetail(view,'), true);
+  const chats = source.indexOf("['chat','Chats'");
+  const projects = source.indexOf("['project','Projects'");
+  const bots = source.indexOf("['bot','Bots'");
+  assert.ok(chats > 0 && projects > chats && bots > projects);
 });

@@ -33,21 +33,25 @@ test('an existing filter is selected and an empty one is only focused', () => {
   assert.equal(calls.includes('nope'), false);
 });
 
-test('ctrl or cmd shift space, c, and p choose all, chats, and projects', () => {
+test('ctrl or cmd shift space, c, p, and b choose all, chats, projects, and bots', () => {
   assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'Space', key: ' ' }), 'all');
   assert.equal(searchScopeShortcut({ metaKey: true, shiftKey: true, code: 'KeyC', key: 'c' }), 'chat');
   assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyP', key: 'P' }), 'project');
+  assert.equal(searchScopeShortcut({ metaKey: true, shiftKey: true, code: 'KeyB', key: 'b' }), 'bot');
   assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, altKey: true, code: 'KeyC', key: 'c' }), null);
   assert.equal(searchScopeShortcut({ ctrlKey: true, code: 'KeyC', key: 'c' }), null);
   assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyC', key: 'c', repeat: true }), null);
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyB', key: 'b', repeat: true }), null);
   assert.equal(searchScopeShortcut(null), null);
 });
 
-test('c and p follow the typed letter, and a dialog keeps the chord', () => {
+test('c, p, and b follow the typed letter, and a dialog keeps the chord', () => {
   assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, key: 'C', code: 'KeyI' }), 'chat');
   assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, key: 'p', code: 'KeyL' }), 'project');
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, key: 'B', code: 'KeyN' }), 'bot');
   assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, key: 'j', code: 'KeyC' }), null);
   assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, key: 'c', code: 'KeyC' }, true), null);
+  assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, key: 'b', code: 'KeyB' }, true), null);
   assert.equal(searchScopeShortcut({ ctrlKey: true, shiftKey: true, code: 'Space', key: ' ' }, true), null);
 });
 

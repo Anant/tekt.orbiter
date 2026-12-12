@@ -118,6 +118,14 @@ window means a second set of always-on-top, focus and dialog-parenting fixes on 
 the ones that took a round of Windows and macOS testing to get right for one. Placement solves the
 stated problem, a panel with nowhere to go, inside the window that already works.
 
+## State, 2026-12-12 (with #98)
+
+The open size went to 12% of the work area in #108. Two things were still big: the closed window
+kept the open panel's width, an invisible always-on-top strip up to 510 points wide, and on a short
+screen the compact robot and pill were about two fifths of the 330x430 open window. The closed
+window is now only as wide as the pill, and work areas under 900 points high get a smaller robot.
+Detail in `issue.0098.compact-windows-companion.md`.
+
 ## Done when
 
 Committed, and confirmed on a second display size. Remaining unverified: the rendered result was
