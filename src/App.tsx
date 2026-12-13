@@ -14,7 +14,7 @@ import { dismissEscape, escapeStep, filterWantsFocus, focusFilter, searchScopeSh
 import { emptyDetail, listAdd } from './list-offer.mjs';
 import { menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mjs';
 import { countIndex, itemsAfterResync, writeClipboard } from './preference-groups.mjs';
-import { keptDefaultBrowser, openFailure, openingStatus, resolveDefaultBrowser } from './default-browser.mjs';
+import { keptDefaultBrowser, launchStatus, openFailure, resolveDefaultBrowser } from './default-browser.mjs';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, type Data } from './storage';
 import Preferences from './Preferences';
 import { APP_VERSION, MANIFEST_CHECK_MS, UPDATE_ENDPOINT, UPDATE_INTERVAL_MS, explicitUpdateFailure, extensionOffer, updateFailure, withTimeout } from './updates.mjs';
@@ -91,6 +91,9 @@ export default function App() {
   const [service,setService]=useState<ServiceInfo|null>(null);
   const [installedBrowsers,setInstalledBrowsers]=useState<string[]>([]);
   const [installedKnown,setInstalledKnown]=useState(false);
+  const installSeq=useRef(0);
+  const installKnownRef=useRef(false);
+  const installTold=useRef(false);
   const [index,setIndex]=useState<IndexStatus|null>(null);
   const [indexError,setIndexError]=useState('');
   const [version,setVersion]=useState(APP_VERSION);
@@ -632,20 +635,24 @@ export default function App() {
     }finally{setUpdating(false);}
   };
   useEffect(()=>{if(native)void refreshService().catch(()=>{});},[]);
-  useEffect(()=>{
+  const loadInstalled=()=>{
     if(!native)return;
-    let stop=false;
+    const seq=++installSeq.current;
     void invoke<{name:string}[]>('installed_browsers').then(list=>{
-      if(stop)return;
+      if(seq!==installSeq.current)return;
       setInstalledBrowsers((Array.isArray(list)?list:[]).map(browser=>browser?.name).filter((name):name is string=>!!name));
+      installKnownRef.current=true;
       setInstalledKnown(true);
     }).catch(error=>{
-      if(stop)return;
+      if(seq!==installSeq.current||installKnownRef.current||installTold.current)return;
+      installTold.current=true;
       const message=error instanceof Error&&error.message?error.message:typeof error==='string'?error:'';
       setNotice(message?`Could not list installed browsers: ${message}`:'Could not list installed browsers.');
     });
-    return()=>{stop=true;};
-  },[native]);
+  };
+  useEffect(()=>{loadInstalled();},[native]);
+  // A browser installed while Orbiter is open is not in the startup list.
+  useEffect(()=>{if(native&&expanded&&view==='settings')loadInstalled();},[native,expanded,view]);
   useEffect(()=>{
     if(pairing<=0)return;
     // Counts the pairing window down so the panel never claims to be open longer than it is.
@@ -668,10 +675,12 @@ export default function App() {
     if(!filterApps(data.settings, data.items).some(provider=>provider.id===filter))setFilter('all');
   },[filter,data.settings,data.items]);
   const tryOpen=async(url:string)=>{
-    const plan=resolveDefaultBrowser(data.settings.defaultBrowser,{paired:service?.paired??[],installed:installedBrowsers,installedKnown});
+    // The saved name is launched every time. Detection runs then, so a browser
+    // installed after startup is not skipped because an older list lacked it.
+    const browser=keptDefaultBrowser(data.settings.defaultBrowser);
     try{
-      const opened=await openDestination(url,plan.browser);
-      const status=openingStatus(plan,opened);
+      const opened=await openDestination(url,browser);
+      const status=launchStatus(browser,service?.paired??[],opened);
       if(status)setNotice(status);
     }catch(error){setNotice(openFailure(error));}
   };

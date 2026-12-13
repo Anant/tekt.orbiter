@@ -134,6 +134,25 @@ export function resolveDefaultBrowser(choice, { paired = [], installed = [], ins
   };
 }
 
+/**
+ * After a real launch. The installed list can be older than the machine, so a
+ * named choice is always handed to the launcher. Its fallback is what says the
+ * browser is missing; pairing then picks the sentence.
+ * @param {string} choice
+ * @param {{ kind?: string, label?: string }[]} [paired]
+ * @param {{ fallback?: string | null, warning?: string | null }} [opened]
+ */
+export function launchStatus(choice, paired = [], opened = {}) {
+  const name = keptDefaultBrowser(choice);
+  const fallback = typeof opened?.fallback === 'string' ? opened.fallback.trim() : '';
+  if (!name || !fallback) return openingStatus({ status: '' }, opened);
+  const pairedHit = (paired || []).map(client => keptDefaultBrowser(client?.kind)).find(kind => same(kind, name));
+  if (pairedHit) return `${pairedHit} is not installed, so this opens in the system default browser.`;
+  const anyPaired = (paired || []).some(client => connectedBrowserName(client));
+  if (!anyPaired) return `The paired browsers were forgotten, so ${name} opens in the system default browser.`;
+  return `${name} is no longer paired, so this opens in the system default browser.`;
+}
+
 /** The sentence to show after an open. The resolver's reason wins; the launcher's fallback is the rest. */
 export function openingStatus(resolved, opened) {
   if (resolved?.status) return resolved.status;

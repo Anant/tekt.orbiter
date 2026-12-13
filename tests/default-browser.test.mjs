@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { defaultBrowserOptions, keptDefaultBrowser, openFailure, openingStatus, resolveDefaultBrowser, selectedDefaultBrowser } from '../src/default-browser.mjs';
+import { defaultBrowserOptions, keptDefaultBrowser, launchStatus, openFailure, openingStatus, resolveDefaultBrowser, selectedDefaultBrowser } from '../src/default-browser.mjs';
 import { mergeWorkspace } from '../src/workspace.mjs';
 
 const brave = {
@@ -119,6 +119,25 @@ test('a missing, unpaired, or forgotten browser opens in the system default and 
   assert.equal(openingStatus(missing, { fallback: 'from the launcher' }), missing.status);
   assert.equal(openingStatus({ status: '' }, { warning: 'Safari has no profile flag.' }), 'Safari has no profile flag.');
   assert.equal(openingStatus({ status: '' }, {}), '');
+});
+
+test('a launch asks the machine, and a fallback names unpaired, forgotten, or missing', () => {
+  const notInstalled = { fallback: 'Brave is not installed, so this opens in the system default browser.' };
+  assert.equal(launchStatus('Brave', [brave], { browser: 'Brave', fallback: null }), '');
+  assert.equal(
+    launchStatus('Brave', [brave], notInstalled),
+    'Brave is not installed, so this opens in the system default browser.',
+  );
+  assert.equal(
+    launchStatus('Brave', [firefox], notInstalled),
+    'Brave is no longer paired, so this opens in the system default browser.',
+  );
+  assert.equal(
+    launchStatus('Brave', [], notInstalled),
+    'The paired browsers were forgotten, so Brave opens in the system default browser.',
+  );
+  assert.equal(launchStatus('', [], notInstalled), notInstalled.fallback);
+  assert.equal(launchStatus('Brave', [], { warning: 'left as it was' }), 'left as it was');
 });
 
 test('an open that fails names the failure', () => {
