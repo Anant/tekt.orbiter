@@ -12,6 +12,7 @@ mod screen;
 mod service;
 mod store;
 mod terminal;
+mod workspace_api;
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -189,6 +190,11 @@ fn save_data(json: String, removed: Vec<String>, db: State<Database>) -> Result<
     let db = db.0.lock().map_err(|e| e.to_string())?;
     // Rows replace the single JSON cell, so the 2 MB ceiling on that cell is gone with it.
     store::save_window(&db, &value, &removed)
+}
+
+#[tauri::command]
+fn workspace_port(api: State<Option<Arc<workspace_api::Api>>>) -> Option<u16> {
+    api.inner().as_ref().map(|api| api.port)
 }
 
 #[tauri::command]
@@ -609,6 +615,13 @@ fn desktop() {
             };
             app.manage(service);
 
+            // A separate listener from the companion service. A failure here must not stop the
+            // window; the desktop falls back to the direct connection.
+            let workspace = workspace_api::start(&app.handle().clone())
+                .inspect_err(|error| eprintln!("Workspace service unavailable: {error}"))
+                .ok();
+            app.manage(workspace);
+
             let mut caps = base_capabilities();
             // A shortcut collision or an unsupported compositor must not prevent the companion from opening.
             match app.global_shortcut().register(summon_shortcut()) {
@@ -637,7 +650,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

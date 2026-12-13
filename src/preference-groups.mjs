@@ -5,10 +5,30 @@
  *  runs in Orbiter Link, because those lists are read in the signed-in browser. Re-sync
  *  re-reads the index on this computer. It does not pretend to scan a provider. */
 
+/** Setup first: pairing and the connection, then the providers and the index, then the rest.
+ *  The panel shows these as a tabbed accordion (`settingsTabs`), one section open at a time. */
 export const groups = [
   {
-    id: 'apps',
-    title: 'Apps',
+    id: 'pairing',
+    title: 'Pairing',
+    controls: [
+      { id: 'install-link', label: 'Install Orbiter Link' },
+      { id: 'pair', label: 'Pair a browser' },
+      { id: 'forget-pairing', label: 'Forget pairing' },
+    ],
+  },
+  {
+    id: 'connection',
+    title: 'Connection',
+    controls: [
+      { id: 'connect-claude', label: 'Connect with Claude' },
+      { id: 'copy-connection', label: 'Copy connection JSON' },
+      { id: 'copy-url', label: 'Copy MCP URL' },
+    ],
+  },
+  {
+    id: 'providers',
+    title: 'Providers',
     controls: [
       { id: 'claude', label: 'Claude' },
       { id: 'chatgpt', label: 'ChatGPT' },
@@ -18,20 +38,8 @@ export const groups = [
     ],
   },
   {
-    id: 'connect',
-    title: 'Connect',
-    controls: [
-      { id: 'install-link', label: 'Install Orbiter Link' },
-      { id: 'pair', label: 'Pair a browser' },
-      { id: 'forget-pairing', label: 'Forget pairing' },
-      { id: 'connect-claude', label: 'Connect with Claude' },
-      { id: 'copy-connection', label: 'Copy connection JSON' },
-      { id: 'copy-url', label: 'Copy MCP URL' },
-    ],
-  },
-  {
-    id: 'index',
-    title: 'Import and index',
+    id: 'sync',
+    title: 'Sync',
     controls: [
       { id: 'resync', label: 'Re-sync now' },
       { id: 'backup', label: 'Backup' },
@@ -39,21 +47,63 @@ export const groups = [
     ],
   },
   {
-    id: 'updates',
-    title: 'Updates',
+    id: 'appearance',
+    title: 'Appearance',
+    controls: [
+      { id: 'robot', label: '3D robot' },
+    ],
+  },
+  {
+    id: 'behavior',
+    title: 'Behavior',
+    controls: [
+      { id: 'pill-place', label: 'Move the pill' },
+    ],
+  },
+  {
+    id: 'advanced',
+    title: 'Advanced',
     controls: [
       { id: 'check-updates', label: 'Check now' },
     ],
   },
-  {
-    id: 'about',
-    title: 'About',
-    controls: [
-      { id: 'pill-place', label: 'Move the pill' },
-      { id: 'robot', label: '3D robot' },
-    ],
-  },
 ];
+
+/** Three tabs fit the open panel. The sections inside stay in setup order. */
+export const settingsTabs = [
+  { id: 'setup', title: 'Setup', sections: ['pairing', 'connection'] },
+  { id: 'work', title: 'Work', sections: ['providers', 'sync'] },
+  { id: 'more', title: 'More', sections: ['appearance', 'behavior', 'advanced'] },
+];
+
+export function settingsSectionOrder() {
+  return settingsTabs.flatMap(tab => tab.sections.map(id => groups.find(group => group.id === id)?.title ?? id));
+}
+
+/** Where a section lives. Unknown ids do not move the panel. */
+export function focusSettings(sectionId) {
+  for (const tab of settingsTabs) {
+    if (tab.sections.includes(sectionId)) return { tab: tab.id, section: sectionId };
+  }
+  return null;
+}
+
+export function defaultSettingsFocus() {
+  const tab = settingsTabs[0];
+  return { tab: tab.id, section: tab.sections[0] };
+}
+
+/** Arrow keys move the Settings tabs. Only the selected tab is in the tab order. */
+export function settingsTabKey(currentId, key) {
+  const ids = settingsTabs.map(tab => tab.id);
+  const index = ids.indexOf(currentId);
+  if (index < 0) return null;
+  if (key === 'ArrowRight' || key === 'ArrowDown') return ids[(index + 1) % ids.length];
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return ids[(index - 1 + ids.length) % ids.length];
+  if (key === 'Home') return ids[0];
+  if (key === 'End') return ids[ids.length - 1];
+  return null;
+}
 
 export function controlEnabled(id, state = {}) {
   const native = !!state.native;
@@ -199,6 +249,78 @@ export function copiedValue(link, action) {
   if (action === 'copy-url') return link.url;
   if (action === 'copy-connection') return link.connection;
   return null;
+}
+
+function setupCount(value) {
+  const n = Math.trunc(Number(value));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function setupStep(id, done, label, detail, optional = false) {
+  return { id, done, label, detail, optional };
+}
+
+function assistantStep() {
+  return setupStep(
+    'assistant',
+    null,
+    'Connect an assistant',
+    'Optional. Connect with Claude copies the previous config, then adds Orbiter. Other local clients use Copy connection JSON.',
+    true,
+  );
+}
+
+/** What a first run still has to do. Pairing is the only sign Orbiter Link is installed:
+ *  the app cannot see an extension that has not paired. The assistant step stays optional
+ *  because this does not read Claude Desktop's file. */
+export function setupSteps(state = {}) {
+  const native = !!state.native;
+  const service = !!state.service;
+  const paired = !!state.paired;
+  const chats = setupCount(state.chats);
+  const projects = setupCount(state.projects);
+  const saved = chats + projects;
+  const indexed = saved > 0 ? indexLine({ chats, projects }) : '';
+  if (!native) {
+    return [
+      setupStep('install', null, 'Install Orbiter Link', 'Load Orbiter Link from the desktop app.'),
+      setupStep('pair', null, 'Pair this browser', 'Pairing runs in the desktop app.'),
+      setupStep('import', saved > 0, 'Import existing chats', indexed || 'Nothing indexed yet. Import runs in Orbiter Link, in the desktop app.'),
+      assistantStep(),
+    ];
+  }
+  if (!service) {
+    return [
+      setupStep('install', null, 'Install Orbiter Link', 'The companion service is not running, so Orbiter Link cannot be checked.'),
+      setupStep('pair', null, 'Pair this browser', 'The companion service is not running, so pairing cannot be checked.'),
+      setupStep('import', saved > 0 ? true : null, 'Import existing chats', indexed || 'The index cannot be checked until the companion service is running.'),
+      assistantStep(),
+    ];
+  }
+  return [
+    setupStep('install', paired, 'Install Orbiter Link', paired
+      ? 'Orbiter Link has paired, so it is installed.'
+      : 'Open the install steps and load Orbiter Link in this browser.'),
+    setupStep('pair', paired, 'Pair this browser', paired
+      ? 'This browser is paired.'
+      : 'Choose Pair a browser, then Pair with Orbiter in Orbiter Link.'),
+    setupStep('import', saved > 0, 'Import existing chats', indexed || 'Nothing indexed yet. In Orbiter Link, choose Import existing chats and projects.'),
+    assistantStep(),
+  ];
+}
+
+export function setupLine(steps) {
+  const open = (Array.isArray(steps) ? steps : []).find(step => step && !step.optional && step.done !== true);
+  if (!open) return 'Orbiter Link is paired, and the index has saved chats.';
+  if (open.done === null) return open.detail;
+  return `${open.label}. ${open.detail}`;
+}
+
+export function setupMark(step) {
+  if (step?.optional && step.done == null) return 'Optional.';
+  if (step?.done === true) return 'Done.';
+  if (step?.done == null) return 'Not checked.';
+  return 'To do.';
 }
 
 export async function writeClipboard(text) {

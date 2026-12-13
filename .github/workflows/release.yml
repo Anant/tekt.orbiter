@@ -113,7 +113,9 @@ jobs:
             | Linux (any distro) | `Orbiter_*_amd64.AppImage` or `Orbiter_*_amd64.tar.gz` |
             | Ubuntu / Debian | `Orbiter_*_amd64.deb` |
             | One-line install | `install.sh` (macOS, Linux) or `install.ps1` (Windows) |
-            | Browser extension (Chrome, Edge, Firefox) | `Orbiter-Link-*.zip` and `Orbiter-Link-*.xpi` |
+            | Browser extension you load yourself | `Orbiter-Link-*.zip` (Chrome, Edge, Brave, Vivaldi, Opera) and `Orbiter-Link-*.xpi` (Firefox) |
+            | Chrome Web Store package (prepared, not submitted) | `orbiter-link-chrome-v*.zip` |
+            | Edge Add-ons package (prepared, not submitted) | `orbiter-link-edge-v*.zip` |
 
             Not sure which Mac you have? Apple menu → **About This Mac** → look for "Chip: Apple" or "Processor: Intel".
 
@@ -134,6 +136,8 @@ jobs:
             1. Unzip `Orbiter-Link-*.zip` into a folder you keep. The browser loads it from there, so deleting the folder removes the extension.
             2. Chrome or Edge: open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, click **Load unpacked**, and choose that folder. Firefox: open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `Orbiter-Link-*.xpi` or the folder's `manifest.json`. Firefox removes a temporary add-on when it quits. Paste those addresses into the address bar; a browser will not follow them as links.
             3. In Orbiter, open **Preferences → Browser extension → Pair a browser**, then open Orbiter Link in the browser and click **Pair with Orbiter**.
+
+            `orbiter-link-chrome-v*.zip` and `orbiter-link-edge-v*.zip` are the store packages. They omit the Firefox-only manifest keys and include LICENSE and NOTICE. Load `Orbiter-Link-*.zip` yourself until a store listing exists. This workflow does not submit those packages.
 
             Orbiter checks for an update when it opens and every 6 hours after that. Install and restart, or Not now. Orbiter Link stays a zip you load yourself; Orbiter says when a newer one is on the release.
 
@@ -184,13 +188,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           version=$(node -p 'require("./browser-extension/manifest.json").version')
-          file="Orbiter-Link-$version.zip"
-          xpi="Orbiter-Link-$version.xpi"
-          # The license requires LICENSE and NOTICE to travel with every copy.
-          (cd browser-extension && zip -qr "../$file" . -x '.*')
-          zip -q "$file" LICENSE NOTICE
-          cp "$file" "$xpi"
-          gh release upload "$GITHUB_REF_NAME" "$file" "$xpi" --clobber
+          out=dist-extension
+          # Firefox zip and xpi keep gecko and background.scripts. The Chrome and Edge
+          # zips are the same bytes with those keys removed. LICENSE and NOTICE ride in each.
+          node scripts/package-extension.mjs "$out"
+          gh release upload "$GITHUB_REF_NAME" \
+            "$out/Orbiter-Link-$version.zip" \
+            "$out/Orbiter-Link-$version.xpi" \
+            "$out/orbiter-link-chrome-v$version.zip" \
+            "$out/orbiter-link-edge-v$version.zip" \
+            --clobber
 
   manifest:
     name: Update manifest

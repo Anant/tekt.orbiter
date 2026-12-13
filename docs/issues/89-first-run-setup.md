@@ -14,7 +14,9 @@ Deliver a zero-terminal, guided first-run experience inside the Orbiter desktop 
 
 - One-download installers (DMG, EXE, MSI, tar.gz, `install.sh`, `install.ps1`) and local MCP (`src-tauri/src/mcp.rs`, `src-tauri/src/claude_desktop.rs`) shipped in v0.3.0-alpha.3 (#75, #74).
 - `src/Preferences.tsx` has Connect controls (`Install Orbiter Link`, `Pair a browser`, `Connect with Claude`, `Copy connection JSON`, `Copy MCP URL`), and `src-tauri/src/install_page.rs` serves `GET /`.
-- There is no guided first-run checklist/wizard in the desktop app, no one-click MCP check/repair beyond Claude Desktop config write, and no store-submission packaging script/checklist for Chrome/Edge/Firefox.
+- Preferences → Connect lists install, pair, import, and an optional assistant step from pairing and the index (`setupSteps` in `src/preference-groups.mjs`). The New chat screen is unchanged.
+- `scripts/package-extension.mjs` builds the Firefox zip/xpi and the Chrome and Edge store zips. Listing copy is `docs/store/orbiter-link.md`. Nothing is submitted.
+- Connect with Claude still writes the config and a backup. There is no separate check/repair command beyond that.
 
 ## Acceptance Criteria
 

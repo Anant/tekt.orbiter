@@ -251,18 +251,23 @@ function reportedUrl(url) {
   const hideSid = parsed.hostname === 'gemini.google.com' && parsed.searchParams.has('f.sid');
   const hideAt = parsed.hostname === 'gemini.google.com' && parsed.searchParams.has('at');
   // The Copilot continuation cursor is an account-specific token, same as a Grok page token.
-  const hideCopilot = parsed.hostname === 'copilot.microsoft.com' && parsed.pathname === '/c/api/conversations'
-    && [...parsed.searchParams.keys()].some(key => key !== 'api-version');
+  // Agent lists page the same way. api-version is not a secret.
+  const copilotList = parsed.hostname === 'copilot.microsoft.com'
+    && (parsed.pathname === '/c/api/conversations' || parsed.pathname === '/c/api/agents' || parsed.pathname === '/c/api/customgpts');
+  const hideCopilot = copilotList && [...parsed.searchParams.keys()].some(key => key !== 'api-version');
+  // The bot socket's uid is the session user id. It is not a title and does not belong in a paste.
+  const hideGrokUid = parsed.hostname === 'grok.com' && parsed.searchParams.has('uid');
   // The channel page cursor is an account token, same as a Grok page token.
   const hideChannel = parsed.hostname === 'claude.ai' && parsed.pathname === '/v1/code/channels'
     && parsed.searchParams.has('cursor');
   // A ChatGPT gizmo cursor is the same kind of token. Chat lists page by offset, not cursor.
   const hideGizmo = parsed.hostname === 'chatgpt.com' && parsed.searchParams.has('cursor');
-  if (!hideWorkspace && !hideCursor && !hideSid && !hideAt && !hideCopilot && !hideChannel && !hideGizmo) return bare;
+  if (!hideWorkspace && !hideCursor && !hideSid && !hideAt && !hideCopilot && !hideChannel && !hideGizmo && !hideGrokUid) return bare;
   if (hideWorkspace) parsed.searchParams.set('workspaceId', 'redacted');
   if (hideCursor) parsed.searchParams.set('pageToken', 'redacted');
   if (hideSid) parsed.searchParams.set('f.sid', 'redacted');
   if (hideAt) parsed.searchParams.set('at', 'redacted');
+  if (hideGrokUid) parsed.searchParams.set('uid', 'redacted');
   if (hideCopilot) {
     for (const key of [...parsed.searchParams.keys()]) {
       if (key !== 'api-version') parsed.searchParams.set(key, 'redacted');
@@ -347,7 +352,14 @@ function rememberLinks(context, projectId, row) {
 }
 
 /** A fresh set of cross-list findings for one import. */
-export const newContext = () => ({ links: new Map(), bots: new Set(), grokProjects: [], grokBots: [], geminiGems: new Set() });
+export const newContext = () => ({
+  links: new Map(),
+  bots: new Set(),
+  grokProjects: [],
+  grokBots: [],
+  geminiGems: new Set(),
+  copilotAgents: new Set(),
+});
 
 /** The lists one scan attempt has filed, copied so a later attempt can be discarded. */
 export function snapshotContext(context) {
@@ -361,6 +373,8 @@ export function snapshotContext(context) {
     geminiGems: new Set(context?.geminiGems ?? []),
     geminiGemsIncomplete: context?.geminiGemsIncomplete === true,
     geminiSession: context?.geminiSession,
+    copilotAgents: new Set(context?.copilotAgents ?? []),
+    copilotAgentsIncomplete: context?.copilotAgentsIncomplete === true,
     rateLimited: context?.rateLimited === true,
   };
 }
@@ -378,6 +392,8 @@ export function restoreContext(context, saved) {
   context.geminiGems = saved.geminiGems;
   context.geminiGemsIncomplete = saved.geminiGemsIncomplete;
   context.geminiSession = saved.geminiSession;
+  context.copilotAgents = saved.copilotAgents;
+  context.copilotAgentsIncomplete = saved.copilotAgentsIncomplete;
   context.rateLimited = saved.rateLimited;
 }
 
@@ -1033,8 +1049,13 @@ const GROK_PROJECT_PAGE_MAX = 200;
 const GROK_WORKSPACE_ID = 51;
 /** `grok-bot-` is shorter, so the agent id can be longer and still fit. */
 const GROK_BOT_ID = 55;
-/** The sidebar's bot socket. Cookies only. No uid is added: the page's session user id is not on this list. */
+/**
+ * The sidebar's bot socket. Cookies only. The page appends `uid` from the signed-in
+ * session when it has one; without it the hub does not answer this account's roster.
+ * The id is a query parameter and is redacted in the report. It is not stored.
+ */
 export const GROK_BOT_URL = 'wss://grok.com/ws/bot/';
+const GROK_USER_URL = 'https://grok.com/rest/auth/get-user';
 /** Sent when the socket opens, before any roster request. The page sends this shape. */
 export const GROK_ROSTER_HELLO = { protocol_version: '1.0.0', kind: 'bot_client' };
 const GROK_BOT_KIND = 'CONVERSATION_KIND_BOT';
@@ -1243,14 +1264,47 @@ function grokBot(row) {
   };
 }
 
-async function grokBots(ask, onProgress, context = newContext()) {
-  context.grokBots ??= [];
-  context.grokBotsIncomplete = true;
-  const payload = await ask(GROK_BOT_URL);
+/** `userId` only. The rest of the account row (email, name, image) is not kept. */
+function grokSessionUserId(payload) {
+  return grokId(payload?.userId, 80) || grokId(payload?.user?.userId, 80);
+}
+
+/** The socket the sidebar opens. A missing id is the bare path, which an older session still answers. */
+export function grokBotSocketUrl(userId) {
+  const url = new URL(GROK_BOT_URL);
+  const id = grokId(userId, 80);
+  if (id) url.searchParams.set('uid', id);
+  return url.href;
+}
+
+async function grokRosterRows(ask, url) {
+  const payload = await ask(url);
   const rows = Array.isArray(payload?.agents) ? payload.agents : null;
   if (!rows) throw Error(`could not find a bot list in that response (it held: ${describe(payload)}).`);
   if (rows.length && rows.every(row => !grokId(row?.agentId, GROK_BOT_ID))) {
     throw Error(`could not find a bot id in that response (it held: ${describe(rows[0])}).`);
+  }
+  return rows;
+}
+
+async function grokBots(ask, onProgress, context = newContext()) {
+  context.grokBots ??= [];
+  // Stays set if this throws. A roster that never answered is not the whole set.
+  context.grokBotsIncomplete = true;
+  let userId = '';
+  try {
+    userId = grokSessionUserId(await grokAsk(ask, GROK_USER_URL));
+  } catch (failure) {
+    // A throttle stops the walk. Any other miss still tries the socket the page used to open.
+    if (grokSlowed(failure)) throw failure;
+  }
+  let rows;
+  try {
+    rows = await grokRosterRows(ask, userId ? grokBotSocketUrl(userId) : GROK_BOT_URL);
+  } catch (failure) {
+    if (grokSlowed(failure) || !userId) throw failure;
+    // The uid the account row named was refused. The bare socket is the older path.
+    rows = await grokRosterRows(ask, GROK_BOT_URL);
   }
   const found = [];
   const seen = new Set();
@@ -1716,23 +1770,45 @@ async function geminiChatPages(ask, session, payload, gems, onProgress, found, s
   return parsed;
 }
 
-/** One MaZiqc category. `[0, null, 1]` is the regular list. `[1, null, 1]` is pinned. */
+/** One MaZiqc category. `[0, null, 1]` is the regular list. `[1, null, 1]` is pinned.
+ * The current sidebar asks for 29 rows with a longer filter. An empty or unreadable classic
+ * page tries that before the bare `[200]` fallback, so a shape change does not look like
+ * an account with no chats.
+ */
+const GEMINI_SIDEBAR_PAGE = 29;
+const GEMINI_SIDEBAR = [null, null, 1, null, null, null, null, null, null, 1];
+
 async function geminiChatCategory(ask, session, category, allowBare, gems, onProgress, found, seen, skipped) {
   const used = new Set();
   let cursor = null;
   let more = false;
   let failure = null;
-  let triedBare = false;
+  let shape = 'classic';
+  // Set only when the classic payload was not a list. An empty sidebar is then
+  // not proof the account has no chats: the bare [200] list is still tried.
+  let classicUnreadable = false;
   let hitCap = true;
   for (let page = 0; page < SAFETY_PAGES; page += 1) {
-    const payload = allowBare && triedBare && cursor == null ? [200] : [GEMINI_PAGE, cursor, category];
+    const payload = shape === 'bare'
+      ? [200]
+      : shape === 'sidebar'
+        ? [GEMINI_SIDEBAR_PAGE, cursor, GEMINI_SIDEBAR]
+        : [GEMINI_PAGE, cursor, category];
     let parsed;
     try {
       parsed = await geminiChatPages(ask, session, payload, gems, onProgress, found, seen, skipped);
     } catch (error) {
-      if (allowBare && !triedBare && cursor == null && !slowed(error) && /could not find a list/.test(String(error?.message ?? ''))) {
-        triedBare = true;
-        continue;
+      const missed = /could not find a list/.test(String(error?.message ?? ''));
+      if (allowBare && cursor == null && !slowed(error) && missed) {
+        if (shape === 'classic') {
+          classicUnreadable = true;
+          shape = 'sidebar';
+          continue;
+        }
+        if (shape === 'sidebar') {
+          shape = 'bare';
+          continue;
+        }
       }
       failure = error;
       // Chats already kept belong to this category or the one before it. A failed
@@ -1741,9 +1817,21 @@ async function geminiChatCategory(ask, session, category, allowBare, gems, onPro
       hitCap = false;
       break;
     }
+    // A finished empty classic page is what a retired payload returns. The sidebar
+    // list is the one the page loads. A real empty account is empty there too.
+    if (shape === 'classic' && allowBare && cursor == null && !parsed.cursor && parsed.rows.length === 0) {
+      shape = 'sidebar';
+      continue;
+    }
+    // The sidebar answered nothing after a classic payload that was not a list.
+    // [200] is still the older list, so an empty sidebar must not skip it.
+    if (shape === 'sidebar' && classicUnreadable && cursor == null && !parsed.cursor && parsed.rows.length === 0) {
+      shape = 'bare';
+      continue;
+    }
     const next = parsed.cursor;
     if (!next) {
-      const cap = triedBare ? 200 : GEMINI_PAGE;
+      const cap = shape === 'bare' ? 200 : shape === 'sidebar' ? GEMINI_SIDEBAR_PAGE : GEMINI_PAGE;
       more = parsed.rows.length >= cap;
       hitCap = false;
       break;
@@ -1755,7 +1843,8 @@ async function geminiChatCategory(ask, session, category, allowBare, gems, onPro
     }
     used.add(next);
     cursor = next;
-    triedBare = false;
+    // [200] is only the first page. The cursor belongs on the classic payload.
+    if (shape === 'bare') shape = 'classic';
     await pause();
   }
   if (hitCap) more = true;
@@ -1843,20 +1932,28 @@ function copilotRows(payload) {
   return { rows, next: typeof payload.next === 'string' ? payload.next : '' };
 }
 
-function copilotStored(raw) {
+function copilotStored(raw, prefix = 'copilot') {
   if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(raw)) return '';
   // '_' and '-' are different ids. The row id cannot contain '_', so each is escaped.
   const body = raw.replace(/[-_]/g, ch => (ch === '_' ? '-1' : '-0'));
-  const id = `copilot-${body}`;
+  const id = `${prefix}-${body}`;
   return id.length <= 64 && /^[A-Za-z0-9-]+$/.test(id) ? id : '';
 }
 
-function copilotChat(row) {
+/** An agent id named on a conversation. The chat title is not that id. */
+function copilotAgentRef(row) {
+  const nested = row?.agent ?? row?.gpt ?? row?.customGpt ?? row?.character;
+  const value = [row?.agentId, row?.gptId, row?.customGptId, row?.characterId, nested?.id, nested?.agentId]
+    .find(item => typeof item === 'string' && item.trim());
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function copilotChat(row, agents) {
   if (!row || typeof row !== 'object') return null;
   const raw = [row.id, row.conversationId, row.currentConversationId].find(value => typeof value === 'string' && value.trim());
   const id = copilotStored(typeof raw === 'string' ? raw.trim() : '');
   if (!id) return null;
-  return {
+  const item = {
     id,
     type: 'chat',
     provider: 'copilot',
@@ -1864,9 +1961,162 @@ function copilotChat(row) {
     url: `https://copilot.microsoft.com/chats/${raw.trim()}`,
     updated: toMillis(row.updatedAt ?? row.continuedAt ?? row.createdAt),
   };
+  const agent = copilotAgentRef(row);
+  const projectId = agent && agents?.has(agent) ? copilotStored(agent, 'copilot-bot') : '';
+  if (projectId) item.projectId = projectId;
+  return item;
 }
 
-async function copilotChats(ask, onProgress) {
+/**
+ * Consumer Copilot agents and custom GPTs. The same host as the chat list.
+ * `/c/api/agents` is tried first, then `/c/api/customgpts`. A path that is not a
+ * list is not this account's roster. Instructions and message bodies are not stored.
+ * The list is not swept: a row does not name the account, and a read that stopped
+ * early has not seen the agents a sweep would delete.
+ */
+const COPILOT_AGENT_PATHS = [
+  'https://copilot.microsoft.com/c/api/agents?api-version=2',
+  'https://copilot.microsoft.com/c/api/customgpts?api-version=2',
+];
+
+function copilotAgentListUrl(cursor, pathname) {
+  if (!cursor) return '';
+  let url;
+  try {
+    url = new URL(cursor, 'https://copilot.microsoft.com');
+  } catch {
+    return '';
+  }
+  if (url.protocol !== 'https:' || url.hostname !== 'copilot.microsoft.com') return '';
+  if (url.pathname !== pathname) return '';
+  return url.href;
+}
+
+function copilotAgentPage(payload) {
+  if (Array.isArray(payload)) return { rows: payload, next: '' };
+  if (!payload || typeof payload !== 'object') return null;
+  const rows = ['agents', 'gpts', 'customGpts', 'results', 'items', 'value'].map(key => payload[key]).find(Array.isArray);
+  if (!rows) return null;
+  return { rows, next: typeof payload.next === 'string' ? payload.next : '' };
+}
+
+function copilotAgent(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  const raw = [row.id, row.agentId, row.gptId, row.customGptId].find(value => typeof value === 'string' && value.trim());
+  const id = copilotStored(typeof raw === 'string' ? raw.trim() : '', 'copilot-bot');
+  if (!id) return null;
+  return {
+    id,
+    type: 'project',
+    provider: 'copilot',
+    title: title(row.name ?? row.displayName ?? row.title, 'Agent'),
+    url: `https://copilot.microsoft.com/agents/${raw.trim()}`,
+    updated: toMillis(row.updatedAt ?? row.modifiedAt ?? row.createdAt),
+    tags: ['bot'],
+  };
+}
+
+async function copilotAgentPages(ask, start, onProgress, context) {
+  const pathname = new URL(start).pathname;
+  const found = [];
+  const seen = new Set();
+  const used = new Set();
+  let cursor = '';
+  let more = false;
+  let skipped = 0;
+  let hitCap = true;
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
+    const url = cursor ? copilotAgentListUrl(cursor, pathname) : start;
+    if (!url) {
+      more = true;
+      hitCap = false;
+      break;
+    }
+    let payload;
+    try {
+      payload = await ask(url);
+    } catch (error) {
+      if (!found.length) throw error;
+      if (slowed(error)) markThrottled(found);
+      more = true;
+      hitCap = false;
+      break;
+    }
+    const parsed = copilotAgentPage(payload);
+    if (!parsed) {
+      if (!found.length) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
+      more = true;
+      hitCap = false;
+      break;
+    }
+    for (const row of parsed.rows) {
+      const item = copilotAgent(row);
+      if (!item) {
+        if (row && typeof row === 'object') skipped += 1;
+        continue;
+      }
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      found.push(item);
+      const raw = [row.id, row.agentId, row.gptId, row.customGptId].find(value => typeof value === 'string' && value.trim());
+      if (typeof raw === 'string') context.copilotAgents.add(raw.trim());
+    }
+    onProgress(found.length);
+    const next = parsed.next.trim();
+    if (!next) {
+      hitCap = false;
+      break;
+    }
+    if (used.has(next) || !copilotAgentListUrl(next, pathname)) {
+      more = true;
+      hitCap = false;
+      break;
+    }
+    used.add(next);
+    cursor = next;
+    await pause();
+  }
+  if (hitCap) more = true;
+  if (skipped) {
+    markIncomplete(annotate(found, `${skipped} Copilot agents had an id Orbiter cannot store, so they were not indexed`));
+  }
+  return { found, more };
+}
+
+async function copilotAgents(ask, onProgress, context = newContext()) {
+  context.copilotAgents ??= new Set();
+  // Stays set if this throws or stops early. Chats must not treat a partial roster as complete.
+  context.copilotAgentsIncomplete = true;
+  let failure = null;
+  let result = null;
+  for (const path of COPILOT_AGENT_PATHS) {
+    try {
+      result = await copilotAgentPages(ask, path, onProgress, context);
+      failure = null;
+      break;
+    } catch (error) {
+      if (slowed(error)) {
+        context.rateLimited = true;
+        throw error;
+      }
+      failure = error;
+    }
+  }
+  if (!result) throw failure ?? Error('could not read Copilot agents.');
+  if (isThrottled(result.found)) context.rateLimited = true;
+  if (result.more) {
+    markIncomplete(annotate(
+      result.found,
+      `listed ${result.found.length} and stopped while Copilot still had another page of agents, so later agents were not indexed`,
+    ));
+  }
+  context.copilotAgentsIncomplete = result.more || isIncomplete(result.found);
+  return result.found;
+}
+
+async function copilotChats(ask, onProgress, context = newContext()) {
+  const agents = context.copilotAgents ?? new Set();
+  const loose = new Set();
   const found = [];
   const seen = new Set();
   const used = new Set();
@@ -1904,11 +2154,13 @@ async function copilotChats(ask, onProgress) {
       break;
     }
     for (const row of parsed.rows) {
-      const item = copilotChat(row);
+      const ref = copilotAgentRef(row);
+      const item = copilotChat(row, agents);
       if (!item) {
         skipped += 1;
         continue;
       }
+      if (ref && !agents.has(ref)) loose.add(item.id);
       if (seen.has(item.id)) continue;
       seen.add(item.id);
       found.push(item);
@@ -1929,6 +2181,16 @@ async function copilotChats(ask, onProgress) {
     await pause();
   }
   if (hitCap) more = true;
+  if (loose.size) {
+    const one = loose.size === 1;
+    annotate(
+      found,
+      `${loose.size} chat${one ? '' : 's'} started in a Copilot agent the agent list did not name, so ${one ? 'it was' : 'they were'} not filed under an agent`,
+    );
+  }
+  if (context.copilotAgentsIncomplete) {
+    annotate(found, 'the agent list was incomplete, so a chat may not be filed under its agent');
+  }
   if (skipped) {
     annotate(found, `${skipped} Copilot chats had an id Orbiter cannot store, so they were not indexed`);
     more = true;
@@ -2133,6 +2395,17 @@ export const SCANNERS = [
     home: 'https://gemini.google.com/app',
     signIn: 'Open gemini.google.com, sign in, and try again.',
     scan: geminiChats,
+  },
+  {
+    id: 'copilot-agents',
+    provider: 'copilot',
+    // No sweep. A row does not record which Microsoft account it came from, and a
+    // failed or partial agent list must not delete agents this read did not see.
+    label: 'Copilot agents',
+    origin: 'https://copilot.microsoft.com/*',
+    home: 'https://copilot.microsoft.com/',
+    signIn: 'Open copilot.microsoft.com, sign in, and try again.',
+    scan: copilotAgents,
   },
   {
     id: 'copilot-chats',
