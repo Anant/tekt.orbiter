@@ -15,6 +15,8 @@ mod service;
 mod source_browser;
 mod store;
 mod terminal;
+#[cfg(test)]
+mod version;
 mod workspace_api;
 
 use rusqlite::Connection;

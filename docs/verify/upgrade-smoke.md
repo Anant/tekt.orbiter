@@ -64,12 +64,16 @@ nothing about the others.
      payload do not match. **Stop and file it.** Do not change the key or turn verification off.
    - "the platform `…` was not found in the response `platforms` object" means the manifest left
      this machine's platform out. Stop and file it.
-   - "Could not reach the update source." means the request failed or the feed answered with an
-     error. Run the `curl` in the prerequisites from the same machine. If that works, file it.
-   - "The update source did not answer within 8 seconds." is a timeout. Try again once. If it
-     happens again, file it with your network details.
-   - If it stays on **Checking…** for more than about 30 seconds, that is a bug too.
-     See the note at the end.
+   - "Could not reach the update source." means the request failed. Run the `curl` in the
+     prerequisites from the same machine. If that works, file it.
+   - "The update feed returned HTTP …" names the status and the feed URL. Use **Retry** or
+     **Check now**. A non-2xx is the feed answering, not the machine being offline.
+   - "The update source did not answer within 15 seconds" names the feed URL. Try **Retry** once.
+     If it happens again, file it with your network details.
+   - "Orbiter Link version is unknown/invalid (…)" means `extensionVersion` in the feed is not a
+     version. The raw value is in the parentheses. File it. Do not hide it.
+   - If it stays on **Checking…** for more than about 20 seconds, that is a bug. The app check
+     gives up at 15 seconds.
 
 ### 3. Install and relaunch
 
@@ -116,11 +120,10 @@ Any ✗ blocks announcing N. A failure that the app showed by name is useful. On
 reported as "Could not reach the update source." when the feed was actually reachable, is a second
 bug: file it as well, because principle 6 says failures must be loud.
 
-## Known gaps this procedure works around
+## What Check now says
 
-- **Check now** puts the eight-second limit (`MANIFEST_CHECK_MS`) on the Orbiter Link manifest read
-  only. The app-update `check()` is called without a timeout, so a feed that hangs can leave
-  Preferences on **Checking…**. Step 2.3 looks for this until `src/App.tsx` passes a timeout to `check()`.
-- If the Orbiter Link manifest read fails, `src/App.tsx` swallows the error. A broken
-  `extensionVersion` now throws a named `UpdateManifestError` in `src/updates.mjs`, but nothing
-  shows it yet. Step 4.6 is how you notice it by hand.
+- The app check waits 15 seconds (`APP_CHECK_MS`) and passes that timeout to the updater plugin.
+  The message names the feed URL and tells you to use Check now again. **Retry** does the same.
+- A non-2xx response names the HTTP status and the feed URL, and offers **Retry**.
+- A broken `extensionVersion` is shown as `unknown/invalid (raw value)`. A missing field still
+  means no Orbiter Link notice. A release build still refuses to publish that manifest.

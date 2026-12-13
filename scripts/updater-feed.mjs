@@ -3,11 +3,18 @@
 // The same version may replace it: that is how a repaired manifest is published.
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { compareSemver } from '../src/updates.mjs';
+import { compareSemver, isDevVersion } from '../src/updates.mjs';
 
+/**
+ * Whether this manifest may replace the standing feed.
+ * A dev build follows the latest tag; it must not publish over it.
+ * A real tag replaces a dev version that was left on the feed, and any older tag.
+ */
 export function updaterFeedAction(candidateVersion, currentVersion) {
   if (!candidateVersion) throw Error('The candidate manifest has no version.');
+  if (isDevVersion(candidateVersion)) return 'keep';
   if (currentVersion == null || currentVersion === '') return 'replace';
+  if (isDevVersion(currentVersion)) return 'replace';
   if (compareSemver(String(candidateVersion), String(currentVersion)) < 0) return 'keep';
   return 'replace';
 }
@@ -18,7 +25,8 @@ if (isMain) {
   const current = process.argv[3] ? JSON.parse(readFileSync(process.argv[3], 'utf8')).version : '';
   const action = updaterFeedAction(candidate, current);
   if (action === 'keep') {
-    console.error(`Leaving the updater feed at ${current}. ${candidate} is older.`);
+    const why = isDevVersion(candidate) ? `${candidate} is a dev build and follows the feed.` : `${candidate} is older.`;
+    console.error(`Leaving the updater feed at ${current || 'empty'}. ${why}`);
   } else if (current) {
     console.error(`Replacing the updater feed ${current} with ${candidate}.`);
   } else {

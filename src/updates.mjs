@@ -10,8 +10,14 @@ import packageJson from '../package.json' with { type: 'json' };
 export const UPDATE_ENDPOINT =
   'https://github.com/Anant/tekt.orbiter/releases/download/updater/latest.json';
 
+/** Where a person downloads an installer. Not the updater feed: GitHub Latest hides prereleases. */
+export const LATEST_RELEASE_PAGE = 'https://github.com/Anant/tekt.orbiter/releases/latest';
+
 /** Launch checks once. A running app checks again on this interval. */
 export const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+/** How long Check now waits on the plugin's release check. A hung feed must not stay on Checking. */
+export const APP_CHECK_MS = 15000;
 
 /** Orbiter Link version shipped beside this app. The manifest's extensionVersion is compared to it. */
 export const BUNDLED_EXTENSION_VERSION = '0.3.5';
@@ -20,6 +26,7 @@ export const BUNDLED_EXTENSION_VERSION = '0.3.5';
  * The version in package.json and tauri.conf.json. The installed app reports its own.
  * Read from package.json, not written here: the release job stamps package.json from the tag
  * before the bundle is built, and a literal here shipped alpha.3 inside alpha.4 to alpha.6.
+ * A dev checkout is `{latest tag}.dev`, so it is newer than that tag and older than the next one.
  */
 export const APP_VERSION = packageJson.version;
 
@@ -31,13 +38,39 @@ export class UpdateManifestError extends Error {
   }
 }
 
-/** A check that did not settle in time. Quiet on the timer, said on Check now. */
+/** The feed answered, and the status was not 2xx. Shown, with the status and the URL. */
+export class UpdateFeedError extends Error {
+  constructor(status, url) {
+    super(`The update feed returned HTTP ${status} from ${url}. Check now to try again.`);
+    this.name = 'UpdateFeedError';
+    this.status = status;
+    this.url = url;
+  }
+}
+
+/** Seconds, the feed address, and what to do next. A hung check has to say which feed stalled. */
+export function timeoutMessage(ms, url = UPDATE_ENDPOINT) {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  const unit = seconds === 1 ? 'second' : 'seconds';
+  return `The update check timed out. The update source did not answer within ${seconds} ${unit} (${url}). Check the network, then use Check now to try again.`;
+}
+
+/** A check that did not settle in time. */
 export class UpdateTimeoutError extends Error {
-  constructor(ms) {
-    super(`The update check timed out after ${ms} ms.`);
+  constructor(ms, url = UPDATE_ENDPOINT) {
+    super(timeoutMessage(ms, url));
     this.name = 'UpdateTimeoutError';
     this.ms = ms;
+    this.url = url;
   }
+}
+
+export function isUpdateTimeout(error) {
+  if (error instanceof UpdateTimeoutError) return true;
+  const name = error && typeof error === 'object' && 'name' in error ? String(error.name) : '';
+  if (name === 'TimeoutError') return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /timed out|timeout/i.test(message);
 }
 
 const SEMVER = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
@@ -47,9 +80,31 @@ export function isVersion(value) {
   return typeof value === 'string' && SEMVER.test(value.trim());
 }
 
-/** The one updater feed. A prerelease version is that channel. There is no switch. */
+/** A dev build follows a tag: `0.3.0-alpha.6.dev`, or `0.3.0-dev` after a stable tag. */
+export function isDevVersion(version) {
+  const body = String(version ?? '').trim().replace(/^v/, '').split('+')[0];
+  const dash = body.indexOf('-');
+  if (dash < 0) return false;
+  const pre = body.slice(dash + 1);
+  return pre === 'dev' || pre.endsWith('.dev');
+}
+
+/**
+ * The version a dev build stamps from the latest tag.
+ * `v0.3.0-alpha.6` becomes `0.3.0-alpha.6.dev`: newer than that tag, older than alpha.7 and stable.
+ * A dev checkout left on alpha.3 would be offered alpha.6, which is an older tree with a higher number.
+ */
+export function devVersionFollowing(tag) {
+  const version = String(tag ?? '').trim().replace(/^v/, '').split('+')[0];
+  if (!isVersion(version)) throw Error(`Not a version: ${tag}`);
+  if (isDevVersion(version)) return version;
+  return version.includes('-') ? `${version}.dev` : `${version}-dev`;
+}
+
+/** The one updater feed. A prerelease version is that channel. A `.dev` build is the dev channel. */
 export function updateChannel(version) {
   const body = String(version ?? '').trim().replace(/^v/, '').split('+')[0];
+  if (isDevVersion(body)) return 'dev';
   const dash = body.indexOf('-');
   if (dash < 0) return 'release';
   const name = body.slice(dash + 1).split('.')[0];
@@ -100,18 +155,23 @@ export function compareSemver(left, right) {
   return 0;
 }
 
+/** What to show when the feed names an extensionVersion that is not a version. The raw value stays visible. */
+export function invalidExtensionVersion(field) {
+  const raw = typeof field === 'string' ? field : JSON.stringify(field);
+  return `unknown/invalid (${raw})`;
+}
+
 /**
- * The extension version to mention, or '' when this build is already that new.
- * A manifest without the field offers nothing. One whose field is not a version throws, by name:
- * the plugin ignores extensionVersion, so nothing else would notice it moved.
+ * The extension version to mention, '' when this build is already that new, or
+ * `unknown/invalid (raw)` when the field is present and is not a version.
+ * A missing field offers nothing. Hiding a broken value makes the feed impossible to debug.
+ * Publishing still rejects it: validateUpdateManifest throws, this display does not.
  */
 export function extensionOffer(manifest, bundled = BUNDLED_EXTENSION_VERSION) {
   const field = manifest && typeof manifest === 'object' ? manifest.extensionVersion : undefined;
   if (field === undefined || field === null || field === '') return '';
-  if (!isVersion(field)) {
-    throw new UpdateManifestError(`latest.json extensionVersion is not a version: ${JSON.stringify(field)}.`);
-  }
-  const remote = field.trim().replace(/^v/, '');
+  if (!isVersion(field)) return invalidExtensionVersion(field);
+  const remote = String(field).trim().replace(/^v/, '');
   return compareSemver(remote, bundled) > 0 ? remote : '';
 }
 
@@ -123,7 +183,12 @@ export function validateUpdateManifest(manifest, { platforms: required = [] } = 
   const fail = message => { throw new UpdateManifestError(`latest.json ${message}`); };
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) fail('is not a JSON object.');
   if (!isVersion(manifest.version)) fail(`version is not a version: ${JSON.stringify(manifest.version)}.`);
-  if ('extensionVersion' in manifest) extensionOffer(manifest);
+  if ('extensionVersion' in manifest) {
+    const field = manifest.extensionVersion;
+    if (field !== undefined && field !== null && field !== '' && !isVersion(field)) {
+      fail(`extensionVersion is not a version: ${JSON.stringify(field)}.`);
+    }
+  }
   const platforms = manifest.platforms;
   if (!platforms || typeof platforms !== 'object' || Array.isArray(platforms)) fail('has no platforms object.');
   const names = Object.keys(platforms);
@@ -142,7 +207,7 @@ export function validateUpdateManifest(manifest, { platforms: required = [] } = 
  * A bad signature or a manifest that does not parse is shown. Silence there hides a broken update.
  */
 export function updateFailure(error) {
-  if (error instanceof UpdateManifestError) return error.message;
+  if (error instanceof UpdateManifestError || error instanceof UpdateFeedError) return error.message;
   if (error instanceof UpdateTimeoutError) return '';
   const message = error instanceof Error ? error.message : String(error ?? '');
   if (!message) return '';
@@ -151,7 +216,9 @@ export function updateFailure(error) {
   if (/sign|pubkey|minisign|base64|tampered|could not be decoded|decoding|serialization|invalid updater|platform|at line \d+ column/i.test(message)) {
     return message;
   }
-  if (/sending request|timed out|timeout|dns|connect|offline|network|release json from the remote|not found|refused|unreachable/i.test(message)) {
+  // A non-2xx body is "Could not fetch a valid release JSON from the remote". That is the feed
+  // answering, not a missed check, so it is shown. The HTTP status is on UpdateFeedError.
+  if (/sending request|timed out|timeout|dns|connect|offline|network|not found|refused|unreachable/i.test(message)) {
     return '';
   }
   return message;
@@ -169,10 +236,32 @@ export function withTimeout(work, ms) {
   return Promise.race([Promise.resolve().then(work), timeout]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * Reads latest.json. A non-2xx throws UpdateFeedError with the status and the URL.
+ * A hang throws UpdateTimeoutError. The caller shows either one and offers another try.
+ */
+export async function fetchUpdateManifest(url = UPDATE_ENDPOINT, { fetchImpl = globalThis.fetch, timeoutMs = APP_CHECK_MS } = {}) {
+  let response;
+  try {
+    response = await fetchImpl(url, { cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    if (isUpdateTimeout(error)) throw new UpdateTimeoutError(timeoutMs, url);
+    throw error;
+  }
+  if (!response.ok) throw new UpdateFeedError(response.status, url);
+  try {
+    return await response.json();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new UpdateManifestError(`latest.json from ${url} is not JSON: ${detail}.`);
+  }
+}
+
 /** What an explicit Check now says. A missed network check stays quiet on the timer, and is said here. */
 export function explicitUpdateFailure(error) {
+  if (error instanceof UpdateTimeoutError || error instanceof UpdateFeedError || error instanceof UpdateManifestError) return error.message;
+  if (isUpdateTimeout(error)) return timeoutMessage(APP_CHECK_MS);
   const shown = updateFailure(error);
   if (shown) return shown;
-  if (error instanceof UpdateTimeoutError) return `The update source did not answer within ${Math.round(error.ms / 1000)} seconds.`;
   return 'Could not reach the update source.';
 }

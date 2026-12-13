@@ -1,6 +1,6 @@
 [package]
 name = "orbit"
-version = "0.3.0-alpha.3"
+version = "0.3.0-alpha.6.dev"
 description = "Orbiter: a local desktop robot launcher for AI chats and projects"
 license-file = "../LICENSE"
 edition = "2021"
@@ -25,4 +25,5 @@ tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.4.0"
 
 [dev-dependencies]
+semver = "1"
 tempfile = "3"

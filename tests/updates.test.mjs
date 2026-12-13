@@ -2,20 +2,27 @@ import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  APP_CHECK_MS,
   APP_VERSION,
   BUNDLED_EXTENSION_VERSION,
+  LATEST_RELEASE_PAGE,
   MANIFEST_CHECK_MS,
   UPDATE_ENDPOINT,
   UPDATE_INTERVAL_MS,
+  UpdateFeedError,
   UpdateManifestError,
   UpdateTimeoutError,
   compareSemver,
+  devVersionFollowing,
   explicitUpdateFailure,
   extensionOffer,
+  fetchUpdateManifest,
+  isDevVersion,
   isVersion,
   updateChannel,
   updateFailure,
@@ -57,7 +64,10 @@ test('the extension notice is only for a newer zip', () => {
 
 test('a missed network check stays quiet and a bad signature does not', () => {
   assert.equal(updateFailure(Error('error sending request for url (https://github.com)')), '');
-  assert.equal(updateFailure(Error('Could not fetch a valid release JSON from the remote')), '');
+  assert.equal(
+    updateFailure(Error('Could not fetch a valid release JSON from the remote')),
+    'Could not fetch a valid release JSON from the remote',
+  );
   assert.match(updateFailure(Error('The signature abc could not be decoded')), /signature/);
   assert.match(updateFailure(Error('The update was signed for version 0.3.0 but the update endpoint announced version 0.3.0-alpha.4. tampered')), /tampered/);
 });
@@ -77,6 +87,8 @@ test('the app asks again every six hours and reads the prerelease manifest', () 
 test('MSI gets a numeric build and the app version keeps the prerelease', () => {
   assert.equal(wixVersion('0.3.0-alpha.3'), '0.3.0.3');
   assert.equal(wixVersion('0.3.0-alpha.10'), '0.3.0.10');
+  assert.equal(wixVersion('0.3.0-alpha.6.dev'), '0.3.0.6');
+  assert.equal(wixVersion('0.3.0-dev'), '0.3.0.0');
   assert.equal(wixVersion('0.3.0'), '0.3.0.0');
   assert.throws(() => wixVersion('0.3.0-alpha'), /MSI/);
 });
@@ -420,7 +432,7 @@ test('the manifest check gives up at exactly eight seconds, and a slow answer un
     await flush();
     assert.equal(settled, false, 'gave up before eight seconds');
     mock.timers.tick(1);
-    await assert.rejects(hung, error => error instanceof UpdateTimeoutError && error.ms === 8000 && /timed out/.test(error.message));
+    await assert.rejects(hung, error => error instanceof UpdateTimeoutError && error.ms === 8000 && /did not answer within 8 seconds/.test(error.message) && /Check now to try again/.test(error.message));
 
     let answer;
     const slow = withTimeout(() => new Promise(resolve => { answer = resolve; }), MANIFEST_CHECK_MS);
@@ -433,10 +445,14 @@ test('the manifest check gives up at exactly eight seconds, and a slow answer un
   }
   const timeout = new UpdateTimeoutError(MANIFEST_CHECK_MS);
   assert.equal(updateFailure(timeout), '', 'a timeout on the six-hour timer stays quiet');
-  assert.equal(explicitUpdateFailure(timeout), 'The update source did not answer within 8 seconds.');
+  assert.match(explicitUpdateFailure(timeout), /within 8 seconds/);
+  assert.match(explicitUpdateFailure(timeout), /Check now to try again/);
+  assert.match(timeout.message, new RegExp(UPDATE_ENDPOINT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  assert.match(app, /AbortSignal\.timeout\(MANIFEST_CHECK_MS\)/);
-  assert.match(app, /withTimeout\(/);
+  assert.match(app, /check\(\{timeout:APP_CHECK_MS\}\)/);
+  assert.match(app, /fetchUpdateManifest/);
+  assert.match(app, />Retry</);
+  assert.equal(APP_CHECK_MS, 15000);
 });
 
 // Messages as tauri-plugin-updater 2.14.1, minisign-verify 0.3, reqwest 0.13 and base64 0.22
@@ -460,9 +476,7 @@ const LOUD = [
 ];
 const QUIET = [
   `error sending request for url (${FEED})`,
-  'operation timed out',
   'error resolving DNS',
-  'Could not fetch a valid release JSON from the remote',
 ];
 
 test('a bad signature or a malformed manifest is shown word for word; a missed check is not', () => {
@@ -478,6 +492,15 @@ test('a bad signature or a malformed manifest is shown word for word; a missed c
   const named = new UpdateManifestError('latest.json extensionVersion is not a version: "soon".');
   assert.equal(named.name, 'UpdateManifestError');
   assert.equal(updateFailure(named), named.message);
+  const feed = new UpdateFeedError(404, FEED);
+  assert.equal(feed.status, 404);
+  assert.match(updateFailure(feed), /HTTP 404/);
+  assert.match(explicitUpdateFailure(feed), new RegExp(FEED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(explicitUpdateFailure(feed), /Check now to try again/);
+  assert.equal(updateFailure('Could not fetch a valid release JSON from the remote'), 'Could not fetch a valid release JSON from the remote');
+  assert.equal(updateFailure('operation timed out'), '', 'the timer classifier stays quiet; Check now says it');
+  assert.match(explicitUpdateFailure('operation timed out'), /within 15 seconds/);
+  assert.match(explicitUpdateFailure('operation timed out'), /Check now to try again/);
 });
 
 function goodManifest(overrides = {}) {
@@ -538,10 +561,10 @@ test('the Orbiter Link notice offers only a newer version and names a broken one
   assert.equal(extensionOffer({ extensionVersion: '0.3.5-beta.1' }), '', 'a prerelease of the bundled version is older');
   assert.equal(extensionOffer({ extensionVersion: '0.3.6' }, '0.3.6'), '');
   assert.equal(extensionOffer({ extensionVersion: '0.3.6' }, '0.3.4'), '0.3.6');
-  for (const field of ['soon', 3, '0.3', { v: 1 }]) {
-    assert.throws(() => extensionOffer({ extensionVersion: field }),
-      error => error instanceof UpdateManifestError && /extensionVersion is not a version/.test(error.message), JSON.stringify(field));
-  }
+  assert.equal(extensionOffer({ extensionVersion: 'soon' }), 'unknown/invalid (soon)');
+  assert.equal(extensionOffer({ extensionVersion: '  not a version  ' }), 'unknown/invalid (  not a version  )');
+  assert.equal(extensionOffer({ extensionVersion: 3 }), 'unknown/invalid (3)');
+  assert.equal(extensionOffer({ extensionVersion: { v: 1 } }), 'unknown/invalid ({"v":1})');
 });
 
 test('package.json, tauri.conf.json and the bundled APP_VERSION are one version, and the release stamp moves all of them', () => {
@@ -559,6 +582,7 @@ test('package.json, tauri.conf.json and the bundled APP_VERSION are one version,
   mkdirSync(join(root, 'src-tauri'));
   copyFileSync(new URL('../package.json', import.meta.url), join(root, 'package.json'));
   copyFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), join(root, 'src-tauri', 'tauri.conf.json'));
+  copyFileSync(new URL('../src-tauri/Cargo.toml', import.meta.url), join(root, 'src-tauri', 'Cargo.toml'));
   const script = fileURLToPath(new URL('../scripts/stamp-release-version.mjs', import.meta.url));
   execFileSync(process.execPath, [script, 'v0.3.0-alpha.11'], { cwd: root, stdio: 'pipe' });
   const stampedPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -566,6 +590,15 @@ test('package.json, tauri.conf.json and the bundled APP_VERSION are one version,
   assert.equal(stampedPkg.version, '0.3.0-alpha.11');
   assert.equal(stampedTauri.version, '0.3.0-alpha.11');
   assert.equal(stampedTauri.bundle.windows.wix.version, '0.3.0.11');
+  assert.match(readFileSync(join(root, 'src-tauri', 'Cargo.toml'), 'utf8'), /^version = "0\.3\.0-alpha\.11"/m);
+  execFileSync(process.execPath, [script, '--dev', 'v0.3.0-alpha.7'], { cwd: root, stdio: 'pipe' });
+  const devPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const devTauri = JSON.parse(readFileSync(join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  assert.equal(devPkg.version, '0.3.0-alpha.7.dev');
+  assert.equal(devTauri.version, '0.3.0-alpha.7.dev');
+  assert.equal(devTauri.bundle.windows.wix.version, '0.3.0.7');
+  assert.match(readFileSync(join(root, 'src-tauri', 'Cargo.toml'), 'utf8'), /^version = "0\.3\.0-alpha\.7\.dev"/m);
+  assert.equal(tauri.app.windows[0].resizable, true);
 });
 
 const fixture = name => new URL(`./fixtures/updater/${name}`, import.meta.url);
@@ -646,4 +679,93 @@ test('assembly names a fragment that does not parse and checks the result before
   writeFileSync(broken, '{"version": "0.3.0-alpha.4", ');
   assert.throws(() => readFragments(root),
     error => error instanceof UpdateManifestError && error.message.includes(broken) && /is not JSON/.test(error.message));
+});
+
+test('a dev build follows the latest tag and is offered the next one, without replacing the feed', () => {
+  assert.equal(APP_VERSION, devVersionFollowing('v0.3.0-alpha.6'));
+  assert.equal(isDevVersion(APP_VERSION), true);
+  assert.equal(updateChannel(APP_VERSION), 'dev');
+  assert.equal(updateChannel('0.3.0-alpha.6'), 'alpha');
+  assert.equal(devVersionFollowing('v0.3.0'), '0.3.0-dev');
+  assert.equal(devVersionFollowing('v0.3.0-alpha.6.dev'), '0.3.0-alpha.6.dev');
+  const followed = '0.3.0-alpha.6';
+  const dev = devVersionFollowing(`v${followed}`);
+  assert.ok(compareSemver(dev, followed) > 0, 'a dev build is newer than the tag it follows');
+  assert.ok(compareSemver('0.3.0-alpha.7', dev) > 0, 'the next tag is an update');
+  assert.ok(compareSemver('0.3.0', dev) > 0, 'stable is an update');
+  assert.ok(compareSemver(dev, '0.3.0-alpha.3') > 0, 'a dev build is not stuck on alpha.3');
+  assert.equal(updaterFeedAction(dev, followed), 'keep');
+  assert.equal(updaterFeedAction('0.3.0-alpha.7', followed), 'replace');
+  assert.equal(updaterFeedAction('0.3.0-alpha.7', dev), 'replace');
+  assert.equal(updaterFeedAction('0.3.0-alpha.5', followed), 'keep');
+});
+
+function withFeed(handler, run) {
+  const server = createServer(handler);
+  return new Promise((resolve, reject) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      Promise.resolve(run(`http://127.0.0.1:${port}/latest.json`)).then(resolve, reject).finally(() => {
+        server.closeAllConnections?.();
+        server.close();
+      });
+    });
+  });
+}
+
+test('a local feed that hangs, answers non-2xx, or names a bad extension version is shown', async () => {
+  const hung = await withFeed(() => {}, url => assert.rejects(
+    fetchUpdateManifest(url, { timeoutMs: 1000 }),
+    error => error instanceof UpdateTimeoutError && error.ms === 1000 && error.url === url
+      && /within 1 second \(/.test(error.message) && error.message.includes(url) && /Check now to try again/.test(error.message),
+  ));
+  assert.equal(hung, undefined);
+
+  const missing = await withFeed((_req, res) => {
+    res.writeHead(503, { 'content-type': 'text/plain' });
+    res.end('unavailable');
+  }, async url => {
+    await assert.rejects(fetchUpdateManifest(url, { timeoutMs: 2000 }), error => {
+      assert.ok(error instanceof UpdateFeedError);
+      assert.equal(error.status, 503);
+      assert.equal(error.url, url);
+      assert.match(error.message, /HTTP 503/);
+      assert.match(error.message, /Check now to try again/);
+      assert.equal(updateFailure(error), error.message);
+      return true;
+    });
+    return url;
+  });
+  assert.match(missing, /^http:\/\/127\.0\.0\.1:\d+\/latest\.json$/);
+
+  const broken = await withFeed((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ version: '0.3.0-alpha.7', extensionVersion: 'not-a-version' }));
+  }, async url => fetchUpdateManifest(url, { timeoutMs: 2000 }));
+  assert.equal(extensionOffer(broken), 'unknown/invalid (not-a-version)');
+  assert.equal(broken.version, '0.3.0-alpha.7');
+
+  const next = await withFeed((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ version: '0.3.0-alpha.7', extensionVersion: '0.3.5' }));
+  }, async url => fetchUpdateManifest(url, { timeoutMs: 2000 }));
+  const dev = devVersionFollowing('v0.3.0-alpha.6');
+  assert.ok(compareSemver(next.version, dev) > 0, `${next.version} should update a ${dev} dev build`);
+  assert.equal(updaterFeedAction(next.version, '0.3.0-alpha.6'), 'replace');
+  assert.equal(updaterFeedAction(dev, '0.3.0-alpha.6'), 'keep');
+});
+
+test('download pages point at the latest release', () => {
+  for (const file of ['README.md', 'INSTALL.md', 'src-tauri/src/install_page.rs', '.github/workflows/release.yml']) {
+    const text = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    assert.match(text, /https:\/\/github\.com\/Anant\/tekt\.orbiter\/releases\/latest/, file);
+  }
+  const install = readFileSync(new URL('../INSTALL.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(install, /releases\/download\/v0\.3\.0/);
+  assert.match(install, /releases\/latest\/download\/install\.sh/);
+  assert.match(install, /releases\/latest\/download\/install\.ps1/);
+  const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(release, /releases\/download\/\$\{\{ github\.ref_name \}\}/);
+  assert.equal(LATEST_RELEASE_PAGE, 'https://github.com/Anant/tekt.orbiter/releases/latest');
+  assert.equal(UPDATE_ENDPOINT.includes('/releases/latest/'), false);
 });

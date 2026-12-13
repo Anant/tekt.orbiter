@@ -3,7 +3,7 @@
 //! `chrome://` and `about:` addresses cannot be links. A browser refuses to navigate to them from
 //! a page, and the click fails with no error, so they are rendered as text with a copy button.
 
-const RELEASE: &str = "https://github.com/Anant/tekt.orbiter/releases";
+const RELEASE: &str = "https://github.com/Anant/tekt.orbiter/releases/latest";
 
 struct Guide {
     name: &'static str,
