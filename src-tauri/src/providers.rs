@@ -122,6 +122,7 @@ mod tests {
             "https://grok.com/",
             "https://gemini.google.com/app",
             "https://copilot.microsoft.com/",
+            "https://copilot.com/",
             "https://claude.ai/code",
         ] {
             assert!(validate_official_url(url).is_ok(), "{url}");

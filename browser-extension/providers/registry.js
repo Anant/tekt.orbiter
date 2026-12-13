@@ -16,7 +16,7 @@ export const NEW_CHATS = [
   { id: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com/' },
   { id: 'grok', name: 'Grok', url: 'https://grok.com/' },
   { id: 'gemini', name: 'Gemini', url: 'https://gemini.google.com/app' },
-  { id: 'copilot', name: 'Copilot', url: 'https://copilot.microsoft.com/' },
+  { id: 'copilot', name: 'Copilot', url: 'https://copilot.com/' },
 ];
 
 /** Same paths as `src/provider-mark.tsx`. A test fails if the two copies drift. */

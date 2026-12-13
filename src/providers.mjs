@@ -5,7 +5,7 @@ export const providers = [
   { id: 'claude-code', name: 'Claude Code', mark: '/>', color: '#e2b791', url: 'https://claude.ai/code', kind: 'code' },
   { id: 'grok', name: 'Grok', mark: 'X', color: '#ccd4dc', url: 'https://grok.com/', kind: 'web' },
   { id: 'gemini', name: 'Gemini', mark: 'Ge', color: '#9bb7f0', url: 'https://gemini.google.com/app', kind: 'web' },
-  { id: 'copilot', name: 'Copilot', mark: 'Co', color: '#e7b3d1', url: 'https://copilot.microsoft.com/', kind: 'web' }
+  { id: 'copilot', name: 'Copilot', mark: 'Co', color: '#e7b3d1', url: 'https://copilot.com/', kind: 'web' }
 ];
 export function validateChatUrl(value, provider) {
   try {

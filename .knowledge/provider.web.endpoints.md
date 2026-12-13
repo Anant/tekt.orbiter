@@ -345,7 +345,7 @@ verify:
   - The chats/syncState field names, the id field, and the timestamp field
   - That a finished list returns an empty syncState, and that the echoed body has no message field
   - https://copilot.com/chat/conversation/{id} and https://m365.cloud.microsoft/chat/conversation/{id} open the conversations the lists named
-  - Whether New chat should open copilot.com instead of copilot.microsoft.com
+  - New chat opens https://copilot.com/. Saved chats on copilot.microsoft.com still open where they were stored.
   - That no title-only agent roster appeared on copilot.com or m365.cloud.microsoft
   - That no consumer list of Pages or notebooks appeared on these hosts
 ```
