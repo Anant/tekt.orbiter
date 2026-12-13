@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   APP_VERSION,
   BUNDLED_EXTENSION_VERSION,
@@ -558,7 +559,7 @@ test('package.json, tauri.conf.json and the bundled APP_VERSION are one version,
   mkdirSync(join(root, 'src-tauri'));
   copyFileSync(new URL('../package.json', import.meta.url), join(root, 'package.json'));
   copyFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), join(root, 'src-tauri', 'tauri.conf.json'));
-  const script = new URL('../scripts/stamp-release-version.mjs', import.meta.url).pathname;
+  const script = fileURLToPath(new URL('../scripts/stamp-release-version.mjs', import.meta.url));
   execFileSync(process.execPath, [script, 'v0.3.0-alpha.11'], { cwd: root, stdio: 'pipe' });
   const stampedPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const stampedTauri = JSON.parse(readFileSync(join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
