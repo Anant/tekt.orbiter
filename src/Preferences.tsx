@@ -391,7 +391,7 @@ function BrowserNameForm({ client, onRefresh, onNotice }: {
   }}>
     <label>
       <span className="browser-origin" title={client.origin}>{connectedBrowserName(client) ? `${connectedBrowserName(client)} · ` : ''}{shownPairOrigin(client.origin)}</span>
-      <input aria-label={`Name for ${connectedBrowserName(client) || shownPairOrigin(client.origin)}`} value={draft} onChange={event => { if (submitted.current !== null) editedAfterSubmit.current = true; setDraft(clampBrowserName(event.target.value)); }} required />
+      <input aria-label={`Name for ${client.origin}`} value={draft} onChange={event => { if (submitted.current !== null) editedAfterSubmit.current = true; setDraft(clampBrowserName(event.target.value)); }} required />
     </label>
     <button className="outline-button" type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Saving…' : 'Rename'}</button>
   </form>;

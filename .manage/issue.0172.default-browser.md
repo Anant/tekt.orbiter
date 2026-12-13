@@ -33,6 +33,8 @@ Orbiter Link sends `browser` on the Link query (`GET /pair`, and later `/apps`, 
 
 `/health` does not carry the field. A missing field is not a guess, and this report does not write `source_browsers`. Item `sourceBrowser` is still absent until a later lane sends it.
 
+A LibreWolf or Waterfox that paired before this report was stored as `browser:firefox`, because that user agent contains `Firefox/` and those requests send no Origin. When that is the only headless row, the first report of the fork moves that row and keeps a renamed label. A second headless row means `browser:firefox` may be a real Firefox, and the fork is stored beside it.
+
 ### Ruled out here
 
 - Sending a profile. Link cannot see it, and an empty profile would look like "the current one" to a launch.

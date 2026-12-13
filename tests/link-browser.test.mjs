@@ -41,6 +41,26 @@ test('Chromium without Google Chrome stays Chromium even when the user agent say
   }), { name: 'Chromium' });
 });
 
+test('a fork named only in the user agent is not hidden by a generic brand', () => {
+  const generic = [chromium, grease];
+  assert.deepEqual(browserFromClientHints({
+    brands: generic,
+    userAgent: 'Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36 OPR/106.0.0.0',
+  }), { name: 'Opera' });
+  assert.deepEqual(browserFromClientHints({
+    brands: generic,
+    userAgent: 'Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36 Vivaldi/6.5',
+  }), { name: 'Vivaldi' });
+  assert.deepEqual(browserFromClientHints({
+    brands: generic,
+    userAgent: 'Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0',
+  }), { name: 'Edge' });
+  assert.deepEqual(browserFromClientHints({
+    brands: [chrome, grease],
+    userAgent: 'Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36 Arc/1.2.0',
+  }), { name: 'Arc' });
+});
+
 test('Brave copies Chrome, so the Brave API is what names it', () => {
   const hints = {
     brands: [chromium, chrome, grease],

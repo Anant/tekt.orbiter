@@ -104,6 +104,11 @@ export function browserFromClientHints({ brands, userAgent, brave } = {}) {
   // Brave's brand list and user agent are Chrome's. The Brave API is the signal.
   if (brave === true) return { name: 'Brave' };
   const ua = fromUserAgent(userAgent);
+  // Opera, Vivaldi, Edge, and the other forks often send only "Chromium" in the
+  // brand list and put their own name in the user agent. A generic brand must
+  // not hide that. Chrome/ is the token Chromium itself sends, so it does not
+  // override a Chromium-only brand list.
+  if (ua && ua !== 'Chrome' && ua !== 'Chromium') return { name: ua };
   if (names.has('Chromium') && !names.has('Chrome')) return { name: 'Chromium' };
   if (names.has('Chrome')) return { name: 'Chrome' };
   if (ua) return { name: ua };

@@ -90,6 +90,11 @@ pub fn record(
                 }
             }
         }
+    } else if let Some(legacy) = legacy_firefox_fork(db, &name)? {
+        let (label, kind) = legacy;
+        let label = next_label(&label, &kind, &name);
+        move_row(db, FIREFOX_KEY, &key, &label, &name, now, refresh_paired_at)?;
+        return Ok(key);
     }
     db.execute(
         "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES (?1, ?2, ?2, ?3, ?3)",
@@ -97,6 +102,33 @@ pub fn record(
     )
     .map_err(|error| format!("Could not record the browser Link reported ({name}): {error}"))?;
     Ok(key)
+}
+
+const FIREFOX_KEY: &str = "browser:firefox";
+
+/// LibreWolf and Waterfox used to be stored as Firefox: their user agent
+/// contains `Firefox/`, and a request with no Origin was keyed from that
+/// label. One such row is that installation. Another `browser:` row means a
+/// second headless browser is already distinct, and `browser:firefox` may be
+/// a real Firefox, so the fork is inserted beside it.
+fn legacy_firefox_fork(db: &Connection, name: &str) -> Result<Option<(String, String)>, String> {
+    if !matches!(name, "LibreWolf" | "Waterfox") {
+        return Ok(None);
+    }
+    let Some(row) = read_pair(db, FIREFOX_KEY)? else {
+        return Ok(None);
+    };
+    let others: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM paired WHERE origin LIKE 'browser:%' AND origin != ?1",
+            [FIREFOX_KEY],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("Could not read the paired browsers: {error}"))?;
+    if others > 0 {
+        return Ok(None);
+    }
+    Ok(Some(row))
 }
 
 fn storage_key(extension_origin: Option<&str>, name: &str) -> String {
@@ -345,9 +377,37 @@ mod tests {
         let key = record(&db, None, "Firefox", 4, false).unwrap();
         assert_eq!(key, "browser:firefox");
         assert_eq!(row(&db, &key).1, "Firefox");
-        let libre = record(&db, None, "LibreWolf", 5, true).unwrap();
-        assert_eq!(libre, "browser:librewolf");
-        assert_eq!(row(&db, "browser:firefox").1, "Firefox");
-        assert_eq!(row(&db, &libre).0, "LibreWolf");
+    }
+
+    #[test]
+    fn a_firefox_fork_keeps_the_renamed_pairing_instead_of_a_second_row() {
+        let db = memory();
+        pair(&db, "browser:firefox", "Work", "Firefox");
+        let key = record(&db, None, "LibreWolf", 9, false).unwrap();
+        assert_eq!(key, "browser:librewolf");
+        assert_eq!(row(&db, &key), ("Work".into(), "LibreWolf".into(), 9));
+        assert!(read_pair(&db, "browser:firefox").unwrap().is_none());
+        let paired_at: i64 = db
+            .query_row("SELECT paired_at FROM paired", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(paired_at, 1);
+        let count: i64 = db
+            .query_row("SELECT COUNT(*) FROM paired", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn a_real_firefox_stays_when_another_headless_browser_is_already_distinct() {
+        let db = memory();
+        pair(&db, "browser:firefox", "Work", "Firefox");
+        pair(&db, "browser:edge", "Edge", "Edge");
+        let key = record(&db, None, "LibreWolf", 6, false).unwrap();
+        assert_eq!(key, "browser:librewolf");
+        assert_eq!(
+            row(&db, "browser:firefox"),
+            ("Work".into(), "Firefox".into(), 1)
+        );
+        assert_eq!(row(&db, &key).0, "LibreWolf");
     }
 }
