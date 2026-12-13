@@ -99,14 +99,14 @@ preferences_shape: >
 preferences:
   - id: pairing
     tab: Setup
-    title: Pairing
-    note: "Live pairing status, Orbiter Link, pair, and forget. The Pair bubble opens here."
+    title: Connect
+    note: "Dismissible first-run checklist: install Orbiter Link, pair, import, optional assistant. The Pair bubble opens this section. Dismissing the checklist does not block the rest of Settings."
     controls: [Install Orbiter Link, Pair a browser, Forget pairing]
   - id: connection
     tab: Setup
     title: Connection
-    note: "The loopback MCP link."
-    controls: [Connect with Claude, Copy connection JSON, Copy MCP URL]
+    note: "Check and repair writes Claude Desktop only, after a timestamped backup. Other clients are copy-only."
+    controls: [Check and repair, Copy connection JSON, Copy MCP URL]
   - id: providers
     tab: Work
     title: Providers
