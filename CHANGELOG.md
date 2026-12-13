@@ -10,6 +10,10 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Changed
 
+- **An alpha is the Latest download** ([#45](https://github.com/Anant/tekt.orbiter/issues/45)).
+  A version tag is published as a normal release marked Latest, so
+  `https://github.com/Anant/tekt.orbiter/releases/latest` and its direct downloads resolve.
+  The `updater` release is not marked Latest.
 - **New chat says whether anything is saved** ([#94](https://github.com/Anant/tekt.orbiter/issues/94)).
   An empty index says "0 saved conversations yet" and offers Start a new chat or Import
   existing chats with Orbiter Link, which opens Settings → Connect. A saved index shows

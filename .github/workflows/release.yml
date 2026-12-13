@@ -144,7 +144,9 @@ jobs:
 
             Orbiter uses your own Claude / ChatGPT sign-ins in your browser and never asks for API keys.
           releaseDraft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          # A version tag is a normal release, alpha included. GitHub hides a prerelease from
+          # /releases/latest, and that URL is what the docs and install scripts download.
+          prerelease: false
           args: ${{ matrix.args }}
 
       - name: Attach the Linux tarball and the install scripts
@@ -166,6 +168,14 @@ jobs:
           # published script then refuses the tag it was given.
           sh scripts/bake-release-tag.sh "$GITHUB_REF_NAME" .
           gh release upload "$GITHUB_REF_NAME" "Orbiter_${version}_amd64.tar.gz" install.sh install.ps1 --clobber
+
+      # tauri-action does not set make_latest. This edit is what marks the version tag Latest.
+      # The updater release is a different release and is edited with make_latest false.
+      - name: Mark the versioned release as Latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$GITHUB_REF_NAME" --prerelease=false --latest
 
       - name: Save this platform's updater signature
         shell: bash

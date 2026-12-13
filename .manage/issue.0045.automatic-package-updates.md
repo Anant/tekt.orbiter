@@ -28,8 +28,14 @@ Make a failure easy to debug.
   That is newer than the tag it follows and older than the next tag, so a dev build is offered an
   update every time a newer tag is published. It does not replace the standing feed.
 - Download pages (the app install page, README, INSTALL.md, release notes) point at
-  `https://github.com/Anant/tekt.orbiter/releases/latest`, not a pinned tag. The updater feed stays
-  on the `updater` release, because GitHub Latest hides prereleases.
+  `https://github.com/Anant/tekt.orbiter/releases/latest`, not a pinned tag.
+- Every version tag, including an alpha, is a normal GitHub release (`prerelease: false`) marked
+  Latest (`make_latest: true`). That is what makes `/releases/latest` and its direct downloads
+  resolve. The version string can still be a semver prerelease (`0.3.0-alpha.N`). Those are
+  different flags. Decided 2026-12-13. The alpha already published that day, `v0.3.0-alpha.6`,
+  was marked Latest the same way.
+- The standing `updater` release keeps `make_latest: false`. It hosts `latest.json` and is not
+  an installer, so it must never become the Latest download. The app still reads that feed.
 - No `storeManaged` flag. A store listing is not something this build can see, so an extension
   update offer is not suppressed.
 - Version order, including prereleases and the dev follow, is tested with the `semver` crate the
@@ -42,6 +48,10 @@ Make a failure easy to debug.
 - Publishing a `.dev` version onto the updater feed. Installed release builds would then see a
   version that has no installer.
 - A new flag for store-managed Orbiter Link. There is no store listing to detect (#100, #101, #114).
+- Publishing a version tag as a GitHub prerelease. `/releases/latest` hides those, so the
+  download links would not resolve.
+- Marking the `updater` release as Latest, or omitting `make_latest: false` on its create and
+  edit. A later publish would then replace the download page with the manifest release.
 - Using GitHub Latest as the updater endpoint. That was already ruled out in #56, and it still is.
   Latest is only the page a person downloads from.
 - An S3 or proxy update feed. The release people already download is the feed (#56).

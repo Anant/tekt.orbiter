@@ -14,9 +14,15 @@ prerequisites: []
 
 ## Decision
 
-The app updates through the Tauri updater. The manifest is `latest.json` on each GitHub release
-and on a standing prerelease named `updater`, so a prerelease can see the next prerelease.
-GitHub's Latest release is not the endpoint, because it hides prereleases.
+The app updates through the Tauri updater. The manifest is `latest.json` on each versioned
+GitHub release and on a standing release named `updater`. The app reads the `updater` release.
+GitHub Latest is the download page, not the endpoint.
+
+A version tag, including an alpha, is a normal release marked Latest (`prerelease: false`,
+`make_latest: true`), so `/releases/latest` resolves. The `updater` release keeps
+`make_latest: false` and stays off that page. Decided 2026-12-13, with #45. An older reading
+said Latest could not be the download page because it hides prereleases. That is what this
+rules out putting back: alphas are not published as GitHub prereleases.
 
 The public key lives in `tauri.conf.json`. The private key and its password are the Actions
 secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The app asks before
@@ -29,6 +35,8 @@ app says when that version is newer than the one it was built with.
 ## Ruled out
 
 - An update feed on S3 or a personal proxy. The release that people already download is the feed.
+- Publishing a version tag as a GitHub prerelease, which hides it from `/releases/latest`.
+- Letting the `updater` release become Latest. It is the feed address, not the installer page.
 - Stripping the prerelease from the app version. An installed `0.3.0` would then be newer than
   `0.3.0-alpha.4`, and the updater would stay silent. MSI still gets a numeric
   `bundle.windows.wix.version`, because WiX rejects `alpha`.

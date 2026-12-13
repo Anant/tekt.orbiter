@@ -134,8 +134,9 @@ The install page has no pairing token and no workspace in it.
 ## Updates
 
 Orbiter checks `https://github.com/Anant/tekt.orbiter/releases/download/updater/latest.json` when it
-opens, and again every 6 hours while it stays open. That file is replaced on every release,
-including prereleases. GitHub's Latest release is not used, because it skips prereleases.
+opens, and again every 6 hours while it stays open. That file is replaced on every release.
+Downloads use the [latest release](https://github.com/Anant/tekt.orbiter/releases/latest). The
+updater feed stays on the `updater` release, which is never marked Latest.
 
 When a newer version is signed with the key in the app, Orbiter asks you to **Install and restart**
 or **Not now**. It does not install by itself. A signature or manifest that does not verify is
