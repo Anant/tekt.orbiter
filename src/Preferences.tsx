@@ -251,7 +251,7 @@ export default function Preferences({
         </div>
       </>}
       <p className="pref-note">Forget pairing takes a new token. Browsers have to pair again, and a copied MCP connection has to be copied again.</p>
-      {extensionNotice && <p className="pref-note">Orbiter Link {extensionNotice} is on this release. Load the new zip or xpi. Orbiter does not install it for you.</p>}
+      {extensionNotice && <p className="pref-note">{extensionNotice.startsWith('unknown/invalid') ? `Orbiter Link version is ${extensionNotice}. The update feed's extensionVersion could not be read.` : `Orbiter Link ${extensionNotice} is on this release. Load the new zip or xpi. Orbiter does not install it for you.`}</p>}
       {native && !!service?.paired.length && <div className="setting browser-names"><span><strong>Browser names</strong><small>Rename a browser after it connects. The name is only a label in Orbiter.</small></span><div>{service.paired.map(client => <BrowserNameForm key={client.origin} client={client} onRefresh={onRefresh} onNotice={onNotice} />)}</div></div>}
     </>;
     if (id === 'connection') return <>

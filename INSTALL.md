@@ -37,8 +37,8 @@ Claude Desktop config, then adds Orbiter. Other local clients use **Copy connect
 
 ## Download
 
-From the [prerelease](https://github.com/Anant/tekt.orbiter/releases) (a tag such as
-`v0.3.0-alpha.3`; prereleases are not marked Latest):
+From the [latest release](https://github.com/Anant/tekt.orbiter/releases/latest). The in-app
+updater uses a separate feed, so a prerelease can still see the next one. See [Updates](#updates).
 
 | Your computer | File |
 | --- | --- |
@@ -53,17 +53,16 @@ Not sure which Mac? Apple menu → About This Mac. "Chip: Apple" is the aarch64 
 
 ### One line
 
-macOS or Linux, from the release you were given (the tag is baked into the copy of `install.sh`
-attached to that release):
+macOS or Linux, from the latest release (the copy of `install.sh` on that release knows its tag):
 
 ```sh
-curl -fsSL https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.3/install.sh | sh
+curl -fsSL https://github.com/Anant/tekt.orbiter/releases/latest/download/install.sh | sh
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.3/install.ps1 | iex
+irm https://github.com/Anant/tekt.orbiter/releases/latest/download/install.ps1 | iex
 ```
 
 The script puts `orbit` and `orbiter` on `~/.local/bin` (macOS and Linux) or runs the NSIS

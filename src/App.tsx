@@ -21,7 +21,7 @@ import { sourceMap } from './source-browser.mjs';
 import BrowserMark from './browser-mark';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, type Data } from './storage';
 import Preferences from './Preferences';
-import { APP_VERSION, MANIFEST_CHECK_MS, UPDATE_ENDPOINT, UPDATE_INTERVAL_MS, explicitUpdateFailure, extensionOffer, updateFailure, withTimeout } from './updates.mjs';
+import { APP_CHECK_MS, APP_VERSION, UPDATE_ENDPOINT, UPDATE_INTERVAL_MS, UpdateFeedError, UpdateTimeoutError, explicitUpdateFailure, extensionOffer, fetchUpdateManifest, isUpdateTimeout, timeoutMessage, updateFailure, withTimeout } from './updates.mjs';
 import type { Item } from './types';
 
 // Loaded only when the robot is on, so Three.js is never fetched or parsed when it is off.
@@ -79,6 +79,7 @@ export default function App() {
   const [availableUpdate,setAvailableUpdate]=useState('');
   const [extensionNotice,setExtensionNotice]=useState('');
   const [updateError,setUpdateError]=useState('');
+  const [updateCanRetry,setUpdateCanRetry]=useState(false);
   const [updating,setUpdating]=useState(false);
   const declinedUpdate=useRef('');
   const declinedExtension=useRef('');
@@ -575,44 +576,56 @@ export default function App() {
   const updatesStopped=useRef(false);
   // Once at launch, then every six hours. Not now holds for this running app only.
   // An explicit check says so when the network is missed; the timer stays quiet.
+  // A timeout and a non-2xx feed are said either way: both name the feed and can be retried.
   const checkUpdates=async(asked:boolean)=>{
     if(!native)return;
     setChecking(true);
+    const report=(error:unknown)=>{
+      if(updatesStopped.current)return;
+      const timedOut=error instanceof UpdateTimeoutError||isUpdateTimeout(error);
+      const feed=error instanceof UpdateFeedError;
+      if(timedOut||feed){
+        const said=error instanceof UpdateTimeoutError||error instanceof UpdateFeedError?error.message:timeoutMessage(APP_CHECK_MS);
+        setUpdateError(said);setCheckNote(said);setUpdateCanRetry(true);setCheckedAt(Date.now());
+        return;
+      }
+      // A missed network check stays out of the toast. That toast has no dismiss and sits
+      // on the footer. The Updates section says it. A bad signature still uses the toast.
+      const serious=updateFailure(error);
+      setUpdateCanRetry(false);
+      if(serious){setUpdateError(serious);setCheckNote('');}
+      else if(asked){setCheckNote(explicitUpdateFailure(error));setUpdateError('');}
+      if(asked||serious)setCheckedAt(Date.now());
+    };
     try{
+      let manifest:unknown;
+      try{
+        manifest=await withTimeout(()=>fetchUpdateManifest(UPDATE_ENDPOINT,{timeoutMs:APP_CHECK_MS}),APP_CHECK_MS);
+      }catch(error){
+        report(error);
+        return;
+      }
+      if(updatesStopped.current)return;
+      const link=extensionOffer(manifest);
+      if(link.startsWith('unknown/invalid'))setExtensionNotice(link);
+      else if(link&&link!==declinedExtension.current)setExtensionNotice(link);
+      else if(!link)setExtensionNotice('');
       try{
         const {check}=await import('@tauri-apps/plugin-updater');
-        const update=await check();
+        const update=await withTimeout(()=>check({timeout:APP_CHECK_MS}),APP_CHECK_MS);
         if(updatesStopped.current)return;
-        setUpdateError('');
-        setCheckNote('');
+        setUpdateError('');setCheckNote('');setUpdateCanRetry(false);
         if(update){
           setAvailableUpdate(update.version);
           if(asked||update.version!==declinedUpdate.current)setUpdateOffer(update.version);
         }else{
-          setAvailableUpdate('');
-          setUpdateOffer('');
+          setAvailableUpdate('');setUpdateOffer('');
         }
         setCheckedAt(Date.now());
       }catch(error){
-        if(updatesStopped.current)return;
-        // A missed network check stays out of the toast. That toast has no dismiss and sits
-        // on the footer. The Updates section says it. A bad signature still uses the toast.
-        const serious=updateFailure(error);
-        if(serious){setUpdateError(serious);setCheckNote('');}
-        else if(asked)setCheckNote(explicitUpdateFailure(error));
-        if(asked||serious)setCheckedAt(Date.now());
+        report(error);
       }
     }finally{setChecking(false);}
-    if(updatesStopped.current)return;
-    // The manifest names a newer Orbiter Link. It must not hold Settings on Checking.
-    try{
-      await withTimeout(async()=>{
-        const response=await fetch(UPDATE_ENDPOINT,{cache:'no-store',signal:AbortSignal.timeout(MANIFEST_CHECK_MS)});
-        if(!response.ok||updatesStopped.current)return;
-        const next=extensionOffer(await response.json());
-        if(next&&next!==declinedExtension.current)setExtensionNotice(next);
-      },MANIFEST_CHECK_MS);
-    }catch{/* A broken manifest is already reported by the app check. A missed extension field stays quiet. */}
   };
   const checkRef=useRef(checkUpdates);checkRef.current=checkUpdates;
   useEffect(()=>{
@@ -638,12 +651,16 @@ export default function App() {
     try{
       const {check}=await import('@tauri-apps/plugin-updater');
       const {relaunch}=await import('@tauri-apps/plugin-process');
-      const update=await check();
+      const update=await withTimeout(()=>check({timeout:APP_CHECK_MS}),APP_CHECK_MS);
       if(!update){setUpdateOffer('');return;}
       await update.downloadAndInstall();
       await relaunch();
     }catch(error){
-      setUpdateError(error instanceof Error?error.message:String(error));
+      const timedOut=error instanceof UpdateTimeoutError||isUpdateTimeout(error);
+      const feed=error instanceof UpdateFeedError;
+      setUpdateCanRetry(timedOut||feed);
+      const said=error instanceof UpdateTimeoutError||feed? (error instanceof Error?error.message:String(error)) : timedOut?timeoutMessage(APP_CHECK_MS) : (error instanceof Error?error.message:String(error));
+      setUpdateError(said);
     }finally{setUpdating(false);}
   };
   useEffect(()=>{if(native)void refreshService().catch(()=>{});},[]);
@@ -816,7 +833,7 @@ export default function App() {
         </div>
         <footer className="panel-footer"><span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span><span>{data.items.length} saved <span className="footer-divider">/</span> <button onClick={()=>navigate('settings')}>Settings</button></span></footer>
       </section>}
-      {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. <button className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
+      {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} {updateCanRetry&&<button className="text-button" disabled={checking||updating} onClick={()=>void checkRef.current(true)}>Retry</button>} </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>{extensionNotice.startsWith('unknown/invalid')?<>Orbiter Link version is {extensionNotice}. The update feed's extensionVersion could not be read. </>:<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. </>}<button className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
       {menu&&(()=>{const item=data.items.find(entry=>entry.id===menu.id);if(!item)return null;const options=defaultBrowserOptions({paired:service?.paired??[],installed:installedBrowsers,selected:data.settings.defaultBrowser});const actions=menuActions(item,{openIn:!!menu.openIn,options,native});const box=menuBox(actions.length,window.innerHeight);return <div ref={menuPopup} className="row-menu" role="menu" style={{left:menu.x,top:menu.y,maxHeight:box.height}} onMouseDown={event=>event.stopPropagation()} onBlur={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;closeRowMenu(false);}} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeRowMenu(true);return;}if(event.key==='Tab'){event.preventDefault();const opener=menuOpener.current;closeRowMenu(false);const tabbables=[...document.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])')].filter(el=>el.tabIndex>=0&&!el.hidden);(tabNeighbor(opener,tabbables,event.shiftKey)||opener)?.focus();return;}const buttons=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];const active=buttons.indexOf(document.activeElement as HTMLButtonElement);if(event.key==='ArrowRight'&&actions[active]?.id==='open-in'){event.preventDefault();toggleOpenIn(item);return;}if(event.key==='ArrowLeft'&&menu.openIn){event.preventDefault();toggleOpenIn(item);return;}const index=nextMenuIndex(actions,active,event.key);if(index===null)return;event.preventDefault();buttons[index]?.focus({preventScroll:true});buttons[index]?.scrollIntoView({block:'nearest'});}}>{actions.map(action=><button key={action.id} type="button" role="menuitem" tabIndex={-1} disabled={!!action.disabled} title={action.title||undefined} data-choice={action.choice?'' :undefined} data-open-in={action.id==='open-in'?'' :undefined} className={action.choice?'is-choice':undefined} onClick={()=>{if(action.id==='open-in'){toggleOpenIn(item);return;}closeRowMenu(true);if(action.id==='copy-name'||action.id==='copy-link'){void writeClipboard(action.text||'').then(()=>setNotice('Copied.')).catch(()=>setNotice('Could not copy that.'));}else if(action.id==='open'){void openLink(item.url,item.provider);}else if(action.choice){void openLink(item.url,item.provider,action.browser||'');}else if(action.id==='pin'){updateItems(items=>items.map(entry=>entry.id===item.id?{...entry,pinned:!entry.pinned}:entry));}}}>{action.label}</button>)}</div>;})()}
       {notice&&<div className="toast" role="status"><span>{notice}{fallback&&<> <button className="text-button" onClick={()=>{void tryOpen(fallback);setNotice('');setFallback('');}}>Open web version <ArrowUpRight size={12}/></button></>}</span><button className="icon-button" aria-label="Dismiss message" onClick={()=>{setNotice('');setFallback('');}}><X size={14}/></button></div>}
     </main>

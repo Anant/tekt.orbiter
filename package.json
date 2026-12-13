@@ -1,6 +1,6 @@
 {
   "name": "orbit-companion",
-  "version": "0.3.0-alpha.3",
+  "version": "0.3.0-alpha.6.dev",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

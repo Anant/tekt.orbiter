@@ -7,9 +7,10 @@ import { Buffer } from 'node:buffer';
 
 export const UPDATE_PLATFORMS = ['linux-x86_64', 'windows-x86_64', 'darwin-aarch64', 'darwin-x86_64'];
 
-/** MSI wants major.minor.patch.build. `0.3.0-alpha.3` becomes `0.3.0.3`. The app version stays semver. */
+/** MSI wants major.minor.patch.build. `0.3.0-alpha.3` becomes `0.3.0.3`. A `.dev` follow uses the tag's build. */
 export function wixVersion(version) {
-  const [core, pre] = String(version).split('+')[0].split('-');
+  const bare = String(version).split('+')[0].replace(/\.dev$/, '').replace(/-dev$/, '');
+  const [core, pre] = bare.split('-');
   if (!/^\d+\.\d+\.\d+$/.test(core)) throw Error(`Not a major.minor.patch version: ${version}`);
   if (!pre) return `${core}.0`;
   const match = /^(?:alpha|beta|rc)\.(\d+)$/.exec(pre);

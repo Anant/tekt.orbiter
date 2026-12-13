@@ -126,8 +126,9 @@ jobs:
             - These builds are unsigned. macOS: System Settings → Privacy & Security → Open Anyway, or `xattr -dr com.apple.quarantine /Applications/Orbiter.app`. Windows SmartScreen: More info → Run anyway.
 
             ### One line
-            macOS or Linux: `curl -fsSL https://github.com/Anant/tekt.orbiter/releases/download/${{ github.ref_name }}/install.sh | sh`
-            Windows: `irm https://github.com/Anant/tekt.orbiter/releases/download/${{ github.ref_name }}/install.ps1 | iex`
+            Download the latest release: https://github.com/Anant/tekt.orbiter/releases/latest
+            macOS or Linux: `curl -fsSL https://github.com/Anant/tekt.orbiter/releases/latest/download/install.sh | sh`
+            Windows: `irm https://github.com/Anant/tekt.orbiter/releases/latest/download/install.ps1 | iex`
 
             ### Claude Desktop
             After Orbiter is running, Preferences → Claude Desktop → Connect, or run `orbiter mcp install`. Restart Claude Desktop. A copy of the previous config is saved beside it. Try: organize my chats and propose renames.
