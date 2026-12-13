@@ -340,9 +340,11 @@ async function scan(scanner, onProgress, context) {
       try {
         const pageFound = await scanner.scan(asker(inPage(tab.id), trace, scanner.signIn), onProgress, context);
         // The page is the signed-in session. An empty list from it is an answer, including when
-        // the worker failed first (the bot socket needs wss, which an older grant may not have).
+        // the worker failed first (the bot socket needs wss, which an older grant may not have)
+        // or when the tab discovered hidden Grok bots that aren't saved as bot rows themselves.
         // A page that throws must not replace a worker read that already finished empty.
-        if (pageFound.length || failure) {
+        const discoveredHidden = (context.grokHiddenBots?.length ?? 0) > (saved.grokHiddenBots?.length ?? 0);
+        if (pageFound.length || failure || discoveredHidden) {
           found = pageFound;
           failure = null;
           adopted = true;
