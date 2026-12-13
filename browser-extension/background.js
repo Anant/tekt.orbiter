@@ -13,6 +13,7 @@ const BATCH = 100;
 const REQUEST_MS = 20000;
 const TAB_READY_MS = 20000;
 let running = false;
+let pendingFullImport = false;
 
 async function report(state) {
   await api.storage.local.set({ import: { ...state, at: Date.now() } });
@@ -44,11 +45,14 @@ function readGrokRoster(url) {
       if (error) reject(error);
       else resolve({ status: 200, data });
     };
-    const timer = setTimeout(() => finish(Error('grok.com did not answer the bot list.')), timeoutMs);
+    const noResponseError = message => Object.assign(Error(message), { noResponse: true });
+    const timer = setTimeout(() => finish(noResponseError('grok.com did not answer the bot list.')), timeoutMs);
     try {
       socket = new WebSocket(url);
     } catch (failure) {
-      finish(failure instanceof Error ? failure : Error('Open grok.com, sign in, and try again.'));
+      const error = failure instanceof Error ? failure : Error('Open grok.com, sign in, and try again.');
+      error.noResponse = true;
+      finish(error);
       return;
     }
     socket.onopen = () => {
@@ -61,11 +65,11 @@ function readGrokRoster(url) {
       const step = grokRosterStep(frame, sent);
       sent = step.sent;
       if (step.send) socket.send(JSON.stringify(step.send));
-      if (step.error) finish(Error(step.error));
+      if (step.error) finish(Object.assign(Error(step.error), { noResponse: false }));
       else if (step.done) finish(null, step.done);
     };
-    socket.onerror = () => finish(Error('Open grok.com, sign in, and try again.'));
-    socket.onclose = () => { if (!settled) finish(Error('Open grok.com, sign in, and try again.')); };
+    socket.onerror = () => finish(noResponseError('Open grok.com, sign in, and try again.'));
+    socket.onclose = () => { if (!settled) finish(noResponseError('Open grok.com, sign in, and try again.')); };
   });
 }
 
@@ -159,12 +163,16 @@ direct.finishOrg = finishClaudeOrg;
 function inPage(tabId) {
   const request = async (url, headers, body) => {
     if (url.startsWith('wss://')) {
-      const [injected] = await api.scripting.executeScript({
+      const results = await api.scripting.executeScript({
         target: { tabId },
         args: [url],
-        // Isolated from this module: the page cannot see the import, so the frame rules are copied.
+        // Isolated world (no world: MAIN, which Firefox MV3 does not support).
+        // Prefer Firefox's content.WebSocket when available so the page's cookie jar is used.
         func: async target => {
           const timeoutMs = 15000;
+          const Socket = typeof content !== 'undefined' && typeof content.WebSocket === 'function'
+            ? content.WebSocket
+            : WebSocket;
           const step = (frame, sent) => {
             if (!frame || typeof frame !== 'object') return { send: null, done: null, sent, error: null };
             if (frame.method === 'ping') {
@@ -189,17 +197,17 @@ function inPage(tabId) {
             let socket;
             let sent = false;
             let settled = false;
-            const finish = (error, data) => {
+            const finish = (error, data, refused = false) => {
               if (settled) return;
               settled = true;
               clearTimeout(timer);
               try { socket?.close(); } catch { /* already closed */ }
-              if (error) resolve({ status: 0, failure: String(error?.message ?? error) });
+              if (error) resolve({ status: 0, failure: String(error?.message ?? error), refused });
               else resolve({ status: 200, data });
             };
             const timer = setTimeout(() => finish(Error('grok.com did not answer the bot list.')), timeoutMs);
             try {
-              socket = new WebSocket(target);
+              socket = new Socket(target);
             } catch (failure) {
               finish(failure instanceof Error ? failure : Error('Open grok.com, sign in, and try again.'));
               return;
@@ -214,7 +222,7 @@ function inPage(tabId) {
               const next = step(frame, sent);
               sent = next.sent;
               if (next.send) socket.send(JSON.stringify(next.send));
-              if (next.error) finish(Error(next.error));
+              if (next.error) finish(Error(next.error), null, true);
               else if (next.done) finish(null, next.done);
             };
             socket.onerror = () => finish(Error('Open grok.com, sign in, and try again.'));
@@ -222,27 +230,46 @@ function inPage(tabId) {
           });
         },
       });
+      const injected = Array.isArray(results) ? results[0] : null;
       const result = injected?.result;
-      if (!result || result.status === 0) throw Error(result?.failure || 'Open grok.com, sign in, and try again.');
+      if (!result || result.status === 0) {
+        const error = Error(result?.failure || 'Open grok.com, sign in, and try again.');
+        error.noResponse = !result?.refused;
+        throw error;
+      }
       return result;
     }
-    const [injected] = await api.scripting.executeScript({
+    const results = await api.scripting.executeScript({
       target: { tabId },
       args: [url, headers ?? {}, body ?? null],
+      // Isolated world (no world: MAIN). On Firefox, content.fetch sends the page's
+      // same-origin cookies and Total Cookie Protection jar; Chrome uses fetch directly.
       func: async (target, extra, posted) => {
-        try {
-          const response = await fetch(target, {
-            method: posted ? 'POST' : 'GET',
-            credentials: 'include',
-            headers: { Accept: posted ? '*/*' : 'application/json', ...extra },
-            body: posted || undefined,
-          });
+        const init = {
+          method: posted ? 'POST' : 'GET',
+          credentials: 'include',
+          headers: { Accept: posted ? '*/*' : 'application/json', ...extra },
+          body: posted || undefined,
+        };
+        const run = async fn => {
+          const response = await fn(target, init);
           return { status: response.status, text: await response.text() };
+        };
+        try {
+          if (typeof content !== 'undefined' && typeof content.fetch === 'function') {
+            try {
+              return await run(content.fetch.bind(content));
+            } catch {
+              // Fall back to the isolated-world fetch if content.fetch rejects.
+            }
+          }
+          return await run(fetch);
         } catch (failure) {
           return { status: 0, text: '', failure: String(failure?.message ?? failure) };
         }
       },
     });
+    const injected = Array.isArray(results) ? results[0] : null;
     const result = injected?.result;
     if (!result || result.status === 0) {
       throw Error(result?.failure || 'that page could not be reached.');
@@ -260,8 +287,13 @@ function sleep(ms) {
 
 /** A tab already on the provider, or a background one opened for the attempt and closed after. */
 async function providerTab(scanner) {
-  const open = await api.tabs.query({ url: scanner.origin });
-  const usable = open.find(tab => typeof tab.id === 'number');
+  let open = [];
+  try {
+    open = await api.tabs.query({ url: scanner.origin });
+  } catch {
+    open = [];
+  }
+  const usable = open.find(tab => typeof tab.id === 'number' && !tab.discarded);
   if (usable) return { id: usable.id, opened: false };
   let created;
   try {
@@ -292,7 +324,9 @@ async function scan(scanner, onProgress, context) {
   // A 429 is the service asking to stop. Retrying it in the page, or walking the next list, spends the same limit.
   if (!found.length && !slowedMessage(failure)) {
     const tab = await providerTab(scanner);
-    if (tab) {
+    if (!tab) {
+      trace.push({ status: 'skipped', url: 'in-page', held: 'skipped: no open tab' });
+    } else {
       // grokBots sets its incomplete flag before the socket answers. If this attempt throws,
       // that flag has to go back to whatever the worker left, or a finished empty roster
       // makes the chat import look unfinished.
@@ -302,17 +336,23 @@ async function scan(scanner, onProgress, context) {
       context.geminiSession = undefined;
       let adopted = false;
       let pageSlow = null;
+      const beforePage = trace.length;
       try {
         const pageFound = await scanner.scan(asker(inPage(tab.id), trace, scanner.signIn), onProgress, context);
         // The page is the signed-in session. An empty list from it is an answer, including when
-        // the worker failed first (the bot socket needs wss, which an older grant may not have).
+        // the worker failed first (the bot socket needs wss, which an older grant may not have)
+        // or when the tab discovered hidden Grok bots that aren't saved as bot rows themselves.
         // A page that throws must not replace a worker read that already finished empty.
-        if (pageFound.length || failure) {
+        const discoveredHidden = (context.grokHiddenBots?.length ?? 0) > (saved.grokHiddenBots?.length ?? 0);
+        if (pageFound.length || failure || discoveredHidden) {
           found = pageFound;
           failure = null;
           adopted = true;
         }
       } catch (error) {
+        if (trace.length === beforePage) {
+          trace.push({ status: 0, url: 'in-page', held: `in-page error: ${error?.message || String(error)}` });
+        }
         // A throttle from the tab is the result. Restoring the worker's context must not clear it.
         if (slowedMessage(error)) pageSlow = error;
       } finally {
@@ -431,7 +471,6 @@ async function runImport(providers, options = {}) {
     }
     let selected = scannersFor(appChoice?.apps);
     if (providers) selected = selected.filter(scanner => providers.includes(scanner.provider));
-    const considered = SCANNERS.filter(scanner => !providers || providers.includes(scanner.provider));
     const runnable = [];
     for (const scanner of selected) {
       if (await api.permissions.contains({ origins: [scanner.origin] })) runnable.push(scanner);
@@ -439,14 +478,18 @@ async function runImport(providers, options = {}) {
     }
     const runnableIds = new Set(runnable.map(scanner => scanner.id));
     let halted = '';
-    const reportedTrace = () => coverImport(considered, trace, scanner => {
+    // Always cover every scanner in SCANNERS so [chatgpt-*], [gemini-*], [copilot-*] are never silently absent.
+    const reportedTrace = () => coverImport(SCANNERS, trace, scanner => {
+      if (providers && !providers.includes(scanner.provider)) {
+        return 'skipped: not in this catch-up run';
+      }
       if (appChoice?.apps?.[scanner.provider] === false) {
         const name = NEW_CHATS.find(provider => provider.id === scanner.provider)?.name ?? scanner.label;
-        return `${name} is off, so it was not read.`;
+        return `skipped: ${name} is off`;
       }
-      if (!runnableIds.has(scanner.id)) return 'permission to read that list was not granted.';
-      if (halted) return halted;
-      return 'this list was not read.';
+      if (!runnableIds.has(scanner.id)) return 'skipped: no permission';
+      if (halted) return `skipped: ${halted}`;
+      return 'skipped: this list was not read.';
     });
     const grokWanted = !providers || providers.includes('grok');
     const grokOff = appChoice?.apps?.grok === false;
@@ -542,6 +585,10 @@ async function runImport(providers, options = {}) {
     return await rememberImport({ running: false, error: failure.message });
   } finally {
     running = false;
+    if (pendingFullImport) {
+      pendingFullImport = false;
+      void runImport();
+    }
   }
 }
 
@@ -567,8 +614,9 @@ api.runtime.onStartup?.addListener(() => { void scheduleGrokCatchUp(); });
 api.runtime.onMessage.addListener((message, _sender, respond) => {
   if (message?.type === 'import') {
     const already = running;
-    void runImport();
-    respond({ started: !already });
+    if (already) pendingFullImport = true;
+    else void runImport();
+    respond({ started: true, queued: already });
   } else if (message?.type === 'import-if-due') {
     void scheduleGrokCatchUp();
     respond({ started: true });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PAINT_BUDGET_MS, bridgeError, loadingLabel, openPopup, refreshBridge, sameQuery, selectionAfterApps, shellFromCache } from '../browser-extension/open.js';
+import { PAINT_BUDGET_MS, bridgeError, grantProvidersLabel, loadingLabel, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, shellFromCache } from '../browser-extension/open.js';
 
 const cached = {
   token: 'paired',
@@ -280,4 +280,33 @@ test('a missing loopback permission stops looking and asks', async () => {
   assert.equal(ui.view().refreshing, false);
   assert.equal(ui.view().hint, '');
   assert.match(ui.view().statusText, /permission/);
+});
+
+test('missingHostOrigins finds ungranted Firefox origins individually and builds a one-click label', async () => {
+  const granted = new Set(['https://grok.com/*', 'wss://grok.com/*']);
+  const missing = await missingHostOrigins(
+    [
+      'https://claude.ai/*',
+      'https://chatgpt.com/*',
+      'https://grok.com/*',
+      'wss://grok.com/*',
+      'https://gemini.google.com/*',
+      'https://copilot.microsoft.com/*',
+      'https://m365.cloud.microsoft/*',
+    ],
+    async origin => granted.has(origin),
+  );
+  assert.deepEqual(missing, [
+    'https://claude.ai/*',
+    'https://chatgpt.com/*',
+    'https://gemini.google.com/*',
+    'https://copilot.microsoft.com/*',
+    'https://m365.cloud.microsoft/*',
+  ]);
+  assert.equal(grantProvidersLabel(missing), 'Allow access to all chat sites');
+  assert.equal(
+    grantProvidersLabel(['https://gemini.google.com/*', 'https://m365.cloud.microsoft/*']),
+    'Allow access to Gemini, M365 Copilot',
+  );
+  assert.equal(grantProvidersLabel([]), '');
 });

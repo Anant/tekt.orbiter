@@ -96,6 +96,11 @@ test('store zips drop Firefox keys and the Firefox zip keeps them', () => {
   assert.equal(firefox.browser_specific_settings.gecko.id, 'orbit@anant.us');
   assert.deepEqual(firefox.background.scripts, ['background.js']);
   assert.equal(firefox.background.service_worker, 'background.js');
+  assert.ok(firefox.optional_host_permissions.includes('https://m365.cloud.microsoft/*'));
+
+  // Firefox MV3 does not support world: 'MAIN' in scripting.executeScript (#171).
+  const background = readFileSync(new URL('../browser-extension/background.js', import.meta.url), 'utf8');
+  assert.equal(/world\s*:\s*['"]MAIN['"]/.test(background), false);
 
   for (const zip of [built.chromeZip, built.edgeZip]) {
     const manifest = JSON.parse(zipText(zip, 'manifest.json'));

@@ -1,20 +1,21 @@
 // Saves the current conversation into Orbiter's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, readApps, searchChats, sendChats, stored } from './orbit.js';
-import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins } from './providers.js';
+import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannersFor } from './providers.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
-import { isRecentList, openPopup, refreshBridge, sameQuery, selectionAfterApps } from './open.js';
+import { grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps } from './open.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
   ['title', 'message', 'status-text', 'dot', 'queue', 'progress', 'diagnostics'].map(el);
-const [saveButton, pairButton, connectButton, importButton, reportButton] =
-  ['save', 'pair', 'connect', 'import', 'report'].map(el);
+const [saveButton, pairButton, connectButton, grantProvidersButton, importButton, reportButton] =
+  ['save', 'pair', 'connect', 'grant-providers', 'import', 'report'].map(el);
 
 let current = null; // The saveable conversation in the active tab, if any.
 let port = null;    // Where Orbiter answered.
 let token = null;   // Pairing token, once this browser is paired.
 let polling = null;
+let missingOrigins = []; // Provider host permissions not yet granted (opt-in on Firefox MV3).
 
 /**
  * Mirrors the provider rules in `src/providers.mjs`; Orbiter validates again before saving.
@@ -152,7 +153,11 @@ function applyShell(partial) {
   else if (partial.statusState) dot.className = `dot ${partial.statusState}`;
   if (partial.showConnect != null) connectButton.hidden = !partial.showConnect;
   if (partial.showPair != null) pairButton.hidden = !partial.showPair;
-  if (partial.showImport != null) importButton.hidden = !partial.showImport;
+  if (partial.showImport != null) {
+    importButton.hidden = !partial.showImport;
+    if (partial.showImport) void refreshProviderPermissions();
+    else if (grantProvidersButton) grantProvidersButton.hidden = true;
+  }
   if (partial.importState) renderImport(partial.importState);
   if (partial.matches) drawMatches(partial.matches);
   if (partial.hint != null) findHint.textContent = partial.hint;
@@ -263,14 +268,55 @@ pairButton.addEventListener('click', async () => {
   }
 });
 
+async function refreshProviderPermissions() {
+  if (!grantProvidersButton) return;
+  const needed = scanOrigins(appState?.apps);
+  missingOrigins = await missingHostOrigins(
+    needed,
+    origin => api.permissions.contains({ origins: [origin] }),
+  );
+  grantProvidersButton.hidden = missingOrigins.length === 0;
+  if (missingOrigins.length) {
+    grantProvidersButton.textContent = grantProvidersLabel(missingOrigins);
+  }
+}
+
+grantProvidersButton?.addEventListener('click', async () => {
+  // Call permissions.request synchronously in the click handler so Firefox preserves the user gesture.
+  const origins = missingOrigins.length ? [...missingOrigins] : scanOrigins(appState?.apps);
+  try {
+    if (!(await api.permissions.request({ origins }))) {
+      message.textContent = 'Orbiter needs access to your chat sites to import them.';
+      return;
+    }
+    await refreshProviderPermissions();
+    message.textContent = missingOrigins.length
+      ? 'Some chat site permissions are still missing.'
+      : 'Access granted for all chat sites.';
+  } catch (failure) {
+    message.textContent = `Could not ask for chat site permissions: ${failure.message}`;
+  }
+});
+
 importButton.addEventListener('click', async () => {
   try {
     // Asked for only when it is used, so the permission prompt has an obvious reason.
     const origins = scanOrigins(appState?.apps);
-    if (!(await api.permissions.request({ origins }))) {
-      message.textContent = 'Orbiter needs access to your chat lists to import them.';
-      return;
+    const granted = await api.permissions.request({ origins });
+    if (!granted) {
+      // If a user declines an optional host (such as m365.cloud.microsoft), still import any
+      // provider whose host permission is already granted; ungranted ones log `skipped: no permission`.
+      const scannerOrigins = [...new Set(scannersFor(appState?.apps).map(scanner => scanner.origin))];
+      const missing = await missingHostOrigins(
+        scannerOrigins,
+        origin => api.permissions.contains({ origins: [origin] }),
+      );
+      if (missing.length >= scannerOrigins.length) {
+        message.textContent = 'Orbiter needs access to your chat lists to import them.';
+        return;
+      }
     }
+    void refreshProviderPermissions();
     message.textContent = '';
     importButton.disabled = true;
     progress.hidden = false;
