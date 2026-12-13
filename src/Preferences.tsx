@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
-import { ago, assistantFromReport, checklistKey, checklistVisible, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, rememberDismissal, resyncNotice, settingsTabKey, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, writeClipboard, writeDismissed } from './preference-groups.mjs';
+import { ago, assistantFromReport, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, rememberDismissal, resyncNotice, settingsTabKey, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeClipboard, writeDismissed } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
 import { changeApp, LAUNCH_IDS } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
 import ProviderMark from './provider-mark';
 import type { Item, LaunchId, PillPlace, Settings } from './types';
 
-type Paired = { origin: string; label: string; paired_at: number; last_seen?: number };
+type Paired = { origin: string; label: string; kind?: string; paired_at: number; last_seen?: number };
 type ServiceInfo = { port: number; pairing_seconds: number; paired: Paired[] } | null;
 type Caps = { shortcut_label: string; shortcut: boolean; move_shortcut?: boolean; move_shortcut_label?: string } | null;
 const MOVE_SHORTCUT = { mac: 'Cmd + Option + Shift + M', other: 'Ctrl + Alt + Shift + M' };
@@ -390,8 +390,8 @@ function BrowserNameForm({ client, onRefresh, onNotice }: {
     }).finally(() => setSaving(false));
   }}>
     <label>
-      <span className="browser-origin" title={client.origin}>{client.origin}</span>
-      <input aria-label={`Name for ${client.origin}`} value={draft} onChange={event => { if (submitted.current !== null) editedAfterSubmit.current = true; setDraft(clampBrowserName(event.target.value)); }} required />
+      <span className="browser-origin" title={client.origin}>{connectedBrowserName(client) ? `${connectedBrowserName(client)} · ` : ''}{shownPairOrigin(client.origin)}</span>
+      <input aria-label={`Name for ${connectedBrowserName(client) || shownPairOrigin(client.origin)}`} value={draft} onChange={event => { if (submitted.current !== null) editedAfterSubmit.current = true; setDraft(clampBrowserName(event.target.value)); }} required />
     </label>
     <button className="outline-button" type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Saving…' : 'Rename'}</button>
   </form>;

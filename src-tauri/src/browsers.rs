@@ -355,6 +355,26 @@ pub fn detect(os: Os, host: &dyn Host) -> Vec<InstalledBrowser> {
     found
 }
 
+/// A name we know how to launch, or `None` for a label the person typed.
+pub fn known_browser(raw: &str) -> Option<&'static str> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    for spec in specs() {
+        if raw.eq_ignore_ascii_case(spec.name)
+            || raw.eq_ignore_ascii_case(spec.id)
+            || spec
+                .aliases
+                .iter()
+                .any(|alias| raw.eq_ignore_ascii_case(alias))
+        {
+            return Some(spec.name);
+        }
+    }
+    None
+}
+
 pub fn canonical_name(raw: &str) -> Result<String, String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -366,16 +386,8 @@ pub fn canonical_name(raw: &str) -> Result<String, String> {
     if raw.chars().any(char::is_control) {
         return Err("That browser name has a character Orbiter will not store.".into());
     }
-    for spec in specs() {
-        if raw.eq_ignore_ascii_case(spec.name)
-            || raw.eq_ignore_ascii_case(spec.id)
-            || spec
-                .aliases
-                .iter()
-                .any(|alias| raw.eq_ignore_ascii_case(alias))
-        {
-            return Ok(spec.name.to_string());
-        }
+    if let Some(name) = known_browser(raw) {
+        return Ok(name.to_string());
     }
     if raw.chars().any(|c| {
         matches!(

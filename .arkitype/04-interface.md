@@ -100,7 +100,7 @@ preferences:
   - id: pairing
     tab: Setup
     title: Connect
-    note: "Dismissible first-run checklist: install Orbiter Link, pair, import, optional assistant. The Pair bubble opens this section. Dismissing the checklist does not block the rest of Settings."
+    note: "Dismissible first-run checklist: install Orbiter Link, pair, import, optional assistant. The Pair bubble opens this section. Dismissing the checklist does not block the rest of Settings. The status line names the browser Link reported (`paired.kind`). A renamed label stays, with the reported browser in parentheses."
     controls: [Install Orbiter Link, Pair a browser, Forget pairing]
   - id: connection
     tab: Setup

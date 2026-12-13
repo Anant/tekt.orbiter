@@ -44,8 +44,9 @@ pub struct Service {
 pub struct PairedClient {
     origin: String,
     label: String,
-    /// The browser family detected at pairing. A rename changes `label` only, so the install
-    /// page can still tell Chrome from Firefox after the person names the row.
+    /// The browser Orbiter Link reported (`{ "name" }` on the `browser` query).
+    /// A rename changes `label` only. Before a report arrives this is the coarse
+    /// name pairing used (`Chrome or Edge`, or a user-agent guess).
     kind: String,
     paired_at: i64,
     /// The last extension call from this browser, or the pairing time when none has followed.
@@ -471,10 +472,14 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
     } else {
         let route = route_for(&method, &path);
         if extension_route(&route) && authorized(service, authorization.as_deref()) {
-            match &caller {
-                Caller::Extension(origin) => note_seen(app, Some(origin), None),
-                Caller::Headless => note_seen(app, None, agent.as_deref()),
-                Caller::Web => {}
+            let noted = match &caller {
+                Caller::Extension(origin) => note_seen(app, Some(origin), None, &query),
+                Caller::Headless => note_seen(app, None, agent.as_deref(), &query),
+                Caller::Web => Ok(()),
+            };
+            if let Err(fail) = noted {
+                let _ = request.respond(error(fail.status, &fail.message, origin));
+                return;
             }
         }
         match route {
@@ -981,15 +986,31 @@ fn authorized(service: &Service, authorization: Option<&str>) -> bool {
             == 0
 }
 
+fn link_note(error: crate::link_browser::ReportError) -> crate::source_browser::NoteError {
+    crate::source_browser::NoteError {
+        status: error.status,
+        message: error.message,
+    }
+}
+
+fn storage_note(message: String) -> crate::source_browser::NoteError {
+    crate::source_browser::NoteError {
+        status: 500,
+        message,
+    }
+}
+
 fn remember_paired(
     app: &AppHandle,
     caller: &Caller,
     agent: Option<&str>,
     query: &str,
 ) -> Result<(), crate::source_browser::NoteError> {
-    // Firefox sends no origin, so the browser is named from its user agent instead. That name is
-    // cosmetic: the token, not this row, is what grants access. `sourceBrowser` is optional and
-    // is not inferred: a missing field leaves indexed items unknown.
+    // Firefox sends no origin, so without a Link report the browser is named from its user
+    // agent. That name is cosmetic: the token, not this row, is what grants access.
+    // `browser` is the report Link sends for itself. `sourceBrowser` is a different field
+    // and is not inferred: a missing one leaves indexed items unknown.
+    let reported = crate::link_browser::parse_query(query).map_err(link_note)?;
     let source = crate::source_browser::pairing_source(query)?;
     let (origin, label) = match caller {
         Caller::Extension(origin) => (origin.clone(), label_for(origin)),
@@ -1001,22 +1022,31 @@ fn remember_paired(
     let state: State<Database> = app.state();
     let locked = state.0.lock();
     let Ok(db) = locked else {
-        return if source.is_some() {
-            Err(crate::source_browser::NoteError {
-                status: 500,
-                message: "Orbiter could not record which browser paired.".into(),
-            })
+        return if source.is_some() || reported.is_some() {
+            Err(storage_note(
+                "Orbiter could not record which browser paired.".into(),
+            ))
         } else {
             Ok(())
         };
     };
-    let _ = db.execute(
-        "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES (?1, ?2, ?2, ?3, ?3)
-         ON CONFLICT(origin) DO UPDATE SET paired_at = excluded.paired_at, last_seen = excluded.last_seen",
-        rusqlite::params![origin, label, now_ms()],
-    );
+    let stored_origin = if let Some(name) = reported.as_deref() {
+        let extension_origin = match caller {
+            Caller::Extension(origin) => Some(origin.as_str()),
+            _ => None,
+        };
+        crate::link_browser::record(&db, extension_origin, name, now_ms(), true)
+            .map_err(storage_note)?
+    } else {
+        let _ = db.execute(
+            "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES (?1, ?2, ?2, ?3, ?3)
+             ON CONFLICT(origin) DO UPDATE SET paired_at = excluded.paired_at, last_seen = excluded.last_seen",
+            rusqlite::params![origin, label, now_ms()],
+        );
+        origin
+    };
     if let Some((name, profile)) = source {
-        crate::source_browser::remember(&db, &format!("paired:{origin}"), &name, &profile)?;
+        crate::source_browser::remember(&db, &format!("paired:{stored_origin}"), &name, &profile)?;
     }
     Ok(())
 }
@@ -1052,15 +1082,32 @@ pub fn touch_headless(db: &Connection, agent: Option<&str>) -> Result<(), String
     touch_seen(db, &origin)
 }
 
-fn note_seen(app: &AppHandle, origin: Option<&str>, agent: Option<&str>) {
+fn note_seen(
+    app: &AppHandle,
+    origin: Option<&str>,
+    agent: Option<&str>,
+    query: &str,
+) -> Result<(), crate::source_browser::NoteError> {
+    let reported = crate::link_browser::parse_query(query).map_err(link_note)?;
     let state: State<Database> = app.state();
     let Ok(db) = state.0.lock() else {
-        return;
+        return if reported.is_some() {
+            Err(storage_note(
+                "Orbiter could not record which browser connected.".into(),
+            ))
+        } else {
+            Ok(())
+        };
     };
-    let _ = match origin {
-        Some(origin) => touch_seen(&db, origin),
-        None => touch_headless(&db, agent),
-    };
+    if let Some(name) = reported {
+        crate::link_browser::record(&db, origin, &name, now_ms(), false).map_err(storage_note)?;
+    } else {
+        let _ = match origin {
+            Some(origin) => touch_seen(&db, origin),
+            None => touch_headless(&db, agent),
+        };
+    }
+    Ok(())
 }
 
 /// Normalises one posted conversation or project into a workspace item, rejecting anything the

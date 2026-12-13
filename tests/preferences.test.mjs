@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, otherClientGuidance, pairingLine, requiredOpenIds, resyncNotice, settingsSectionOrder, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, writeDismissed } from '../src/preference-groups.mjs';
+import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, otherClientGuidance, pairingLine, requiredOpenIds, resyncNotice, settingsSectionOrder, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeDismissed } from '../src/preference-groups.mjs';
 import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure, withTimeout } from '../src/updates.mjs';
 
 const token = 'ab'.repeat(32);
@@ -112,6 +112,11 @@ test('live status names the pairing, the index, and the last import', () => {
     { label: 'Chrome', paired_at: 1, last_seen: now - 120_000 },
     { label: 'Firefox', paired_at: 1, last_seen: now - 3_600_000 },
   ], now), 'Paired with Chrome and Firefox. Last seen 2 minutes ago.');
+  assert.equal(pairingLine([{ label: 'Brave', kind: 'Brave', paired_at: 1, last_seen: now - 120_000 }], now), 'Paired with Brave, last seen 2 minutes ago.');
+  assert.equal(pairingLine([{ label: 'Work laptop', kind: 'Brave', paired_at: 1, last_seen: now - 120_000 }], now), 'Paired with Work laptop (Brave), last seen 2 minutes ago.');
+  assert.equal(connectedBrowserName({ label: 'Edge', kind: 'Edge' }), 'Edge');
+  assert.equal(shownPairOrigin('chrome-extension://abcdefghijklmnopabcdefghijklmnop browser:Brave'), 'chrome-extension://abcdefghijklmnopabcdefghijklmnop');
+  assert.equal(shownPairOrigin('browser:firefox'), 'browser:firefox');
   assert.equal(indexLine({ chats: 1240, projects: 0 }), '1,240 chats indexed');
   assert.equal(indexLine({ chats: 1, projects: 0 }), '1 chat indexed');
   assert.equal(indexLine({ chats: 1240, projects: 18 }), '1,240 chats indexed and 18 projects');

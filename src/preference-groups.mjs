@@ -187,11 +187,27 @@ function joinNames(names) {
   return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
 }
 
+/** The extension id. The ` browser:` suffix is how two Chromium browsers that share
+ *  an extension id stay two rows; it is not part of the id. */
+export function shownPairOrigin(origin) {
+  const text = String(origin || '');
+  const at = text.indexOf(' browser:');
+  return at === -1 ? text : text.slice(0, at);
+}
+
+/** Label, plus the browser Link reported when a rename has replaced that name. */
+export function connectedBrowserName(client) {
+  const label = client?.label ? String(client.label) : '';
+  const kind = client?.kind ? String(client.kind) : '';
+  if (label && kind && kind !== label) return `${label} (${kind})`;
+  return label || kind;
+}
+
 /** "Paired with Chrome, last seen 2 minutes ago." */
 export function pairingLine(clients, now) {
-  const list = (Array.isArray(clients) ? clients : []).filter(client => client && client.label);
+  const list = (Array.isArray(clients) ? clients : []).filter(client => connectedBrowserName(client));
   if (!list.length) return 'Not paired. Pair a browser once, then chats you save there appear here.';
-  const who = joinNames(list.map(client => client.label));
+  const who = joinNames(list.map(client => connectedBrowserName(client)));
   const latest = Math.max(0, ...list.map(seenAt));
   const when = ago(latest, now);
   if (!when) return `Paired with ${who}.`;

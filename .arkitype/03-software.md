@@ -71,7 +71,10 @@ routes:
     note: >
       a web-page caller is refused even with the correct token. An optional
       `sourceBrowser` query value (a browser name, or JSON `{ name, profile }`) is
-      stored for that paired browser. Absent, pairing is unchanged.
+      stored for that paired browser. Absent, pairing is unchanged. An optional
+      `browser` query value (`{ "name": "Brave" }`, or a plain name) is the browser
+      Orbiter Link itself is running in. It is stored as `paired.kind` and shown in
+      Connect. A missing `browser` is not guessed. It does not write `source_browsers`.
   POST /chats:
     auth: token + extension-or-headless caller
     body: "{ items: [...] } or a single item. Optional sourceBrowser on the body or on an item."
@@ -79,6 +82,9 @@ routes:
     note: >
       sourceBrowser is stored per item id in source_browsers, not on the item row.
       A missing field does not guess a browser. An item with no row reads as unknown.
+      Link also sends `browser` (`{ "name" }`) on this route and on /apps, /search,
+      and /renames, so a browser that paired before the report existed is named
+      on its next call. `/health` does not carry it.
 caller_classification:
   Extension: an extension origin
   Headless:  no Origin header — the shape Firefox sends once the host permission is held
