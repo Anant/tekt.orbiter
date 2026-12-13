@@ -195,8 +195,23 @@ document.querySelectorAll('[data-copy]').forEach(function (button) {{
 /// A chromium extension and Firefox are paired under different labels.
 pub fn matches_paired_label(agent: Option<&str>, label: &str) -> bool {
     match identify(agent).and_then(guide) {
-        Some(guide) if guide.firefox => label == "Firefox",
-        Some(_) => matches!(label, "Chrome or Edge" | "Chrome" | "Edge"),
+        // LibreWolf and Waterfox still look like Firefox in the user agent. A
+        // reported Chromium fork still looks like Chrome. The page only needs
+        // to know this machine already paired a browser of that family.
+        Some(guide) if guide.firefox => {
+            matches!(label, "Firefox" | "LibreWolf" | "Waterfox")
+        }
+        Some(_) => matches!(
+            label,
+            "Chrome or Edge"
+                | "Chrome"
+                | "Edge"
+                | "Brave"
+                | "Arc"
+                | "Opera"
+                | "Vivaldi"
+                | "Chromium"
+        ),
         None => false,
     }
 }
@@ -243,9 +258,17 @@ mod tests {
             Some("Mozilla/5.0 Chrome/120.0.0.0"),
             "Chrome or Edge"
         ));
+        assert!(matches_paired_label(
+            Some("Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36"),
+            "Brave"
+        ));
         assert!(!matches_paired_label(
             Some("Mozilla/5.0 Firefox/128.0"),
             "Chrome or Edge"
+        ));
+        assert!(!matches_paired_label(
+            Some("Mozilla/5.0 Chrome/120.0.0.0"),
+            "Firefox"
         ));
     }
 

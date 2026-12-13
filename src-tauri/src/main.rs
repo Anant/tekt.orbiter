@@ -5,6 +5,7 @@ mod claude_desktop;
 mod clients;
 mod index;
 mod install_page;
+mod link_browser;
 mod mcp;
 mod paths;
 mod providers;

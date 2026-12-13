@@ -1,4 +1,6 @@
 // Talking to the Orbiter companion service. Shared by the popup and the background scan.
+import { loadLinkBrowser, withLinkBrowser } from './background/browser.js';
+
 export const api = globalThis.browser ?? globalThis.chrome;
 
 // Orbiter binds the first free port in this list, so the extension probes the same range.
@@ -9,6 +11,13 @@ const PROBE_MS = 600;
 
 export async function stored(keys) {
   return api.storage.local.get(keys);
+}
+
+/** Authenticated Link calls carry the browser report. `/health` does not: it is how the
+ *  extension finds the port, and it is not a paired browser. */
+export async function linkUrl(port, path) {
+  const report = await loadLinkBrowser();
+  return `http://127.0.0.1:${port}${withLinkBrowser(path, report)}`;
 }
 
 /** Finds the port Orbiter is listening on, preferring the one that answered last time. */
@@ -40,7 +49,7 @@ export function searchPath(query) {
 
 /** Which launcher apps are on. The desktop is the source of truth. */
 export async function readApps(port, token) {
-  const response = await fetch(`http://127.0.0.1:${port}/apps`, {
+  const response = await fetch(await linkUrl(port, '/apps'), {
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(8000),
   });
@@ -58,7 +67,7 @@ export async function readApps(port, token) {
 }
 
 export async function searchChats(port, token, query) {
-  const response = await fetch(`http://127.0.0.1:${port}${searchPath(query)}`, {
+  const response = await fetch(await linkUrl(port, searchPath(query)), {
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(8000),
   });
@@ -83,7 +92,7 @@ export async function searchChats(port, token, query) {
  * so the popup asks to pair again.
  */
 export async function sendChats(port, token, items, sweep) {
-  const response = await fetch(`http://127.0.0.1:${port}/chats`, {
+  const response = await fetch(await linkUrl(port, '/chats'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify(sweep ? { items, sweep } : { items }),

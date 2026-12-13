@@ -2,9 +2,9 @@
 //!
 //! The row lives in `source_browsers`, not on the item. The item table is owned
 //! elsewhere, and a chat saved before this field existed has no row here. Reading
-//! it is [`SourceRecord::Unknown`]. The user agent is not a substitute: the
-//! extension does not send `sourceBrowser` until a later change, and a guess would
-//! name the wrong browser.
+//! it is [`SourceRecord::Unknown`]. The user agent is not a substitute, and neither
+//! is the browser Orbiter Link reports for itself (`browser` on the Link query,
+//! stored on the paired row). A missing `sourceBrowser` stays unknown.
 
 use crate::browsers;
 use rusqlite::{Connection, OptionalExtension};

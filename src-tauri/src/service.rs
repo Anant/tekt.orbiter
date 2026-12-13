@@ -44,8 +44,9 @@ pub struct Service {
 pub struct PairedClient {
     origin: String,
     label: String,
-    /// The browser family detected at pairing. A rename changes `label` only, so the install
-    /// page can still tell Chrome from Firefox after the person names the row.
+    /// The browser Orbiter Link reported (`{ "name" }` on the `browser` query).
+    /// A rename changes `label` only. Before a report arrives this is the coarse
+    /// name pairing used (`Chrome or Edge`, or a user-agent guess).
     kind: String,
     paired_at: i64,
     /// The last extension call from this browser, or the pairing time when none has followed.
@@ -471,10 +472,26 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
     } else {
         let route = route_for(&method, &path);
         if extension_route(&route) && authorized(service, authorization.as_deref()) {
-            match &caller {
-                Caller::Extension(origin) => note_seen(app, Some(origin), None),
-                Caller::Headless => note_seen(app, None, agent.as_deref()),
-                Caller::Web => {}
+            // `authorized` releases the token lock. Forget pairing takes that lock,
+            // then the database, and deletes every paired row. The sighting below
+            // holds the database across a fresh token read and the write, so a
+            // forget that already committed does not have its row put back.
+            let noted = match &caller {
+                Caller::Extension(origin) => {
+                    note_seen(app, Some(origin), None, &query, authorization.as_deref())
+                }
+                Caller::Headless => note_seen(
+                    app,
+                    None,
+                    agent.as_deref(),
+                    &query,
+                    authorization.as_deref(),
+                ),
+                Caller::Web => Ok(()),
+            };
+            if let Err(fail) = noted {
+                let _ = request.respond(error(fail.status, &fail.message, origin));
+                return;
             }
         }
         match route {
@@ -965,14 +982,15 @@ fn report_rename(app: &AppHandle, request: &mut Request, origin: Option<&str>) -
     )
 }
 
-fn authorized(service: &Service, authorization: Option<&str>) -> bool {
-    let presented = match authorization.and_then(|value| value.strip_prefix("Bearer ")) {
-        Some(value) => value.trim().as_bytes(),
-        None => return false,
-    };
-    let expected = service.token.lock().unwrap_or_else(PoisonError::into_inner);
-    let expected = expected.as_bytes();
-    // Compared without an early exit so a wrong token leaks nothing through timing.
+fn presented_bearer(authorization: Option<&str>) -> Option<&str> {
+    authorization
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// Compared without an early exit so a wrong token leaks nothing through timing.
+fn token_matches(expected: &[u8], presented: &[u8]) -> bool {
     presented.len() == expected.len()
         && presented
             .iter()
@@ -981,15 +999,51 @@ fn authorized(service: &Service, authorization: Option<&str>) -> bool {
             == 0
 }
 
+fn authorized(service: &Service, authorization: Option<&str>) -> bool {
+    let Some(presented) = presented_bearer(authorization) else {
+        return false;
+    };
+    let expected = service.token.lock().unwrap_or_else(PoisonError::into_inner);
+    token_matches(expected.as_bytes(), presented.as_bytes())
+}
+
+fn stored_token_matches(db: &Connection, authorization: Option<&str>) -> Result<bool, String> {
+    let Some(presented) = presented_bearer(authorization) else {
+        return Ok(false);
+    };
+    let expected: String = db
+        .query_row("SELECT token FROM service WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .map_err(|error| format!("Could not read the pairing token: {error}"))?;
+    Ok(token_matches(expected.as_bytes(), presented.as_bytes()))
+}
+
+fn link_note(error: crate::link_browser::ReportError) -> crate::source_browser::NoteError {
+    crate::source_browser::NoteError {
+        status: error.status,
+        message: error.message,
+    }
+}
+
+fn storage_note(message: String) -> crate::source_browser::NoteError {
+    crate::source_browser::NoteError {
+        status: 500,
+        message,
+    }
+}
+
 fn remember_paired(
     app: &AppHandle,
     caller: &Caller,
     agent: Option<&str>,
     query: &str,
 ) -> Result<(), crate::source_browser::NoteError> {
-    // Firefox sends no origin, so the browser is named from its user agent instead. That name is
-    // cosmetic: the token, not this row, is what grants access. `sourceBrowser` is optional and
-    // is not inferred: a missing field leaves indexed items unknown.
+    // Firefox sends no origin, so without a Link report the browser is named from its user
+    // agent. That name is cosmetic: the token, not this row, is what grants access.
+    // `browser` is the report Link sends for itself. `sourceBrowser` is a different field
+    // and is not inferred: a missing one leaves indexed items unknown.
+    let reported = crate::link_browser::parse_query(query).map_err(link_note)?;
     let source = crate::source_browser::pairing_source(query)?;
     let (origin, label) = match caller {
         Caller::Extension(origin) => (origin.clone(), label_for(origin)),
@@ -1001,22 +1055,31 @@ fn remember_paired(
     let state: State<Database> = app.state();
     let locked = state.0.lock();
     let Ok(db) = locked else {
-        return if source.is_some() {
-            Err(crate::source_browser::NoteError {
-                status: 500,
-                message: "Orbiter could not record which browser paired.".into(),
-            })
+        return if source.is_some() || reported.is_some() {
+            Err(storage_note(
+                "Orbiter could not record which browser paired.".into(),
+            ))
         } else {
             Ok(())
         };
     };
-    let _ = db.execute(
-        "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES (?1, ?2, ?2, ?3, ?3)
-         ON CONFLICT(origin) DO UPDATE SET paired_at = excluded.paired_at, last_seen = excluded.last_seen",
-        rusqlite::params![origin, label, now_ms()],
-    );
+    let stored_origin = if let Some(name) = reported.as_deref() {
+        let extension_origin = match caller {
+            Caller::Extension(origin) => Some(origin.as_str()),
+            _ => None,
+        };
+        crate::link_browser::record(&db, extension_origin, name, now_ms(), true)
+            .map_err(storage_note)?
+    } else {
+        let _ = db.execute(
+            "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES (?1, ?2, ?2, ?3, ?3)
+             ON CONFLICT(origin) DO UPDATE SET paired_at = excluded.paired_at, last_seen = excluded.last_seen",
+            rusqlite::params![origin, label, now_ms()],
+        );
+        origin
+    };
     if let Some((name, profile)) = source {
-        crate::source_browser::remember(&db, &format!("paired:{origin}"), &name, &profile)?;
+        crate::source_browser::remember(&db, &format!("paired:{stored_origin}"), &name, &profile)?;
     }
     Ok(())
 }
@@ -1052,15 +1115,50 @@ pub fn touch_headless(db: &Connection, agent: Option<&str>) -> Result<(), String
     touch_seen(db, &origin)
 }
 
-fn note_seen(app: &AppHandle, origin: Option<&str>, agent: Option<&str>) {
+fn note_seen(
+    app: &AppHandle,
+    origin: Option<&str>,
+    agent: Option<&str>,
+    query: &str,
+    authorization: Option<&str>,
+) -> Result<(), crate::source_browser::NoteError> {
+    let reported = crate::link_browser::parse_query(query).map_err(link_note)?;
     let state: State<Database> = app.state();
     let Ok(db) = state.0.lock() else {
-        return;
+        return if reported.is_some() {
+            Err(storage_note(
+                "Orbiter could not record which browser connected.".into(),
+            ))
+        } else {
+            Ok(())
+        };
     };
-    let _ = match origin {
-        Some(origin) => touch_seen(&db, origin),
-        None => touch_headless(&db, agent),
-    };
+    // The lock is the one `rotate_token` takes after the token lock. The row
+    // write below sees the token Forget pairing stored, not the one `authorized`
+    // checked before it released that lock.
+    record_sighting(&db, authorization, origin, agent, reported)
+}
+
+fn record_sighting(
+    db: &Connection,
+    authorization: Option<&str>,
+    origin: Option<&str>,
+    agent: Option<&str>,
+    reported: Option<String>,
+) -> Result<(), crate::source_browser::NoteError> {
+    let current = stored_token_matches(db, authorization).map_err(storage_note)?;
+    if !current {
+        return Ok(());
+    }
+    if let Some(name) = reported {
+        crate::link_browser::record(db, origin, &name, now_ms(), false).map_err(storage_note)?;
+    } else {
+        let _ = match origin {
+            Some(origin) => touch_seen(db, origin),
+            None => touch_headless(db, agent),
+        };
+    }
+    Ok(())
 }
 
 /// Normalises one posted conversation or project into a workspace item, rejecting anything the
@@ -1529,6 +1627,54 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn a_forgotten_pairing_is_not_recreated_by_a_report_that_already_passed_auth() {
+        let db = Connection::open_in_memory().unwrap();
+        let token = prepare(&db).unwrap();
+        let origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+        db.execute(
+            "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES (?1, 'Brave', 'Brave', 1, 1)",
+            [origin],
+        )
+        .unwrap();
+        // Forget pairing: a new token, and every paired row is gone. The request
+        // still holds the token `authorized` accepted before that lock was released.
+        let next = "ab".repeat(32);
+        db.execute("UPDATE service SET token = ?1 WHERE id = 1", [&next])
+            .unwrap();
+        db.execute("DELETE FROM paired", []).unwrap();
+        let reported =
+            crate::link_browser::parse_query("browser=%7B%22name%22%3A%22Brave%22%7D").unwrap();
+        record_sighting(
+            &db,
+            Some(&format!("Bearer {token}")),
+            Some(origin),
+            None,
+            reported.clone(),
+        )
+        .unwrap();
+        let gone: i64 = db
+            .query_row("SELECT COUNT(*) FROM paired", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(gone, 0);
+        record_sighting(
+            &db,
+            Some(&format!("Bearer {next}")),
+            Some(origin),
+            None,
+            reported,
+        )
+        .unwrap();
+        let (label, kind): (String, String) = db
+            .query_row(
+                "SELECT label, kind FROM paired WHERE origin LIKE '%browser:Brave'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((label, kind), ("Brave".into(), "Brave".into()));
+    }
 
     #[test]
     fn a_renamed_browser_keeps_the_kind_pairing_was_detected_as() {
