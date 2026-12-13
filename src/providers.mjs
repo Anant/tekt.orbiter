@@ -10,7 +10,7 @@ export const providers = [
 export function validateChatUrl(value, provider) {
   try {
     const url = new URL(value);
-    const hosts = { claude: ['claude.ai'], chatgpt: ['chatgpt.com'], codex: ['chatgpt.com'], 'claude-code': ['claude.ai'], grok: ['grok.com'], gemini: ['gemini.google.com'], copilot: ['copilot.microsoft.com'] };
+    const hosts = { claude: ['claude.ai'], chatgpt: ['chatgpt.com'], codex: ['chatgpt.com'], 'claude-code': ['claude.ai'], grok: ['grok.com'], gemini: ['gemini.google.com'], copilot: ['copilot.microsoft.com', 'copilot.com', 'm365.cloud.microsoft'] };
     if (url.protocol !== 'https:' || url.username || url.password || url.port || !hosts[provider]?.includes(url.hostname)) return null;
     return url.href;
   } catch { return null; }

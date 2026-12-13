@@ -8,7 +8,7 @@ import { grokBots, grokChats, grokProjects } from './grok.js';
 import { geminiChats, geminiGems } from './gemini.js';
 import { copilotAgents, copilotChats } from './copilot.js';
 
-export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*', 'wss://grok.com/*', 'https://gemini.google.com/*', 'https://copilot.microsoft.com/*', 'https://m365.cloud.microsoft/*'];
+export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*', 'wss://grok.com/*', 'https://gemini.google.com/*', 'https://copilot.microsoft.com/*', 'https://copilot.com/*', 'https://m365.cloud.microsoft/*'];
 
 /** New-chat pages. The same urls as `src/providers.mjs`. A click opens the person's own browser. */
 export const NEW_CHATS = [
@@ -74,8 +74,8 @@ export function scanOrigins(apps) {
   const origins = scannersFor(apps).map(scanner => scanner.origin);
   // https does not cover the bot socket. The Import button asks for both.
   if (origins.includes('https://grok.com/*')) origins.push('wss://grok.com/*');
-  // M365 Copilot lives on a separate host from consumer Copilot (#170, #171).
-  if (origins.includes('https://copilot.microsoft.com/*')) origins.push('https://m365.cloud.microsoft/*');
+  // Consumer history moved to copilot.com. Microsoft 365 Copilot is the work host (#170, #171).
+  if (origins.includes('https://copilot.microsoft.com/*')) origins.push('https://copilot.com/*', 'https://m365.cloud.microsoft/*');
   return [...new Set(origins)];
 }
 

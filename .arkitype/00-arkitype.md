@@ -40,7 +40,7 @@ SITE PROFILE:
     chatgpt: [chatgpt.com, chat.openai.com]
     grok: [grok.com]
     gemini: [gemini.google.com]
-    copilot: [copilot.microsoft.com]
+    copilot: [copilot.microsoft.com, copilot.com, m365.cloud.microsoft]
     codex: [chatgpt.com]
     claude-code: [claude.ai]
 

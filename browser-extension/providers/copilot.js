@@ -3,13 +3,16 @@
 import { annotate, describe, isIncomplete, isThrottled, markIncomplete, markThrottled, newContext, pause, SAFETY_PAGES, slowed, title, toMillis } from './shared.js';
 
 /**
- * Consumer Copilot (copilot.microsoft.com) lists conversations at `/c/api/conversations`.
- * Public exporters describe `{ results, next }` and `?api-version=2`. A `next` value is followed
- * only when it stays on that path. Pages and notebooks are Microsoft 365 storage, not this host,
- * so they are not requested. `POST /c/api/start` creates a conversation and is not called.
- * Message bodies on a row are ignored. The list is not swept: a row does not name the account.
+ * Consumer Copilot used to list conversations at GET `/c/api/conversations`. That host's
+ * history moved: copilot.com and Microsoft 365 both answer
+ * POST GetConversationPageHistoryList with `store.conversationPageHistoryList`.
+ * The detail stream (`direction=`) and `enableLastMessage` are the transcript, so they
+ * are not requested. Pages and notebooks stay out. `POST /c/api/start` creates a
+ * conversation and is not called. A row does not name the account, so the list is not swept.
  */
 const COPILOT_LIST = 'https://copilot.microsoft.com/c/api/conversations';
+const SHELL_HOSTS = new Set(['copilot.microsoft.com', 'copilot.com', 'm365.cloud.microsoft']);
+const HISTORY_ACTION = 'GetConversationPageHistoryList';
 
 function copilotListUrl(cursor) {
   if (!cursor) return `${COPILOT_LIST}?api-version=2`;
@@ -32,9 +35,12 @@ export function copilotConversationId(pathname) {
 }
 
 /** The URL import stores. A trailing slash on the tab must not become a second row. */
-export function copilotChatUrl(pathname) {
+export function copilotChatUrl(pathname, host = 'copilot.microsoft.com') {
+  const shell = /^\/chat\/conversation\/([A-Za-z0-9_-]+)\/?$/.exec(pathname || '');
+  if (shell && SHELL_HOSTS.has(host)) return `https://${host}/chat/conversation/${shell[1]}`;
   const id = copilotConversationId(pathname);
-  return id ? `https://copilot.microsoft.com/chats/${id}` : '';
+  if (!id || host !== 'copilot.microsoft.com') return '';
+  return `https://copilot.microsoft.com/chats/${id}`;
 }
 
 function copilotRows(payload) {
@@ -61,18 +67,18 @@ function copilotAgentRef(row) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function copilotChat(row, agents) {
+function copilotChat(row, agents, prefix = 'copilot', linkFor = id => `https://copilot.microsoft.com/chats/${id}`) {
   if (!row || typeof row !== 'object') return null;
   const raw = [row.id, row.conversationId, row.currentConversationId].find(value => typeof value === 'string' && value.trim());
-  const id = copilotStored(typeof raw === 'string' ? raw.trim() : '');
+  const id = copilotStored(typeof raw === 'string' ? raw.trim() : '', prefix);
   if (!id) return null;
   const item = {
     id,
     type: 'chat',
     provider: 'copilot',
-    title: title(row.title, 'Saved conversation'),
-    url: `https://copilot.microsoft.com/chats/${raw.trim()}`,
-    updated: toMillis(row.updatedAt ?? row.continuedAt ?? row.createdAt),
+    title: title(row.chatName ?? row.title, 'Saved conversation'),
+    url: linkFor(raw.trim()),
+    updated: toMillis(row.updatedAt ?? row.updateTimeUtc ?? row.continuedAt ?? row.createdAt ?? row.createTimeUtc),
   };
   const agent = copilotAgentRef(row);
   const projectId = agent && agents?.has(agent) ? copilotStored(agent, 'copilot-bot') : '';
@@ -227,6 +233,172 @@ export async function copilotAgents(ask, onProgress, context = newContext()) {
   return result.found;
 }
 
+const SHELL_SOURCES = [
+  {
+    host: 'copilot.com',
+    url: 'https://copilot.com/resources/app-shell-action',
+    route: 'app-shell-action',
+    prefix: 'copilot',
+    session: true,
+  },
+  {
+    host: 'm365.cloud.microsoft',
+    url: 'https://m365.cloud.microsoft/chat',
+    route: 'chat',
+    prefix: 'copilot-m365',
+    session: false,
+  },
+];
+
+function shellHeaders(source) {
+  const headers = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'x-route-id': source.route,
+    'x-host-context': JSON.stringify({
+      clientPlatform: 'web',
+      hostName: 'officeweb',
+      appName: 'SSR',
+      appMode: 'default',
+    }),
+  };
+  // A request id, not a token. copilot.com's client sends one; the M365 client does not.
+  if (source.session) headers['x-session-id'] = crypto.randomUUID();
+  return headers;
+}
+
+/** Ids and titles only. The server pages by echoing the rows it already sent, and a message must not be one of them. */
+function shellEcho(row) {
+  const id = [row?.conversationId, row?.id].find(value => typeof value === 'string' && value.trim());
+  if (typeof id !== 'string') return null;
+  const echo = { conversationId: id.trim() };
+  const name = [row?.chatName, row?.title].find(value => typeof value === 'string' && value.trim());
+  if (typeof name === 'string') echo.chatName = name.trim();
+  for (const key of ['updateTimeUtc', 'createTimeUtc']) {
+    const value = row?.[key];
+    if (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))) echo[key] = value;
+  }
+  return echo;
+}
+
+function shellBody(syncState, chats) {
+  return JSON.stringify({
+    action: HISTORY_ACTION,
+    syncState: syncState || '',
+    conversationHistoryFilter: null,
+    state: {
+      conversationPageHistoryList: {
+        chats,
+        syncState: syncState || '',
+      },
+    },
+  });
+}
+
+function shellPage(payload) {
+  const history = payload?.store?.conversationPageHistoryList;
+  if (!history || typeof history !== 'object' || Array.isArray(history) || !Array.isArray(history.chats)) return null;
+  return { rows: history.chats, next: typeof history.syncState === 'string' ? history.syncState : '' };
+}
+
+function shellSignIn(error) {
+  return /sign in|signed out|not granted|401|403/i.test(error?.message ?? '');
+}
+
+function shellAbsent(error) {
+  return /came back as 404\b/.test(error?.message ?? '');
+}
+
+async function readShell(ask, source, agents, found, seen, loose, onProgress) {
+  const echoed = [];
+  const used = new Set();
+  let sync = '';
+  let more = false;
+  let skipped = 0;
+  let hitCap = true;
+  const linkFor = id => `https://${source.host}/chat/conversation/${id}`;
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
+    let payload;
+    try {
+      payload = await ask(source.url, shellHeaders(source), shellBody(sync, echoed));
+    } catch (error) {
+      if (!echoed.length) throw error;
+      if (slowed(error)) markThrottled(found);
+      more = true;
+      hitCap = false;
+      break;
+    }
+    const parsed = shellPage(payload);
+    if (!parsed) {
+      if (!echoed.length) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
+      more = true;
+      hitCap = false;
+      break;
+    }
+    let added = 0;
+    for (const row of parsed.rows) {
+      const echo = shellEcho(row);
+      if (echo && !echoed.some(item => item.conversationId === echo.conversationId)) echoed.push(echo);
+      const ref = copilotAgentRef(row);
+      const item = copilotChat(row, agents, source.prefix, linkFor);
+      if (!item) {
+        if (row && typeof row === 'object') skipped += 1;
+        continue;
+      }
+      if (ref && !agents.has(ref)) loose.add(item.id);
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      found.push(item);
+      added += 1;
+    }
+    onProgress(found.length);
+    const next = parsed.next.trim();
+    // A cursor this long is not a page token. Sending it back would hand the transcript to the next request.
+    if (!next || next.length > 4000) {
+      if (next.length > 4000) more = true;
+      hitCap = false;
+      break;
+    }
+    if (used.has(next) || added === 0) {
+      if (used.has(next)) more = true;
+      hitCap = false;
+      break;
+    }
+    used.add(next);
+    sync = next;
+    await pause();
+  }
+  if (hitCap) more = true;
+  return { more, skipped };
+}
+
+async function appendShellHistories(ask, agents, found, seen, loose, onProgress) {
+  const notes = [];
+  let skipped = 0;
+  let more = false;
+  for (const source of SHELL_SOURCES) {
+    try {
+      const result = await readShell(ask, source, agents, found, seen, loose, onProgress);
+      skipped += result.skipped;
+      if (result.more) more = true;
+    } catch (error) {
+      if (slowed(error)) {
+        markThrottled(found);
+        more = true;
+        notes.push(`${source.host} asked to slow down (${error.message}), so later chats were not indexed`);
+        break;
+      }
+      if (shellAbsent(error)) continue;
+      if (shellSignIn(error)) {
+        notes.push(`Open ${source.host}, sign in, and try again. Those chats were not indexed.`);
+        continue;
+      }
+      notes.push(`${source.host} could not be read (${error.message}), so its chats were not indexed.`);
+    }
+  }
+  return { skipped, more, notes };
+}
+
 export async function copilotChats(ask, onProgress, context = newContext()) {
   const agents = context.copilotAgents ?? new Set();
   const loose = new Set();
@@ -294,6 +466,14 @@ export async function copilotChats(ask, onProgress, context = newContext()) {
     await pause();
   }
   if (hitCap) more = true;
+  const legacyCount = found.length;
+  // copilot.com and Microsoft 365 are different hosts. A miss on the retired list does not skip them.
+  const shell = await appendShellHistories(ask, agents, found, seen, loose, onProgress);
+  skipped += shell.skipped;
+  if (shell.more) more = true;
+  for (const note of shell.notes) annotate(found, note);
+  // The retired endpoint missed, and a current host answered. That answer is the list.
+  if (failure && !slowed(failure) && legacyCount === 0 && found.length > 0) failure = null;
   if (loose.size) {
     const one = loose.size === 1;
     annotate(

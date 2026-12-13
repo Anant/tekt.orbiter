@@ -272,13 +272,17 @@ verify:
   - hl=en and gem language ["en"] on an account whose UI language is not English
 ```
 
-## Copilot (`copilot.microsoft.com`)
+## Copilot (`copilot.microsoft.com`, `copilot.com`, `m365.cloud.microsoft`)
 
-Documented from public clients of the consumer site. Not confirmed on a signed-in session from this checkout.
-Microsoft 365 Copilot at `m365.cloud.microsoft` is a different product and is not called.
-Corroboration: [Copilot-Tools-Gateway consumer history](https://github.com/yurilopes/Copilot-Tools-Gateway/blob/a185ae8b/src/copilot_tools_gateway/providers/consumer/history.py)
-and the [Copilot conversation exporter](https://greasyfork.org/en/scripts/532612-copilot-conversation-exporter/code)
-(`api-version=2`, chat URL `/chats/{id}`).
+Documented from public clients. Not confirmed on a signed-in session from this checkout.
+The retired consumer list is still tried first. As of the AfterChat exporter's 1.25.0 note (2026-11-03)
+the consumer history that replaced it is `POST /resources/app-shell-action` on `copilot.com`.
+Microsoft 365 Copilot is a different sign-in on `m365.cloud.microsoft` and uses the same history
+action against `POST /chat`. Both are read. Pages and notebooks are still not requested.
+Corroboration: [Copilot-Tools-Gateway consumer history](https://github.com/yurilopes/Copilot-Tools-Gateway/blob/a185ae8b/src/copilot_tools_gateway/providers/consumer/history.py),
+its [M365 history](https://github.com/yurilopes/Copilot-Tools-Gateway/blob/a185ae8b/src/copilot_tools_gateway/providers/m365/history.py),
+and the AfterChat exporter's Copilot and M365 adapters
+([source](https://greasyfork.org/en/scripts/589622-afterchat-llm-chat-exporter/code)).
 
 ```yaml
 status: documented
@@ -302,20 +306,48 @@ chats:
     The row id cannot contain _. '-' is written -0 and '_' is written -1, so chat-one and
     chat_one stay different rows. The URL keeps the original id.
   not_called: POST /c/api/start creates a conversation. /c/api/conversations/{id}/history carries the message body.
+shell:
+  status: documented, not observed on a signed-in session
+  consumer: POST https://copilot.com/resources/app-shell-action
+  m365: POST https://m365.cloud.microsoft/chat
+  body: >
+    { action: GetConversationPageHistoryList, syncState, conversationHistoryFilter: null,
+    state.conversationPageHistoryList: { chats, syncState } }.
+    enableLastMessage is not sent: it asks for the transcript. The chats echoed back are
+    conversationId, chatName, and the two timestamps only.
+  shape: store.conversationPageHistoryList.chats, syncState
+  row: conversationId or id, chatName or title, updateTimeUtc or createTimeUtc
+  ignores: messages, lastMessage, tone, and any other field
+  link: https://copilot.com/chat/conversation/{id} or https://m365.cloud.microsoft/chat/conversation/{id}
+  paging: >
+    syncState is posted back to the same URL. It is not fetched as a URL, and it is not put in
+    the query string, so the import report cannot carry it. An empty syncState is the end.
+    The same syncState again stops the walk and leaves the list unfinished. A page that adds
+    no new chat is the end of a cumulative list. A syncState longer than 4000 characters is
+    not a cursor and is not sent back.
+  stored_id: >
+    copilot.com uses the consumer prefix, so a chat the retired list also named stays one row.
+    Microsoft 365 uses the prefix copilot-m365, so the same id on the work host is a different row.
+  not_called: >
+    GET /chat/conversation/{id} is the transcript stream. x-streaming is not sent.
+    Notebooks and Pages are not requested. No title-only agent roster was documented on these
+    two hosts, so /c/api/agents and /c/api/customgpts stay on copilot.microsoft.com only.
 pages:
   status: not requested
   note: >
-    Copilot Pages and notebooks are stored in a Microsoft 365 SharePoint Embedded container,
-    not on a copilot.microsoft.com list these clients call. Reading them would be the M365
-    target, which is a different host and a different sign-in. Nothing is guessed in its place.
+    Copilot Pages and notebooks are SharePoint Embedded storage. The Microsoft 365 chat list
+    is a different call and is read. Nothing is guessed in place of Pages or notebooks.
 sweep: not swept
 verify:
-  - GET /c/api/conversations?api-version=2 with the signed-in cookies, and whether the extension's host permission is enough or the in-page retry is what answers
-  - Whether a bearer is required when cookies alone return 401
-  - The results/next field names, the id field, and the timestamp field
-  - That next stays on /c/api/conversations and what a finished list returns instead of next
-  - https://copilot.microsoft.com/chats/{id} opens the conversation the list named
-  - That no consumer list of Pages or notebooks appeared on this host
+  - GET /c/api/conversations?api-version=2 with the signed-in cookies, and whether that list is still there or the host now answers the shell history instead
+  - POST GetConversationPageHistoryList on copilot.com and on m365.cloud.microsoft, signed in, and whether the worker fetch is enough or the in-page retry is what answers
+  - Whether a 403 from the worker on m365.cloud.microsoft still needs the in-page retry when the retired list already returned chats
+  - The chats/syncState field names, the id field, and the timestamp field
+  - That a finished list returns an empty syncState, and that the echoed body has no message field
+  - https://copilot.com/chat/conversation/{id} and https://m365.cloud.microsoft/chat/conversation/{id} open the conversations the lists named
+  - Whether New chat should open copilot.com instead of copilot.microsoft.com
+  - That no title-only agent roster appeared on copilot.com or m365.cloud.microsoft
+  - That no consumer list of Pages or notebooks appeared on these hosts
 ```
 
 ## How this was learned
@@ -396,8 +428,8 @@ perplexity:
 copilot:
   status: documented, not observed
   note: >
-    Consumer chats are in the Copilot section above. Pages and notebooks, and M365 at
-    m365.cloud.microsoft, are not requested. #125.
+    Consumer chats, the copilot.com shell history, and Microsoft 365 chat titles are in the
+    Copilot section above. Pages, notebooks, and the transcript stream are not requested. #125, #170.
 code_sessions:
   status: not built
   note: >

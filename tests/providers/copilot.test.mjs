@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { SCAN_ORIGINS, asker as makeAsker, copilotChatUrl, copilotConversationId, isThrottled, newContext, notesOf, isIncomplete, projectSweep, scanOrigins } from '../../browser-extension/providers.js';
 import { scanner, nothing, asker, COPILOT, COPILOT_AGENTS, COPILOT_GPTS } from './_helpers.mjs';
+
+const HISTORY = JSON.parse(readFileSync(new URL('../fixtures/providers/copilot/history.json', import.meta.url), 'utf8'));
+const COPILOT_SHELL = 'https://copilot.com/resources/app-shell-action';
+const M365_HISTORY = 'https://m365.cloud.microsoft/chat';
+const SECRET = 'DO NOT STORE THIS';
 
 test('Copilot chats keep the real URL and drop message bodies', async () => {
   const ask = asker({
@@ -52,7 +58,8 @@ test('Copilot follows next, stops on a repeat or a foreign cursor, and a rate li
   const stopped = await scanner('copilot-chats').scan(foreign, nothing);
   assert.equal(stopped[0].title, 'Kept');
   assert.equal(isIncomplete(stopped), true);
-  assert.equal(foreign.seen.length, 1);
+  assert.equal(foreign.seen.filter(url => url.includes('/c/api/conversations')).length, 1);
+  assert.equal(foreign.seen.some(url => url.includes('evil.example')), false);
 
   let calls = 0;
   const slow = asker({
@@ -292,6 +299,132 @@ test('the Copilot agent report redacts the cursor and not the agent name', async
 
 test('scanOrigins includes m365.cloud.microsoft when Copilot is on and drops it when Copilot is off', () => {
   assert.ok(SCAN_ORIGINS.includes('https://m365.cloud.microsoft/*'));
+  assert.ok(SCAN_ORIGINS.includes('https://copilot.com/*'));
   assert.ok(scanOrigins().includes('https://m365.cloud.microsoft/*'));
+  assert.ok(scanOrigins().includes('https://copilot.com/*'));
   assert.equal(scanOrigins({ copilot: false }).includes('https://m365.cloud.microsoft/*'), false);
+  assert.equal(scanOrigins({ copilot: false }).includes('https://copilot.com/*'), false);
+});
+
+test('a retired Copilot conversation list still indexes the history the current hosts return', async () => {
+  const posted = [];
+  const ask = asker({
+    [COPILOT]: { status: 404 },
+    [COPILOT_SHELL]: (url, headers, body) => {
+      posted.push({ url, headers, body });
+      return { body: HISTORY.page };
+    },
+    [M365_HISTORY]: { status: 404 },
+  });
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].id, 'copilot-11111111-01111-04111-08111-0111111111111');
+  assert.equal(found[0].title, 'Fixture chat 1');
+  assert.equal(found[0].url, 'https://copilot.com/chat/conversation/11111111-1111-4111-8111-111111111111');
+  assert.equal(found[0].provider, 'copilot');
+  assert.equal(found[0].type, 'chat');
+  assert.equal(JSON.stringify(found).includes(SECRET), false);
+  assert.equal(JSON.stringify(found).includes('Balance'), false);
+  assert.equal(isIncomplete(found), false);
+  assert.equal(posted.length, 1);
+  const body = JSON.parse(posted[0].body);
+  assert.equal(body.action, 'GetConversationPageHistoryList');
+  assert.equal(Object.hasOwn(body, 'enableLastMessage'), false);
+  assert.equal(posted[0].headers['x-route-id'], 'app-shell-action');
+  assert.equal(ask.seen.some(url => url.includes('direction=') || url.includes('/history')), false);
+});
+
+test('Copilot keeps a consumer chat and a Microsoft 365 chat from the same import', async () => {
+  const ask = asker({
+    [COPILOT]: { body: { results: [{ id: 'chat_one', title: 'Personal', updatedAt: '2026-12-01T00:00:00.000Z' }], next: null } },
+    [COPILOT_SHELL]: { status: 404 },
+    [M365_HISTORY]: { body: HISTORY.page },
+  });
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => [item.title, item.url]), [
+    ['Personal', 'https://copilot.microsoft.com/chats/chat_one'],
+    ['Fixture chat 1', 'https://m365.cloud.microsoft/chat/conversation/11111111-1111-4111-8111-111111111111'],
+  ]);
+  assert.equal(found[1].id, 'copilot-m365-11111111-01111-04111-08111-0111111111111');
+  assert.equal(JSON.stringify(found).includes(SECRET), false);
+  assert.equal(isIncomplete(found), false);
+});
+
+test('Copilot history pages grow by syncState and do not send the message back', async () => {
+  const bodies = [];
+  const ask = asker({
+    [COPILOT]: { status: 404 },
+    [M365_HISTORY]: { status: 404 },
+    [COPILOT_SHELL]: (url, headers, body) => {
+      bodies.push(body);
+      const parsed = JSON.parse(body);
+      if (parsed.syncState === 'page-2') return { body: HISTORY.grown };
+      return {
+        body: {
+          store: {
+            conversationPageHistoryList: {
+              chats: HISTORY.page.store.conversationPageHistoryList.chats,
+              syncState: 'page-2',
+            },
+          },
+        },
+      };
+    },
+  });
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), ['Fixture chat 1', 'Fixture chat 2']);
+  assert.equal(isIncomplete(found), false);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies.some(body => body.includes(SECRET)), false);
+  assert.equal(bodies.some(body => body.includes('enableLastMessage')), false);
+  const echoed = JSON.parse(bodies[1]).state.conversationPageHistoryList.chats;
+  assert.deepEqual(echoed.map(row => row.conversationId), ['11111111-1111-4111-8111-111111111111']);
+  assert.equal(Object.hasOwn(echoed[0], 'messages'), false);
+});
+
+test('a repeated Copilot history cursor stops, and the cursor stays out of the report', async () => {
+  const trace = [];
+  const transport = async url => {
+    if (url.includes('/c/api/conversations') || url.includes('m365.cloud.microsoft')) return { status: 404, data: {} };
+    return {
+      status: 200,
+      data: {
+        store: {
+          conversationPageHistoryList: {
+            chats: [{ conversationId: '33333333-3333-4333-8333-333333333333', chatName: 'Kept', messages: [{ text: SECRET }] }],
+            syncState: 'SECRET-CURSOR',
+          },
+        },
+      },
+    };
+  };
+  const ask = makeAsker(transport, trace, 'Open copilot.microsoft.com, sign in, and try again.');
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].title, 'Kept');
+  assert.equal(isIncomplete(found), true);
+  const copied = trace.map(row => `${row.status} ${row.url} -> ${row.held}`).join('\n');
+  assert.doesNotMatch(copied, /SECRET/);
+  assert.equal(copied.includes('messages'), false);
+});
+
+test('Microsoft 365 signed out is named, and the consumer chat is still kept', async () => {
+  const ask = asker({
+    [COPILOT]: { body: { results: [{ id: 'chat_one', title: 'Personal' }], next: null } },
+    [COPILOT_SHELL]: { status: 404 },
+    [M365_HISTORY]: { status: 401 },
+  });
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.equal(found[0].title, 'Personal');
+  assert.match(notesOf(found).join(' '), /m365\.cloud\.microsoft/);
+  assert.match(notesOf(found).join(' '), /sign in/);
+  assert.equal(isIncomplete(found), false);
+});
+
+test('a Copilot shell tab is one conversation, and the retired tab URL stays put', () => {
+  assert.equal(copilotChatUrl('/chat/conversation/11111111-1111-4111-8111-111111111111', 'copilot.com'), 'https://copilot.com/chat/conversation/11111111-1111-4111-8111-111111111111');
+  assert.equal(copilotChatUrl('/chat/conversation/11111111-1111-4111-8111-111111111111/', 'm365.cloud.microsoft'), 'https://m365.cloud.microsoft/chat/conversation/11111111-1111-4111-8111-111111111111');
+  assert.equal(copilotChatUrl('/chat/conversation/11111111-1111-4111-8111-111111111111'), 'https://copilot.microsoft.com/chat/conversation/11111111-1111-4111-8111-111111111111');
+  assert.equal(copilotChatUrl('/chats/chat_one', 'copilot.com'), '');
+  assert.equal(copilotChatUrl('/'), '');
 });
