@@ -7,7 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from './orbit.js';
-import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, coverImport, grokRosterStep, isClaudeOrgId, isIncomplete, isThrottled, isThrottleError, newContext, notesOf, projectSweep, restoreContext, retryWithBackoff, scannersFor, snapshotContext, upgradeImportStamp } from './providers.js';
+import { GROK_ROSTER_HELLO, IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, coverImport, grokRosterStep, isClaudeOrgId, isIncomplete, isThrottled, isThrottleError, newContext, notesOf, projectSweep, restoreContext, scannersFor, snapshotContext, upgradeImportStamp } from './providers.js';
 
 const BATCH = 100;
 const REQUEST_MS = 20000;
@@ -31,7 +31,7 @@ function parse(text) {
  * The sidebar's bot roster. The service worker holds the grok.com cookies once that host
  * permission is granted. Frames are the page's hello, then `bot.roster`.
  */
-function readGrokRosterOnce(url) {
+function readGrokRoster(url) {
   const timeoutMs = 15000;
   return new Promise((resolve, reject) => {
     let socket;
@@ -70,13 +70,6 @@ function readGrokRosterOnce(url) {
     };
     socket.onerror = () => finish(noResponseError('Open grok.com, sign in, and try again.'));
     socket.onclose = () => { if (!settled) finish(noResponseError('Open grok.com, sign in, and try again.')); };
-  });
-}
-
-function readGrokRoster(url) {
-  return retryWithBackoff(() => readGrokRosterOnce(url), {
-    delays: [400, 1200],
-    shouldRetry: failure => failure?.noResponse === true,
   });
 }
 
