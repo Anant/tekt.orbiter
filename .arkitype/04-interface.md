@@ -68,7 +68,7 @@ tray_double_click: >
 
 ```yaml
 views:
-  new:      { purpose: launch a provider, shows: importable and web providers as cards }
+  new:      { purpose: launch a provider, shows: importable and web providers as cards. Once the index has been read, an empty index says "0 saved conversations yet" and offers Start a new chat or Import existing chats with Orbiter Link, which opens Settings on Connect. A saved index shows the count and opens Find. The cue stays blank until the read returns. }
   find:     { purpose: search saved work, shows: one-line rows, filters by provider, order: pinned first, then most recently updated (the default) or alphabetical. The choice is kept in settings. A row whose source browser Link recorded shows that name and a small mark. A missing row shows neither. The context menu includes Open in…, the same browser list as Default browser. }
   projects: { purpose: list projects, detail: folder, actions, and the chats filed under it }
   settings: { purpose: preferences, see below }

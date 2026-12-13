@@ -88,9 +88,20 @@ says nothing has been renamed.
 
 ## Start here
 
-1. **Install Orbiter** from the table below. The first open can warn you, because these builds are not signed yet. Windows: **More info → Run anyway**. Mac: drag Orbiter to Applications, then **System Settings → Privacy & Security → Open Anyway**.
-2. **Connect Orbiter Link** in the browser you already use. Preferences → **Install Orbiter Link**, load the extension, then **Pair with Orbiter**. The [first-run picture](docs/screenshots/first-run.png) is that screen, and the [popup](docs/screenshots/orbiter-link-popup.png) is the extension.
-3. **Import the chats you already have**, or start a new one. In Orbiter Link, **Import existing chats and projects** fills Find ([import](docs/screenshots/import.png)). New chat asks "Where shall we begin?" and opens the provider's own site. Preferences says "Nothing indexed yet" until a save or an import lands, then it shows the count.
+Three steps. None of them needs a terminal.
+
+1. **Install the desktop app** from the table below. The first open can warn you, because these builds are not signed yet. Windows: **More info → Run anyway**. Mac: drag Orbiter to Applications, then **System Settings → Privacy & Security → Open Anyway**.
+2. **Connect Orbiter Link** in the browser you already use. Settings → **Connect** → **Install Orbiter Link**, load the extension, then **Pair with Orbiter**. The [first-run picture](docs/screenshots/first-run.png) is that screen, and the [popup](docs/screenshots/orbiter-link-popup.png) is the extension.
+3. **Import your existing chats.** In Orbiter Link, **Import existing chats and projects** fills Find ([import](docs/screenshots/import.png)).
+
+The first screen asks **Where shall we begin?** When nothing is saved it says **0 saved conversations yet** and offers **Start a new chat** or **Import existing chats with Orbiter Link**, which opens Settings → Connect. When something is already saved, the same screen shows the count and opens Find.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/screenshots/new-chat-empty.png" width="420" alt="New chat saying 0 saved conversations yet, with Start a new chat and Import existing chats with Orbiter Link" /><br/><b>Nothing saved yet</b><br/>Start a new chat, or import with Orbiter Link</td>
+    <td align="center" width="50%"><img src="docs/screenshots/new-chat-saved.png" width="420" alt="New chat showing a saved count that opens Find" /><br/><b>Already saved</b><br/>the count, and a way into Find</td>
+  </tr>
+</table>
 
 The longer version, including the one-line installer and connecting an assistant, is [INSTALL.md](INSTALL.md).
 
