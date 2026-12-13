@@ -28,6 +28,7 @@ const ORIGIN_NAMES = [
   ['grok.com', 'Grok'],
   ['gemini.google.com', 'Gemini'],
   ['copilot.microsoft.com', 'Copilot'],
+  ['copilot.com', 'Copilot'],
   ['m365.cloud.microsoft', 'M365 Copilot'],
 ];
 

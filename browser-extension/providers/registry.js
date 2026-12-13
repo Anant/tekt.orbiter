@@ -8,7 +8,7 @@ import { grokBots, grokChats, grokProjects } from './grok.js';
 import { geminiChats, geminiGems } from './gemini.js';
 import { copilotAgents, copilotChats } from './copilot.js';
 
-export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*', 'wss://grok.com/*', 'https://gemini.google.com/*', 'https://copilot.microsoft.com/*', 'https://m365.cloud.microsoft/*'];
+export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*', 'wss://grok.com/*', 'https://gemini.google.com/*', 'https://copilot.microsoft.com/*', 'https://copilot.com/*', 'https://m365.cloud.microsoft/*'];
 
 /** New-chat pages. The same urls as `src/providers.mjs`. A click opens the person's own browser. */
 export const NEW_CHATS = [
@@ -16,7 +16,7 @@ export const NEW_CHATS = [
   { id: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com/' },
   { id: 'grok', name: 'Grok', url: 'https://grok.com/' },
   { id: 'gemini', name: 'Gemini', url: 'https://gemini.google.com/app' },
-  { id: 'copilot', name: 'Copilot', url: 'https://copilot.microsoft.com/' },
+  { id: 'copilot', name: 'Copilot', url: 'https://copilot.com/' },
 ];
 
 /** Same paths as `src/provider-mark.tsx`. A test fails if the two copies drift. */
@@ -69,13 +69,19 @@ export function providerMark(id) {
   return svg;
 }
 
+/** Origins that make one scanner worth running. Copilot history is three hosts; any one of them is enough. */
+export function scannerOrigins(scanner) {
+  const listed = Array.isArray(scanner?.origins) && scanner.origins.length ? scanner.origins : [scanner?.origin];
+  return [...new Set(listed.filter(origin => typeof origin === 'string' && origin))];
+}
+
 /** Host permissions the import needs for the apps that are on. */
 export function scanOrigins(apps) {
   const origins = scannersFor(apps).map(scanner => scanner.origin);
   // https does not cover the bot socket. The Import button asks for both.
   if (origins.includes('https://grok.com/*')) origins.push('wss://grok.com/*');
-  // M365 Copilot lives on a separate host from consumer Copilot (#170, #171).
-  if (origins.includes('https://copilot.microsoft.com/*')) origins.push('https://m365.cloud.microsoft/*');
+  // Consumer history moved to copilot.com. Microsoft 365 Copilot is the work host (#170, #171).
+  if (origins.includes('https://copilot.microsoft.com/*')) origins.push('https://copilot.com/*', 'https://m365.cloud.microsoft/*');
   return [...new Set(origins)];
 }
 
@@ -283,6 +289,13 @@ export const SCANNERS = [
     label: 'Copilot chats',
     origin: 'https://copilot.microsoft.com/*',
     home: 'https://copilot.microsoft.com/',
+    // Any one of these grants runs the import. The in-page retry opens a tab on that host only.
+    origins: ['https://copilot.microsoft.com/*', 'https://copilot.com/*', 'https://m365.cloud.microsoft/*'],
+    places: [
+      { host: 'copilot.microsoft.com', origin: 'https://copilot.microsoft.com/*', home: 'https://copilot.microsoft.com/' },
+      { host: 'copilot.com', origin: 'https://copilot.com/*', home: 'https://copilot.com/' },
+      { host: 'm365.cloud.microsoft', origin: 'https://m365.cloud.microsoft/*', home: 'https://m365.cloud.microsoft/chat/' },
+    ],
     signIn: 'Open copilot.microsoft.com, sign in, and try again.',
     scan: copilotChats,
   },

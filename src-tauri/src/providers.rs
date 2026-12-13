@@ -6,6 +6,8 @@ pub const OFFICIAL_HOSTS: &[&str] = &[
     "grok.com",
     "gemini.google.com",
     "copilot.microsoft.com",
+    "copilot.com",
+    "m365.cloud.microsoft",
 ];
 
 pub fn validate_official_url(raw: &str) -> Result<url::Url, String> {
@@ -30,7 +32,14 @@ pub const PROVIDER_HOSTS: &[(&str, &[&str])] = &[
     ("claude-code", &["claude.ai"]),
     ("grok", &["grok.com"]),
     ("gemini", &["gemini.google.com"]),
-    ("copilot", &["copilot.microsoft.com"]),
+    (
+        "copilot",
+        &[
+            "copilot.microsoft.com",
+            "copilot.com",
+            "m365.cloud.microsoft",
+        ],
+    ),
 ];
 
 /// Launcher apps, in the same order as `LAUNCH_IDS` in `src/providers.mjs`.
@@ -113,6 +122,7 @@ mod tests {
             "https://grok.com/",
             "https://gemini.google.com/app",
             "https://copilot.microsoft.com/",
+            "https://copilot.com/",
             "https://claude.ai/code",
         ] {
             assert!(validate_official_url(url).is_ok(), "{url}");
@@ -147,7 +157,14 @@ mod tests {
         assert!(validate_chat_url("https://gemini.google.com/gem/abc", "gemini").is_ok());
         assert!(validate_chat_url("https://gemini.google.com/app/c_abc", "claude").is_err());
         assert!(validate_chat_url("https://copilot.microsoft.com/chats/abc", "copilot").is_ok());
+        assert!(validate_chat_url("https://copilot.com/chat/conversation/abc", "copilot").is_ok());
+        assert!(validate_chat_url(
+            "https://m365.cloud.microsoft/chat/conversation/abc",
+            "copilot"
+        )
+        .is_ok());
         assert!(validate_chat_url("https://copilot.microsoft.com/chats/abc", "gemini").is_err());
+        assert!(validate_chat_url("https://copilot.com/chat/conversation/abc", "gemini").is_err());
         // Unknown provider ids and hostile links stay rejected.
         assert!(validate_chat_url("https://claude.ai/chat/abc", "pirate").is_err());
         assert!(validate_chat_url("http://claude.ai/chat/abc", "claude").is_err());

@@ -8,7 +8,7 @@
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from '../orbit.js';
 import { buildImportReport } from './import-report.js';
-import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, coverImport, isIncomplete, isThrottled, isThrottleError, newContext, notesOf, projectSweep, restoreContext, scannersFor, snapshotContext, upgradeImportStamp } from '../providers.js';
+import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, annotate, asker, coverImport, isIncomplete, isThrottled, isThrottleError, markIncomplete, markThrottled, newContext, notesOf, projectSweep, restoreContext, scannerOrigins, scannersFor, snapshotContext, upgradeImportStamp } from '../providers.js';
 import { onMessage } from './messages.js';
 import { direct, inPage, providerTab } from './page.js';
 
@@ -18,6 +18,59 @@ let pendingFullImport = false;
 
 async function report(state) {
   await api.storage.local.set({ import: { ...state, at: Date.now() } });
+}
+
+/**
+ * The worker found nothing. Each Copilot host is retried in a tab on that host, because a page on
+ * copilot.microsoft.com is not signed in to Microsoft 365. Other scanners have one place.
+ */
+async function scanPlaces(scanner, onProgress, context, trace) {
+  const found = [];
+  let failure = null;
+  let answered = false;
+  for (const place of scanner.places) {
+    const tab = await providerTab({ origin: place.origin, home: place.home });
+    if (!tab) {
+      trace.push({ status: 'skipped', url: 'in-page', held: `skipped: no open tab for ${place.host || place.home}` });
+      continue;
+    }
+    const saved = snapshotContext(context);
+    context.geminiSession = undefined;
+    let adopted = false;
+    let pageSlow = null;
+    const beforePage = trace.length;
+    try {
+      const pageAsk = asker(inPage(tab.id), trace, scanner.signIn);
+      if (place.host) pageAsk.host = place.host;
+      const pageFound = await scanner.scan(pageAsk, onProgress, context);
+      const seen = new Set(found.map(item => item?.id).filter(Boolean));
+      for (const item of pageFound) {
+        if (item?.id && seen.has(item.id)) continue;
+        if (item?.id) seen.add(item.id);
+        found.push(item);
+      }
+      for (const note of notesOf(pageFound)) annotate(found, note);
+      if (isIncomplete(pageFound)) markIncomplete(found);
+      if (isThrottled(pageFound)) markThrottled(found);
+      adopted = true;
+      answered = true;
+      failure = null;
+    } catch (error) {
+      if (trace.length === beforePage) {
+        trace.push({ status: 0, url: 'in-page', held: `in-page error: ${error?.message || String(error)}` });
+      }
+      if (slowedMessage(error)) pageSlow = error;
+    } finally {
+      if (!adopted) restoreContext(context, saved);
+      if (pageSlow) {
+        context.rateLimited = true;
+        failure = pageSlow;
+      }
+      if (tab.opened) await api.tabs.remove(tab.id).catch(() => {});
+    }
+    if (pageSlow) break;
+  }
+  return { found, failure, answered };
 }
 
 /** Reads one provider list, falling back to the in-page attempt when this page finds nothing. */
@@ -31,7 +84,18 @@ async function scan(scanner, onProgress, context) {
     failure = error;
   }
   // A 429 is the service asking to stop. Retrying it in the page, or walking the next list, spends the same limit.
-  if (!found.length && !slowedMessage(failure)) {
+  if (!found.length && !slowedMessage(failure) && Array.isArray(scanner.places) && scanner.places.length > 1) {
+    const retried = await scanPlaces(scanner, onProgress, context, trace);
+    const workerNotes = notesOf(found);
+    if (retried.answered) {
+      found = retried.found;
+      for (const note of workerNotes) annotate(found, note);
+      if (isIncomplete(retried.found)) markIncomplete(found);
+    }
+    if (retried.failure && slowedMessage(retried.failure)) failure = retried.failure;
+    else if (retried.answered) failure = null;
+    else failure = retried.failure ?? failure;
+  } else if (!found.length && !slowedMessage(failure)) {
     const tab = await providerTab(scanner);
     if (!tab) {
       trace.push({ status: 'skipped', url: 'in-page', held: 'skipped: no open tab' });
@@ -182,7 +246,12 @@ export async function runImport(providers, options = {}) {
     if (providers) selected = selected.filter(scanner => providers.includes(scanner.provider));
     const runnable = [];
     for (const scanner of selected) {
-      if (await api.permissions.contains({ origins: [scanner.origin] })) runnable.push(scanner);
+      const origins = scannerOrigins(scanner);
+      let allowed = false;
+      for (const origin of origins) {
+        if (await api.permissions.contains({ origins: [origin] })) allowed = true;
+      }
+      if (allowed) runnable.push(scanner);
       else problems.push(`${scanner.label}: permission to read that list was not granted.`);
     }
     const runnableIds = new Set(runnable.map(scanner => scanner.id));

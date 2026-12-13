@@ -32,7 +32,7 @@ SITE PROFILE:
     - { id: chatgpt,     name: ChatGPT,     mark: G,  color: "#8fceb7", url: "https://chatgpt.com/",         kind: web }
     - { id: grok,        name: Grok,        mark: X,  color: "#ccd4dc", url: "https://grok.com/",            kind: web }
     - { id: gemini,      name: Gemini,      mark: Ge, color: "#9bb7f0", url: "https://gemini.google.com/app", kind: web }
-    - { id: copilot,     name: Copilot,     mark: Co, color: "#e7b3d1", url: "https://copilot.microsoft.com/", kind: web }
+    - { id: copilot,     name: Copilot,     mark: Co, color: "#e7b3d1", url: "https://copilot.com/", kind: web }
     - { id: codex,       name: Codex,       mark: ">", color: "#a7bded", url: "https://chatgpt.com/codex",   kind: code }
     - { id: claude-code, name: Claude Code, mark: "/>", color: "#e2b791", url: "https://claude.ai/code",     kind: code }
   provider_hosts:
@@ -40,7 +40,7 @@ SITE PROFILE:
     chatgpt: [chatgpt.com, chat.openai.com]
     grok: [grok.com]
     gemini: [gemini.google.com]
-    copilot: [copilot.microsoft.com]
+    copilot: [copilot.microsoft.com, copilot.com, m365.cloud.microsoft]
     codex: [chatgpt.com]
     claude-code: [claude.ai]
 
