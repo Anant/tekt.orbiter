@@ -24,8 +24,13 @@ fn prerelease_and_tag_order_matches_the_updater() {
     assert!(cmp("0.3.0", "0.3.0-alpha.10") > 0);
     assert_eq!(cmp("0.3.0-alpha.3", "0.3.0-alpha.3"), 0);
     assert_eq!(cmp("v0.3.0-alpha.4", "0.3.0-alpha.4"), 0);
-    // Build metadata is not part of the order. The plugin's semver crate ignores it.
-    assert_eq!(cmp("0.3.0-alpha.4+9", "0.3.0-alpha.4+1"), 0);
+    // The plugin offers an update with `release.version > current` (semver's total
+    // order), so build metadata participates. Spec precedence ignores it.
+    assert_eq!(
+        version("0.3.0-alpha.4+9").cmp_precedence(&version("0.3.0-alpha.4+1")),
+        std::cmp::Ordering::Equal
+    );
+    assert!(cmp("0.3.0-alpha.4+9", "0.3.0-alpha.4+1") > 0);
 
     for n in 1..21 {
         let installed = format!("0.3.0-alpha.{n}");
