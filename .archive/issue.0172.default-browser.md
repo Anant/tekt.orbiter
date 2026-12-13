@@ -1,9 +1,9 @@
 ---
 issue: 172
 title: Setting: default browser for opening indexed chats (multi-browser aware)
-state: in-progress
+state: done
 opened: 2026-12-13
-closed:
+closed: 2026-12-13
 github: https://github.com/Anant/tekt.orbiter/issues/172
 owner: github
 arkitype: [03, 02]
@@ -57,13 +57,35 @@ A list of installed browsers that has not come back yet is not treated as "none"
 
 ### Ruled out here
 
-- `Auto (browser that indexed it)`. Item `sourceBrowser` is still absent until a later lane sends it, and a missing row is not a guess. This setting is an explicit choice.
+- `Auto (browser that indexed it)`. A missing row is not a guess. This setting is an explicit choice. The lane below is what sends `sourceBrowser` on an import.
 - Hiding the control when one browser is paired. System default and that browser are different choices, and the bug is that they differ.
 - A profile on the choice. Link cannot see one, and an empty profile would look like the current one.
-- The per-item "Open in…", the per-provider default, and the index icon. Those are still the rest of #172. The per-provider default would edit `providers`, which another lane is splitting.
+- The per-item "Open in…", the per-provider default, and the index icon. Those are the lane below, not this setting. The per-provider default is `settings.providerBrowsers`, keyed by the provider id, not an edit to `providers`.
 
 ## Done when
 
 Detection and launch are pure functions, tested with file and environment fixtures for macOS, Windows, and Linux, including a Mint Firefox desktop file and the fallback when the chosen browser is not installed. An item with no source row reads as unknown. `cargo fmt --check` and `cargo test --manifest-path src-tauri/Cargo.toml` pass, and `pnpm test` passes. Live checks are on the pull request for Rahul. The extension was not part of the desktop half.
 
-The setting is done when the choice persists, the list is System default plus paired kinds (with the rename) plus installed browsers, and a choice that is unpaired, forgotten, or missing opens in the system default with the status above. #172 stays open: source browser on each item, Open in…, a per-provider default, and the index icon are not this change.
+The setting is done when the choice persists, the list is System default plus paired kinds (with the rename) plus installed browsers, and a choice that is unpaired, forgotten, or missing opens in the system default with the status above.
+
+## Lane: the row, Open in…, and the per-provider choice
+
+Link sends `sourceBrowser: { name }` on the import body. That is the same name it already reports, and it is not a profile. The desktop stores it in `source_browsers`, keyed by item id, and the window reads the list with `source_browsers`. A chat with no row shows no browser and no mark. The mark is the index icon: a small letter for a known browser, and the name (and profile, when one was stored) beside it.
+
+Open in… is on the row menu. It lists System default, paired kinds with their rename, and installed browsers — the same list as Default browser. Picking one opens that item in that browser. A name that is unpaired, forgotten, or not installed falls back to the system default with the same three sentences.
+
+`settings.providerBrowsers` is keyed by the provider id already in `providers`. A missing key inherits the global choice. `''` is the system default for that provider. Precedence is the provider, then the global choice, then the system default. The fallback sentences are unchanged.
+
+### Ruled out here
+
+- Putting `sourceBrowser` on the item. The table stays the record. The window reads it beside the row.
+- Guessing a browser when Link sent no name. The row stays blank.
+- Using the `browser` query by itself to fill an item. The body field is what writes the row. The query still only names `paired.kind`.
+- Writing that row under the id Link just minted. A save of a chat already stored matches by URL and keeps the stored id, and the browser is written on that id. A stale copy, a rejected payload, and a tombstone the store refused do not get a row.
+- Sending a profile. Link cannot see one.
+- `Auto (browser that indexed it)`, and hiding the control when one browser is paired. Those were already ruled out. This lane does not put them back.
+- Editing `providers.js` or `providers/`. The override is a setting, keyed by the id that list already has.
+
+## Done when
+
+Detection, launch, and the global setting are already in. This lane is done when each indexed item shows the browser Link recorded (name and mark, or nothing), Open in… uses the same list and the same fallback, a per-provider choice overrides the global one with that same fallback, and the checks below pass. The original Auto mode and the single-browser hide stay ruled out.

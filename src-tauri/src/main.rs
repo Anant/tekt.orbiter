@@ -269,6 +269,14 @@ struct ListedBrowser {
     name: String,
 }
 
+/// Source browsers Link recorded on indexed items. Names and profiles only.
+/// A chat with no row is absent. Pairing keys are not items.
+#[tauri::command]
+fn source_browsers(db: State<Database>) -> Result<Vec<source_browser::ListedSource>, String> {
+    let db = db.0.lock().map_err(|e| e.to_string())?;
+    source_browser::list_items(&db)
+}
+
 #[tauri::command]
 fn installed_browsers() -> Vec<ListedBrowser> {
     let mut listed = Vec::new();
@@ -696,7 +704,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

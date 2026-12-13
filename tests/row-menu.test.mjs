@@ -1,21 +1,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from '../src/row-menu.mjs';
+import { menuActions, menuBox, menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from '../src/row-menu.mjs';
 
-test('a chat offers copy name, copy link, go to source, and pin', () => {
+test('a chat offers copy name, copy link, go to source, open in, and pin', () => {
   const actions = rowMenu({ title: 'Robot arm', url: 'https://claude.ai/chat/abc', pinned: false });
-  assert.deepEqual(actions.map(action => action.label), ['Copy name', 'Copy link', 'Go to source', 'Pin']);
+  assert.deepEqual(actions.map(action => action.label), ['Copy name', 'Copy link', 'Go to source', 'Open in…', 'Pin']);
   assert.equal(actions[0].text, 'Robot arm');
   assert.equal(actions[1].text, 'https://claude.ai/chat/abc');
   assert.equal(actions[1].disabled, false);
   assert.equal(actions[2].disabled, false);
+  assert.equal(actions.find(action => action.id === 'open-in').disabled, false);
 });
 
 test('a project without a link cannot copy or open one, and a pin toggles', () => {
   const actions = rowMenu({ title: 'Firmware', url: '', pinned: true });
   assert.equal(actions.find(action => action.id === 'copy-link').disabled, true);
   assert.equal(actions.find(action => action.id === 'open').disabled, true);
+  assert.equal(actions.find(action => action.id === 'open-in').disabled, true);
   assert.equal(actions.find(action => action.id === 'pin').label, 'Unpin');
+});
+
+test('open in lists the same browsers, and only once the list is open', () => {
+  const item = { title: 'Robot arm', url: 'https://claude.ai/chat/abc', pinned: false };
+  const options = [
+    { id: '', label: 'System default' },
+    { id: 'Brave', label: 'Work laptop (Brave)' },
+    { id: 'Firefox', label: 'Firefox' },
+  ];
+  const closed = menuActions(item, { openIn: false, options });
+  assert.equal(closed.some(action => action.choice), false);
+  const open = menuActions(item, { openIn: true, options });
+  assert.deepEqual(open.filter(action => action.choice).map(action => action.label), options.map(option => option.label));
+  assert.deepEqual(open.filter(action => action.choice).map(action => action.browser), ['', 'Brave', 'Firefox']);
+  assert.equal(open.findIndex(action => action.id === 'open-in') + 1, open.findIndex(action => action.choice));
+  const nowhere = menuActions({ title: 'Firmware', url: '', pinned: false }, { openIn: true, options });
+  assert.equal(nowhere.some(action => action.choice), false);
+  assert.equal(menuBox(5).width, 220);
+  assert.ok(menuBox(8).height > menuBox(5).height);
+  const capped = menuBox(20, 250);
+  assert.equal(capped.height, 234);
+  assert.ok(capped.height < menuBox(20).height);
+  const preview = menuActions(item, { openIn: true, options, native: false });
+  assert.equal(preview.find(action => action.browser === '').disabled, false);
+  assert.equal(preview.find(action => action.browser === 'Firefox').disabled, true);
+  assert.match(preview.find(action => action.browser === 'Firefox').title, /desktop app/);
 });
 
 test('the menu stays inside the window when the click is on the edge', () => {
@@ -45,11 +73,11 @@ test('tab moves from the row to the next control and does not land on a menu ite
 test('arrow keys move among enabled actions and skip a missing link', () => {
   const actions = rowMenu({ title: 'Firmware', url: '', pinned: false });
   assert.equal(nextMenuIndex(actions, -1, 'ArrowDown'), 0);
-  assert.equal(nextMenuIndex(actions, 0, 'ArrowDown'), 3);
-  assert.equal(nextMenuIndex(actions, 3, 'ArrowDown'), 0);
-  assert.equal(nextMenuIndex(actions, 0, 'ArrowUp'), 3);
-  assert.equal(nextMenuIndex(actions, -1, 'ArrowUp'), 3);
-  assert.equal(nextMenuIndex(actions, 3, 'Home'), 0);
-  assert.equal(nextMenuIndex(actions, 0, 'End'), 3);
+  assert.equal(nextMenuIndex(actions, 0, 'ArrowDown'), 4);
+  assert.equal(nextMenuIndex(actions, 4, 'ArrowDown'), 0);
+  assert.equal(nextMenuIndex(actions, 0, 'ArrowUp'), 4);
+  assert.equal(nextMenuIndex(actions, -1, 'ArrowUp'), 4);
+  assert.equal(nextMenuIndex(actions, 4, 'Home'), 0);
+  assert.equal(nextMenuIndex(actions, 0, 'End'), 4);
   assert.equal(nextMenuIndex(actions, 0, 'Enter'), null);
 });
