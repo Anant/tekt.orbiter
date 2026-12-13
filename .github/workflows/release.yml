@@ -18,7 +18,37 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    if: github.event_name == 'push'
+    name: Open the release
+    runs-on: ubuntu-22.04
+    steps:
+      # Created before any installer exists, and not marked Latest. tauri-action's create
+      # omits make_latest, and GitHub then defaults a new non-prerelease to Latest.
+      # A release that is already published is left alone, so a rebuild of the current
+      # Latest does not point the download page at nothing while assets are replaced.
+      # Turning a prerelease into a normal release passes --latest=false: that conversion
+      # is otherwise enough for GitHub to select it.
+      - name: Open the release without making it Latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" \
+              --verify-tag \
+              --title "Orbiter ${GITHUB_REF_NAME}" \
+              --notes "Building installers." \
+              --prerelease=false \
+              --latest=false
+          else
+            prerelease=$(gh release view "$GITHUB_REF_NAME" --json isPrerelease --jq .isPrerelease)
+            if [ "$prerelease" = "true" ]; then
+              gh release edit "$GITHUB_REF_NAME" --prerelease=false --latest=false
+            fi
+          fi
+
   publish:
+    needs: prepare
     if: github.event_name == 'push'
     name: ${{ matrix.name }}
     strategy:
@@ -146,6 +176,9 @@ jobs:
           releaseDraft: false
           # A version tag is a normal release, alpha included. GitHub hides a prerelease from
           # /releases/latest, and that URL is what the docs and install scripts download.
+          # prepare already opened this release with make_latest false. This job must not
+          # pass --latest: a platform that finishes first would move the download page
+          # before install.sh exists, and an older tag would take it back from a newer one.
           prerelease: false
           args: ${{ matrix.args }}
 
@@ -168,14 +201,6 @@ jobs:
           # published script then refuses the tag it was given.
           sh scripts/bake-release-tag.sh "$GITHUB_REF_NAME" .
           gh release upload "$GITHUB_REF_NAME" "Orbiter_${version}_amd64.tar.gz" install.sh install.ps1 --clobber
-
-      # tauri-action does not set make_latest. This edit is what marks the version tag Latest.
-      # The updater release is a different release and is edited with make_latest false.
-      - name: Mark the versioned release as Latest
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "$GITHUB_REF_NAME" --prerelease=false --latest
 
       - name: Save this platform's updater signature
         shell: bash
@@ -209,6 +234,23 @@ jobs:
             "$out/orbiter-link-chrome-v$version.zip" \
             "$out/orbiter-link-edge-v$version.zip" \
             --clobber
+
+  promote:
+    name: Mark Latest
+    needs: [publish, extension]
+    if: github.event_name == 'push' && needs.publish.result == 'success' && needs.extension.result == 'success'
+    # One promotion at a time across tags. An older tag still waiting is replaced by a
+    # newer queued tag; the script then refuses to move Latest backwards.
+    concurrency:
+      group: orbiter-release-latest
+      cancel-in-progress: false
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mark this release Latest when it is not older
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/promote-latest-release.mjs "$GITHUB_REF_NAME"
 
   manifest:
     name: Update manifest
