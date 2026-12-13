@@ -19,6 +19,12 @@ commands:
       names in `removed`, then re-applies the size limit. This is what stops a window save from
       overwriting a concurrent service write. See knowledge principle 7.
   open_url:         { args: { url }, behaviour: validated against provider hosts, then opened in the default browser }
+  open_in_browser:
+    args: { url, browser: "a name, or { name, profile }" }
+    behaviour: >
+      Same URL check as open_url, then the named browser. A browser that is not installed
+      opens in the system default, and the result says which one was missing. The URL is one
+      argument. macOS launches the browser binary so a profile flag is not dropped.
   open_folder:      { args: { folder }, behaviour: reveal a local path }
   pick_folder:      { returns: path or null, behaviour: native folder picker }
   export_backup:    { behaviour: write the workspace to a file the user chooses }
@@ -52,11 +58,17 @@ routes:
     auth: inside the pairing window only
     callers_allowed: [Extension, Headless]
     returns: the token
-    note: a web-page caller is refused even with the correct token
+    note: >
+      a web-page caller is refused even with the correct token. An optional
+      `sourceBrowser` query value (a browser name, or JSON `{ name, profile }`) is
+      stored for that paired browser. Absent, pairing is unchanged.
   POST /chats:
     auth: token + extension-or-headless caller
-    body: "{ items: [...] } or a single item"
+    body: "{ items: [...] } or a single item. Optional sourceBrowser on the body or on an item."
     returns: "{ added, linked, skipped, rejected }"
+    note: >
+      sourceBrowser is stored per item id in source_browsers, not on the item row.
+      A missing field does not guess a browser. An item with no row reads as unknown.
 caller_classification:
   Extension: an extension origin
   Headless:  no Origin header — the shape Firefox sends once the host permission is held

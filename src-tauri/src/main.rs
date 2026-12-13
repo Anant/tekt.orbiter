@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browsers;
 mod claude_desktop;
 mod clients;
 mod index;
@@ -10,6 +11,7 @@ mod providers;
 mod renames;
 mod screen;
 mod service;
+mod source_browser;
 mod store;
 mod terminal;
 mod workspace_api;
@@ -245,16 +247,31 @@ fn unpair_browsers(
     service::rotate_token(&app)
 }
 
+/// The install page is the one loopback address the window may open. Everything else stays
+/// on an official provider host, so a command cannot be pointed at an arbitrary local port.
+fn openable_url(url: &str) -> Result<String, String> {
+    if let Some(page) = service::install_page_url(url) {
+        Ok(page)
+    } else {
+        Ok(providers::validate_official_url(url)?.to_string())
+    }
+}
+
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    // The install page is the one loopback address the window may open. Everything else stays
-    // on an official provider host, so this command cannot be pointed at an arbitrary local port.
-    let target = if let Some(page) = service::install_page_url(&url) {
-        page
-    } else {
-        providers::validate_official_url(&url)?.to_string()
-    };
-    open::that_detached(target).map_err(|e| e.to_string())
+    open::that_detached(openable_url(&url)?).map_err(|e| e.to_string())
+}
+
+/// Opens a provider link in a named browser. A browser that is not installed opens in the
+/// system default instead, and the result says so.
+#[tauri::command]
+fn open_in_browser(
+    url: String,
+    browser: browsers::BrowserChoice,
+) -> Result<browsers::Opened, String> {
+    let target = openable_url(&url)?;
+    let (name, profile) = browser.name_and_profile();
+    browsers::open_installed(name, profile, &target)
 }
 
 #[tauri::command]
@@ -650,7 +667,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

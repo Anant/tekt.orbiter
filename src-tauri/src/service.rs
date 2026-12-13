@@ -516,12 +516,14 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                             origin,
                         )
                     } else {
-                        remember_paired(app, caller, agent.as_deref());
-                        json(
-                            200,
-                            serde_json::json!({ "token": token.clone() }).to_string(),
-                            origin,
-                        )
+                        match remember_paired(app, caller, agent.as_deref(), &query) {
+                            Err(fail) => error(fail.status, &fail.message, origin),
+                            Ok(()) => json(
+                                200,
+                                serde_json::json!({ "token": token.clone() }).to_string(),
+                                origin,
+                            ),
+                        }
                     }
                 }
             },
@@ -979,9 +981,16 @@ fn authorized(service: &Service, authorization: Option<&str>) -> bool {
             == 0
 }
 
-fn remember_paired(app: &AppHandle, caller: &Caller, agent: Option<&str>) {
+fn remember_paired(
+    app: &AppHandle,
+    caller: &Caller,
+    agent: Option<&str>,
+    query: &str,
+) -> Result<(), crate::source_browser::NoteError> {
     // Firefox sends no origin, so the browser is named from its user agent instead. That name is
-    // cosmetic: the token, not this row, is what grants access.
+    // cosmetic: the token, not this row, is what grants access. `sourceBrowser` is optional and
+    // is not inferred: a missing field leaves indexed items unknown.
+    let source = crate::source_browser::pairing_source(query)?;
     let (origin, label) = match caller {
         Caller::Extension(origin) => (origin.clone(), label_for(origin)),
         _ => {
@@ -989,16 +998,27 @@ fn remember_paired(app: &AppHandle, caller: &Caller, agent: Option<&str>) {
             (format!("browser:{}", label.to_lowercase()), label)
         }
     };
-    let origin = origin.as_str();
     let state: State<Database> = app.state();
     let locked = state.0.lock();
-    if let Ok(db) = locked {
-        let _ = db.execute(
-            "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES (?1, ?2, ?2, ?3, ?3)
-             ON CONFLICT(origin) DO UPDATE SET paired_at = excluded.paired_at, last_seen = excluded.last_seen",
-            rusqlite::params![origin, label, now_ms()],
-        );
+    let Ok(db) = locked else {
+        return if source.is_some() {
+            Err(crate::source_browser::NoteError {
+                status: 500,
+                message: "Orbiter could not record which browser paired.".into(),
+            })
+        } else {
+            Ok(())
+        };
+    };
+    let _ = db.execute(
+        "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES (?1, ?2, ?2, ?3, ?3)
+         ON CONFLICT(origin) DO UPDATE SET paired_at = excluded.paired_at, last_seen = excluded.last_seen",
+        rusqlite::params![origin, label, now_ms()],
+    );
+    if let Some((name, profile)) = source {
+        crate::source_browser::remember(&db, &format!("paired:{origin}"), &name, &profile)?;
     }
+    Ok(())
 }
 
 /// A Chromium extension sends its origin. Firefox does not, and neither does an MCP client.
@@ -1398,7 +1418,8 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     let incoming = match parsed["items"].as_array() {
         Some(items) => items.clone(),
         None if sweep.is_some() => Vec::new(),
-        None => vec![parsed],
+        // The body is still needed for sourceBrowser, so this arm copies it instead of taking it.
+        None => vec![parsed.clone()],
     };
     if incoming.is_empty() && sweep.is_none() {
         return error(400, "No conversation was included.", origin);
@@ -1421,6 +1442,10 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
             );
         }
     }
+    let pending = match crate::source_browser::prepare_import(&parsed) {
+        Ok(pending) => pending,
+        Err(fail) => return error(fail.status, &fail.message, origin),
+    };
 
     let state: State<Database> = app.state();
     let Ok(db) = state.0.lock() else {
@@ -1460,6 +1485,9 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     } else {
         Vec::new()
     };
+    if let Err(fail) = crate::source_browser::store(&db, &pending) {
+        return error(fail.status, &fail.message, origin);
+    }
     let kept = |item: &serde_json::Value| persisted.iter().any(|saved| saved["id"] == item["id"]);
     let added = merged.added.iter().filter(|item| kept(item)).count();
     let linked = merged.linked.iter().filter(|item| kept(item)).count();
