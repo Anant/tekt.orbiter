@@ -111,6 +111,8 @@ export function scanOrigins(apps) {
   const origins = scannersFor(apps).map(scanner => scanner.origin);
   // https does not cover the bot socket. The Import button asks for both.
   if (origins.includes('https://grok.com/*')) origins.push('wss://grok.com/*');
+  // M365 Copilot lives on a separate host from consumer Copilot (#170, #171).
+  if (origins.includes('https://copilot.microsoft.com/*')) origins.push('https://m365.cloud.microsoft/*');
   return [...new Set(origins)];
 }
 
@@ -124,7 +126,7 @@ export function importSummary(counts) {
   return counts.map(row => `${row.label} ${row.found}`).join(', ');
 }
 
-export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*', 'wss://grok.com/*', 'https://gemini.google.com/*', 'https://copilot.microsoft.com/*'];
+export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*', 'wss://grok.com/*', 'https://gemini.google.com/*', 'https://copilot.microsoft.com/*', 'https://m365.cloud.microsoft/*'];
 
 /** New-chat pages. The same urls as `src/providers.mjs`. A click opens the person's own browser. */
 export const NEW_CHATS = [
@@ -187,6 +189,25 @@ export function providerMark(id) {
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+/** Retries transient failures (such as a cold-start socket no-response) with backoff. */
+export async function retryWithBackoff(fn, { delays = [400, 1200], shouldRetry = () => true, sleep } = {}) {
+  const customSleep = typeof sleep === 'function';
+  const sleeper = customSleep ? sleep : wait;
+  const waits = !customSleep && globalThis.process?.env?.NODE_TEST_CONTEXT ? delays.map(() => 0) : delays;
+  let lastError;
+  for (let attempt = 0; attempt <= waits.length; attempt += 1) {
+    try {
+      return await fn(attempt);
+    } catch (failure) {
+      lastError = failure;
+      if (attempt >= waits.length || !shouldRetry(failure, attempt)) throw failure;
+      const delay = waits[attempt];
+      if (delay > 0) await sleeper(delay);
+    }
+  }
+  throw lastError;
+}
+
 /** Keys these services have been seen to hold their lists under, most likely first. */
 const LIST_KEYS = ['items', 'data', 'conversations', 'projects', 'results', 'chat_conversations'];
 
@@ -236,6 +257,36 @@ export function held(data) {
  * token are private identifiers, so those query values are not what gets pasted. A chat page
  * token stays: that cursor was already in the chat trace before projects were imported.
  */
+/** Short, single-line API error summary for 4xx/5xx diagnostics. Never reads conversation rows. */
+export function errorDetail(data, text = '') {
+  const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    const code = data.code ?? data.error?.code;
+    const msg = typeof data.message === 'string' ? data.message
+      : typeof data.error === 'string' ? data.error
+        : typeof data.error?.message === 'string' ? data.error.message
+          : typeof data.detail === 'string' ? data.detail : '';
+    const extra = Array.isArray(data.details)
+      ? data.details
+        .map(entry => (typeof entry === 'string' ? entry : (entry?.message ?? entry?.reason ?? '')))
+        .filter(Boolean)
+        .slice(0, 2)
+        .join('; ')
+      : '';
+    const parts = [];
+    if (code !== undefined && code !== null && clean(code)) parts.push(clean(code));
+    if (clean(msg)) parts.push(clean(msg));
+    if (clean(extra)) parts.push(clean(extra));
+    const joined = parts.join(': ');
+    if (joined) return joined.length > 180 ? `${joined.slice(0, 179)}…` : joined;
+  }
+  const snippet = clean(text);
+  if (snippet && !snippet.startsWith('<')) {
+    return snippet.length > 180 ? `${snippet.slice(0, 179)}…` : snippet;
+  }
+  return '';
+}
+
 function reportedUrl(url) {
   const bare = url.replace(/^[a-z]+:\/\/[^/]+/i, '');
   let parsed;
@@ -246,6 +297,7 @@ function reportedUrl(url) {
   }
   const workspaceList = parsed.pathname === '/rest/workspaces' || parsed.pathname === '/rest/workspaces/shared';
   const hideWorkspace = parsed.searchParams.has('workspaceId');
+  const hideBotAgent = parsed.hostname === 'grok.com' && parsed.searchParams.has('botAgentId');
   const hideCursor = workspaceList && parsed.searchParams.has('pageToken');
   // f.sid is the Gemini page session. `at` is the batchexecute token. Neither belongs in a paste.
   const hideSid = parsed.hostname === 'gemini.google.com' && parsed.searchParams.has('f.sid');
@@ -262,8 +314,10 @@ function reportedUrl(url) {
     && parsed.searchParams.has('cursor');
   // A ChatGPT gizmo cursor is the same kind of token. Chat lists page by offset, not cursor.
   const hideGizmo = parsed.hostname === 'chatgpt.com' && parsed.searchParams.has('cursor');
-  if (!hideWorkspace && !hideCursor && !hideSid && !hideAt && !hideCopilot && !hideChannel && !hideGizmo && !hideGrokUid) return bare;
+  const hideChatgptProject = parsed.hostname === 'chatgpt.com' && /^\/backend-api\/gizmos\/[^/]+\/conversations$/.test(parsed.pathname);
+  if (!hideWorkspace && !hideBotAgent && !hideCursor && !hideSid && !hideAt && !hideCopilot && !hideChannel && !hideGizmo && !hideGrokUid && !hideChatgptProject) return bare;
   if (hideWorkspace) parsed.searchParams.set('workspaceId', 'redacted');
+  if (hideBotAgent) parsed.searchParams.set('botAgentId', 'redacted');
   if (hideCursor) parsed.searchParams.set('pageToken', 'redacted');
   if (hideSid) parsed.searchParams.set('f.sid', 'redacted');
   if (hideAt) parsed.searchParams.set('at', 'redacted');
@@ -274,8 +328,9 @@ function reportedUrl(url) {
     }
   }
   if (hideChannel || hideGizmo) parsed.searchParams.set('cursor', 'redacted');
+  const pathname = hideChatgptProject ? '/backend-api/gizmos/redacted/conversations' : parsed.pathname;
   const query = parsed.searchParams.toString();
-  return `${parsed.pathname}${query ? `?${query}` : ''}`;
+  return `${pathname}${query ? `?${query}` : ''}`;
 }
 
 /**
@@ -291,6 +346,9 @@ export function asker(transport, trace, signIn) {
     try {
       response = await transport(url, headers, body);
     } catch (failure) {
+      if (failure && typeof failure === 'object' && failure.noResponse !== false) {
+        failure.noResponse = true;
+      }
       // A socket that never answers still has to show up in the copied report.
       trace.push({ url: reportedUrl(url), status: 0, held: 'no response' });
       throw failure;
@@ -300,10 +358,13 @@ export function asker(transport, trace, signIn) {
     if (data === undefined && typeof response?.text === 'string') {
       data = geminiPage(response.text) ?? batchEnvelope(response.text) ?? undefined;
     }
-    trace.push({ url: reportedUrl(url), status, held: held(data) });
+    const detail = status >= 400 ? errorDetail(data, status === 400 ? response?.text : '') : '';
+    trace.push({ url: reportedUrl(url), status, held: detail ? `${held(data)} (${detail})` : held(data) });
     if (status === 401 || status === 403) throw Error(signIn);
     if (status === 429) throw throttleError();
-    if (status < 200 || status >= 300) throw Error(`that request came back as ${status}.`);
+    if (status < 200 || status >= 300) {
+      throw Error(detail ? `that request came back as ${status} (${detail}).` : `that request came back as ${status}.`);
+    }
     if (data === undefined) throw Error('that request did not return JSON. Open the service and sign in.');
     return data;
   };
@@ -342,7 +403,8 @@ const CONVERSATION_KEYS = ['conversations', 'recent_conversations', 'items'];
  */
 function rememberLinks(context, projectId, row) {
   for (const key of CONVERSATION_KEYS) {
-    const list = row?.[key] ?? row?.gizmo?.[key];
+    const raw = row?.[key] ?? row?.gizmo?.[key];
+    const list = Array.isArray(raw) ? raw : rowsOf(raw);
     if (!Array.isArray(list)) continue;
     for (const entry of list) {
       const id = typeof entry === 'string' ? entry : (entry?.id ?? entry?.conversation_id);
@@ -355,8 +417,10 @@ function rememberLinks(context, projectId, row) {
 export const newContext = () => ({
   links: new Map(),
   bots: new Set(),
+  chatgptProjects: [],
   grokProjects: [],
   grokBots: [],
+  grokHiddenBots: [],
   geminiGems: new Set(),
   copilotAgents: new Set(),
 });
@@ -366,9 +430,11 @@ export function snapshotContext(context) {
   return {
     links: new Map(context?.links ?? []),
     bots: new Set(context?.bots ?? []),
+    chatgptProjects: [...(context?.chatgptProjects ?? [])],
     grokProjects: [...(context?.grokProjects ?? [])],
     grokProjectsIncomplete: context?.grokProjectsIncomplete === true,
     grokBots: [...(context?.grokBots ?? [])],
+    grokHiddenBots: [...(context?.grokHiddenBots ?? [])],
     grokBotsIncomplete: context?.grokBotsIncomplete === true,
     geminiGems: new Set(context?.geminiGems ?? []),
     geminiGemsIncomplete: context?.geminiGemsIncomplete === true,
@@ -385,9 +451,11 @@ export function restoreContext(context, saved) {
   for (const [id, project] of saved.links) context.links.set(id, project);
   context.bots.clear();
   for (const id of saved.bots) context.bots.add(id);
+  context.chatgptProjects = saved.chatgptProjects;
   context.grokProjects = saved.grokProjects;
   context.grokProjectsIncomplete = saved.grokProjectsIncomplete;
   context.grokBots = saved.grokBots;
+  context.grokHiddenBots = saved.grokHiddenBots;
   context.grokBotsIncomplete = saved.grokBotsIncomplete;
   context.geminiGems = saved.geminiGems;
   context.geminiGemsIncomplete = saved.geminiGemsIncomplete;
@@ -418,8 +486,8 @@ function title(value, fallback) {
  */
 async function pages(ask, url, map, onProgress, into, seen) {
   const joiner = url.includes('?') ? '&' : '?';
+  let offset = 0;
   for (let page = 0; page < SAFETY_PAGES; page += 1) {
-    const offset = page * PAGE;
     const payload = await ask(`${url}${joiner}limit=${PAGE}&offset=${offset}`);
     const rows = rowsOf(payload);
     if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
@@ -432,7 +500,21 @@ async function pages(ask, url, map, onProgress, into, seen) {
       fresh += 1;
     }
     onProgress(into.length);
-    if (rows.length < PAGE || !fresh) return into;
+    if (!rows.length || !fresh) return into;
+    // Some endpoints cap the returned page size below PAGE or filter rows out of a slice while
+    // reporting a larger `total`. Respect the server's `limit` and `total` so paging does not stop early.
+    const step = typeof payload?.limit === 'number' && Number.isInteger(payload.limit) && payload.limit > 0 && payload.limit < PAGE
+      ? payload.limit
+      : PAGE;
+    const total = typeof payload?.total === 'number' && Number.isFinite(payload.total) && payload.total >= 0
+      ? payload.total
+      : null;
+    offset += step;
+    if (total !== null) {
+      if (offset >= total) return into;
+    } else if (rows.length < step) {
+      return into;
+    }
     await pause();
   }
   return markIncomplete(annotate(
@@ -839,39 +921,106 @@ async function chatgptHeaders(ask) {
   return { Authorization: `Bearer ${token}` };
 }
 
+async function walkChatgptProjectChats(ask, rawProject, headers, mapRow, found, seen, onProgress) {
+  const path = `https://chatgpt.com/backend-api/gizmos/${encodeURIComponent(rawProject)}/conversations`;
+  let cursor = '';
+  const used = new Set();
+  let more = false;
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
+    const payload = await ask(cursor ? `${path}?cursor=${encodeURIComponent(cursor)}` : path, headers);
+    const rows = rowsOf(payload);
+    if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
+    for (const row of rows) {
+      const item = mapRow(row, `chatgpt-${rawProject}`);
+      if (!item) continue;
+      if (seen.has(item.id)) {
+        const existing = found.find(entry => entry.id === item.id);
+        if (existing && !existing.projectId) existing.projectId = `chatgpt-${rawProject}`;
+        continue;
+      }
+      seen.add(item.id);
+      found.push(item);
+    }
+    onProgress(found.length);
+    const next = typeof payload?.cursor === 'string' ? payload.cursor : '';
+    if (!next || used.has(next)) {
+      more = Boolean(next);
+      break;
+    }
+    used.add(next);
+    cursor = next;
+    more = true;
+    await pause();
+  }
+  return more;
+}
+
 async function chatgptChats(ask, onProgress, context = newContext()) {
   const headers = await chatgptHeaders(ask);
   const signed = (url, extra) => ask(url, { ...headers, ...extra });
   const looseIds = new Set();
-  const found = await pages(
+  const mapRow = (row, fallbackProject = '') => {
+    if (typeof row?.id !== 'string') return null;
+    const id = `chatgpt-${row.id}`;
+    const gizmo = projectReference(row);
+    // A project gizmo files the chat under that project. A custom bot files it only when the
+    // project list already named that bot — a gizmo id on its own is not a second request.
+    const botId = isCustomGizmo(gizmo) ? `chatgpt-${gizmo}` : '';
+    let project = '';
+    if (gizmo.startsWith('g-p-')) project = `chatgpt-${gizmo}`;
+    else if (botId && context.bots?.has(botId)) project = botId;
+    else project = context.links.get(id) ?? fallbackProject;
+    if (!project && botId) looseIds.add(id);
+    return {
+      id,
+      type: 'chat',
+      provider: 'chatgpt',
+      title: title(row.title, 'Saved conversation'),
+      url: `https://chatgpt.com/c/${row.id}`,
+      updated: toMillis(row.update_time ?? row.create_time),
+      projectId: project,
+    };
+  };
+  const found = [];
+  const seen = new Set();
+  await pages(
     signed,
     'https://chatgpt.com/backend-api/conversations?order=updated',
-    row => {
-      if (typeof row?.id !== 'string') return null;
-      const id = `chatgpt-${row.id}`;
-      const gizmo = projectReference(row);
-      // A project gizmo files the chat under that project. A custom bot files it only when the
-      // project list already named that bot — a gizmo id on its own is not a second request.
-      const botId = isCustomGizmo(gizmo) ? `chatgpt-${gizmo}` : '';
-      let project = '';
-      if (gizmo.startsWith('g-p-')) project = `chatgpt-${gizmo}`;
-      else if (botId && context.bots?.has(botId)) project = botId;
-      else project = context.links.get(id) ?? '';
-      if (!project && botId) looseIds.add(id);
-      return {
-        id,
-        type: 'chat',
-        provider: 'chatgpt',
-        title: title(row.title, 'Saved conversation'),
-        url: `https://chatgpt.com/c/${row.id}`,
-        updated: toMillis(row.update_time ?? row.create_time),
-        projectId: project,
-      };
-    },
+    row => mapRow(row),
     onProgress,
-    [],
-    new Set(),
+    found,
+    seen,
   );
+  // Conversations created inside a ChatGPT Project (g-p-*) are not always on the main list.
+  let projectMore = false;
+  let projectFailure = null;
+  for (const rawProject of context.chatgptProjects ?? []) {
+    try {
+      const again = await walkChatgptProjectChats(ask, rawProject, headers, mapRow, found, seen, onProgress);
+      projectMore = projectMore || again;
+    } catch (failure) {
+      if (isThrottleError(failure)) {
+        markThrottled(markIncomplete(annotate(found, failure.message)));
+        return found;
+      }
+      // 404 means this account/surface does not expose per-project conversation listing.
+      if (!/came back as 404\b/.test(String(failure?.message ?? ''))) {
+        projectFailure = failure;
+      }
+    }
+  }
+  if (projectMore) {
+    markIncomplete(annotate(
+      found,
+      `listed ${found.length} and stopped while ChatGPT still had another page of project chats, so later chats were not indexed`,
+    ));
+  }
+  if (projectFailure) {
+    markIncomplete(annotate(
+      found,
+      `could not read chats in a ChatGPT project (${projectFailure.message}), so what it holds was not indexed`,
+    ));
+  }
   const looseBots = looseIds.size;
   if (looseBots) {
     const one = looseBots === 1;
@@ -949,7 +1098,13 @@ async function walkGizmos(ask, path, headers, found, seen, onProgress, context) 
       if (!item || seen.has(item.id)) continue;
       seen.add(item.id);
       found.push(item);
-      if (item.tags?.includes('bot')) context.bots?.add(item.id);
+      if (item.tags?.includes('bot')) {
+        context.bots?.add(item.id);
+      } else if (item.id.startsWith('chatgpt-g-p-')) {
+        const rawProject = item.id.slice('chatgpt-'.length);
+        context.chatgptProjects ??= [];
+        if (!context.chatgptProjects.includes(rawProject)) context.chatgptProjects.push(rawProject);
+      }
       rememberLinks(context, item.id, row);
     }
     onProgress(found.length);
@@ -1058,7 +1213,6 @@ export const GROK_BOT_URL = 'wss://grok.com/ws/bot/';
 const GROK_USER_URL = 'https://grok.com/rest/auth/get-user';
 /** Sent when the socket opens, before any roster request. The page sends this shape. */
 export const GROK_ROSTER_HELLO = { protocol_version: '1.0.0', kind: 'bot_client' };
-const GROK_BOT_KIND = 'CONVERSATION_KIND_BOT';
 
 /**
  * One frame from `wss://grok.com/ws/bot/`. The hello ack carries `connection_id`; the roster
@@ -1121,11 +1275,11 @@ function grokWorkspaceUrl(shared, pageSize, token) {
   return url.href;
 }
 
-function grokChatUrl(workspaceId, token, kind) {
+function grokChatUrl(workspaceId, token, botAgentId) {
   const url = new URL('https://grok.com/rest/app-chat/conversations');
   url.searchParams.set('pageSize', String(GROK_PAGE));
   if (workspaceId) url.searchParams.set('workspaceId', workspaceId);
-  if (kind) url.searchParams.set('kind', kind);
+  if (botAgentId) url.searchParams.set('botAgentId', botAgentId);
   if (token) url.searchParams.set('pageToken', token);
   return url.href;
 }
@@ -1278,7 +1432,9 @@ export function grokBotSocketUrl(userId) {
 }
 
 async function grokRosterRows(ask, url) {
-  const payload = await ask(url);
+  const payload = await retryWithBackoff(() => ask(url), {
+    shouldRetry: failure => failure?.noResponse === true && !grokSlowed(failure),
+  });
   const rows = Array.isArray(payload?.agents) ? payload.agents : null;
   if (!rows) throw Error(`could not find a bot list in that response (it held: ${describe(payload)}).`);
   if (rows.length && rows.every(row => !grokId(row?.agentId, GROK_BOT_ID))) {
@@ -1289,6 +1445,7 @@ async function grokRosterRows(ask, url) {
 
 async function grokBots(ask, onProgress, context = newContext()) {
   context.grokBots ??= [];
+  context.grokHiddenBots ??= [];
   // Stays set if this throws. A roster that never answered is not the whole set.
   context.grokBotsIncomplete = true;
   let userId = '';
@@ -1309,6 +1466,10 @@ async function grokBots(ask, onProgress, context = newContext()) {
   const found = [];
   const seen = new Set();
   for (const row of rows) {
+    if (row?.hiddenFromSidebar === true && row?.isGroup !== true) {
+      const hidden = grokId(row?.agentId, GROK_BOT_ID);
+      if (hidden && !context.grokHiddenBots.includes(hidden)) context.grokHiddenBots.push(hidden);
+    }
     const item = grokBot(row);
     if (!item || seen.has(item.id)) continue;
     seen.add(item.id);
@@ -1352,12 +1513,12 @@ function grokChat(row, projectId) {
  * Walks one conversation list. `workspaceId` set asks for the chats inside that project.
  * Only an id, a title, and timestamps are kept. A message body on the row is ignored.
  */
-async function grokChatPages(ask, workspaceId, projectFor, onProgress, found, seen, kind = '') {
+async function grokChatPages(ask, workspaceId, projectFor, onProgress, found, seen, botAgentId = '') {
   const used = new Set();
   let token = '';
   let more = false;
   for (let page = 0; page < SAFETY_PAGES; page += 1) {
-    const payload = await grokAsk(ask, grokChatUrl(workspaceId, token, kind));
+    const payload = await grokAsk(ask, grokChatUrl(workspaceId, token, botAgentId));
     const rows = Array.isArray(payload?.conversations) ? payload.conversations : null;
     if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
     for (const row of rows) {
@@ -1431,13 +1592,26 @@ async function grokChats(ask, onProgress, context = newContext()) {
   }
   let botMore = false;
   let botFailure = null;
-  // The history view drops CONVERSATION_KIND_BOT, so those chats are not on the main list.
-  // Read them even when the roster imported nothing (every bot hidden, or none at all).
-  // The roster only decides which of them get a bot link.
-  try {
-    botMore = await grokChatPages(ask, '', projectFor, onProgress, found, seen, GROK_BOT_KIND);
-  } catch (failure) {
-    botFailure = failure;
+  // Query bot conversations per agentId rather than kind=CONVERSATION_KIND_BOT (which returns 400).
+  const hiddenBots = new Set(context.grokHiddenBots ?? []);
+  const botIds = [...new Set([...knownBots, ...hiddenBots])];
+  for (const botId of botIds) {
+    try {
+      const botProjectFor = row => {
+        const listed = grokId(row?.botAgentId, GROK_BOT_ID);
+        if (listed && knownBots.has(listed)) return `grok-bot-${listed}`;
+        if (listed || grokWorkspaceRef(row)) return projectFor(row);
+        if (knownBots.has(botId)) return `grok-bot-${botId}`;
+        return projectFor(row);
+      };
+      const again = await grokChatPages(ask, '', botProjectFor, onProgress, found, seen, botId);
+      botMore = botMore || again;
+    } catch (failure) {
+      botFailure = failure;
+      if (grokSlowed(failure)) break;
+      // If the endpoint rejects botAgentId with 400, stop after recording the first 400 body.
+      if (/came back as 400\b/.test(String(failure?.message ?? ''))) break;
+    }
   }
   if (looseBots.size) {
     const one = looseBots.size === 1;

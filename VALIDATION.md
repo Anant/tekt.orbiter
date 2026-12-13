@@ -118,6 +118,12 @@ headlessly over Marionette. Read out of Orbiter's SQLite and the extension's imp
   extension's UUID, its granted origins and its `storage.local` against the extension id, even for
   a temporary add-on.
 
+## Smoke checklist
+
+| Environment | Scope | Status |
+| --- | --- | --- |
+| Firefox on Linux (Linux Mint / Ubuntu) | One-click host-permission grant (incl. `m365.cloud.microsoft`), full import across Claude, ChatGPT, Grok, Gemini, and Copilot, explicit `[gemini-*]` / `[copilot-*]` / `[chatgpt-*]` report sections, Grok `/ws/bot/` cold-start retry, and per-agentId bot chat import (#171) | Manual signed-in check pending (see #171) |
+
 ## Not verified
 
 - Windows and macOS: the tray, global shortcut, transparent window, folder picker, terminal launching and the companion service were exercised on Linux only. Rust now compiles and its tests pass in this environment.

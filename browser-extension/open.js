@@ -6,6 +6,44 @@
 
 export const PAINT_BUDGET_MS = 200;
 
+/**
+ * Returns the provider origins not yet granted. Checked one by one so a single
+ * already-granted host (such as grok.com on Firefox) does not hide missing ones.
+ */
+export async function missingHostOrigins(origins, hasOrigin) {
+  const missing = [];
+  for (const origin of origins ?? []) {
+    try {
+      if (!(await hasOrigin(origin))) missing.push(origin);
+    } catch {
+      missing.push(origin);
+    }
+  }
+  return missing;
+}
+
+const ORIGIN_NAMES = [
+  ['claude.ai', 'Claude'],
+  ['chatgpt.com', 'ChatGPT'],
+  ['grok.com', 'Grok'],
+  ['gemini.google.com', 'Gemini'],
+  ['copilot.microsoft.com', 'Copilot'],
+  ['m365.cloud.microsoft', 'M365 Copilot'],
+];
+
+/** Concise one-click label for granting missing provider host permissions. */
+export function grantProvidersLabel(missing) {
+  if (!Array.isArray(missing) || !missing.length) return '';
+  const names = [];
+  for (const [host, label] of ORIGIN_NAMES) {
+    if (missing.some(origin => origin.includes(host)) && !names.includes(label)) {
+      names.push(label);
+    }
+  }
+  if (!names.length || names.length >= 4) return 'Allow access to all chat sites';
+  return `Allow access to ${names.join(', ')}`;
+}
+
 /** "Loading 1,240 chats…" — the count is the whole index, not the thirty rows on screen. */
 export function loadingLabel(total) {
   const count = Number(total) || 0;

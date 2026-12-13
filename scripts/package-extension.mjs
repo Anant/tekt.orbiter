@@ -18,6 +18,7 @@ export const HOST_PERMISSIONS = [
   'wss://grok.com/*',
   'https://gemini.google.com/*',
   'https://copilot.microsoft.com/*',
+  'https://m365.cloud.microsoft/*',
 ];
 
 function repoRoot() {

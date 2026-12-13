@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotChatUrl, copilotConversationId, coverImport, findProviders, geminiPage, grokBotSocketUrl, grokRosterStep, hasOrgGap, held, isClaudeOrgId, isThrottled, isThrottleError, newContext, notesOf, importSummary, isIncomplete, markIncomplete, markOrgGap, projectSweep, restoreContext, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
+import { GROK_BOT_URL, GROK_ROSTER_HELLO, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, batchEnvelope, copilotChatUrl, copilotConversationId, coverImport, errorDetail, findProviders, geminiPage, grokBotSocketUrl, grokRosterStep, hasOrgGap, held, isClaudeOrgId, isThrottled, isThrottleError, newContext, notesOf, importSummary, isIncomplete, markIncomplete, markOrgGap, projectSweep, restoreContext, retryWithBackoff, scanOrigins, scannersFor, snapshotContext, upgradeImportPending, upgradeImportStamp } from '../browser-extension/providers.js';
 
 const scanner = id => SCANNERS.find(entry => entry.id === id);
 const nothing = () => {};
@@ -931,10 +931,10 @@ test('Grok chats page by token and keep only the link', async () => {
   assert.equal(found[0].updated, Date.parse('2026-12-01T00:00:00.000Z'));
   assert.equal('response' in found[0], false);
   assert.deepEqual(Object.keys(found[0]).sort(), ['id', 'provider', 'title', 'type', 'updated', 'url']);
-  assert.equal(ask.seen.length, 3);
+  assert.equal(ask.seen.length, 2);
   assert.match(ask.seen[0], /pageSize=60/);
   assert.match(ask.seen[1], /pageToken=page-2/);
-  assert.match(ask.seen[2], /kind=CONVERSATION_KIND_BOT/);
+  assert.equal(ask.seen.some(url => url.includes('CONVERSATION_KIND_BOT')), false);
 });
 
 test('Grok stops when the next page token repeats, and refuses a response that is not the list', async () => {
@@ -953,7 +953,7 @@ test('Grok stops when the next page token repeats, and refuses a response that i
   });
   const found = await scanner('grok-chats').scan(looping, nothing);
   assert.deepEqual(found.map(item => item.id), ['grok-id-1', 'grok-id-2']);
-  assert.equal(looping.seen.length, 3);
+  assert.equal(looping.seen.length, 2);
   assert.equal(isIncomplete(found), true);
 
   const messages = asker({
@@ -1342,8 +1342,8 @@ test('Grok does not stop on a duplicate page when the next token is new', async 
   });
   const found = await scanner('grok-chats').scan(ask, nothing);
   assert.deepEqual(found.map(item => item.id), ['grok-aaaa', 'grok-bbbb']);
-  assert.equal(ask.seen.length, 4);
-  assert.match(ask.seen[3], /kind=CONVERSATION_KIND_BOT/);
+  assert.equal(ask.seen.length, 3);
+  assert.equal(ask.seen.some(url => url.includes('CONVERSATION_KIND_BOT')), false);
 });
 
 test('an organization id is a uuid and not a cookie attribute', () => {
@@ -1405,7 +1405,7 @@ test('a hidden Grok bot still keeps the chats that exist only on the bot list', 
       body: { agents: [{ agentId: BOT, name: 'Hidden bot', hiddenFromSidebar: true, status: 'idle', viewerIsOwner: true }] },
     },
     'https://grok.com/rest/app-chat/conversations': url => {
-      if (!url.includes('kind=CONVERSATION_KIND_BOT')) return { body: { conversations: [] } };
+      if (new URL(url).searchParams.get('botAgentId') !== BOT) return { body: { conversations: [] } };
       return {
         body: {
           conversations: [{
@@ -1474,7 +1474,8 @@ test('Grok projects, bots, and their chats go through the scanner from the sessi
     [GROK_BOT_URL]: { body: grokSession.bots.body },
     'https://grok.com/rest/app-chat/conversations': url => {
       const parsed = new URL(url);
-      if (parsed.searchParams.get('kind') === 'CONVERSATION_KIND_BOT') return { body: grokSession.botChats.body };
+      if (parsed.searchParams.get('botAgentId') === BOT) return { body: grokSession.botChats.body };
+      if (parsed.searchParams.get('botAgentId')) return { body: { conversations: [] } };
       const workspaceId = parsed.searchParams.get('workspaceId');
       if (workspaceId) {
         if (workspaceId !== FIELD) return { body: { conversations: [] } };
@@ -1545,7 +1546,8 @@ test('Grok projects, bots, and their chats go through the scanner from the sessi
   }
   assert.match(notesOf(chats).join(' '), /1 chat started in a Grok bot the bot list did not name/);
   assert.ok(ask.seen.includes(GROK_BOT_URL));
-  assert.ok(ask.seen.some(url => url.includes('kind=CONVERSATION_KIND_BOT')));
+  assert.ok(ask.seen.some(url => url.includes(`botAgentId=${BOT}`)));
+  assert.equal(ask.seen.some(url => url.includes('kind=CONVERSATION_KIND_BOT')), false);
   assert.ok(ask.seen.every(url => !url.includes('WORKSPACE_KIND_IMAGINE')));
   assert.ok(ask.seen.every(url => !url.includes('system-prompt')));
   const plain = list => list.map(item => ({ ...item }));
@@ -2334,5 +2336,156 @@ test('the Copilot agent report redacts the cursor and not the agent name', async
   const copied = trace.map(row => `${row.status} ${row.url} -> ${row.held}`).join('\n');
   assert.doesNotMatch(copied, /SECRET/);
   assert.match(copied, /cursor=redacted/);
+});
+
+test('Grok bot chats query per botAgentId, redact it in the trace, and log a 400 body', async () => {
+  const trace = [];
+  const botIdsSeen = new Set();
+  const transport = async url => {
+    const parsed = new URL(url);
+    const botId = parsed.searchParams.get('botAgentId');
+    if (botId) {
+      botIdsSeen.add(botId);
+      return {
+        status: 400,
+        data: { code: 'INVALID_ARGUMENT', message: 'unsupported filter parameter' },
+        text: '{"code":"INVALID_ARGUMENT","message":"unsupported filter parameter"}',
+      };
+    }
+    return {
+      status: 200,
+      data: {
+        conversations: [{ conversationId: LOOSE, title: 'Main chat', modifyTime: '2026-12-01T00:00:00.000Z' }],
+      },
+    };
+  };
+  const ask = makeAsker(transport, trace, 'Open grok.com, sign in, and try again.');
+  const context = newContext();
+  context.grokBots.push(BOT, UNLISTED_BOT);
+  const found = await scanner('grok-chats').scan(ask, nothing, context);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].id, `grok-${LOOSE}`);
+  // Stops after the first bot's 400 rather than querying every remaining bot.
+  assert.deepEqual([...botIdsSeen], [BOT]);
+  assert.equal(isIncomplete(found), true);
+  assert.match(notesOf(found).join(' '), /came back as 400/);
+  const botTrace = trace.find(row => row.status === 400);
+  assert.ok(botTrace);
+  assert.match(botTrace.url, /botAgentId=redacted/);
+  assert.equal(botTrace.url.includes(BOT), false);
+  assert.equal(botTrace.url.includes('CONVERSATION_KIND_BOT'), false);
+  assert.match(botTrace.held, /INVALID_ARGUMENT: unsupported filter parameter/);
+  assert.equal(errorDetail({ error: { code: 'bad_request', message: 'unknown kind' } }), 'bad_request: unknown kind');
+  assert.equal(errorDetail(undefined, '<html>blocked</html>'), '');
+});
+
+test('Grok /ws/bot/ retries a cold-start no-response with backoff and does not retry a refusal', async () => {
+  const delaysSeen = [];
+  let attempts = 0;
+  const ok = await retryWithBackoff(
+    async () => {
+      attempts += 1;
+      if (attempts < 3) throw Object.assign(Error('no response'), { noResponse: true });
+      return 'connected';
+    },
+    {
+      delays: [400, 1200],
+      shouldRetry: failure => failure?.noResponse === true,
+      sleep: async ms => { delaysSeen.push(ms); },
+    },
+  );
+  assert.equal(ok, 'connected');
+  assert.equal(attempts, 3);
+  assert.deepEqual(delaysSeen, [400, 1200]);
+
+  let refusedAttempts = 0;
+  await assert.rejects(
+    () => retryWithBackoff(
+      async () => {
+        refusedAttempts += 1;
+        throw Object.assign(Error('grok.com refused the bot list.'), { noResponse: false });
+      },
+      {
+        delays: [400, 1200],
+        shouldRetry: failure => failure?.noResponse === true,
+        sleep: async () => { throw Error('should not sleep on refusal'); },
+      },
+    ),
+    /refused the bot list/,
+  );
+  assert.equal(refusedAttempts, 1);
+});
+
+test('ChatGPT follows server-capped page limits and walks per-project conversations with redacted trace', async () => {
+  const trace = [];
+  const PROJECT = 'g-p-67111111111111111111111111111111';
+  const transport = async url => {
+    if (url.endsWith('/api/auth/session')) return { status: 200, data: { accessToken: 'SECRET-TOK' } };
+    if (url.includes('/backend-api/gizmos/snorlax/sidebar')) {
+      return {
+        status: 200,
+        data: {
+          items: [{ gizmo: { gizmo: { id: PROJECT, display: { name: 'Roadmap' } } } }],
+          cursor: null,
+        },
+      };
+    }
+    if (url.includes(`/backend-api/gizmos/${PROJECT}/conversations`)) {
+      return {
+        status: 200,
+        data: {
+          items: [{ id: 'proj-only-chat', title: 'Only inside project', update_time: 1700000005 }],
+          cursor: null,
+        },
+      };
+    }
+    if (url.includes('/backend-api/conversations')) {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      // Server caps each page at 28 even though limit=100 was requested, with total=30.
+      if (offset === 0) {
+        return {
+          status: 200,
+          data: {
+            limit: 28,
+            total: 30,
+            items: Array.from({ length: 28 }, (_, i) => ({ id: `chat-${i}`, title: `Chat ${i}` })),
+          },
+        };
+      }
+      return {
+        status: 200,
+        data: {
+          limit: 28,
+          total: 30,
+          items: [
+            { id: 'chat-28', title: 'Chat 28' },
+            { id: 'chat-29', title: 'Chat 29' },
+          ],
+        },
+      };
+    }
+    return { status: 404, data: {} };
+  };
+  const ask = makeAsker(transport, trace, 'Open chatgpt.com, sign in, and try again.');
+  const context = newContext();
+  const projects = await scanner('chatgpt-projects').scan(ask, nothing, context);
+  assert.equal(projects.length, 1);
+  assert.deepEqual(context.chatgptProjects, [PROJECT]);
+  const chats = await scanner('chatgpt-chats').scan(ask, nothing, context);
+  assert.equal(chats.length, 31);
+  const projectChat = chats.find(item => item.id === 'chatgpt-proj-only-chat');
+  assert.ok(projectChat);
+  assert.equal(projectChat.projectId, `chatgpt-${PROJECT}`);
+  const copied = trace.map(row => `${row.status} ${row.url} -> ${row.held}`).join('\n');
+  assert.match(copied, /\/backend-api\/conversations\?.*offset=28/);
+  assert.match(copied, /\/backend-api\/gizmos\/redacted\/conversations/);
+  assert.equal(copied.includes(PROJECT), false);
+  assert.equal(copied.includes('SECRET-TOK'), false);
+});
+
+test('scanOrigins includes m365.cloud.microsoft when Copilot is on and drops it when Copilot is off', () => {
+  assert.ok(SCAN_ORIGINS.includes('https://m365.cloud.microsoft/*'));
+  assert.ok(scanOrigins().includes('https://m365.cloud.microsoft/*'));
+  assert.equal(scanOrigins({ copilot: false }).includes('https://m365.cloud.microsoft/*'), false);
 });
 

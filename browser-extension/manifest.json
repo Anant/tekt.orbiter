@@ -15,7 +15,8 @@
     "https://grok.com/*",
     "wss://grok.com/*",
     "https://gemini.google.com/*",
-    "https://copilot.microsoft.com/*"
+    "https://copilot.microsoft.com/*",
+    "https://m365.cloud.microsoft/*"
   ],
   "background": {
     "service_worker": "background.js",
