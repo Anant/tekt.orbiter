@@ -124,8 +124,8 @@ preferences:
   - id: behavior
     tab: More
     title: Behavior
-    controls: [Move the pill]
-    note: "The shortcuts, and where the move shortcut puts the pill."
+    controls: [Move the pill, Default browser]
+    note: "The shortcuts, where the move shortcut puts the pill, and which browser opens web chats and links. System default, or a paired browser (its kind, shown with the rename) or an installed browser. No profile. A choice that is unpaired, forgotten, or not installed opens in the system default, and the status says so."
   - id: advanced
     tab: More
     title: Advanced

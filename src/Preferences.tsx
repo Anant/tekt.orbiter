@@ -6,6 +6,7 @@ import { ago, assistantFromReport, checklistKey, checklistVisible, connectedBrow
 import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
 import { changeApp, LAUNCH_IDS } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
+import { defaultBrowserOptions, resolveDefaultBrowser, selectedDefaultBrowser } from './default-browser.mjs';
 import ProviderMark from './provider-mark';
 import type { Item, LaunchId, PillPlace, Settings } from './types';
 
@@ -21,7 +22,7 @@ type SettingsFocus = { section: string; nonce: number } | null;
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
   version, availableUpdate, updateError, checkNote, checking, checkedAt, updating, focus,
-  onToggle, onApps, onPlace, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
+  installed, installedKnown, onToggle, onApps, onPlace, onBrowser, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
 }: {
   native: boolean;
   ready: boolean;
@@ -42,8 +43,11 @@ export default function Preferences({
   checkedAt: number;
   updating: boolean;
   focus?: SettingsFocus;
+  installed: Array<{ name?: string } | string>;
+  installedKnown: boolean;
   onToggle: (key: 'robot') => void;
   onPlace: (place: PillPlace) => void;
+  onBrowser: (browser: string) => void;
   onApps: (change: { ok: boolean; reason: string; apps: Settings['apps']; defaultApp: Settings['defaultApp']; grok: boolean }) => void;
   onExport: () => void;
   onImport: () => void;
@@ -127,6 +131,8 @@ export default function Preferences({
     return () => window.clearInterval(timer);
   }, [waitingForPair]);
   const title = (id: string) => groups.find(group => group.id === id)?.title ?? id;
+  const browserOptions = defaultBrowserOptions({ paired: service?.paired ?? [], installed, selected: settings.defaultBrowser });
+  const browserPlan = resolveDefaultBrowser(settings.defaultBrowser, { paired: service?.paired ?? [], installed, installedKnown });
   const tab = settingsTabs.find(item => item.id === tabId) ?? settingsTabs[0];
   const copy = async (action: 'copy-url' | 'copy-connection') => {
     const named = action === 'copy-url' ? 'MCP URL' : 'connection JSON';
@@ -296,6 +302,9 @@ export default function Preferences({
       <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
       <div className="shortcut-row"><span>{native ? 'Move the pill' : 'Move the pill in the desktop app'}</span><kbd>{native ? (caps?.move_shortcut === false ? 'Unavailable here' : caps?.move_shortcut_label || (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)) : (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)}</kbd></div>
       <label className="pill-place"><span>Where that shortcut puts it</span><select aria-label="Where the move shortcut puts the pill" value={pillPlace(settings.pillPlace)} disabled={!enabled('pill-place')} onChange={event => onPlace(pillPlace(event.target.value) as PillPlace)}>{PILL_PLACES.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}</select></label>
+      <label className="choice-row"><span>Default browser</span><select aria-label="Default browser" value={selectedDefaultBrowser(settings.defaultBrowser, browserOptions)} disabled={!enabled('default-browser')} onChange={event => onBrowser(event.target.value)}>{browserOptions.map(option => <option key={option.id || 'system'} value={option.id}>{option.label}</option>)}</select></label>
+      {browserPlan.status && <p className="pref-status" aria-live="polite">{browserPlan.status}</p>}
+      <p className="pref-note">Web chats and links open in this browser. System default is the browser this computer already uses.</p>
       <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbiter removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
     </>;
     return <>

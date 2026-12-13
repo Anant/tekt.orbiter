@@ -263,6 +263,27 @@ fn open_url(url: String) -> Result<(), String> {
     open::that_detached(openable_url(&url)?).map_err(|e| e.to_string())
 }
 
+/// Browsers this computer can launch. Names only: the path is not a preference.
+#[derive(Serialize)]
+struct ListedBrowser {
+    name: String,
+}
+
+#[tauri::command]
+fn installed_browsers() -> Vec<ListedBrowser> {
+    let mut listed = Vec::new();
+    for browser in browsers::detect(browsers::current_os(), &browsers::Live) {
+        if listed
+            .iter()
+            .any(|row: &ListedBrowser| row.name == browser.name)
+        {
+            continue;
+        }
+        listed.push(ListedBrowser { name: browser.name });
+    }
+    listed
+}
+
 /// Opens a provider link in a named browser. A browser that is not installed opens in the
 /// system default instead, and the result says so.
 #[tauri::command]
@@ -675,7 +696,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

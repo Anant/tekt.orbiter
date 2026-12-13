@@ -18,7 +18,8 @@ commands:
       Reads stored JSON inside the storage lock and keeps any entry the window neither sent nor
       names in `removed`, then re-applies the size limit. This is what stops a window save from
       overwriting a concurrent service write. See knowledge principle 7.
-  open_url:         { args: { url }, behaviour: validated against provider hosts, then opened in the default browser }
+  open_url:         { args: { url }, behaviour: validated against provider hosts, then opened in the system default browser. The window calls this when the saved default browser is the system default, or when that choice can no longer be launched. }
+  installed_browsers: { returns: "{ name }[]", purpose: browsers this computer can launch, names only }
   open_in_browser:
     args: { url, browser: "a name, or { name, profile }" }
     behaviour: >

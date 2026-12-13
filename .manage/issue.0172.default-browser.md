@@ -10,7 +10,7 @@ arkitype: [03, 02]
 prerequisites: []
 ---
 
-The GitHub issue is the report. This file is the reading used while building the desktop half.
+The GitHub issue is the report. This file is the reading used while building it. The desktop half is above; the default-browser setting is the lane after it.
 
 ## What
 
@@ -25,7 +25,7 @@ This change is the desktop half only. It detects installed browsers on macOS, Wi
 - `cmd /c start` and `sh -c` for the launch. The URL is one argument. The Windows fallback is `rundll32 url.dll,FileProtocolHandler`, because a query string contains `&` and `start` would re-parse it.
 - `open -a` on macOS. It drops `--profile-directory` once that browser is already running. The plan names the browser binary.
 - A Linux Mint special case. Mint's Firefox is `firefox.desktop` plus `xdg-settings get default-web-browser`, the same facts other desktops report. mimeapps.list is only the fallback when that command is missing.
-- The Settings control, the context-menu override, the per-provider default, and the index icon. Those need the extension and the window, which are later tasks.
+- The Settings control, the context-menu override, the per-provider default, and the index icon. Those need the extension and the window, which are later tasks. The settings control is the lane below. The other three are still later.
 
 ## Lane: the browser Link is running in
 
@@ -43,6 +43,27 @@ A LibreWolf or Waterfox that paired before this report was stored as `browser:fi
 - Using this report to fill `sourceBrowser` on an indexed item. A chat with no source row stays unknown.
 - Putting Brave on Chrome's brands. Brave copies Chrome's user agent and brand list, so the extension asks `navigator.brave.isBrave()` and only then falls back to the user agent.
 
+## Lane: the default browser setting
+
+Preferences → Behavior → Default browser. The stored value is `settings.defaultBrowser`: a browser name, or `''` for the system default. The name is `paired.kind` (shown with the rename, so a row labelled Work laptop reads `Work laptop (Brave)`) or the name of a browser the desktop already detected. It is not the ` browser:` origin suffix, and it is not a profile.
+
+Every open of a provider page or other link Orbiter launches goes through that choice. A choice that is still installed is used even after Forget pairing, because the choice names the browser and the binary is still there. Otherwise the system default opens, and the status says which:
+
+- still paired, binary not found: `{name} is not installed, so this opens in the system default browser.`
+- other browsers are paired, this one is not, and it is not installed: `{name} is no longer paired, so this opens in the system default browser.`
+- nothing is paired and it is not installed: `The paired browsers were forgotten, so {name} opens in the system default browser.`
+
+A list of installed browsers that has not come back yet is not treated as "none". The named browser is still tried, and the launcher's own fallback is the status.
+
+### Ruled out here
+
+- `Auto (browser that indexed it)`. Item `sourceBrowser` is still absent until a later lane sends it, and a missing row is not a guess. This setting is an explicit choice.
+- Hiding the control when one browser is paired. System default and that browser are different choices, and the bug is that they differ.
+- A profile on the choice. Link cannot see one, and an empty profile would look like the current one.
+- The per-item "Open in…", the per-provider default, and the index icon. Those are still the rest of #172. The per-provider default would edit `providers`, which another lane is splitting.
+
 ## Done when
 
-Detection and launch are pure functions, tested with file and environment fixtures for macOS, Windows, and Linux, including a Mint Firefox desktop file and the fallback when the chosen browser is not installed. An item with no source row reads as unknown. `cargo fmt --check` and `cargo test --manifest-path src-tauri/Cargo.toml` pass, and `pnpm test` passes. Live checks are on the pull request for Rahul. The extension and the Settings UI are not part of this change.
+Detection and launch are pure functions, tested with file and environment fixtures for macOS, Windows, and Linux, including a Mint Firefox desktop file and the fallback when the chosen browser is not installed. An item with no source row reads as unknown. `cargo fmt --check` and `cargo test --manifest-path src-tauri/Cargo.toml` pass, and `pnpm test` passes. Live checks are on the pull request for Rahul. The extension was not part of the desktop half.
+
+The setting is done when the choice persists, the list is System default plus paired kinds (with the rename) plus installed browsers, and a choice that is unpaired, forgotten, or missing opens in the system default with the status above. #172 stays open: source browser on each item, Open in…, a per-provider default, and the index icon are not this change.

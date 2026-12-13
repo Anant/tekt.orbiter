@@ -513,35 +513,29 @@ fn system_opener(os: Os, url: &str) -> (String, Vec<String>) {
 
 fn plan_for(found: InstalledBrowser, profile: &str, url: &str) -> Result<LaunchPlan, String> {
     let mut warning = None;
-    let args = if found.flatpak {
+    let mut args = if found.flatpak {
         flatpak_args(&found.exec_tail, found.family, profile, url)
     } else {
-        match found.family {
-            Family::Gecko => gecko_args(profile, url),
-            Family::Chromium => chromium_args(profile, url),
-            Family::Safari => {
-                if !profile.is_empty() {
-                    warning = Some(format!(
-                        "Safari has no profile flag, so {profile} was not selected."
-                    ));
-                }
-                vec![url.to_string()]
-            }
-            Family::Generic => {
-                if !profile.is_empty() {
-                    warning = Some(format!(
-                        "{} has no profile flag Orbiter knows, so {profile} was not selected.",
-                        found.name
-                    ));
-                }
-                let mut args = argv_from_exec(&found.exec_tail, url);
-                if !args.iter().any(|arg| arg == url) {
-                    args.push(url.to_string());
-                }
-                args
-            }
-        }
+        family_args(
+            found.family,
+            &found.name,
+            &found.exec_tail,
+            profile,
+            url,
+            &mut warning,
+        )
     };
+    // Snap Firefox is `Exec=env BAMF_DESKTOP_FILE_HINT=… /snap/bin/firefox %u`.
+    // The program is `env`. Replacing that tail with only `-new-tab` runs
+    // `env -new-tab <url>`, which exits without starting Firefox.
+    if !found.flatpak && !matches!(found.family, Family::Generic) {
+        if let Some((assignments, binary)) = env_wrapper(&found.program, &found.exec_tail) {
+            let mut wrapped = assignments;
+            wrapped.push(binary);
+            wrapped.append(&mut args);
+            args = wrapped;
+        }
+    }
     Ok(LaunchPlan {
         program: found.program,
         args,
@@ -550,6 +544,69 @@ fn plan_for(found: InstalledBrowser, profile: &str, url: &str) -> Result<LaunchP
         warning,
         system_default: false,
     })
+}
+
+fn family_args(
+    family: Family,
+    name: &str,
+    exec_tail: &[String],
+    profile: &str,
+    url: &str,
+    warning: &mut Option<String>,
+) -> Vec<String> {
+    match family {
+        Family::Gecko => gecko_args(profile, url),
+        Family::Chromium => chromium_args(profile, url),
+        Family::Safari => {
+            if !profile.is_empty() {
+                *warning = Some(format!(
+                    "Safari has no profile flag, so {profile} was not selected."
+                ));
+            }
+            vec![url.to_string()]
+        }
+        Family::Generic => {
+            if !profile.is_empty() {
+                *warning = Some(format!(
+                    "{name} has no profile flag Orbiter knows, so {profile} was not selected."
+                ));
+            }
+            let mut args = argv_from_exec(exec_tail, url);
+            if !args.iter().any(|arg| arg == url) {
+                args.push(url.to_string());
+            }
+            args
+        }
+    }
+}
+
+/// `env KEY=value /path/to/browser`. The binary is the first token that is not
+/// an assignment. Field codes after it belong to the browser, not the wrapper.
+fn env_wrapper(program: &str, tail: &[String]) -> Option<(Vec<String>, String)> {
+    if !file_name_of(program).eq_ignore_ascii_case("env") {
+        return None;
+    }
+    let mut index = 0;
+    while index < tail.len() && is_env_assignment(&tail[index]) {
+        index += 1;
+    }
+    let binary = tail.get(index)?;
+    if binary.is_empty() || is_desktop_code(binary) || binary.starts_with('-') {
+        return None;
+    }
+    Some((tail[..index].to_vec(), binary.clone()))
+}
+
+fn is_env_assignment(token: &str) -> bool {
+    let Some((key, _)) = token.split_once('=') else {
+        return false;
+    };
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() || first == '_' => {}
+        _ => return false,
+    }
+    chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
 fn gecko_args(profile: &str, url: &str) -> Vec<String> {
@@ -1627,6 +1684,36 @@ MimeType=x-scheme-handler/https;
             .probe(PROBE_WIN, "FirefoxURL-308046B0AF4A39CB");
         let found = detect(Os::Windows, &hashed);
         assert!(found[0].default);
+    }
+
+    #[test]
+    fn a_snap_firefox_keeps_the_env_wrapper_and_one_url_argument() {
+        let desktop = "\
+[Desktop Entry]
+Name=Firefox
+Exec=env BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/applications/firefox_firefox.desktop /snap/bin/firefox %u
+Type=Application
+MimeType=x-scheme-handler/https;
+";
+        let host = MapHost::new()
+            .env("HOME", "/home/mint")
+            .env("PATH", "/usr/bin")
+            .file("/usr/share/applications/firefox_firefox.desktop", desktop)
+            .file("/usr/bin/env", "");
+        let opened = launch_command(Os::Linux, &host, "Firefox", "", URL).unwrap();
+        assert_eq!(opened.program, "/usr/bin/env");
+        assert_eq!(
+            opened.args,
+            vec![
+                "BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/applications/firefox_firefox.desktop",
+                "/snap/bin/firefox",
+                "-new-tab",
+                URL,
+            ]
+        );
+        assert!(opened.fallback.is_none());
+        assert!(!opened.system_default);
+        assert!(opened.args.iter().all(|arg| arg != "%u"));
     }
 
     #[test]
