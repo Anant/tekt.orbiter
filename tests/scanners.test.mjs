@@ -2490,3 +2490,25 @@ test('scanOrigins includes m365.cloud.microsoft when Copilot is on and drops it 
   assert.equal(scanOrigins({ copilot: false }).includes('https://m365.cloud.microsoft/*'), false);
 });
 
+test('incomplete ChatGPT project scan or per-project 404 keeps chat sweep from deleting saved chats', async () => {
+  const PROJECT = 'g-p-67222222222222222222222222222222';
+  const ask = asker({
+    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
+    'https://chatgpt.com/backend-api/conversations': {
+      body: { items: [{ id: 'c1', title: 'Main chat' }] },
+    },
+    [`https://chatgpt.com/backend-api/gizmos/${PROJECT}/conversations`]: { status: 404 },
+  });
+  const missingProject = newContext();
+  missingProject.chatgptProjects.push(PROJECT);
+  const chatsOn404 = await scanner('chatgpt-chats').scan(ask, nothing, missingProject);
+  assert.equal(isIncomplete(chatsOn404), true);
+  assert.equal(agreedChatSweep('chatgpt', chatsOn404, chatsOn404).sweep, null);
+
+  const partialProjects = newContext();
+  partialProjects.chatgptProjectsIncomplete = true;
+  const chatsOnGap = await scanner('chatgpt-chats').scan(ask, nothing, partialProjects);
+  assert.equal(isIncomplete(chatsOnGap), true);
+  assert.equal(agreedChatSweep('chatgpt', chatsOnGap, chatsOnGap).sweep, null);
+});
+

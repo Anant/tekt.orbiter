@@ -438,6 +438,7 @@ export function snapshotContext(context) {
     links: new Map(context?.links ?? []),
     bots: new Set(context?.bots ?? []),
     chatgptProjects: [...(context?.chatgptProjects ?? [])],
+    chatgptProjectsIncomplete: context?.chatgptProjectsIncomplete === true,
     grokProjects: [...(context?.grokProjects ?? [])],
     grokProjectsIncomplete: context?.grokProjectsIncomplete === true,
     grokBots: [...(context?.grokBots ?? [])],
@@ -459,6 +460,7 @@ export function restoreContext(context, saved) {
   context.bots.clear();
   for (const id of saved.bots) context.bots.add(id);
   context.chatgptProjects = saved.chatgptProjects;
+  context.chatgptProjectsIncomplete = saved.chatgptProjectsIncomplete;
   context.grokProjects = saved.grokProjects;
   context.grokProjectsIncomplete = saved.grokProjectsIncomplete;
   context.grokBots = saved.grokBots;
@@ -1010,11 +1012,14 @@ async function chatgptChats(ask, onProgress, context = newContext()) {
         markThrottled(markIncomplete(annotate(found, failure.message)));
         return found;
       }
-      // 404 means this account/surface does not expose per-project conversation listing.
-      if (!/came back as 404\b/.test(String(failure?.message ?? ''))) {
-        projectFailure = failure;
-      }
+      projectFailure = failure;
     }
+  }
+  if (context.chatgptProjectsIncomplete) {
+    markIncomplete(annotate(
+      found,
+      'the project list was incomplete, so chats that appear only inside an unread project were not indexed',
+    ));
   }
   if (projectMore) {
     markIncomplete(annotate(
@@ -1137,6 +1142,8 @@ function throttledList(found, failure) {
 }
 
 async function chatgptProjects(ask, onProgress, context = newContext()) {
+  context.chatgptProjects ??= [];
+  context.chatgptProjectsIncomplete = true;
   const headers = await chatgptHeaders(ask);
   const seen = new Set();
   const found = [];
@@ -1194,6 +1201,7 @@ async function chatgptProjects(ask, onProgress, context = newContext()) {
     markIncomplete(annotate(found, `could not read ChatGPT projects (${refusal.message}), so they were not indexed`));
   }
   if (!found.length && botFailure && !botWalked) throw botFailure;
+  context.chatgptProjectsIncomplete = isIncomplete(found);
   return found;
 }
 
