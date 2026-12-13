@@ -5,4 +5,4 @@ export { annotate, asker, batchEnvelope, errorDetail, geminiPage, hasOrgGap, hel
 export { isClaudeOrgId } from './providers/claude.js';
 export { GROK_BOT_URL, GROK_ROSTER_HELLO, grokBotSocketUrl, grokRosterStep } from './providers/grok.js';
 export { copilotChatUrl, copilotConversationId } from './providers/copilot.js';
-export { agreedChatSweep, coverImport, findProviders, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, providerMark, SCAN_ORIGINS, SCANNERS, scannersFor, scanOrigins, upgradeImportPending, upgradeImportStamp } from './providers/registry.js';
+export { agreedChatSweep, coverImport, findProviders, IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, providerMark, SCAN_ORIGINS, SCANNERS, scannerOrigins, scannersFor, scanOrigins, upgradeImportPending, upgradeImportStamp } from './providers/registry.js';

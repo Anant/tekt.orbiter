@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SCAN_ORIGINS, asker as makeAsker, copilotChatUrl, copilotConversationId, isThrottled, newContext, notesOf, isIncomplete, projectSweep, scanOrigins } from '../../browser-extension/providers.js';
+import { SCAN_ORIGINS, asker as makeAsker, copilotChatUrl, copilotConversationId, isThrottled, newContext, notesOf, isIncomplete, projectSweep, scanOrigins, scannerOrigins } from '../../browser-extension/providers.js';
+import { buildImportReport, formatImportReport } from '../../browser-extension/background/import-report.js';
 import { scanner, nothing, asker, COPILOT, COPILOT_AGENTS, COPILOT_GPTS } from './_helpers.mjs';
 
 const HISTORY = JSON.parse(readFileSync(new URL('../fixtures/providers/copilot/history.json', import.meta.url), 'utf8'));
@@ -419,6 +420,112 @@ test('Microsoft 365 signed out is named, and the consumer chat is still kept', a
   assert.match(notesOf(found).join(' '), /m365\.cloud\.microsoft/);
   assert.match(notesOf(found).join(' '), /sign in/);
   assert.equal(isIncomplete(found), false);
+});
+
+test('a current Copilot page that repeats the retired list still follows its cursor', async () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  let posts = 0;
+  const ask = asker({
+    [COPILOT]: { body: { results: [{ id, title: 'Fixture chat 1', updatedAt: '2026-12-01T00:00:00.000Z' }], next: null } },
+    [M365_HISTORY]: { status: 404 },
+    [COPILOT_SHELL]: (url, headers, body) => {
+      posts += 1;
+      const sync = JSON.parse(body).syncState;
+      if (sync === 'page-2') return { body: HISTORY.grown };
+      return {
+        body: {
+          store: {
+            conversationPageHistoryList: {
+              chats: HISTORY.page.store.conversationPageHistoryList.chats,
+              syncState: 'page-2',
+            },
+          },
+        },
+      };
+    },
+  });
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.equal(posts, 2);
+  assert.deepEqual(found.map(item => item.title), ['Fixture chat 1', 'Fixture chat 2']);
+  assert.equal(found.filter(item => item.title === 'Fixture chat 1').length, 1);
+});
+
+test('an empty current Copilot list is the answer when the retired list is gone', async () => {
+  const ask = asker({
+    [COPILOT]: { status: 404 },
+    [COPILOT_SHELL]: { body: { store: { conversationPageHistoryList: { chats: [], syncState: '' } } } },
+    [M365_HISTORY]: { status: 404 },
+  });
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.equal(found.length, 0);
+  assert.equal(isIncomplete(found), false);
+});
+
+test('a signed-out current host is named when the retired Copilot list is gone', async () => {
+  const ask = asker({
+    [COPILOT]: { status: 404 },
+    [COPILOT_SHELL]: { status: 401 },
+    [M365_HISTORY]: { status: 404 },
+  });
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.equal(found.length, 0);
+  assert.match(notesOf(found).join(' '), /copilot\.com/);
+  assert.match(notesOf(found).join(' '), /sign in/);
+});
+
+test('an in-page Copilot retry reads only the host of that tab', async () => {
+  const ask = asker({ [M365_HISTORY]: { body: HISTORY.page } });
+  ask.host = 'm365.cloud.microsoft';
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.deepEqual(ask.seen, [M365_HISTORY]);
+  assert.equal(found[0].url, 'https://m365.cloud.microsoft/chat/conversation/11111111-1111-4111-8111-111111111111');
+});
+
+test('Copilot host notes stay on the signed-in session in the import report', () => {
+  const notes = [
+    'Open copilot.com, sign in, and try again. Those chats were not indexed.',
+    'Open m365.cloud.microsoft, sign in, and try again. Those chats were not indexed.',
+  ];
+  const built = buildImportReport({
+    scanners: [
+      { id: 'copilot-agents', provider: 'copilot', label: 'Copilot agents' },
+      { id: 'copilot-chats', provider: 'copilot', label: 'Copilot chats' },
+    ],
+    providers: [{ id: 'copilot', name: 'Copilot' }],
+    outcomes: [
+      { id: 'copilot-agents', added: 0, filed: 0, skipped: 0, failed: 0, notes: [] },
+      { id: 'copilot-chats', added: 2, filed: 1, skipped: 0, failed: 0, notes },
+    ],
+  });
+  const session = built.rows.find(row => row.provider === 'copilot' && row.account === 'signed-in session');
+  assert.match(session.reason, /copilot\.com/);
+  assert.match(session.reason, /m365\.cloud\.microsoft/);
+  assert.equal(session.added, 2);
+  assert.equal(session.filed, 1);
+  assert.equal(session.retry, true);
+  assert.equal(built.rows.some(row => row.account === 'copilot.com' || row.account === 'm365.cloud.microsoft'), false);
+  const pages = built.rows.find(row => row.account === 'Pages and notebooks');
+  assert.equal(pages.unsupported, true);
+  assert.equal(pages.retry, false);
+  const text = formatImportReport(built).join('\n');
+  assert.match(text, /Copilot · signed-in session: added 2, filed 1, skipped 0 \(already saved\), failed 0\./);
+  assert.match(text, /Pages and notebooks/);
+});
+
+test('Copilot chat import runs when any of its hosts is granted, and each host has its own tab', () => {
+  const chats = scanner('copilot-chats');
+  assert.deepEqual(scannerOrigins(chats), [
+    'https://copilot.microsoft.com/*',
+    'https://copilot.com/*',
+    'https://m365.cloud.microsoft/*',
+  ]);
+  assert.deepEqual(chats.places.map(place => [place.host, place.origin, place.home]), [
+    ['copilot.microsoft.com', 'https://copilot.microsoft.com/*', 'https://copilot.microsoft.com/'],
+    ['copilot.com', 'https://copilot.com/*', 'https://copilot.com/'],
+    ['m365.cloud.microsoft', 'https://m365.cloud.microsoft/*', 'https://m365.cloud.microsoft/chat/'],
+  ]);
+  assert.deepEqual(scannerOrigins(scanner('claude-chats')), ['https://claude.ai/*']);
+  assert.equal(scanner('claude-chats').places, undefined);
 });
 
 test('a Copilot shell tab is one conversation, and the retired tab URL stays put', () => {

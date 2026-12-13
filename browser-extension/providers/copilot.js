@@ -316,6 +316,8 @@ async function readShell(ask, source, agents, found, seen, loose, onProgress) {
   let more = false;
   let skipped = 0;
   let hitCap = true;
+  let answered = false;
+  const local = new Set();
   const linkFor = id => `https://${source.host}/chat/conversation/${id}`;
   for (let page = 0; page < SAFETY_PAGES; page += 1) {
     let payload;
@@ -335,10 +337,17 @@ async function readShell(ask, source, agents, found, seen, loose, onProgress) {
       hitCap = false;
       break;
     }
-    let added = 0;
+    // An empty page is still this host answering. A retired-list error must not replace it.
+    answered = true;
+    let fresh = 0;
     for (const row of parsed.rows) {
       const echo = shellEcho(row);
       if (echo && !echoed.some(item => item.conversationId === echo.conversationId)) echoed.push(echo);
+      // Growth is this host's own ids. A page of chats the retired list already stored is not the end.
+      if (echo && !local.has(echo.conversationId)) {
+        local.add(echo.conversationId);
+        fresh += 1;
+      }
       const ref = copilotAgentRef(row);
       const item = copilotChat(row, agents, source.prefix, linkFor);
       if (!item) {
@@ -349,7 +358,6 @@ async function readShell(ask, source, agents, found, seen, loose, onProgress) {
       if (seen.has(item.id)) continue;
       seen.add(item.id);
       found.push(item);
-      added += 1;
     }
     onProgress(found.length);
     const next = parsed.next.trim();
@@ -359,7 +367,7 @@ async function readShell(ask, source, agents, found, seen, loose, onProgress) {
       hitCap = false;
       break;
     }
-    if (used.has(next) || added === 0) {
+    if (used.has(next) || fresh === 0) {
       if (used.has(next)) more = true;
       hitCap = false;
       break;
@@ -369,18 +377,22 @@ async function readShell(ask, source, agents, found, seen, loose, onProgress) {
     await pause();
   }
   if (hitCap) more = true;
-  return { more, skipped };
+  return { more, skipped, answered };
 }
 
 async function appendShellHistories(ask, agents, found, seen, loose, onProgress) {
   const notes = [];
   let skipped = 0;
   let more = false;
+  let answered = false;
+  const only = typeof ask.host === 'string' ? ask.host : '';
   for (const source of SHELL_SOURCES) {
+    if (only && source.host !== only) continue;
     try {
       const result = await readShell(ask, source, agents, found, seen, loose, onProgress);
       skipped += result.skipped;
       if (result.more) more = true;
+      if (result.answered) answered = true;
     } catch (error) {
       if (slowed(error)) {
         markThrottled(found);
@@ -396,7 +408,7 @@ async function appendShellHistories(ask, agents, found, seen, loose, onProgress)
       notes.push(`${source.host} could not be read (${error.message}), so its chats were not indexed.`);
     }
   }
-  return { skipped, more, notes };
+  return { skipped, more, notes, answered };
 }
 
 export async function copilotChats(ask, onProgress, context = newContext()) {
@@ -411,7 +423,10 @@ export async function copilotChats(ask, onProgress, context = newContext()) {
   let failure = null;
   let skipped = 0;
   let hitCap = true;
-  for (let page = 0; page < SAFETY_PAGES; page += 1) {
+  const only = typeof ask.host === 'string' ? ask.host : '';
+  // An in-page retry sets ask.host so a tab on one site does not call the other two.
+  const readLegacy = !only || only === 'copilot.microsoft.com';
+  for (let page = 0; readLegacy && page < SAFETY_PAGES; page += 1) {
     const url = triedPlain && !cursor ? COPILOT_LIST : copilotListUrl(cursor);
     if (!url) {
       more = true;
@@ -465,15 +480,15 @@ export async function copilotChats(ask, onProgress, context = newContext()) {
     cursor = next;
     await pause();
   }
-  if (hitCap) more = true;
-  const legacyCount = found.length;
+  if (readLegacy && hitCap) more = true;
   // copilot.com and Microsoft 365 are different hosts. A miss on the retired list does not skip them.
   const shell = await appendShellHistories(ask, agents, found, seen, loose, onProgress);
   skipped += shell.skipped;
   if (shell.more) more = true;
   for (const note of shell.notes) annotate(found, note);
-  // The retired endpoint missed, and a current host answered. That answer is the list.
-  if (failure && !slowed(failure) && legacyCount === 0 && found.length > 0) failure = null;
+  // A current host that answered, even with no rows, is the list. A sign-in note has to be returned,
+  // not thrown away under the retired endpoint's error.
+  if (failure && !slowed(failure) && (shell.answered || shell.notes.length)) failure = null;
   if (loose.size) {
     const one = loose.size === 1;
     annotate(

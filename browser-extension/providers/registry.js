@@ -69,6 +69,12 @@ export function providerMark(id) {
   return svg;
 }
 
+/** Origins that make one scanner worth running. Copilot history is three hosts; any one of them is enough. */
+export function scannerOrigins(scanner) {
+  const listed = Array.isArray(scanner?.origins) && scanner.origins.length ? scanner.origins : [scanner?.origin];
+  return [...new Set(listed.filter(origin => typeof origin === 'string' && origin))];
+}
+
 /** Host permissions the import needs for the apps that are on. */
 export function scanOrigins(apps) {
   const origins = scannersFor(apps).map(scanner => scanner.origin);
@@ -283,6 +289,13 @@ export const SCANNERS = [
     label: 'Copilot chats',
     origin: 'https://copilot.microsoft.com/*',
     home: 'https://copilot.microsoft.com/',
+    // Any one of these grants runs the import. The in-page retry opens a tab on that host only.
+    origins: ['https://copilot.microsoft.com/*', 'https://copilot.com/*', 'https://m365.cloud.microsoft/*'],
+    places: [
+      { host: 'copilot.microsoft.com', origin: 'https://copilot.microsoft.com/*', home: 'https://copilot.microsoft.com/' },
+      { host: 'copilot.com', origin: 'https://copilot.com/*', home: 'https://copilot.com/' },
+      { host: 'm365.cloud.microsoft', origin: 'https://m365.cloud.microsoft/*', home: 'https://m365.cloud.microsoft/chat/' },
+    ],
     signIn: 'Open copilot.microsoft.com, sign in, and try again.',
     scan: copilotChats,
   },
