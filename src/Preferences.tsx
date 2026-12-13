@@ -22,7 +22,7 @@ type SettingsFocus = { section: string; nonce: number } | null;
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
   version, availableUpdate, updateError, checkNote, checking, checkedAt, updating, focus,
-  installed, installedKnown, onToggle, onApps, onPlace, onBrowser, onProviderBrowser, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
+  installed, installedKnown, onToggle, onInsertDraft, onApps, onPlace, onBrowser, onProviderBrowser, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
 }: {
   native: boolean;
   ready: boolean;
@@ -46,6 +46,7 @@ export default function Preferences({
   installed: Array<{ name?: string } | string>;
   installedKnown: boolean;
   onToggle: (key: 'robot') => void;
+  onInsertDraft: () => void;
   onPlace: (place: PillPlace) => void;
   onBrowser: (browser: string) => void;
   onProviderBrowser: (provider: string, browser: string) => void;
@@ -317,6 +318,7 @@ export default function Preferences({
           {plan?.status && plan.status !== browserPlan.status && <p className="pref-status" aria-live="polite">{plan.status}</p>}
         </div>;
       })}
+      <div className="setting"><span><strong>Type into an open chat</strong><small>{settings.insertDraft ? 'On. Orbiter Link types a prompt into the composer and does not press Enter. A draft that is already there is left alone. If the composer cannot be found, Orbiter says so.' : 'Off. A prompt in Find opens the chat and leaves the composer alone. Turn this on to let Orbiter Link type into an open chat. It never sends.'}</small></span><button type="button" role="switch" aria-checked={settings.insertDraft === true} aria-label="Type into an open chat" disabled={!enabled('insert-draft')} className={`toggle ${settings.insertDraft ? 'on' : ''}`} onClick={onInsertDraft}><span /></button></div>
       <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbiter removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
     </>;
     return <>

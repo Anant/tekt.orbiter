@@ -1,7 +1,7 @@
 ---
 issue: 11
 title: Send a prompt to a found chat — prime the composer, never submit
-state: open
+state: in-progress
 opened: 2026-10-23
 closed:
 github: https://github.com/Anant/tekt.orbiter/issues/11
@@ -51,6 +51,38 @@ mental model for a new chat and an existing one.
 **Doing it without a browser.** That means calling model APIs, which means API keys and a bill.
 Knowledge principle 1.
 
+**Grok `?q=`.** Several 2026 checks found `https://grok.com/?q=` sends the prompt on load. That is
+submitting, so the parameter is not attached. Gemini ignores `?q=` and `?prompt=`. Copilot's `?q=`
+was removed. Those three open without a prompt in the link, and the notice says which.
+
+**A second selector.** Each provider that can be typed into has one composer selector. A miss, or
+two matches, is a report. Trying the next element would be a guess, and the send button is the
+element most likely to be guessed.
+
+**Clobbering a draft, and typing while the setting is off.** An existing composer that already has
+text is left alone. In-thread typing stays off until the person turns it on.
+
+**Storing the prompt.** The text stays in the Find box and, for a new Claude or ChatGPT chat, in
+the link the browser opens. It is not written into the workspace.
+
+## Decided 2026-12-13
+
+Rahul, on the three open questions:
+
+1. **Yes — prefill new chats with `?q=`** on Claude (`https://claude.ai/new?q=`) and ChatGPT
+   (`https://chatgpt.com/?q=`). Claude has been seen to fill and wait. ChatGPT fills when the
+   person is signed in; a signed-out ChatGPT has been seen to send the same link, and the notice
+   says that. If the composer is empty, the notice says the site ignored `q`. No other provider
+   gets `q`.
+2. **Yes, as an option — the extension may type into an open composer.** The setting is
+   **Type into an open chat**, under Settings → Behavior, **off** by default. The off state and
+   the on state are both written on the switch. It never presses Enter. Orbiter Link does the
+   typing, because only the extension can leave the tab in the background. The desktop Find box
+   tells the person to open that chat from Orbiter Link instead of typing from the window.
+3. **No provider is skipped silently.** Claude, ChatGPT, Grok, and Gemini each have one composer
+   selector for in-thread typing. Copilot, Codex, and Claude Code report that they have no safe
+   composer. A new Grok, Gemini, or Copilot chat says why `q` was not used.
+
 ## Two rules that make it tolerable
 
 - **Degrade, never guess.** If the composer cannot be found after a redesign, do not click
@@ -59,5 +91,9 @@ Knowledge principle 1.
 
 ## Done when
 
-A prompt typed in Find lands in the right composer, unsent, in both providers, in a tab that was
-already open and in one that was not; and a deliberately wrong selector reports rather than acts.
+A prompt typed in Find lands in the right composer, unsent, in a tab that was already open and in
+one that was not; a new Claude or ChatGPT chat opens with `?q=` and does not send; a provider that
+cannot take the prompt says so; and a deliberately wrong selector reports rather than acts.
+
+The selector and draft cases are unit-tested. A live pass on each provider is still Rahul's to
+confirm — the composers and `?q=` are undocumented and move.

@@ -3,6 +3,7 @@
 import { api, ORBIT_ORIGINS, findOrbit, linkUrl, readApps, searchChats, sendChats, stored } from './orbit.js';
 import { visibleImportLines, formatImportReport } from './background/import-report.js';
 import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannerOrigins, scannersFor } from './providers.js';
+import { splitFindPrompt } from './prime.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps } from './open.js';
 
@@ -213,7 +214,7 @@ function beginOpen() {
       now: () => performance.now(),
       permissions: () => api.permissions.contains({ origins: ORBIT_ORIGINS }),
       findOrbit,
-      query: () => ({ q: findInput.value, provider: findProvider, type: 'all' }),
+      query: () => ({ q: splitFindPrompt(findInput.value).query, provider: findProvider, type: 'all' }),
       search: searchChats,
       apps: async (nextPort, nextToken, ready) => {
         port = nextPort;
@@ -407,6 +408,47 @@ let findTimer = null;
 let appState = null;
 let savedProviders = [];
 
+function primeSettings() {
+  return {
+    insertEnabled: appState?.insertDraft === true,
+    settingsKnown: !!appState && typeof appState.insertDraft === 'boolean',
+  };
+}
+
+async function openPrimed(url, provider) {
+  const { prompt } = splitFindPrompt(findInput.value);
+  if (!prompt) {
+    if (typeof url === 'string' && url.startsWith('https://')) void api.tabs.create({ url });
+    return;
+  }
+  findHint.textContent = 'Placing the prompt…';
+  try {
+    const result = await api.runtime.sendMessage({ type: 'prime', url, provider, prompt, ...primeSettings() });
+    findHint.textContent = result?.report || 'Orbiter Link could not place that prompt. Nothing was sent.';
+  } catch {
+    findHint.textContent = 'Orbiter Link could not place that prompt. Nothing was sent.';
+  }
+}
+
+async function openFound(item) {
+  const { prompt } = splitFindPrompt(findInput.value);
+  const url = typeof item?.url === 'string' && item.url.startsWith('https://') ? item.url : '';
+  if (!prompt) {
+    if (url) void api.tabs.create({ url });
+    return;
+  }
+  if (item?.type === 'project') {
+    findHint.textContent = 'Projects do not have a composer, so the prompt was not placed. Nothing was sent.';
+    if (url) void api.tabs.create({ url, active: false });
+    return;
+  }
+  if (!url) {
+    findHint.textContent = 'This chat has no link, so the prompt was not placed. Nothing was sent.';
+    return;
+  }
+  await openPrimed(url, item.provider);
+}
+
 function launchList() {
   const apps = appState?.apps;
   return NEW_CHATS.filter(provider => !apps || apps[provider.id] !== false);
@@ -436,7 +478,7 @@ function drawTools() {
   );
   launch.replaceChildren(...list.map(provider => {
     const label = appState?.defaultApp === provider.id ? `New ${provider.name} · default` : `New ${provider.name}`;
-    return toolButton(label, false, () => { void api.tabs.create({ url: provider.url }); }, provider.id);
+    return toolButton(label, false, () => { void openPrimed(provider.url, provider.id); }, provider.id);
   }));
 }
 
@@ -454,9 +496,7 @@ function drawMatches(matches) {
     meta.textContent = who ? `${who} · ${kind}` : kind;
     if (bot && item.provider === 'grok') button.append(providerMark('grok-bot'));
     button.append(name, meta);
-    button.addEventListener('click', () => {
-      if (typeof item.url === 'string' && item.url.startsWith('https://')) void api.tabs.create({ url: item.url });
-    });
+    button.addEventListener('click', () => { void openFound(item); });
     return button;
   }));
 }
@@ -468,11 +508,11 @@ async function runFind() {
     return;
   }
   findHint.textContent = 'Searching…';
-  const asked = { q: findInput.value, provider: findProvider, type: 'all' };
+  const asked = { q: splitFindPrompt(findInput.value).query, provider: findProvider, type: 'all' };
   try {
     const found = await searchChats(port, token, asked);
     token = (await stored('token')).token ?? token;
-    if (!sameQuery(asked, { q: findInput.value, provider: findProvider, type: 'all' })) return;
+    if (!sameQuery(asked, { q: splitFindPrompt(findInput.value).query, provider: findProvider, type: 'all' })) return;
     drawMatches(found.matches);
     findHint.textContent = found.matches.length ? '' : 'Nothing matches yet.';
     if (isRecentList(asked)) {

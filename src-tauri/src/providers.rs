@@ -104,9 +104,14 @@ pub fn launch_apps(settings: &serde_json::Value) -> serde_json::Value {
     } else {
         ""
     };
+    let insert_draft = settings
+        .get("insertDraft")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
     serde_json::json!({
         "apps": apps,
         "defaultApp": default_app,
+        "insertDraft": insert_draft,
     })
 }
 
@@ -174,6 +179,9 @@ mod tests {
     fn launch_apps_follow_the_saved_choice_and_keep_one_on() {
         let fresh = launch_apps(&serde_json::json!({}));
         assert_eq!(fresh["apps"]["claude"], true);
+        assert_eq!(fresh["insertDraft"], false);
+        let typing = launch_apps(&serde_json::json!({ "insertDraft": true }));
+        assert_eq!(typing["insertDraft"], true);
         assert_eq!(fresh["apps"]["chatgpt"], true);
         assert_eq!(fresh["apps"]["grok"], true);
         assert_eq!(fresh["apps"]["gemini"], true);

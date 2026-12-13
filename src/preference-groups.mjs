@@ -60,6 +60,7 @@ export const groups = [
       { id: 'pill-place', label: 'Move the pill' },
       { id: 'default-browser', label: 'Default browser' },
       { id: 'provider-browser', label: 'Provider browser' },
+      { id: 'insert-draft', label: 'Type into an open chat' },
     ],
   },
   {
@@ -130,6 +131,7 @@ export function controlEnabled(id, state = {}) {
     case 'pill-place':
     case 'default-browser':
     case 'provider-browser':
+    case 'insert-draft':
       return !!state.ready;
     case 'check-updates':
       return native;
