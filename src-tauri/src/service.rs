@@ -1237,6 +1237,10 @@ pub struct Merged {
     pub renamed: Vec<serde_json::Value>,
     pub skipped: usize,
     pub rejected: Vec<String>,
+    /// `(incoming id, stored id)` for a row this merge kept. A URL match keeps the
+    /// stored id. A stale save and a rejected payload are absent, so their source
+    /// browser is not written onto a row the index did not keep.
+    pub placed: Vec<(String, String)>,
 }
 
 /// Merges posted conversations and projects into the workspace, keeping the dedupe rule the
@@ -1252,11 +1256,13 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
         renamed: Vec::new(),
         skipped: 0,
         rejected: Vec::new(),
+        placed: Vec::new(),
     };
     for raw in incoming {
         match workspace_item(raw) {
             Err(reason) => merged.rejected.push(reason),
             Ok(mut item) => {
+                let incoming_id = item["id"].as_str().unwrap_or("").to_string();
                 // A link is kept only when the project is really there — already saved, or arriving
                 // in this same batch, since each service's projects are read before its chats.
                 let project = item["projectId"].as_str().unwrap_or_default().to_string();
@@ -1272,6 +1278,7 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                         || (existing["type"] == item["type"] && existing["url"] == item["url"])
                 });
                 if let Some(at) = seen {
+                    let stored_id = items[at]["id"].as_str().unwrap_or("").to_string();
                     // Already saved, so nothing is overwritten — except a project link it does not
                     // have yet. A chat saved before its project was imported would otherwise stay
                     // loose no matter how often the import ran.
@@ -1295,8 +1302,16 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                         continue;
                     }
                     if !renamed && !fills_a_gap {
+                        // The same chat, saved again from this browser. The row keeps its id.
+                        // A stale copy does not move the browser: it is older than the row.
+                        if !stale && !incoming_id.is_empty() && !stored_id.is_empty() {
+                            merged.placed.push((incoming_id, stored_id));
+                        }
                         merged.skipped += 1;
                         continue;
+                    }
+                    if !incoming_id.is_empty() && !stored_id.is_empty() {
+                        merged.placed.push((incoming_id.clone(), stored_id));
                     }
                     if renamed && !stale {
                         items[at]["title"] = item["title"].clone();
@@ -1318,6 +1333,11 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                         merged.renamed.push(items[at].clone());
                     }
                     continue;
+                }
+                if !incoming_id.is_empty() {
+                    merged
+                        .placed
+                        .push((incoming_id, item["id"].as_str().unwrap_or("").to_string()));
                 }
                 items.push(item.clone());
                 merged.added.push(item);
@@ -1540,7 +1560,7 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
             );
         }
     }
-    let pending = match crate::source_browser::prepare_import(&parsed) {
+    let mut pending = match crate::source_browser::prepare_import(&parsed) {
         Ok(pending) => pending,
         Err(fail) => return error(fail.status, &fail.message, origin),
     };
@@ -1554,6 +1574,19 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
         Err(reason) => return error(500, &reason, origin),
     };
 
+    let before_ids: std::collections::HashSet<String> = workspace["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let incoming_ids: std::collections::HashSet<String> = incoming
+        .iter()
+        .filter_map(|item| item["id"].as_str().map(str::to_string))
+        .collect();
     let merged = merge_chats(&mut workspace, &incoming);
     let mut removed = Vec::new();
     let mut refused: Option<String> = None;
@@ -1583,6 +1616,20 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     } else {
         Vec::new()
     };
+    let persisted_ids: std::collections::HashSet<String> = persisted
+        .iter()
+        .filter_map(|item| item["id"].as_str().map(str::to_string))
+        .collect();
+    // The browser follows the row the index kept. A new id that only matched by URL
+    // is written on the stored id. A rejected payload, a stale copy, and a tombstone
+    // the store refused do not get a row.
+    pending.align(
+        &merged.placed,
+        &incoming_ids,
+        &workspace,
+        &before_ids,
+        &persisted_ids,
+    );
     if let Err(fail) = crate::source_browser::store(&db, &pending) {
         return error(fail.status, &fail.message, origin);
     }
@@ -1946,6 +1993,47 @@ mod tests {
         );
         assert_eq!((merged.added.len(), merged.skipped), (0, 2));
         assert_eq!(workspace["items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            merged.placed,
+            vec![("one".into(), "one".into()), ("three".into(), "one".into()),]
+        );
+    }
+
+    #[test]
+    fn a_new_title_from_another_id_stays_on_the_stored_row_and_a_stale_copy_does_not() {
+        let mut workspace = serde_json::json!({ "items": [], "settings": {} });
+        merge_chats(
+            &mut workspace,
+            &[chat("chatgpt-1", "https://chatgpt.com/c/abc")],
+        );
+        let stored_updated = workspace["items"][0]["updated"].as_i64().unwrap();
+        let mut again = chat(
+            "11111111-2222-3333-4444-555555555555",
+            "https://chatgpt.com/c/abc",
+        );
+        again["title"] = serde_json::json!("Updated budget");
+        again["updated"] = serde_json::json!(stored_updated + 10);
+        let merged = merge_chats(&mut workspace, &[again]);
+        assert_eq!(merged.renamed.len(), 1);
+        assert_eq!(
+            merged.placed,
+            vec![(
+                "11111111-2222-3333-4444-555555555555".into(),
+                "chatgpt-1".into()
+            )]
+        );
+        assert_eq!(workspace["items"][0]["id"], "chatgpt-1");
+        assert_eq!(workspace["items"][0]["title"], "Updated budget");
+
+        let mut older = chat(
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "https://chatgpt.com/c/abc",
+        );
+        older["title"] = serde_json::json!("Old title");
+        older["updated"] = serde_json::json!(1);
+        let stale = merge_chats(&mut workspace, &[older]);
+        assert!(stale.placed.is_empty());
+        assert_eq!(workspace["items"][0]["title"], "Updated budget");
     }
 
     #[test]

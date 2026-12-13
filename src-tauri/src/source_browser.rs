@@ -48,6 +48,54 @@ impl Pending {
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
+
+    /// Write each source onto the id the index kept.
+    ///
+    /// `placed` is `(incoming id, stored id)` for a chat this save kept, including a
+    /// URL match whose incoming id was new. An incoming id that was not placed was
+    /// rejected or stale, so it is dropped. A sweep id is not an incoming item: it
+    /// stays only when that row is still in the workspace and was already saved or
+    /// just persisted. A tombstone the store refused is in neither set.
+    pub fn align(
+        &mut self,
+        placed: &[(String, String)],
+        incoming_ids: &std::collections::HashSet<String>,
+        workspace: &Value,
+        before: &std::collections::HashSet<String>,
+        persisted: &std::collections::HashSet<String>,
+    ) {
+        let mut live = std::collections::HashSet::new();
+        if let Some(items) = workspace.get("items").and_then(Value::as_array) {
+            for item in items {
+                let Some(id) = item.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                if persisted.contains(id) || before.contains(id) {
+                    live.insert(id.to_string());
+                }
+            }
+        }
+        let placed_at: std::collections::HashMap<&str, &str> = placed
+            .iter()
+            .map(|(incoming, stored)| (incoming.as_str(), stored.as_str()))
+            .collect();
+        let mut chosen = std::collections::BTreeMap::new();
+        for (id, name, profile) in &self.rows {
+            let stored = placed_at.get(id.as_str()).copied().unwrap_or(id.as_str());
+            let kept = if placed_at.contains_key(id.as_str()) {
+                live.contains(stored)
+            } else {
+                !incoming_ids.contains(id) && live.contains(id)
+            };
+            if kept {
+                chosen.insert(stored.to_string(), (name.clone(), profile.clone()));
+            }
+        }
+        self.rows = chosen
+            .into_iter()
+            .map(|(id, (name, profile))| (id, name, profile))
+            .collect();
+    }
 }
 
 /// One indexed item. Pairing keys are not included: they are not chats.
@@ -403,6 +451,44 @@ mod tests {
         store(&db, &pending).unwrap();
         assert_eq!(read_item(&db, "chatgpt-1").unwrap(), SourceRecord::Unknown);
         assert!(list_items(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_repeat_save_is_written_on_the_stored_id_and_a_rejected_id_is_dropped() {
+        let body = json!({
+            "sourceBrowser": {"name": "Firefox"},
+            "items": [
+                {"id": "11111111-2222-3333-4444-555555555555"},
+                {"id": "rejected-id"}
+            ],
+            "sweep": {"ids": ["chatgpt-9", "gone-id"]}
+        });
+        let mut pending = prepare_import(&body).unwrap();
+        let workspace = json!({
+            "items": [
+                {"id": "chatgpt-1", "type": "chat", "url": "https://chatgpt.com/c/abc"},
+                {"id": "chatgpt-9", "type": "chat", "url": "https://chatgpt.com/c/keep"}
+            ]
+        });
+        let mut before = std::collections::HashSet::new();
+        before.insert("chatgpt-1".to_string());
+        before.insert("chatgpt-9".to_string());
+        let mut incoming = std::collections::HashSet::new();
+        incoming.insert("11111111-2222-3333-4444-555555555555".to_string());
+        incoming.insert("rejected-id".to_string());
+        let persisted = std::collections::HashSet::new();
+        let placed = vec![(
+            "11111111-2222-3333-4444-555555555555".to_string(),
+            "chatgpt-1".to_string(),
+        )];
+        pending.align(&placed, &incoming, &workspace, &before, &persisted);
+        assert_eq!(
+            pending.rows,
+            vec![
+                ("chatgpt-1".into(), "Firefox".into(), "".into()),
+                ("chatgpt-9".into(), "Firefox".into(), "".into()),
+            ]
+        );
     }
 
     #[test]

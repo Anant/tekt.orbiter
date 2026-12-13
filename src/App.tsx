@@ -160,7 +160,7 @@ export default function App() {
     const onKey=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeMenuRef.current(true);}};
     const place=()=>setMenu(current=>{
       if(!current)return current;
-      const box=menuBox(current.rows);
+      const box=menuBox(current.rows,window.innerHeight);
       const at=menuPosition(current.x,current.y,window.innerWidth,window.innerHeight,box.width,box.height);
       if(at.x===current.x&&at.y===current.y)return current;
       return {...current,...at};
@@ -176,7 +176,8 @@ export default function App() {
     const target=menu.openIn
       ?root?.querySelector<HTMLButtonElement>('[data-choice]')
       :root?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
-    target?.focus();
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView({block:'nearest'});
   },[menu?.id,menu?.openIn]);
   useEffect(()=>{loadData().then(value=>{setData(value);setReady(true);}).catch(()=>{setLoadingError(true);setNotice('Could not read saved data. Reload to try again; saving is paused.');});},[]);
   useEffect(()=>{
@@ -702,6 +703,12 @@ export default function App() {
   const openChosen=async(url:string,browser:string)=>{
     // The saved name is launched every time. Detection runs then, so a browser
     // installed after startup is not skipped because an older list lacked it.
+    // The preview has no launcher. A named choice would otherwise open here and look like it worked.
+    if(!native&&browser){
+      setNotice(`${browser} opens from the desktop app, so this preview opens in this browser.`);
+      try{await openDestination(url,'');}catch(error){setNotice(openFailure(error));}
+      return;
+    }
     try{
       const opened=await openDestination(url,browser);
       const status=launchStatus(browser,service?.paired??[],opened);
@@ -776,7 +783,7 @@ export default function App() {
   const openRowMenu=(item:Item,x:number,y:number,opener:HTMLElement|null)=>{
     menuOpener.current=opener;
     const rows=rowMenu(item).length;
-    const box=menuBox(rows);
+    const box=menuBox(rows,window.innerHeight);
     setMenu({...menuPosition(x,y,window.innerWidth,window.innerHeight,box.width,box.height),id:item.id,rows});
   };
   const toggleOpenIn=(item:Item)=>{
@@ -784,8 +791,8 @@ export default function App() {
       if(!current)return current;
       const openIn=!current.openIn;
       const options=defaultBrowserOptions({paired:service?.paired??[],installed:installedBrowsers,selected:data.settings.defaultBrowser});
-      const rows=menuActions(item,{openIn,options}).length;
-      const box=menuBox(rows);
+      const rows=menuActions(item,{openIn,options,native}).length;
+      const box=menuBox(rows,window.innerHeight);
       const at=menuPosition(current.x,current.y,window.innerWidth,window.innerHeight,box.width,box.height);
       return {...current,...at,openIn,rows};
     });
@@ -808,7 +815,7 @@ export default function App() {
         <footer className="panel-footer"><span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span><span>{data.items.length} saved <span className="footer-divider">/</span> <button onClick={()=>navigate('settings')}>Settings</button></span></footer>
       </section>}
       {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. <button className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
-      {menu&&(()=>{const item=data.items.find(entry=>entry.id===menu.id);if(!item)return null;const options=defaultBrowserOptions({paired:service?.paired??[],installed:installedBrowsers,selected:data.settings.defaultBrowser});const actions=menuActions(item,{openIn:!!menu.openIn,options});return <div ref={menuPopup} className="row-menu" role="menu" style={{left:menu.x,top:menu.y}} onMouseDown={event=>event.stopPropagation()} onBlur={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;closeRowMenu(false);}} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeRowMenu(true);return;}if(event.key==='Tab'){event.preventDefault();const opener=menuOpener.current;closeRowMenu(false);const tabbables=[...document.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])')].filter(el=>el.tabIndex>=0&&!el.hidden);(tabNeighbor(opener,tabbables,event.shiftKey)||opener)?.focus();return;}const buttons=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];const active=buttons.indexOf(document.activeElement as HTMLButtonElement);if(event.key==='ArrowRight'&&actions[active]?.id==='open-in'){event.preventDefault();toggleOpenIn(item);return;}if(event.key==='ArrowLeft'&&menu.openIn){event.preventDefault();toggleOpenIn(item);return;}const index=nextMenuIndex(actions,active,event.key);if(index===null)return;event.preventDefault();buttons[index]?.focus();}}>{actions.map(action=><button key={action.id} type="button" role="menuitem" tabIndex={-1} disabled={!!action.disabled} data-choice={action.choice?'' :undefined} data-open-in={action.id==='open-in'?'' :undefined} className={action.choice?'is-choice':undefined} onClick={()=>{if(action.id==='open-in'){toggleOpenIn(item);return;}closeRowMenu(true);if(action.id==='copy-name'||action.id==='copy-link'){void writeClipboard(action.text||'').then(()=>setNotice('Copied.')).catch(()=>setNotice('Could not copy that.'));}else if(action.id==='open'){void openLink(item.url,item.provider);}else if(action.choice){void openLink(item.url,item.provider,action.browser||'');}else if(action.id==='pin'){updateItems(items=>items.map(entry=>entry.id===item.id?{...entry,pinned:!entry.pinned}:entry));}}}>{action.label}</button>)}</div>;})()}
+      {menu&&(()=>{const item=data.items.find(entry=>entry.id===menu.id);if(!item)return null;const options=defaultBrowserOptions({paired:service?.paired??[],installed:installedBrowsers,selected:data.settings.defaultBrowser});const actions=menuActions(item,{openIn:!!menu.openIn,options,native});const box=menuBox(actions.length,window.innerHeight);return <div ref={menuPopup} className="row-menu" role="menu" style={{left:menu.x,top:menu.y,maxHeight:box.height}} onMouseDown={event=>event.stopPropagation()} onBlur={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;closeRowMenu(false);}} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeRowMenu(true);return;}if(event.key==='Tab'){event.preventDefault();const opener=menuOpener.current;closeRowMenu(false);const tabbables=[...document.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])')].filter(el=>el.tabIndex>=0&&!el.hidden);(tabNeighbor(opener,tabbables,event.shiftKey)||opener)?.focus();return;}const buttons=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];const active=buttons.indexOf(document.activeElement as HTMLButtonElement);if(event.key==='ArrowRight'&&actions[active]?.id==='open-in'){event.preventDefault();toggleOpenIn(item);return;}if(event.key==='ArrowLeft'&&menu.openIn){event.preventDefault();toggleOpenIn(item);return;}const index=nextMenuIndex(actions,active,event.key);if(index===null)return;event.preventDefault();buttons[index]?.focus({preventScroll:true});buttons[index]?.scrollIntoView({block:'nearest'});}}>{actions.map(action=><button key={action.id} type="button" role="menuitem" tabIndex={-1} disabled={!!action.disabled} title={action.title||undefined} data-choice={action.choice?'' :undefined} data-open-in={action.id==='open-in'?'' :undefined} className={action.choice?'is-choice':undefined} onClick={()=>{if(action.id==='open-in'){toggleOpenIn(item);return;}closeRowMenu(true);if(action.id==='copy-name'||action.id==='copy-link'){void writeClipboard(action.text||'').then(()=>setNotice('Copied.')).catch(()=>setNotice('Could not copy that.'));}else if(action.id==='open'){void openLink(item.url,item.provider);}else if(action.choice){void openLink(item.url,item.provider,action.browser||'');}else if(action.id==='pin'){updateItems(items=>items.map(entry=>entry.id===item.id?{...entry,pinned:!entry.pinned}:entry));}}}>{action.label}</button>)}</div>;})()}
       {notice&&<div className="toast" role="status"><span>{notice}{fallback&&<> <button className="text-button" onClick={()=>{void tryOpen(fallback);setNotice('');setFallback('');}}>Open web version <ArrowUpRight size={12}/></button></>}</span><button className="icon-button" aria-label="Dismiss message" onClick={()=>{setNotice('');setFallback('');}}><X size={14}/></button></div>}
     </main>
     {!native&&<footer className="page-footer"><span>Built to stay out of your way.</span><span>LOCAL FIRST <span>·</span> SUBSCRIPTION FRIENDLY</span></footer>}
@@ -824,5 +831,5 @@ function SavedRow({item,source,onOpen,onPin,onDelete,onMenu}:{item:Item;source?:
   const markId=bot&&item.provider==='grok'?'grok-bot':provider?.id;
   const kind=item.type==='project'?(bot?'Bot':'Project'):'Saved chat';
   const indexed=source?.name?source:null;
-  return <div className="result-row" onContextMenu={event=>{event.preventDefault();const row=event.currentTarget;const active=document.activeElement instanceof HTMLElement&&row.contains(document.activeElement)?document.activeElement:row.querySelector<HTMLElement>('.result-main');onMenu(item,event.clientX,event.clientY,active);}}><button className="result-main" onClick={()=>onOpen(item)}><span className={`item-icon ${item.type}`} style={{color:provider?.color}}>{item.type==='project'?bot?<Bot size={18}/>:<Folder size={18}/>:<MessageSquare size={18}/>}</span><span><strong>{item.title}</strong><small>{markId&&<ProviderMark id={markId} size={11}/>}{indexed&&<span className="browser-mark" title={`Indexed in ${indexed.label}`}><BrowserMark name={indexed.name}/></span>}<span>{provider?.name} · {kind}{indexed?` · ${indexed.label}`:''}{item.note&&` · ${item.note}`}</span></small></span><ChevronRight size={16}/></button><button className={`icon-button ${item.pinned?'pinned':''}`} aria-label={`${item.pinned?'Unpin':'Pin'} ${item.title}`} onClick={()=>onPin(item.id)}><Pin size={14}/></button><button className="icon-button delete" aria-label={`Delete ${item.title}`} onClick={()=>onDelete(item.id)}><Trash2 size={14}/></button></div>;
+  return <div className="result-row" onContextMenu={event=>{event.preventDefault();const row=event.currentTarget;const active=document.activeElement instanceof HTMLElement&&row.contains(document.activeElement)?document.activeElement:row.querySelector<HTMLElement>('.result-main');onMenu(item,event.clientX,event.clientY,active);}}><button className="result-main" onClick={()=>onOpen(item)}><span className={`item-icon ${item.type}`} style={{color:provider?.color}}>{item.type==='project'?bot?<Bot size={18}/>:<Folder size={18}/>:<MessageSquare size={18}/>}</span><span><strong>{item.title}</strong><small>{markId&&<ProviderMark id={markId} size={11}/>}<span>{provider?.name} · {kind}{indexed?` · ${indexed.label}`:''}{item.note&&` · ${item.note}`}</span></small></span>{indexed&&<span className="browser-mark source-mark" role="img" title={`Indexed in ${indexed.label}`} aria-label={`Indexed in ${indexed.label}`}><BrowserMark name={indexed.name}/></span>}<ChevronRight size={16}/></button><button className={`icon-button ${item.pinned?'pinned':''}`} aria-label={`${item.pinned?'Unpin':'Pin'} ${item.title}`} onClick={()=>onPin(item.id)}><Pin size={14}/></button><button className="icon-button delete" aria-label={`Delete ${item.title}`} onClick={()=>onDelete(item.id)}><Trash2 size={14}/></button></div>;
 }

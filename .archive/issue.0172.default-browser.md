@@ -81,6 +81,7 @@ Open in… is on the row menu. It lists System default, paired kinds with their 
 - Putting `sourceBrowser` on the item. The table stays the record. The window reads it beside the row.
 - Guessing a browser when Link sent no name. The row stays blank.
 - Using the `browser` query by itself to fill an item. The body field is what writes the row. The query still only names `paired.kind`.
+- Writing that row under the id Link just minted. A save of a chat already stored matches by URL and keeps the stored id, and the browser is written on that id. A stale copy, a rejected payload, and a tombstone the store refused do not get a row.
 - Sending a profile. Link cannot see one.
 - `Auto (browser that indexed it)`, and hiding the control when one browser is paired. Those were already ruled out. This lane does not put them back.
 - Editing `providers.js` or `providers/`. The override is a setting, keyed by the id that list already has.

@@ -37,6 +37,13 @@ test('open in lists the same browsers, and only once the list is open', () => {
   assert.equal(nowhere.some(action => action.choice), false);
   assert.equal(menuBox(5).width, 220);
   assert.ok(menuBox(8).height > menuBox(5).height);
+  const capped = menuBox(20, 250);
+  assert.equal(capped.height, 234);
+  assert.ok(capped.height < menuBox(20).height);
+  const preview = menuActions(item, { openIn: true, options, native: false });
+  assert.equal(preview.find(action => action.browser === '').disabled, false);
+  assert.equal(preview.find(action => action.browser === 'Firefox').disabled, true);
+  assert.match(preview.find(action => action.browser === 'Firefox').title, /desktop app/);
 });
 
 test('the menu stays inside the window when the click is on the edge', () => {
