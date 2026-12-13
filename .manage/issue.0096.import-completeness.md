@@ -17,7 +17,7 @@ The GitHub issue is the report. This file records what this lane ruled in and ou
 ## Ruled in
 
 - After an import, each provider that was part of the run has a signed-in session row: added, filed, skipped (already saved), failed, and a reason.
-- A Claude organization note is its own account row. The save counts stay on the session, because the saved rows are not tagged with an organization.
+- A Claude organization note is its own account row. The save counts stay on the session, because the saved rows are not tagged with an organization. The label travels with the list (`accounts`), because a name may contain a comma or parentheses and the sentence cannot be split back apart.
 - An organization with no claude.ai chats is named and is not a retry. A refused organization is a retry.
 - Unsupported surfaces already named in `NOT_INDEXED` are rows with failed 0. A retry will not index them. They are omitted when that provider was off or not in this catch-up.
 - A retry hint names the rows that stopped early, failed to save, were refused permission, or were cut short by a throttle. A throttle says to wait a minute.

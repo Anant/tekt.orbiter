@@ -48,18 +48,49 @@ function joinSentences(parts) {
   return parts.map(sentence).filter(Boolean).join(' ');
 }
 
-/** A note that names one Claude organization. Anything else stays on the session. */
+/**
+ * A note that names one Claude organization. The last parenthetical is the error, so a
+ * label like "Acme (US)" is not cut at the first parenthesis. A comma inside a label cannot
+ * be recovered from the thrown sentence; that path carries `accounts` instead.
+ */
 export function claudeAccount(note) {
   const text = String(note ?? '').trim();
   let match = text.match(/^could not read (.+?) after switching the active organization, so what it holds was not indexed$/);
   if (match) return { name: match[1], retry: true };
   match = text.match(/^(.+?) has no claude\.ai chats, so it was not indexed$/);
   if (match) return { name: match[1], retry: false, empty: true };
-  match = text.match(/^could not read (.+?) \(.+\), so what it holds was not indexed$/);
+  match = text.match(/^could not read (.+) \((.*)\), so what it holds was not indexed$/);
   if (match && !surfaceNote(match[1])) return { name: match[1], retry: true };
   match = text.match(/^could not read (.+?), so what it holds was not indexed$/);
   if (match && !surfaceNote(match[1])) return { name: match[1], retry: true };
   return null;
+}
+
+function structuredAccounts(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(item => item && typeof item.name === 'string' && item.name.trim())
+    .map(item => ({ name: item.name.trim(), retry: item.retry === true }));
+}
+
+function accountSentence(named) {
+  return named.retry
+    ? `could not read ${named.name}, so what it holds was not indexed`
+    : `${named.name} has no claude.ai chats, so it was not indexed`;
+}
+
+/** A retired list, or a chat that was saved but not filed, is not another import. */
+function noteWarrantsRetry(note) {
+  if (/is retired/.test(note) || /not filed under/.test(note)) return false;
+  return /not indexed|was not read|were not read/.test(note);
+}
+
+function explainedByAccounts(note, accounts) {
+  if (!accounts.length) return false;
+  if (/^could not read legacy projects \(.+\), so they were not indexed$/.test(note)) return true;
+  return accounts.some(item => note.includes(item.name) && (
+    note.startsWith('could not read ') || note.includes('has no claude.ai chats')
+  ));
 }
 
 function surfaceNote(name) {
@@ -182,39 +213,50 @@ function rowsForProvider(providerName, provider, ran, skipped) {
   const session = blank(provider, providerName, 'signed-in session');
   const accounts = new Map();
   for (const { scanner, outcome } of ran) {
-    const thrown = thrownAccounts(outcome.reason);
+    const structured = structuredAccounts(outcome.accounts);
+    const thrown = structured.length ? [] : (thrownAccounts(outcome.reason) ?? []);
     const notes = outcome.notes ?? [];
+    const namedFailure = structured.length ? structured : thrown;
     // A throw that only names organizations is those accounts. It is not a session that finished.
-    const onlyThrow = Boolean(thrown) && !notes.length && !outcome.incomplete
+    const onlyThrow = namedFailure.length > 0 && !notes.length && !outcome.incomplete
       && !count(outcome.added) && !count(outcome.filed) && !count(outcome.skipped);
     if (!onlyThrow) session.ran = true;
     session.added += count(outcome.added);
     session.filed += count(outcome.filed);
     session.skipped += count(outcome.skipped);
-    if (outcome.incomplete) session.partial = true;
     if (outcome.throttle || /slow down/.test(String(outcome.reason ?? ''))) session.throttle = true;
     if (outcome.refused) session.retry = true;
-    if (thrown) {
-      for (const named of thrown) {
-        addAccount(accounts, provider, providerName, { ...named, reason: outcome.reason, list: scanner.id });
-      }
-    } else if (count(outcome.failed)) {
+    for (const named of namedFailure) {
+      addAccount(accounts, provider, providerName, {
+        ...named,
+        reason: structured.length ? accountSentence(named) : outcome.reason,
+        list: scanner.id,
+      });
+    }
+    if (!namedFailure.length && count(outcome.failed)) {
       session.failed += count(outcome.failed);
       session.retry = true;
       if (outcome.reason) session.reasons.push(`${scanner.label}: ${outcome.reason}`);
-    } else if (outcome.reason) {
+    } else if (!namedFailure.length && outcome.reason) {
       session.reasons.push(`${scanner.label}: ${outcome.reason}`);
     }
+    const leftover = [];
     for (const note of notes) {
-      const named = claudeAccount(note);
+      if (explainedByAccounts(note, structured)) continue;
+      const named = structured.length ? null : claudeAccount(note);
       if (named) addAccount(accounts, provider, providerName, { ...named, reason: note, list: scanner.id });
       else if (!session.reasons.includes(`${scanner.label}: ${note}`)) {
         session.reasons.push(`${scanner.label}: ${note}`);
-        // "not filed under a bot" still saved the chat. "not indexed" did not.
-        if (/not indexed|was not read|were not read/.test(note) && !/not filed under/.test(note)) session.retry = true;
+        leftover.push(note);
+        if (noteWarrantsRetry(note)) session.retry = true;
       }
     }
-    const explained = thrown || outcome.reason || notes.length || outcome.incomplete;
+    // Incomplete is also set when the only gap is an organization with no claude.ai chats.
+    // That is not a short page, and a retry will not create chats there.
+    const emptyOrgsOnly = structured.length > 0 && structured.every(item => !item.retry)
+      && leftover.every(note => !noteWarrantsRetry(note));
+    if (outcome.incomplete && !emptyOrgsOnly) session.partial = true;
+    const explained = namedFailure.length || outcome.reason || notes.length || outcome.incomplete;
     if (outcome.empty && !explained) session.reasons.push(`${scanner.label}: nothing came back to import.`);
   }
   const skipGroups = new Map();

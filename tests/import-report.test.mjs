@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { NEW_CHATS, NOT_INDEXED, SCANNERS } from '../browser-extension/providers.js';
+import { NEW_CHATS, NOT_INDEXED, SCANNERS, isIncomplete, notesOf } from '../browser-extension/providers.js';
 import { UNSUPPORTED, buildImportReport, claudeAccount, formatImportReport, visibleImportLines } from '../browser-extension/background/import-report.js';
+import { scanner, nothing, asker, CHAT_ORG, API_ORG } from './providers/_helpers.mjs';
 
 const providers = NEW_CHATS.map(provider => ({ id: provider.id, name: provider.name }));
 const scanners = SCANNERS.map(scanner => ({ id: scanner.id, provider: scanner.provider, label: scanner.label }));
@@ -185,6 +186,129 @@ test('a throw that names organizations does not pretend the session finished', (
   assert.match(built.hint, /Claude · Team/);
   assert.match(built.hint, /Claude · Work/);
   assert.doesNotMatch(built.hint, /Personal/);
+});
+
+test('parenthesized organization names stay distinct, including a comma in a label', () => {
+  const parenthetical = 'could not read Acme (US) (came back as 403), so what it holds was not indexed';
+  assert.equal(claudeAccount(parenthetical)?.name, 'Acme (US)');
+  const built = report([
+    {
+      id: 'claude-chats',
+      added: 3,
+      filed: 0,
+      skipped: 1,
+      failed: 0,
+      accounts: [
+        { name: 'Acme', retry: true },
+        { name: 'Acme (US)', retry: true },
+        { name: 'Acme, Inc', retry: true },
+      ],
+      notes: [
+        'could not read Acme, so what it holds was not indexed',
+        parenthetical,
+        'could not read Acme, Inc (came back as 403), so what it holds was not indexed',
+      ],
+    },
+  ]);
+  for (const name of ['Acme', 'Acme (US)', 'Acme, Inc']) {
+    const account = row(built.rows, 'claude', name);
+    assert.equal(account.retry, true);
+    assert.equal(account.failed, 1);
+  }
+  assert.equal(
+    built.hint,
+    'Retry the import. Claude · Acme; Claude · Acme (US); Claude · Acme, Inc were not fully read.',
+  );
+});
+
+test('a retired Gemini list is not a retry, and a real failure beside it still is', () => {
+  const retired = report([
+    {
+      id: 'gemini-gems',
+      added: 2,
+      filed: 0,
+      skipped: 0,
+      failed: 0,
+      notes: ['Gemini said that gem list is retired, so it was not indexed'],
+    },
+  ]);
+  const quiet = row(retired.rows, 'gemini', 'signed-in session');
+  assert.match(quiet.reason, /retired/);
+  assert.equal(quiet.retry, false);
+  assert.equal(retired.hint, '');
+
+  const both = report([
+    {
+      id: 'gemini-gems',
+      added: 2,
+      filed: 0,
+      skipped: 0,
+      failed: 0,
+      notes: [
+        'Gemini said that gem list is retired, so it was not indexed',
+        'could not read every Gemini gem list (came back as 500), so what it holds was not indexed',
+      ],
+    },
+  ]);
+  assert.equal(row(both.rows, 'gemini', 'signed-in session').retry, true);
+  assert.match(both.hint, /Gemini · signed-in session was not fully read/);
+});
+
+test('coordinators saved beside an organization with no chats do not ask for a retry', () => {
+  const built = report([
+    {
+      id: 'claude-projects',
+      added: 1,
+      filed: 0,
+      skipped: 0,
+      failed: 0,
+      incomplete: true,
+      accounts: [{ name: 'Console', retry: false }],
+      notes: ['could not read legacy projects (Console has no claude.ai chats.), so they were not indexed'],
+    },
+  ]);
+  const session = row(built.rows, 'claude', 'signed-in session');
+  assert.equal(session.added, 1);
+  assert.equal(session.retry, false);
+  const consoleOrg = row(built.rows, 'claude', 'Console');
+  assert.equal(consoleOrg.retry, false);
+  assert.equal(consoleOrg.failed, 0);
+  assert.match(consoleOrg.reason, /no claude\.ai chats/);
+  assert.equal(built.hint, '');
+});
+
+test('a scan that saves a coordinator and misses only a Console organization reports that organization', async () => {
+  const channel = 'chan_01Rgawp1CD2LUdwrGtzJ3izn';
+  const ask = asker({
+    'https://claude.ai/api/organizations': {
+      body: [
+        { uuid: CHAT_ORG, name: 'Personal', capabilities: ['chat'] },
+        { uuid: API_ORG, name: 'Console', capabilities: ['api'] },
+      ],
+    },
+    [`https://claude.ai/api/organizations/${CHAT_ORG}/projects`]: { body: [] },
+    [`https://claude.ai/api/organizations/${API_ORG}/projects`]: { status: 403 },
+    'https://claude.ai/v1/code/channels': {
+      body: { data: [{ id: channel, name: 'Locate', updated_at: '2026-12-02T00:00:00Z' }] },
+    },
+  });
+  const found = await scanner('claude-projects').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), ['Locate']);
+  assert.equal(isIncomplete(found), true);
+  assert.deepEqual(found.accounts, [{ name: 'Console', retry: false }]);
+  const built = report([{
+    id: 'claude-projects',
+    added: found.length,
+    filed: 0,
+    skipped: 0,
+    failed: 0,
+    incomplete: isIncomplete(found),
+    notes: notesOf(found),
+    accounts: found.accounts,
+  }]);
+  assert.equal(row(built.rows, 'claude', 'signed-in session').retry, false);
+  assert.equal(row(built.rows, 'claude', 'Console').retry, false);
+  assert.equal(built.hint, '');
 });
 
 test('a Grok or Gemini gap note stays on the signed-in session', () => {

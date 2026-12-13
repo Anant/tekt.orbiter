@@ -219,6 +219,7 @@ export async function runImport(providers, options = {}) {
         empty: Boolean(result && result.found.length === 0),
         reason: reasons.join(' ') || null,
         notes: result?.notes ?? [],
+        accounts: Array.isArray(result?.found?.accounts) ? result.found.accounts : (counts.accounts ?? []),
       });
     };
     const seal = state => {
@@ -318,6 +319,7 @@ export async function runImport(providers, options = {}) {
           failed: noChats ? 0 : 1,
           reason: failure.message,
           throttle: slowedMessage(failure),
+          accounts: failure.accounts,
         });
         // The list may already have recorded a throttle, then the save of those rows failed.
         // That save error is still reported. It does not start the next list.
