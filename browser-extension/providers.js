@@ -257,9 +257,19 @@ export function held(data) {
  * token are private identifiers, so those query values are not what gets pasted. A chat page
  * token stays: that cursor was already in the chat trace before projects were imported.
  */
-/** Short, single-line API error summary for 4xx/5xx diagnostics. Never reads conversation rows. */
-export function errorDetail(data, text = '') {
-  const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+/**
+ * Short, redacted API error summary for HTTP 400 diagnostics (#171).
+ * Only reads structured JSON error fields and strips UUIDs, emails, and opaque tokens
+ * so raw response bodies or session values never enter the shareable import report.
+ */
+export function errorDetail(data) {
+  const clean = value => String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, 'redacted')
+    .replace(/\b[^\s@]+@[^\s@]+\.[^\s@]+\b/g, 'redacted')
+    .replace(/\bBearer\s+\S+/gi, 'Bearer redacted')
+    .replace(/\b[A-Za-z0-9_-]{24,}\b/g, 'redacted')
+    .trim();
   if (data && typeof data === 'object' && !Array.isArray(data)) {
     const code = data.code ?? data.error?.code;
     const msg = typeof data.message === 'string' ? data.message
@@ -279,10 +289,6 @@ export function errorDetail(data, text = '') {
     if (clean(extra)) parts.push(clean(extra));
     const joined = parts.join(': ');
     if (joined) return joined.length > 180 ? `${joined.slice(0, 179)}…` : joined;
-  }
-  const snippet = clean(text);
-  if (snippet && !snippet.startsWith('<')) {
-    return snippet.length > 180 ? `${snippet.slice(0, 179)}…` : snippet;
   }
   return '';
 }
@@ -358,7 +364,8 @@ export function asker(transport, trace, signIn) {
     if (data === undefined && typeof response?.text === 'string') {
       data = geminiPage(response.text) ?? batchEnvelope(response.text) ?? undefined;
     }
-    const detail = status >= 400 ? errorDetail(data, status === 400 ? response?.text : '') : '';
+    // Log structured, redacted error detail only for HTTP 400 (#171); other errors keep field names only.
+    const detail = status === 400 ? errorDetail(data) : '';
     trace.push({ url: reportedUrl(url), status, held: detail ? `${held(data)} (${detail})` : held(data) });
     if (status === 401 || status === 403) throw Error(signIn);
     if (status === 429) throw throttleError();

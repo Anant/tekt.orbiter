@@ -2376,7 +2376,8 @@ test('Grok bot chats query per botAgentId, redact it in the trace, and log a 400
   assert.equal(botTrace.url.includes('CONVERSATION_KIND_BOT'), false);
   assert.match(botTrace.held, /INVALID_ARGUMENT: unsupported filter parameter/);
   assert.equal(errorDetail({ error: { code: 'bad_request', message: 'unknown kind' } }), 'bad_request: unknown kind');
-  assert.equal(errorDetail(undefined, '<html>blocked</html>'), '');
+  assert.equal(errorDetail({ message: 'bad user alice@example.com id 11111111-1111-4111-8111-111111111111' }), 'bad user redacted id redacted');
+  assert.equal(errorDetail(undefined), '');
 });
 
 test('Grok /ws/bot/ retries a cold-start no-response with backoff and does not retry a refusal', async () => {
