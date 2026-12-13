@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, otherClientGuidance, pairingLine, requiredOpenIds, resyncNotice, settingsSectionOrder, settingsTabs, setupLine, setupMark, setupSteps, writeDismissed } from '../src/preference-groups.mjs';
+import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, otherClientGuidance, pairingLine, requiredOpenIds, resyncNotice, settingsSectionOrder, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, writeDismissed } from '../src/preference-groups.mjs';
 import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure, withTimeout } from '../src/updates.mjs';
 
 const token = 'ab'.repeat(32);
@@ -184,6 +184,7 @@ test('first-run setup follows pairing and the index, and the panel shows it', ()
   assert.equal(panel.includes('Dismiss checklist'), true);
   assert.equal(panel.includes('Show checklist'), true);
   assert.equal(panel.includes('checklistVisible'), true);
+  assert.equal(panel.includes('settledDismissal'), true);
   assert.equal(panel.includes('check_claude_desktop'), true);
   assert.equal(panel.includes("invoke<ClaudeReport>('connect_claude_desktop')"), true);
   assert.equal(panel.includes('does not block Orbiter'), true);
@@ -209,7 +210,8 @@ test('the checklist advances as each step completes and a dismiss does not hide 
   assert.equal(paired.find(step => step.id === 'pair').done, true);
   assert.match(paired.find(step => step.id === 'pair').detail, /This browser is paired/);
   assert.deepEqual(requiredOpenIds(paired), ['import']);
-  assert.equal(checklistVisible(hidden, paired, false), true);
+  assert.equal(settledDismissal(hidden, paired), 'import');
+  assert.equal(checklistVisible(hidden, paired, false), false);
   const imported = setupSteps({ ...base, paired: true, chats: 4, projects: 1 });
   assert.deepEqual(requiredOpenIds(imported), []);
   assert.match(imported.find(step => step.id === 'import').detail, /4 chats indexed and 1 project/);
@@ -221,7 +223,34 @@ test('the checklist advances as each step completes and a dismiss does not hide 
   assert.equal(checklistVisible(dismissedStale, stale, false), false);
   const repaired = setupSteps({ ...base, paired: true, chats: 4, projects: 1, assistant: 'repaired' });
   assert.equal(repaired.find(step => step.id === 'assistant').done, true);
-  assert.equal(checklistVisible(dismissedStale, repaired, false), false);
+  assert.equal(settledDismissal(dismissedStale, repaired), '');
+  assert.equal(checklistVisible('', repaired, false), false);
+});
+
+test('a resolved dismiss does not hide the same steps when they open again', () => {
+  const saved = { native: true, service: true, chats: 2, projects: 0, assistant: 'unchecked' };
+  const unpaired = setupSteps({ ...saved, paired: false });
+  assert.equal(checklistKey(unpaired), 'install,pair');
+  let stored = checklistKey(unpaired);
+  assert.equal(checklistVisible(stored, unpaired, false), false);
+  const paired = setupSteps({ ...saved, paired: true });
+  stored = settledDismissal(stored, paired);
+  assert.equal(stored, '');
+  const forgotten = setupSteps({ ...saved, paired: false });
+  assert.equal(checklistVisible(stored, forgotten, false), true);
+
+  const stale = setupSteps({ ...saved, paired: true, assistant: 'stale' });
+  stored = checklistKey(stale);
+  assert.equal(stored, 'assistant:stale');
+  assert.equal(checklistVisible(stored, stale, false), false);
+  const unknown = setupSteps({ ...saved, paired: true, assistant: 'unchecked' });
+  assert.equal(settledDismissal(stored, unknown), 'assistant:stale');
+  assert.equal(checklistVisible(stored, unknown, false), false);
+  const fixed = setupSteps({ ...saved, paired: true, assistant: 'repaired' });
+  stored = settledDismissal(stored, fixed);
+  assert.equal(stored, '');
+  const staleAgain = setupSteps({ ...saved, paired: true, assistant: 'stale' });
+  assert.equal(checklistVisible(stored, staleAgain, false), true);
 });
 
 test('each assistant status has its own mark and detail', () => {

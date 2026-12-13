@@ -346,12 +346,32 @@ export function checklistKey(steps) {
   return [...requiredOpenIds(list), attention].filter(Boolean).join(',');
 }
 
-/** Dismiss hides this exact remaining set. Reveal forces it open. An empty key stays out of the way. */
+/** A remembered dismiss names the steps that were open. Drop a step once a later reading
+ *  shows it resolved, so Forget pairing (or a stale entry that comes back) is not still
+ *  hidden by the old key. An assistant that is still unchecked is not a reading: the
+ *  screen starts there, before Claude Desktop has been checked. */
+export function settledDismissal(stored, steps) {
+  const storedKey = String(stored ?? '');
+  if (!storedKey) return '';
+  const list = Array.isArray(steps) ? steps : [];
+  const assistant = list.find(step => step && step.id === 'assistant');
+  const unknown = assistantStatus(assistant?.status) === 'unchecked';
+  const current = new Set(checklistKey(list).split(',').filter(Boolean));
+  return storedKey.split(',').filter(Boolean).filter(part => {
+    if (unknown && part.startsWith('assistant:')) return true;
+    return current.has(part);
+  }).join(',');
+}
+
+/** Dismiss hides the steps it still covers. Reveal forces it open. An empty key stays out of the way. */
 export function checklistVisible(stored, steps, revealed) {
   if (revealed) return true;
   const key = checklistKey(steps);
   if (!key) return false;
-  return String(stored ?? '') !== key;
+  const remembered = settledDismissal(stored, steps);
+  if (!remembered) return true;
+  const kept = new Set(remembered.split(',').filter(Boolean));
+  return key.split(',').filter(Boolean).some(part => !kept.has(part));
 }
 
 export function readDismissed(storage) {
@@ -363,10 +383,14 @@ export function readDismissed(storage) {
   }
 }
 
-export function writeDismissed(storage, steps) {
-  const key = checklistKey(steps);
+export function rememberDismissal(storage, value) {
+  const key = String(value ?? '');
   if (storage && typeof storage.setItem === 'function') storage.setItem(CHECKLIST_DISMISS_KEY, key);
   return key;
+}
+
+export function writeDismissed(storage, steps) {
+  return rememberDismissal(storage, checklistKey(steps));
 }
 
 /** What a first run still has to do. Pairing is the only sign Orbiter Link is installed:

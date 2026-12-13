@@ -227,6 +227,11 @@ fn apply_entry(root: &Value, command: &str) -> Value {
     entry.remove("url");
     entry.remove("headers");
     entry.remove("type");
+    // `null`, an array, or a string is not a map of env vars. Leaving it in place makes
+    // the next check call the entry stale after this repair reported success.
+    if entry.get("env").is_some_and(|value| !value.is_object()) {
+        entry.remove("env");
+    }
     if let Some(map) = entry.get_mut("env").and_then(|value| value.as_object_mut()) {
         map.retain(|key, _| !secret_env_key(key));
     }
@@ -344,9 +349,24 @@ pub fn repair(config: &Path, command: &Path) -> Result<ClaudeReport, String> {
             ))
         }
         ReadConfig::Present { raw, root } => {
+            if classify(&root, &command_text) == STATUS_VALID {
+                return Ok(report(
+                    STATUS_VALID,
+                    false,
+                    config,
+                    None,
+                    valid_message(command),
+                ));
+            }
             let next = apply_entry(&root, &command_text);
+            if classify(&next, &command_text) != STATUS_VALID {
+                return Err(format!(
+                    "Claude Desktop's Orbiter entry in {} could not be repaired, so the file was not changed.",
+                    config.display()
+                ));
+            }
             let text = render(&next)?;
-            if classify(&root, &command_text) == STATUS_VALID || text == raw {
+            if text == raw {
                 return Ok(report(
                     STATUS_VALID,
                     false,
@@ -1040,5 +1060,47 @@ mod tests {
         assert!(report.backup.is_none());
         assert_eq!(fs::read_to_string(&config).unwrap(), text);
         assert!(backups(&config).is_empty());
+    }
+
+    #[test]
+    fn a_non_object_env_is_removed_and_the_next_check_is_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("claude_desktop_config.json");
+        let command = dir.path().join("orbiter");
+        let original = json!({
+            "mcpServers": {
+                "Other": { "command": "keep-me" },
+                "Orbiter": { "command": "old", "args": ["mcp"], "env": null }
+            }
+        });
+        fs::write(&config, serde_json::to_string_pretty(&original).unwrap()).unwrap();
+        let report = repair(&config, &command).unwrap();
+        assert_eq!(report.status, STATUS_REPAIRED);
+        assert!(report.changed);
+        assert!(report.backup.is_some());
+        let written: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert!(written["mcpServers"]["Orbiter"].get("env").is_none());
+        assert_eq!(written["mcpServers"]["Other"]["command"], "keep-me");
+        assert_eq!(check(&config, &command).unwrap().status, STATUS_VALID);
+        let second = repair(&config, &command).unwrap();
+        assert_eq!(second.status, STATUS_VALID);
+        assert!(!second.changed);
+        assert!(second.backup.is_none());
+
+        let array = json!({
+            "mcpServers": {
+                "Orbiter": {
+                    "command": command.to_string_lossy(),
+                    "args": ["mcp"],
+                    "env": ["nope"]
+                }
+            }
+        });
+        fs::write(&config, serde_json::to_string_pretty(&array).unwrap()).unwrap();
+        let fixed = repair(&config, &command).unwrap();
+        assert_eq!(fixed.status, STATUS_REPAIRED);
+        let after: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert!(after["mcpServers"]["Orbiter"].get("env").is_none());
+        assert_eq!(check(&config, &command).unwrap().status, STATUS_VALID);
     }
 }

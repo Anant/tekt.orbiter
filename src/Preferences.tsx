@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
-import { ago, assistantFromReport, checklistKey, checklistVisible, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, resyncNotice, settingsTabKey, settingsTabs, setupLine, setupMark, setupSteps, writeClipboard, writeDismissed } from './preference-groups.mjs';
+import { ago, assistantFromReport, checklistKey, checklistVisible, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, rememberDismissal, resyncNotice, settingsTabKey, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, writeClipboard, writeDismissed } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
 import { changeApp, LAUNCH_IDS } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
@@ -87,6 +87,13 @@ export default function Preferences({
   const counted = liveIndex ?? index ?? countIndex(items);
   const steps = setupSteps({ native, service: !!service, paired: !!service?.paired.length, chats: counted.chats, projects: counted.projects, assistant, pairingOpen: pairing > 0 });
   const showChecklist = checklistVisible(dismissed, steps, revealed);
+  const openKey = checklistKey(steps);
+  useEffect(() => {
+    const next = settledDismissal(dismissed, steps);
+    if (next === dismissed) return;
+    try { rememberDismissal(localStorage, next); } catch { /* the state below still moves */ }
+    setDismissed(next);
+  }, [dismissed, openKey, assistant]);
   useEffect(() => {
     if (index) setLiveIndex(index);
   }, [index]);
