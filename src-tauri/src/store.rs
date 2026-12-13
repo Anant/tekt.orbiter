@@ -1069,4 +1069,37 @@ mod tests {
         assert_eq!(chat["projectId"], "");
         assert_eq!(chat["pinned"], true);
     }
+
+    #[test]
+    fn a_default_browser_is_kept_until_a_save_clears_it() {
+        let (_dir, conn) = db();
+        save_window(
+            &conn,
+            &json!({ "items": [], "settings": { "grok": true, "defaultBrowser": "Firefox" } }),
+            &[],
+        )
+        .unwrap();
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(loaded["settings"]["defaultBrowser"], "Firefox");
+        // A save that does not mention the choice must not wipe it. The window and the
+        // service write the same storage, and each one only knows the keys it sent.
+        save_window(
+            &conn,
+            &json!({ "items": [], "settings": { "grok": false } }),
+            &[],
+        )
+        .unwrap();
+        let kept = load_value(&conn).unwrap();
+        assert_eq!(kept["settings"]["defaultBrowser"], "Firefox");
+        assert_eq!(kept["settings"]["grok"], false);
+        save_window(
+            &conn,
+            &json!({ "items": [], "settings": { "defaultBrowser": "" } }),
+            &[],
+        )
+        .unwrap();
+        let cleared = load_value(&conn).unwrap();
+        assert_eq!(cleared["settings"]["defaultBrowser"], "");
+        assert_eq!(cleared["settings"]["grok"], false);
+    }
 }

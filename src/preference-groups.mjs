@@ -58,6 +58,7 @@ export const groups = [
     title: 'Behavior',
     controls: [
       { id: 'pill-place', label: 'Move the pill' },
+      { id: 'default-browser', label: 'Default browser' },
     ],
   },
   {
@@ -126,6 +127,7 @@ export function controlEnabled(id, state = {}) {
     case 'resync':
     case 'robot':
     case 'pill-place':
+    case 'default-browser':
       return !!state.ready;
     case 'check-updates':
       return native;

@@ -3,10 +3,11 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { appSettings, chatSort, keptTags, validateChatUrl } from './providers.mjs';
 import { pillPlace } from './placement.mjs';
+import { keptDefaultBrowser } from './default-browser.mjs';
 import { PORTS, canonical, previewCaption, sourceCaption, stickBackend, watchChanges } from './workspace.mjs';
 export type Data = { items: Item[]; settings: Settings };
 const fresh = appSettings(undefined);
-export const emptyData: Data = { items: [], settings: { grok: fresh.grok, compact: false, robot: true, apps: fresh.apps, defaultApp: '', pillPlace: 'cursor', chatSort: 'recent' } };
+export const emptyData: Data = { items: [], settings: { grok: fresh.grok, compact: false, robot: true, apps: fresh.apps, defaultApp: '', pillPlace: 'cursor', chatSort: 'recent', defaultBrowser: '' } };
 export function sanitizeData(raw: unknown): Data {
   if (!raw || typeof raw !== 'object') return emptyData;
   const data = raw as Partial<Data>;
@@ -23,7 +24,7 @@ export function sanitizeData(raw: unknown): Data {
   const windowPhysicalX = data.settings?.windowPhysicalX, windowPhysicalY = data.settings?.windowPhysicalY;
   const choice = appSettings(data.settings);
   const place = pillPlace(data.settings?.pillPlace) as PillPlace;
-  return { items, settings: { grok: choice.grok, compact: data.settings?.compact === true, robot: data.settings?.robot !== false, apps: choice.apps, defaultApp: choice.defaultApp, pillPlace: place, chatSort: chatSort(data.settings?.chatSort), ...(Number.isFinite(windowX) && Number.isFinite(windowY) ? { windowX, windowY } : {}), ...(Number.isFinite(windowPhysicalX) && Number.isFinite(windowPhysicalY) ? { windowPhysicalX, windowPhysicalY } : {}) } };
+  return { items, settings: { grok: choice.grok, compact: data.settings?.compact === true, robot: data.settings?.robot !== false, apps: choice.apps, defaultApp: choice.defaultApp, pillPlace: place, chatSort: chatSort(data.settings?.chatSort), defaultBrowser: keptDefaultBrowser(data.settings?.defaultBrowser), ...(Number.isFinite(windowX) && Number.isFinite(windowY) ? { windowX, windowY } : {}), ...(Number.isFinite(windowPhysicalX) && Number.isFinite(windowPhysicalY) ? { windowPhysicalX, windowPhysicalY } : {}) } };
 }
 
 /** Where this page reads and writes. Chosen once; a later save does not switch stores. */
@@ -200,7 +201,12 @@ export function watchWorkspace(onChange: (change: WorkspaceChange) => void): () 
   return () => { stopped = true; clearInterval(timer); };
 }
 
-export async function openDestination(url: string) {
-  if(isTauri()) await invoke('open_url',{url});
-  else { const link=document.createElement('a'); link.href=url; link.target='_blank'; link.rel='noopener noreferrer'; link.click(); }
+export async function openDestination(url: string, browser = '') {
+  if(isTauri()){
+    if(browser) return await invoke<{ browser: string; fallback: string | null; warning: string | null }>('open_in_browser',{url,browser});
+    await invoke('open_url',{url});
+    return { browser: 'system default', fallback: null, warning: null };
+  }
+  const link=document.createElement('a'); link.href=url; link.target='_blank'; link.rel='noopener noreferrer'; link.click();
+  return { browser: '', fallback: null, warning: null };
 }

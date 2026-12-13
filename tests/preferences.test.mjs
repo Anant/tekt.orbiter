@@ -30,7 +30,7 @@ test('preferences follow setup order: pairing, connection, providers, sync, then
   assert.deepEqual(groups.find(group => group.id === 'connection').controls.map(control => control.label), ['Check and repair', 'Copy connection JSON', 'Copy MCP URL']);
   assert.deepEqual(groups.find(group => group.id === 'sync').controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
   assert.deepEqual(groups.find(group => group.id === 'advanced').controls.map(control => control.label), ['Check now']);
-  assert.deepEqual(groups.find(group => group.id === 'behavior').controls.map(control => control.label), ['Move the pill']);
+  assert.deepEqual(groups.find(group => group.id === 'behavior').controls.map(control => control.label), ['Move the pill', 'Default browser']);
   assert.deepEqual(groups.find(group => group.id === 'appearance').controls.map(control => control.label), ['3D robot']);
   assert.equal(groups.some(group => group.controls.some(control => control.id === 'sync' || control.note === 'Coming soon')), false);
 });
@@ -45,7 +45,7 @@ test('the panel has no dead Sync or Show Grok control', () => {
   assert.equal(panel.includes('aria-expanded'), true);
   assert.equal(panel.includes('settingsTabKey'), true);
   assert.equal(panel.includes('title(id)'), true);
-  for (const label of ['Re-sync now', 'Check now', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill']) {
+  for (const label of ['Re-sync now', 'Check now', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill', 'Default browser']) {
     assert.equal(panel.includes(label), true, label);
   }
   assert.equal(panel.includes('PILL_PLACES.map'), true);
@@ -72,6 +72,9 @@ test('sync cannot be activated, and the other controls follow the service', () =
   assert.equal(controlEnabled('robot', { ready: true }), true);
   assert.equal(controlEnabled('pill-place', {}), false);
   assert.equal(controlEnabled('pill-place', { ready: true }), true);
+  assert.equal(controlEnabled('default-browser', {}), false);
+  assert.equal(controlEnabled('default-browser', { native: true }), false);
+  assert.equal(controlEnabled('default-browser', { ready: true }), true);
   assert.equal(controlEnabled('copy-url', {}), false);
   assert.equal(controlEnabled('copy-connection', { native: true }), false);
   assert.equal(controlEnabled('copy-url', { native: true, service: true }), true);
