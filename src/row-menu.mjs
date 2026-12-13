@@ -1,12 +1,57 @@
-/** Right-click actions for a saved chat or project. Pin is the extra one: it is already a row control. */
+/** Right-click actions for a saved chat or project. Pin is the extra one: it is already a row control.
+ *  Open in… is the per-item browser. It stays closed until asked, then lists the same options as
+ *  the Default browser setting. */
 export function rowMenu(item) {
   const link = typeof item?.url === 'string' ? item.url : '';
   return [
     { id: 'copy-name', label: 'Copy name', text: item?.title || '' },
     { id: 'copy-link', label: 'Copy link', text: link, disabled: !link },
     { id: 'open', label: 'Go to source', disabled: !link },
+    { id: 'open-in', label: 'Open in…', disabled: !link, opens: true },
     { id: 'pin', label: item?.pinned ? 'Unpin' : 'Pin' },
   ];
+}
+
+/** One row per option from `defaultBrowserOptions`. `browser` is `''` for the system default.
+ *  The preview cannot launch a named browser, so those choices are disabled there. */
+export function openInChoices(options, { native = true } = {}) {
+  return (options || []).filter(option => option && typeof option.label === 'string').map(option => {
+    const browser = option.id || '';
+    const preview = !native && !!browser;
+    return {
+      id: `open-in:${browser || 'system'}`,
+      label: option.label,
+      browser,
+      choice: true,
+      disabled: preview,
+      title: preview ? 'A chosen browser opens from the desktop app. This preview opens in this browser.' : '',
+    };
+  });
+}
+
+/**
+ * The menu as shown. Choices sit under Open in… only while that list is open, and only when the link exists.
+ * @param {any} item
+ * @param {{ openIn?: boolean, native?: boolean, options?: { id?: string, label?: string }[] }} [state]
+ * @returns {{ id: string, label: string, text?: string, disabled?: boolean, opens?: boolean, choice?: boolean, browser?: string, title?: string }[]}
+ */
+export function menuActions(item, state = {}) {
+  const openIn = !!state.openIn;
+  const options = Array.isArray(state.options) ? state.options : [];
+  const actions = rowMenu(item);
+  if (!openIn) return actions;
+  const at = actions.findIndex(action => action.id === 'open-in');
+  if (at < 0 || actions[at].disabled) return actions;
+  return [...actions.slice(0, at + 1), ...openInChoices(options, { native: state.native !== false }), ...actions.slice(at + 1)];
+}
+
+/** Width and height for `menuPosition`. A short window caps the height so the list can scroll. */
+export function menuBox(rows, windowHeight) {
+  const count = Math.max(1, Number(rows) || 1);
+  const full = Math.max(168, 12 + count * 32);
+  const room = Number(windowHeight);
+  const limit = room > 16 ? Math.max(96, room - 16) : full;
+  return { width: 220, height: Math.min(full, limit) };
 }
 
 /** The control Tab should land on once the menu has closed. The menu's own items are not in `elements`. */

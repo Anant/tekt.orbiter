@@ -18,7 +18,20 @@ commands:
       Reads stored JSON inside the storage lock and keeps any entry the window neither sent nor
       names in `removed`, then re-applies the size limit. This is what stops a window save from
       overwriting a concurrent service write. See knowledge principle 7.
-  open_url:         { args: { url }, behaviour: validated against provider hosts, then opened in the default browser }
+  open_url:         { args: { url }, behaviour: validated against provider hosts, then opened in the system default browser. The window calls this when the saved default browser is the system default, or when that choice can no longer be launched. }
+  installed_browsers: { returns: "{ name }[]", purpose: browsers this computer can launch, names only }
+  source_browsers:
+    returns: "{ id, name, profile }[]"
+    purpose: >
+      Source browsers Link recorded for indexed items. Pairing keys are not included.
+      A chat with no row is absent. The window does not guess. The list is empty when
+      the table does not exist yet, and reading it does not create the table.
+  open_in_browser:
+    args: { url, browser: "a name, or { name, profile }" }
+    behaviour: >
+      Same URL check as open_url, then the named browser. A browser that is not installed
+      opens in the system default, and the result says which one was missing. The URL is one
+      argument. macOS launches the browser binary so a profile flag is not dropped.
   open_folder:      { args: { folder }, behaviour: reveal a local path }
   pick_folder:      { returns: path or null, behaviour: native folder picker }
   export_backup:    { behaviour: write the workspace to a file the user chooses }
@@ -28,7 +41,17 @@ commands:
   start_pairing:    { returns: seconds, behaviour: open the pairing window }
   stop_pairing:     {}
   unpair_browsers:  { behaviour: new token, every browser must pair again }
-  connect_claude_desktop: { behaviour: stdio MCP entry in Claude Desktop's config; the pairing token is not written }
+  check_claude_desktop:
+    returns: "{ status, changed, path, backup, message }"
+    behaviour: >
+      Reads Claude Desktop's config and does not write it. status is missing, valid, stale, or
+      malformed. The pairing token is not returned.
+  connect_claude_desktop:
+    returns: "{ status, changed, path, backup, message }"
+    behaviour: >
+      Check and repair of the stdio MCP entry. A timestamped backup is written before any change.
+      A valid entry is left unchanged. A malformed file is left unchanged and no backup is written.
+      The pairing token is not written. Other MCP clients are not written.
   mcp_link:
     returns: "{ url, connection }"
     behaviour: >
@@ -40,6 +63,7 @@ events_emitted:
   open-launcher: shortcut or tray asked for the finder
   move-pill:     the move shortcut asked the window to place the pill; the window saves the new position the same way a drag does
   chats-added:   items the service added or re-linked, so the window merges rather than re-reads
+  source-browsers-changed: Link stored a source browser for at least one indexed item
 ```
 
 ## Companion service
@@ -52,11 +76,27 @@ routes:
     auth: inside the pairing window only
     callers_allowed: [Extension, Headless]
     returns: the token
-    note: a web-page caller is refused even with the correct token
+    note: >
+      a web-page caller is refused even with the correct token. An optional
+      `sourceBrowser` query value (a browser name, or JSON `{ name, profile }`) is
+      stored for that paired browser. Absent, pairing is unchanged. An optional
+      `browser` query value (`{ "name": "Brave" }`, or a plain name) is the browser
+      Orbiter Link itself is running in. It is stored as `paired.kind` and shown in
+      Connect. A missing `browser` is not guessed. It does not write `source_browsers`.
   POST /chats:
     auth: token + extension-or-headless caller
-    body: "{ items: [...] } or a single item"
+    body: "{ items: [...] } or a single item. Optional sourceBrowser on the body or on an item."
     returns: "{ added, linked, skipped, rejected }"
+    note: >
+      sourceBrowser is stored per item id in source_browsers, not on the item row.
+      A missing field does not guess a browser. An item with no row reads as unknown.
+      Link sends `sourceBrowser: { name }` on this body when it could name itself.
+      That is the same name as the `browser` query, and it is not a profile.
+      The query alone still does not write an item row. A write emits
+      `source-browsers-changed` so the window can read the list.
+      Link also sends `browser` (`{ "name" }`) on this route and on /apps, /search,
+      and /renames, so a browser that paired before the report existed is named
+      on its next call. `/health` does not carry it.
 caller_classification:
   Extension: an extension origin
   Headless:  no Origin header — the shape Firefox sends once the host permission is held

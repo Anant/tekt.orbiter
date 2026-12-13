@@ -1,6 +1,6 @@
 // Saves the current conversation into Orbiter's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
-import { api, ORBIT_ORIGINS, findOrbit, readApps, searchChats, sendChats, stored } from './orbit.js';
+import { api, ORBIT_ORIGINS, findOrbit, linkUrl, readApps, searchChats, sendChats, stored } from './orbit.js';
 import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannersFor } from './providers.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps } from './open.js';
@@ -249,7 +249,7 @@ connectButton.addEventListener('click', async () => {
 pairButton.addEventListener('click', async () => {
   pairButton.disabled = true;
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/pair`, { signal: AbortSignal.timeout(8000) });
+    const response = await fetch(await linkUrl(port, '/pair'), { signal: AbortSignal.timeout(8000) });
     const body = await bodyOf(response);
     if (!response.ok) throw Error(body.error || 'Orbiter refused to pair.');
     if (typeof body.token !== 'string' || !body.token) throw Error('Orbiter did not return a pairing token.');

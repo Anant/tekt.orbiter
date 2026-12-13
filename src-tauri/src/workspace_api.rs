@@ -681,6 +681,38 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_browser_change_keeps_the_ones_this_window_did_not_touch() {
+        let baseline = serde_json::json!({
+            "items": [],
+            "settings": {
+                "providerBrowsers": { "chatgpt": "Chrome", "grok": "Firefox" },
+                "robot": true
+            }
+        });
+        let local = serde_json::json!({
+            "items": [],
+            "settings": {
+                "providerBrowsers": { "grok": "Firefox" },
+                "robot": true
+            }
+        });
+        let fresh = serde_json::json!({
+            "items": [],
+            "settings": {
+                "providerBrowsers": { "chatgpt": "Chrome", "grok": "Firefox", "gemini": "Safari" },
+                "robot": true
+            }
+        });
+        let merged = merge_document(&baseline, &local, &fresh, &[]);
+        assert!(merged["settings"]["providerBrowsers"]
+            .get("chatgpt")
+            .is_none());
+        assert_eq!(merged["settings"]["providerBrowsers"]["grok"], "Firefox");
+        assert_eq!(merged["settings"]["providerBrowsers"]["gemini"], "Safari");
+        assert!(merged["settings"].get("robot").is_none());
+    }
+
+    #[test]
     fn a_pairing_token_is_not_a_write_id() {
         let token = "ab".repeat(32);
         assert_eq!(token.len(), 64);

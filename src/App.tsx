@@ -12,8 +12,11 @@ import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, pairBadgeVisible } from './pair-b
 import { anchorOf, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from './placement.mjs';
 import { dismissEscape, escapeStep, filterWantsFocus, focusFilter, searchScopeShortcut } from './focus.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
-import { menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mjs';
+import { menuActions, menuBox, menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mjs';
 import { countIndex, itemsAfterResync, writeClipboard } from './preference-groups.mjs';
+import { defaultBrowserOptions, keptDefaultBrowser, launchStatus, openFailure, openingBrowser, withProviderBrowser } from './default-browser.mjs';
+import { sourceMap } from './source-browser.mjs';
+import BrowserMark from './browser-mark';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, type Data } from './storage';
 import Preferences from './Preferences';
 import { APP_VERSION, MANIFEST_CHECK_MS, UPDATE_ENDPOINT, UPDATE_INTERVAL_MS, explicitUpdateFailure, extensionOffer, updateFailure, withTimeout } from './updates.mjs';
@@ -48,7 +51,7 @@ const describeItems = (items: Item[]) => {
   ].filter(Boolean);
   return parts.join(' and ') || 'nothing';
 };
-type ServiceInfo = { port: number; pairing_seconds: number; paired: { origin: string; label: string; paired_at: number; last_seen: number }[] };
+type ServiceInfo = { port: number; pairing_seconds: number; paired: { origin: string; label: string; kind?: string; paired_at: number; last_seen: number }[] };
 type IndexStatus = { chats: number; projects: number; last_import: number | null };
 
 export default function App() {
@@ -79,7 +82,7 @@ export default function App() {
   const declinedExtension=useRef('');
   const [project,setProject]=useState<Item|null>(null);
   const [remove,setRemove]=useState<string|null>(null);
-  const [menu,setMenu]=useState<{x:number;y:number;id:string}|null>(null);
+  const [menu,setMenu]=useState<{x:number;y:number;id:string;openIn?:boolean;rows:number}|null>(null);
   const menuOpener=useRef<HTMLElement|null>(null);
   const menuPopup=useRef<HTMLDivElement>(null);
   const [loadingError,setLoadingError]=useState(false);
@@ -88,6 +91,13 @@ export default function App() {
   const drag=useRef<{x:number;y:number;moved:boolean}|null>(null);
   const [caps,setCaps]=useState<{os:string;session?:string;shortcut_label:string;tray:boolean;shortcut:boolean;move_shortcut?:boolean;move_shortcut_label?:string}|null>(null);
   const [service,setService]=useState<ServiceInfo|null>(null);
+  const [installedBrowsers,setInstalledBrowsers]=useState<string[]>([]);
+  const [installedKnown,setInstalledKnown]=useState(false);
+  const [sources,setSources]=useState<Record<string,{name:string;profile:string;label:string}>>({});
+  const sourcesTold=useRef(false);
+  const installSeq=useRef(0);
+  const installKnownRef=useRef(false);
+  const installTold=useRef(false);
   const [index,setIndex]=useState<IndexStatus|null>(null);
   const [indexError,setIndexError]=useState('');
   const [version,setVersion]=useState(APP_VERSION);
@@ -150,7 +160,8 @@ export default function App() {
     const onKey=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeMenuRef.current(true);}};
     const place=()=>setMenu(current=>{
       if(!current)return current;
-      const at=menuPosition(current.x,current.y,window.innerWidth,window.innerHeight);
+      const box=menuBox(current.rows,window.innerHeight);
+      const at=menuPosition(current.x,current.y,window.innerWidth,window.innerHeight,box.width,box.height);
       if(at.x===current.x&&at.y===current.y)return current;
       return {...current,...at};
     });
@@ -161,8 +172,13 @@ export default function App() {
   },[menu]);
   useEffect(()=>{
     if(!menu)return;
-    menuPopup.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
-  },[menu?.id]);
+    const root=menuPopup.current;
+    const target=menu.openIn
+      ?root?.querySelector<HTMLButtonElement>('[data-choice]')
+      :root?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView({block:'nearest'});
+  },[menu?.id,menu?.openIn]);
   useEffect(()=>{loadData().then(value=>{setData(value);setReady(true);}).catch(()=>{setLoadingError(true);setNotice('Could not read saved data. Reload to try again; saving is paused.');});},[]);
   useEffect(()=>{
     if(!ready) return;
@@ -629,6 +645,40 @@ export default function App() {
     }finally{setUpdating(false);}
   };
   useEffect(()=>{if(native)void refreshService().catch(()=>{});},[]);
+  const loadInstalled=()=>{
+    if(!native)return;
+    const seq=++installSeq.current;
+    void invoke<{name:string}[]>('installed_browsers').then(list=>{
+      if(seq!==installSeq.current)return;
+      setInstalledBrowsers((Array.isArray(list)?list:[]).map(browser=>browser?.name).filter((name):name is string=>!!name));
+      installKnownRef.current=true;
+      setInstalledKnown(true);
+    }).catch(error=>{
+      if(seq!==installSeq.current||installKnownRef.current||installTold.current)return;
+      installTold.current=true;
+      const message=error instanceof Error&&error.message?error.message:typeof error==='string'?error:'';
+      setNotice(message?`Could not list installed browsers: ${message}`:'Could not list installed browsers.');
+    });
+  };
+  useEffect(()=>{loadInstalled();},[native]);
+  useEffect(()=>{
+    if(!native)return;
+    const pull=()=>{
+      void invoke<Array<{id?:string;name?:string;profile?:string}>>('source_browsers').then(rows=>{
+        setSources(sourceMap(rows));
+      }).catch(error=>{
+        if(sourcesTold.current)return;
+        sourcesTold.current=true;
+        const message=error instanceof Error&&error.message?error.message:typeof error==='string'?error:'';
+        setNotice(message?`Could not read which browser indexed each chat: ${message}`:'Could not read which browser indexed each chat.');
+      });
+    };
+    pull();
+    const subscription=listen('source-browsers-changed',()=>pull());
+    return()=>{void subscription.then(unlisten=>unlisten());};
+  },[]);
+  // A browser installed while Orbiter is open is not in the startup list.
+  useEffect(()=>{if(native&&expanded&&view==='settings')loadInstalled();},[native,expanded,view]);
   useEffect(()=>{
     if(pairing<=0)return;
     // Counts the pairing window down so the panel never claims to be open longer than it is.
@@ -650,11 +700,30 @@ export default function App() {
     if(filter==='all')return;
     if(!filterApps(data.settings, data.items).some(provider=>provider.id===filter))setFilter('all');
   },[filter,data.settings,data.items]);
-  const tryOpen=async(url:string)=>{try{await openDestination(url);}catch{setNotice('Could not open the link. Check your default browser.');}};
-  const openLink=async(raw:string,provider:string)=>{
+  const openChosen=async(url:string,browser:string)=>{
+    // The saved name is launched every time. Detection runs then, so a browser
+    // installed after startup is not skipped because an older list lacked it.
+    // The preview has no launcher. A named choice would otherwise open here and look like it worked.
+    if(!native&&browser){
+      setNotice(`${browser} opens from the desktop app, so this preview opens in this browser.`);
+      try{await openDestination(url,'');}catch(error){setNotice(openFailure(error));}
+      return;
+    }
+    try{
+      const opened=await openDestination(url,browser);
+      const status=launchStatus(browser,service?.paired??[],opened);
+      if(status)setNotice(status);
+    }catch(error){setNotice(openFailure(error));}
+  };
+  const tryOpen=async(url:string,provider='')=>{
+    await openChosen(url,openingBrowser(data.settings,provider));
+  };
+  const openLink=async(raw:string,provider:string,explicit?:string)=>{
     const url=validateChatUrl(raw,provider);
     if(!url){setNotice('This link does not match its service.');return false;}
-    await tryOpen(url); return true;
+    const browser=explicit===undefined?openingBrowser(data.settings,provider):keptDefaultBrowser(explicit);
+    await openChosen(url,browser);
+    return true;
   };
   const openItem=async(item:Item)=>{
     if(item.type==='project'){setProject(item);return;}
@@ -713,7 +782,20 @@ export default function App() {
   const linked=data.items.filter(i=>i.type==='chat'&&i.projectId===project?.id);
   const openRowMenu=(item:Item,x:number,y:number,opener:HTMLElement|null)=>{
     menuOpener.current=opener;
-    setMenu({...menuPosition(x,y,window.innerWidth,window.innerHeight),id:item.id});
+    const rows=rowMenu(item).length;
+    const box=menuBox(rows,window.innerHeight);
+    setMenu({...menuPosition(x,y,window.innerWidth,window.innerHeight,box.width,box.height),id:item.id,rows});
+  };
+  const toggleOpenIn=(item:Item)=>{
+    setMenu(current=>{
+      if(!current)return current;
+      const openIn=!current.openIn;
+      const options=defaultBrowserOptions({paired:service?.paired??[],installed:installedBrowsers,selected:data.settings.defaultBrowser});
+      const rows=menuActions(item,{openIn,options,native}).length;
+      const box=menuBox(rows,window.innerHeight);
+      const at=menuPosition(current.x,current.y,window.innerWidth,window.innerHeight,box.width,box.height);
+      return {...current,...at,openIn,rows};
+    });
   };
   return <div className={`${native?`app native${layout==='normal'?'':layout==='tiny'?' compact tiny':' compact'}`:'app browser'}${data.settings.robot?'':' flat'}`}>
     {native&&<div className="resize-grips">{RESIZE_GRIPS.map(grip=><button key={grip.edge} type="button" className={`resize-grip edge-${grip.edge}${grip.corner?' is-corner':''}`} aria-label={grip.label} title={grip.label} onMouseDown={event=>{if(event.button!==0)return;event.preventDefault();event.stopPropagation();startResize(grip.direction);}}/>)}</div>}
@@ -725,15 +807,15 @@ export default function App() {
         <div className="panel-heading"><div><div className="eyebrow">{project?'PROJECT SPACE':view==='settings'?'MAKE IT YOURS':view==='new'?'PICK YOUR NEXT CONVERSATION':'PICK UP WHERE YOU LEFT OFF'}</div><h2>{project?project.title:view==='new'?'Where shall we begin?':view==='find'?'Find your work.':view==='projects'?'Your project spaces.':'Preferences.'}</h2></div><button className="icon-button" aria-label="Collapse panel" onClick={()=>setExpanded(false)}><Minimize2 size={17}/></button></div>
         <div className="panel-body">
         {!ready&&<div className="inline-error">{loadingError?'Saved data could not be loaded. Reload before making changes.':'Loading your workspace…'}</div>}
-        {project?<div className="project-detail"><button className="text-button" onClick={()=>setProject(null)}><ArrowLeft size={14}/> All projects</button><p>{project.note||'A home for related chats and coding work.'}</p>{project.folder&&<div className="folder-path"><Folder size={16}/><span>{project.folder}</span>{native&&<button className="icon-button" aria-label="Open project folder" onClick={()=>void invoke('open_folder',{folder:project.folder}).catch(()=>setNotice('Could not open this folder.'))}><ArrowUpRight size={15}/></button>}</div>}<div className="project-actions"><button className="primary-button" onClick={()=>showAdd('chat')} disabled={!ready}><Plus size={15}/> Add related chat</button>{project.url&&<button className="outline-button" onClick={()=>void openLink(project.url,project.provider)}><ArrowUpRight size={15}/> Open {isBot(project)?'bot':'project'}</button>}{['codex','claude-code'].includes(project.provider)&&<button className="outline-button" disabled={busy} onClick={()=>void launchCode(project.provider,project.folder)}><Terminal size={15}/> Open coding tool</button>}</div><div className="section-label">RELATED CHATS <span>{linked.length}</span></div><div className="results">{linked.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!linked.length&&<div className="empty compact-empty">No chats linked yet. Add a chat to keep this project together.</div>}</div></div>
-        :view==='new'?<><p className="panel-description">Choose a tool. Continue with your own signed-in account.</p><div className="provider-grid">{shown.map(provider=><div className={`provider-card${provider.id===chosen?' is-default':''}`} key={provider.id}><button className="provider-launch" onClick={()=>void tryOpen(provider.url)}><ProviderMark id={provider.id}/><span><strong>{provider.name}</strong><small>{provider.id===chosen?'Default · new conversation':'New conversation'}</small></span><ArrowUpRight size={16}/></button>{provider.kind==='code'&&<button className="local-launch" disabled={busy} onClick={()=>void launchCode(provider.id,'')}><Terminal size={12}/> {native?'Open local terminal':'Local tool · desktop app'}</button>}</div>)}</div><div className="save-callout"><span><MessageSquare size={19}/><span><strong>Already have a conversation?</strong><small>Save its link so you can find it again.</small></span></span><button className="icon-button" aria-label="Save a chat link" disabled={!ready} onClick={()=>showAdd('chat')}><Plus size={19}/></button></div><div className="account-note"><ShieldCheck size={14}/> No API keys. Provider usage limits still apply.</div></>
-        :view==='settings'?<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>
-        :<><div className="search-box"><Search size={18}/><input ref={searchRef} aria-label="Search saved chats, projects, and bots" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats…':scope==='bot'?'Search bots…':'Search saved chats, projects, and bots…'} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={event=>{if(event.key==='Escape')onEscapeRef.current(event.nativeEvent);}}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div><div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P'],['bot','Bots',mac?'⌘⇧B':'Ctrl Shift B']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="scope-switch" role="group" aria-label="Sort chats">{([['recent','Recent','Most recently updated first'],['alpha','Alphabetical','Alphabetical by title']] as const).map(([id,label,hint])=><button key={id} type="button" className={sort===id?'active':''} aria-pressed={sort===id} title={hint} onClick={()=>setData(d=>d.settings.chatSort===id?d:{...d,settings:{...d.settings,chatSort:id}})}>{label}</button>)}</div><div className="section-label">{query?'RESULTS':scope==='project'?'PROJECTS':scope==='chat'?'CHATS':scope==='bot'?'BOTS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:scope==='bot'?<Bot size={26}/>:<Search size={26}/>}</span><strong>{query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':scope==='bot'?'Room for the bots you use.':'Your work starts here.'}</strong><p>{emptyDetail(view,Boolean(query)||filter!=='all',scope)}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="panel-tail"><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div><div className="apps-section"><div className="section-label">APPS</div><div className="filters" role="group" aria-label="Apps"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{filters.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}><ProviderMark id={p.id} size={12}/>{p.name}</button>)}</div></div></div></>}
+        {project?<div className="project-detail"><button className="text-button" onClick={()=>setProject(null)}><ArrowLeft size={14}/> All projects</button><p>{project.note||'A home for related chats and coding work.'}</p>{project.folder&&<div className="folder-path"><Folder size={16}/><span>{project.folder}</span>{native&&<button className="icon-button" aria-label="Open project folder" onClick={()=>void invoke('open_folder',{folder:project.folder}).catch(()=>setNotice('Could not open this folder.'))}><ArrowUpRight size={15}/></button>}</div>}<div className="project-actions"><button className="primary-button" onClick={()=>showAdd('chat')} disabled={!ready}><Plus size={15}/> Add related chat</button>{project.url&&<button className="outline-button" onClick={()=>void openLink(project.url,project.provider)}><ArrowUpRight size={15}/> Open {isBot(project)?'bot':'project'}</button>}{['codex','claude-code'].includes(project.provider)&&<button className="outline-button" disabled={busy} onClick={()=>void launchCode(project.provider,project.folder)}><Terminal size={15}/> Open coding tool</button>}</div><div className="section-label">RELATED CHATS <span>{linked.length}</span></div><div className="results">{linked.map(item=><SavedRow item={item} source={sources[item.id]} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!linked.length&&<div className="empty compact-empty">No chats linked yet. Add a chat to keep this project together.</div>}</div></div>
+        :view==='new'?<><p className="panel-description">Choose a tool. Continue with your own signed-in account.</p><div className="provider-grid">{shown.map(provider=><div className={`provider-card${provider.id===chosen?' is-default':''}`} key={provider.id}><button className="provider-launch" onClick={()=>void tryOpen(provider.url,provider.id)}><ProviderMark id={provider.id}/><span><strong>{provider.name}</strong><small>{provider.id===chosen?'Default · new conversation':'New conversation'}</small></span><ArrowUpRight size={16}/></button>{provider.kind==='code'&&<button className="local-launch" disabled={busy} onClick={()=>void launchCode(provider.id,'')}><Terminal size={12}/> {native?'Open local terminal':'Local tool · desktop app'}</button>}</div>)}</div><div className="save-callout"><span><MessageSquare size={19}/><span><strong>Already have a conversation?</strong><small>Save its link so you can find it again.</small></span></span><button className="icon-button" aria-label="Save a chat link" disabled={!ready} onClick={()=>showAdd('chat')}><Plus size={19}/></button></div><div className="account-note"><ShieldCheck size={14}/> No API keys. Provider usage limits still apply.</div></>
+        :view==='settings'?<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} installed={installedBrowsers} installedKnown={installedKnown} onBrowser={browser=>setData(d=>{const next=keptDefaultBrowser(browser);return d.settings.defaultBrowser===next?d:{...d,settings:{...d.settings,defaultBrowser:next}};})} onProviderBrowser={(provider,browser)=>setData(d=>{const next=withProviderBrowser(d.settings.providerBrowsers,provider,browser);return JSON.stringify(next)===JSON.stringify(d.settings.providerBrowsers)?d:{...d,settings:{...d.settings,providerBrowsers:next}};})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>
+        :<><div className="search-box"><Search size={18}/><input ref={searchRef} aria-label="Search saved chats, projects, and bots" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats…':scope==='bot'?'Search bots…':'Search saved chats, projects, and bots…'} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={event=>{if(event.key==='Escape')onEscapeRef.current(event.nativeEvent);}}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div><div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P'],['bot','Bots',mac?'⌘⇧B':'Ctrl Shift B']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="scope-switch" role="group" aria-label="Sort chats">{([['recent','Recent','Most recently updated first'],['alpha','Alphabetical','Alphabetical by title']] as const).map(([id,label,hint])=><button key={id} type="button" className={sort===id?'active':''} aria-pressed={sort===id} title={hint} onClick={()=>setData(d=>d.settings.chatSort===id?d:{...d,settings:{...d.settings,chatSort:id}})}>{label}</button>)}</div><div className="section-label">{query?'RESULTS':scope==='project'?'PROJECTS':scope==='chat'?'CHATS':scope==='bot'?'BOTS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} source={sources[item.id]} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:scope==='bot'?<Bot size={26}/>:<Search size={26}/>}</span><strong>{query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':scope==='bot'?'Room for the bots you use.':'Your work starts here.'}</strong><p>{emptyDetail(view,Boolean(query)||filter!=='all',scope)}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="panel-tail"><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div><div className="apps-section"><div className="section-label">APPS</div><div className="filters" role="group" aria-label="Apps"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{filters.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}><ProviderMark id={p.id} size={12}/>{p.name}</button>)}</div></div></div></>}
         </div>
         <footer className="panel-footer"><span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span><span>{data.items.length} saved <span className="footer-divider">/</span> <button onClick={()=>navigate('settings')}>Settings</button></span></footer>
       </section>}
       {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. <button className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
-      {menu&&(()=>{const item=data.items.find(entry=>entry.id===menu.id);if(!item)return null;const actions=rowMenu(item);return <div ref={menuPopup} className="row-menu" role="menu" style={{left:menu.x,top:menu.y}} onMouseDown={event=>event.stopPropagation()} onBlur={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;closeRowMenu(false);}} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeRowMenu(true);return;}if(event.key==='Tab'){event.preventDefault();const opener=menuOpener.current;closeRowMenu(false);const tabbables=[...document.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])')].filter(el=>el.tabIndex>=0&&!el.hidden);(tabNeighbor(opener,tabbables,event.shiftKey)||opener)?.focus();return;}const buttons=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];const index=nextMenuIndex(actions,buttons.indexOf(document.activeElement as HTMLButtonElement),event.key);if(index===null)return;event.preventDefault();buttons[index]?.focus();}}>{actions.map(action=><button key={action.id} type="button" role="menuitem" tabIndex={-1} disabled={!!action.disabled} onClick={()=>{closeRowMenu(true);if(action.id==='copy-name'||action.id==='copy-link'){void writeClipboard(action.text||'').then(()=>setNotice('Copied.')).catch(()=>setNotice('Could not copy that.'));}else if(action.id==='open'){void openLink(item.url,item.provider);}else if(action.id==='pin'){updateItems(items=>items.map(entry=>entry.id===item.id?{...entry,pinned:!entry.pinned}:entry));}}}>{action.label}</button>)}</div>;})()}
+      {menu&&(()=>{const item=data.items.find(entry=>entry.id===menu.id);if(!item)return null;const options=defaultBrowserOptions({paired:service?.paired??[],installed:installedBrowsers,selected:data.settings.defaultBrowser});const actions=menuActions(item,{openIn:!!menu.openIn,options,native});const box=menuBox(actions.length,window.innerHeight);return <div ref={menuPopup} className="row-menu" role="menu" style={{left:menu.x,top:menu.y,maxHeight:box.height}} onMouseDown={event=>event.stopPropagation()} onBlur={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;closeRowMenu(false);}} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeRowMenu(true);return;}if(event.key==='Tab'){event.preventDefault();const opener=menuOpener.current;closeRowMenu(false);const tabbables=[...document.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])')].filter(el=>el.tabIndex>=0&&!el.hidden);(tabNeighbor(opener,tabbables,event.shiftKey)||opener)?.focus();return;}const buttons=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];const active=buttons.indexOf(document.activeElement as HTMLButtonElement);if(event.key==='ArrowRight'&&actions[active]?.id==='open-in'){event.preventDefault();toggleOpenIn(item);return;}if(event.key==='ArrowLeft'&&menu.openIn){event.preventDefault();toggleOpenIn(item);return;}const index=nextMenuIndex(actions,active,event.key);if(index===null)return;event.preventDefault();buttons[index]?.focus({preventScroll:true});buttons[index]?.scrollIntoView({block:'nearest'});}}>{actions.map(action=><button key={action.id} type="button" role="menuitem" tabIndex={-1} disabled={!!action.disabled} title={action.title||undefined} data-choice={action.choice?'' :undefined} data-open-in={action.id==='open-in'?'' :undefined} className={action.choice?'is-choice':undefined} onClick={()=>{if(action.id==='open-in'){toggleOpenIn(item);return;}closeRowMenu(true);if(action.id==='copy-name'||action.id==='copy-link'){void writeClipboard(action.text||'').then(()=>setNotice('Copied.')).catch(()=>setNotice('Could not copy that.'));}else if(action.id==='open'){void openLink(item.url,item.provider);}else if(action.choice){void openLink(item.url,item.provider,action.browser||'');}else if(action.id==='pin'){updateItems(items=>items.map(entry=>entry.id===item.id?{...entry,pinned:!entry.pinned}:entry));}}}>{action.label}</button>)}</div>;})()}
       {notice&&<div className="toast" role="status"><span>{notice}{fallback&&<> <button className="text-button" onClick={()=>{void tryOpen(fallback);setNotice('');setFallback('');}}>Open web version <ArrowUpRight size={12}/></button></>}</span><button className="icon-button" aria-label="Dismiss message" onClick={()=>{setNotice('');setFallback('');}}><X size={14}/></button></div>}
     </main>
     {!native&&<footer className="page-footer"><span>Built to stay out of your way.</span><span>LOCAL FIRST <span>·</span> SUBSCRIPTION FRIENDLY</span></footer>}
@@ -743,10 +825,11 @@ export default function App() {
   </div>;
 }
 
-function SavedRow({item,onOpen,onPin,onDelete,onMenu}:{item:Item;onOpen:(item:Item)=>void;onPin:(id:string)=>void;onDelete:(id:string)=>void;onMenu:(item:Item,x:number,y:number,opener:HTMLElement|null)=>void}){
+function SavedRow({item,source,onOpen,onPin,onDelete,onMenu}:{item:Item;source?:{name:string;profile:string;label:string};onOpen:(item:Item)=>void;onPin:(id:string)=>void;onDelete:(id:string)=>void;onMenu:(item:Item,x:number,y:number,opener:HTMLElement|null)=>void}){
   const provider=providers.find(p=>p.id===item.provider);
   const bot=isBot(item);
   const markId=bot&&item.provider==='grok'?'grok-bot':provider?.id;
   const kind=item.type==='project'?(bot?'Bot':'Project'):'Saved chat';
-  return <div className="result-row" onContextMenu={event=>{event.preventDefault();const row=event.currentTarget;const active=document.activeElement instanceof HTMLElement&&row.contains(document.activeElement)?document.activeElement:row.querySelector<HTMLElement>('.result-main');onMenu(item,event.clientX,event.clientY,active);}}><button className="result-main" onClick={()=>onOpen(item)}><span className={`item-icon ${item.type}`} style={{color:provider?.color}}>{item.type==='project'?bot?<Bot size={18}/>:<Folder size={18}/>:<MessageSquare size={18}/>}</span><span><strong>{item.title}</strong><small>{markId&&<ProviderMark id={markId} size={11}/>}<span>{provider?.name} · {kind}{item.note&&` · ${item.note}`}</span></small></span><ChevronRight size={16}/></button><button className={`icon-button ${item.pinned?'pinned':''}`} aria-label={`${item.pinned?'Unpin':'Pin'} ${item.title}`} onClick={()=>onPin(item.id)}><Pin size={14}/></button><button className="icon-button delete" aria-label={`Delete ${item.title}`} onClick={()=>onDelete(item.id)}><Trash2 size={14}/></button></div>;
+  const indexed=source?.name?source:null;
+  return <div className="result-row" onContextMenu={event=>{event.preventDefault();const row=event.currentTarget;const active=document.activeElement instanceof HTMLElement&&row.contains(document.activeElement)?document.activeElement:row.querySelector<HTMLElement>('.result-main');onMenu(item,event.clientX,event.clientY,active);}}><button className="result-main" onClick={()=>onOpen(item)}><span className={`item-icon ${item.type}`} style={{color:provider?.color}}>{item.type==='project'?bot?<Bot size={18}/>:<Folder size={18}/>:<MessageSquare size={18}/>}</span><span><strong>{item.title}</strong><small>{markId&&<ProviderMark id={markId} size={11}/>}<span>{provider?.name} · {kind}{indexed?` · ${indexed.label}`:''}{item.note&&` · ${item.note}`}</span></small></span>{indexed&&<span className="browser-mark source-mark" role="img" title={`Indexed in ${indexed.label}`} aria-label={`Indexed in ${indexed.label}`}><BrowserMark name={indexed.name}/></span>}<ChevronRight size={16}/></button><button className={`icon-button ${item.pinned?'pinned':''}`} aria-label={`${item.pinned?'Unpin':'Pin'} ${item.title}`} onClick={()=>onPin(item.id)}><Pin size={14}/></button><button className="icon-button delete" aria-label={`Delete ${item.title}`} onClick={()=>onDelete(item.id)}><Trash2 size={14}/></button></div>;
 }

@@ -1,15 +1,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browsers;
 mod claude_desktop;
 mod clients;
 mod index;
 mod install_page;
+mod link_browser;
 mod mcp;
 mod paths;
 mod providers;
 mod renames;
 mod screen;
 mod service;
+mod source_browser;
 mod store;
 mod terminal;
 mod workspace_api;
@@ -245,21 +248,72 @@ fn unpair_browsers(
     service::rotate_token(&app)
 }
 
-#[tauri::command]
-fn open_url(url: String) -> Result<(), String> {
-    // The install page is the one loopback address the window may open. Everything else stays
-    // on an official provider host, so this command cannot be pointed at an arbitrary local port.
-    let target = if let Some(page) = service::install_page_url(&url) {
-        page
+/// The install page is the one loopback address the window may open. Everything else stays
+/// on an official provider host, so a command cannot be pointed at an arbitrary local port.
+fn openable_url(url: &str) -> Result<String, String> {
+    if let Some(page) = service::install_page_url(url) {
+        Ok(page)
     } else {
-        providers::validate_official_url(&url)?.to_string()
-    };
-    open::that_detached(target).map_err(|e| e.to_string())
+        Ok(providers::validate_official_url(url)?.to_string())
+    }
 }
 
 #[tauri::command]
-fn connect_claude_desktop() -> Result<String, String> {
-    claude_desktop::install_default()
+fn open_url(url: String) -> Result<(), String> {
+    open::that_detached(openable_url(&url)?).map_err(|e| e.to_string())
+}
+
+/// Browsers this computer can launch. Names only: the path is not a preference.
+#[derive(Serialize)]
+struct ListedBrowser {
+    name: String,
+}
+
+/// Source browsers Link recorded on indexed items. Names and profiles only.
+/// A chat with no row is absent. Pairing keys are not items.
+#[tauri::command]
+fn source_browsers(db: State<Database>) -> Result<Vec<source_browser::ListedSource>, String> {
+    let db = db.0.lock().map_err(|e| e.to_string())?;
+    source_browser::list_items(&db)
+}
+
+#[tauri::command]
+fn installed_browsers() -> Vec<ListedBrowser> {
+    let mut listed = Vec::new();
+    for browser in browsers::detect(browsers::current_os(), &browsers::Live) {
+        if listed
+            .iter()
+            .any(|row: &ListedBrowser| row.name == browser.name)
+        {
+            continue;
+        }
+        listed.push(ListedBrowser { name: browser.name });
+    }
+    listed
+}
+
+/// Opens a provider link in a named browser. A browser that is not installed opens in the
+/// system default instead, and the result says so.
+#[tauri::command]
+fn open_in_browser(
+    url: String,
+    browser: browsers::BrowserChoice,
+) -> Result<browsers::Opened, String> {
+    let target = openable_url(&url)?;
+    let (name, profile) = browser.name_and_profile();
+    browsers::open_installed(name, profile, &target)
+}
+
+#[tauri::command]
+fn check_claude_desktop() -> Result<claude_desktop::ClaudeReport, String> {
+    claude_desktop::check_default()
+}
+
+/// Check Claude Desktop's stdio config and repair it. A timestamped backup is written before
+/// any change. A malformed file is left unchanged. The pairing token is not written.
+#[tauri::command]
+fn connect_claude_desktop() -> Result<claude_desktop::ClaudeReport, String> {
+    claude_desktop::repair_default()
 }
 
 /// The copyable MCP URL and connection JSON. The token stays out of every file: it is only
@@ -650,7 +704,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

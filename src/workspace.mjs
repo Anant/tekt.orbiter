@@ -91,7 +91,10 @@ function mergeSettings(baseSettings = {}, localSettings = {}, freshSettings = {}
       let changed = false;
       for (const child of new Set([...Object.keys(localSettings[key]), ...Object.keys(baseSettings[key])])) {
         if (canonical(localSettings[key][child]) !== canonical(baseSettings[key][child])) {
-          merged[child] = localSettings[key][child];
+          // A key this window dropped is a clear. Leaving it undefined would put the old value back
+          // once the object is written, which is how a provider override would stick after “Same as the default”.
+          if (localSettings[key][child] === undefined) delete merged[child];
+          else merged[child] = localSettings[key][child];
           changed = true;
         }
       }

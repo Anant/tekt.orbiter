@@ -2,25 +2,27 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
-import { ago, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, pairingLine, resyncNotice, settingsTabKey, settingsTabs, setupLine, setupMark, setupSteps, writeClipboard } from './preference-groups.mjs';
+import { ago, assistantFromReport, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, rememberDismissal, resyncNotice, settingsTabKey, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeClipboard, writeDismissed } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
-import { changeApp, LAUNCH_IDS } from './providers.mjs';
+import { changeApp, LAUNCH_IDS, providers } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
+import { defaultBrowserOptions, keptProviderBrowsers, providerBrowserOptions, resolveDefaultBrowser, selectedDefaultBrowser, selectedProviderBrowser } from './default-browser.mjs';
 import ProviderMark from './provider-mark';
 import type { Item, LaunchId, PillPlace, Settings } from './types';
 
-type Paired = { origin: string; label: string; paired_at: number; last_seen?: number };
+type Paired = { origin: string; label: string; kind?: string; paired_at: number; last_seen?: number };
 type ServiceInfo = { port: number; pairing_seconds: number; paired: Paired[] } | null;
 type Caps = { shortcut_label: string; shortcut: boolean; move_shortcut?: boolean; move_shortcut_label?: string } | null;
 const MOVE_SHORTCUT = { mac: 'Cmd + Option + Shift + M', other: 'Ctrl + Alt + Shift + M' };
 type IndexStatus = { chats: number; projects: number; last_import: number | null };
+type ClaudeReport = { status: string; changed: boolean; path: string; backup?: string | null; message: string };
 const APP_NAMES: Record<LaunchId, string> = { claude: 'Claude', chatgpt: 'ChatGPT', grok: 'Grok', gemini: 'Gemini', copilot: 'Copilot' };
 type SettingsFocus = { section: string; nonce: number } | null;
 
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
   version, availableUpdate, updateError, checkNote, checking, checkedAt, updating, focus,
-  onToggle, onApps, onPlace, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
+  installed, installedKnown, onToggle, onApps, onPlace, onBrowser, onProviderBrowser, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
 }: {
   native: boolean;
   ready: boolean;
@@ -41,8 +43,12 @@ export default function Preferences({
   checkedAt: number;
   updating: boolean;
   focus?: SettingsFocus;
+  installed: Array<{ name?: string } | string>;
+  installedKnown: boolean;
   onToggle: (key: 'robot') => void;
   onPlace: (place: PillPlace) => void;
+  onBrowser: (browser: string) => void;
+  onProviderBrowser: (provider: string, browser: string) => void;
   onApps: (change: { ok: boolean; reason: string; apps: Settings['apps']; defaultApp: Settings['defaultApp']; grok: boolean }) => void;
   onExport: () => void;
   onImport: () => void;
@@ -56,6 +62,16 @@ export default function Preferences({
 }) {
   const [now, setNow] = useState(() => Date.now());
   const [reading, setReading] = useState(false);
+  const [assistant, setAssistant] = useState('unchecked');
+  const [repairing, setRepairing] = useState(false);
+  const [dismissed, setDismissed] = useState(() => { try { return readDismissed(localStorage); } catch { return ''; } });
+  const [revealed, setRevealed] = useState(false);
+  const [liveIndex, setLiveIndex] = useState<IndexStatus | null>(null);
+  const checkSeq = useRef(0);
+  const noticeRef = useRef(onNotice);
+  const refreshRef = useRef(onRefresh);
+  noticeRef.current = onNotice;
+  refreshRef.current = onRefresh;
   const initial = focusSettings(focus?.section ?? '') ?? defaultSettingsFocus();
   const [tabId, setTabId] = useState<string>(initial.tab);
   const [sectionId, setSectionId] = useState<string>(initial.section);
@@ -73,10 +89,51 @@ export default function Preferences({
   }, [focus?.nonce, focus?.section]);
   const state = { native, ready, service: !!service, paired: !!service?.paired.length };
   const enabled = (id: string) => controlEnabled(id, state);
-  const counted = index ?? countIndex(items);
-  const steps = setupSteps({ native, service: !!service, paired: !!service?.paired.length, chats: counted.chats, projects: counted.projects });
-  const setupOpen = steps.some(step => !step.optional && step.done !== true);
+  const counted = liveIndex ?? index ?? countIndex(items);
+  const steps = setupSteps({ native, service: !!service, paired: !!service?.paired.length, chats: counted.chats, projects: counted.projects, assistant, pairingOpen: pairing > 0 });
+  const showChecklist = checklistVisible(dismissed, steps, revealed);
+  const openKey = checklistKey(steps);
+  useEffect(() => {
+    const next = settledDismissal(dismissed, steps);
+    if (next === dismissed) return;
+    try { rememberDismissal(localStorage, next); } catch { /* the state below still moves */ }
+    setDismissed(next);
+  }, [dismissed, openKey, assistant]);
+  useEffect(() => {
+    if (index) setLiveIndex(index);
+  }, [index]);
+  useEffect(() => {
+    if (!native) return;
+    let stop = false;
+    const timer = window.setInterval(() => {
+      void invoke<IndexStatus>('index_status').then(status => { if (!stop && status) setLiveIndex(status); }).catch(() => {});
+    }, 2000);
+    return () => { stop = true; window.clearInterval(timer); };
+  }, [native]);
+  useEffect(() => {
+    if (!native) return;
+    const seq = ++checkSeq.current;
+    let stop = false;
+    void invoke<ClaudeReport>('check_claude_desktop').then(report => {
+      if (stop || seq !== checkSeq.current) return;
+      setAssistant(assistantFromReport(report));
+    }).catch(error => {
+      if (stop || seq !== checkSeq.current) return;
+      noticeRef.current(`Could not check Claude Desktop: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    return () => { stop = true; };
+  }, [native]);
+  const waitingForPair = native && !!service && service.paired.length === 0 && showChecklist;
+  useEffect(() => {
+    if (!waitingForPair) return;
+    const pull = () => { void Promise.resolve(refreshRef.current()).catch(() => {}); };
+    pull();
+    const timer = window.setInterval(pull, 2000);
+    return () => window.clearInterval(timer);
+  }, [waitingForPair]);
   const title = (id: string) => groups.find(group => group.id === id)?.title ?? id;
+  const browserOptions = defaultBrowserOptions({ paired: service?.paired ?? [], installed, selected: settings.defaultBrowser });
+  const browserPlan = resolveDefaultBrowser(settings.defaultBrowser, { paired: service?.paired ?? [], installed, installedKnown });
   const tab = settingsTabs.find(item => item.id === tabId) ?? settingsTabs[0];
   const copy = async (action: 'copy-url' | 'copy-connection') => {
     const named = action === 'copy-url' ? 'MCP URL' : 'connection JSON';
@@ -135,18 +192,64 @@ export default function Preferences({
     setSectionId(next.sections[0]);
   };
   const toggleSection = (id: string) => setSectionId(current => current === id ? '' : id);
+  const dismissChecklist = () => {
+    try { setDismissed(writeDismissed(localStorage, steps)); }
+    catch { setDismissed(checklistKey(steps)); }
+    setRevealed(false);
+  };
+  const repairClaude = () => {
+    if (repairing) return;
+    const seq = ++checkSeq.current;
+    setRepairing(true);
+    void invoke<ClaudeReport>('connect_claude_desktop').then(report => {
+      if (seq === checkSeq.current) setAssistant(assistantFromReport(report));
+      onNotice(report?.message || 'Claude Desktop was checked.');
+    }).catch(error => {
+      onNotice(`Could not check Claude Desktop: ${error instanceof Error ? error.message : String(error)}`);
+    }).finally(() => setRepairing(false));
+  };
+  const openInstall = () => { if (service) onOpen(`http://127.0.0.1:${service.port}/`); };
+  const pairControl = pairing > 0
+    ? <button type="button" className="outline-button" disabled={!enabled('pair')} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>
+    : <button type="button" className="outline-button" disabled={!enabled('pair')} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('Pairing is open for 60 seconds. Open Orbiter Link in your browser and choose Pair with Orbiter.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>;
+  const forgetControl = <button type="button" className="outline-button" disabled={!enabled('forget-pairing')} onClick={() => { void invoke('unpair_browsers').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('The pairing token was replaced. Browsers have to pair again, and a copied MCP connection has to be copied again.'); }).catch(() => onNotice('Could not forget the paired browsers.')); }}>Forget pairing</button>;
+  const repairControl = <button type="button" className="outline-button" disabled={!enabled('connect-claude') || repairing} aria-busy={repairing} onClick={repairClaude}>{repairing ? 'Checking…' : 'Check and repair'}</button>;
+  const copyControls = <>
+    <button type="button" className="outline-button" aria-label="Copy MCP URL" disabled={!enabled('copy-url')} onClick={() => void copy('copy-url')}>Copy URL</button>
+    <button type="button" className="outline-button" aria-label="Copy connection JSON" disabled={!enabled('copy-connection')} onClick={() => void copy('copy-connection')}>Copy connection JSON</button>
+  </>;
   const sectionBody = (id: string) => {
     if (id === 'pairing') return <>
       <p className="pref-status">{setupLine(steps)}</p>
-      {setupOpen && steps.map(step => <p className="pref-note" key={step.id}>{setupMark(step)} {step.label}. {step.detail}</p>)}
-      <p className="pref-status" aria-live={pairing > 0 ? 'off' : 'polite'}>{pairingStatus}</p>
-      <div className="pref-actions">
-        <button type="button" className="outline-button" disabled={!enabled('install-link')} onClick={() => service && onOpen(`http://127.0.0.1:${service.port}/`)}>Open steps</button>
-        {pairing > 0
-          ? <button type="button" className="outline-button" disabled={!enabled('pair')} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>
-          : <button type="button" className="outline-button" disabled={!enabled('pair')} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('Pairing is open for 60 seconds. Open Orbiter Link in your browser and choose Pair with Orbiter.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>}
-        <button type="button" className="outline-button" disabled={!enabled('forget-pairing')} onClick={() => { void invoke('unpair_browsers').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('The pairing token was replaced. Browsers have to pair again, and a copied MCP connection has to be copied again.'); }).catch(() => onNotice('Could not forget the paired browsers.')); }}>Forget pairing</button>
-      </div>
+      {showChecklist ? <>
+        <p className="pref-note">First-run setup. Dismiss this checklist and the rest of Settings stays usable. It does not block Orbiter.</p>
+        <ol className="pref-status" aria-label="First-run checklist" aria-live="polite">
+          {steps.map(step => <li key={step.id}>
+            <span>{setupMark(step)} {step.label}. {step.detail}</span>
+            {step.id === 'install' && <div className="pref-actions"><button type="button" className="outline-button" disabled={!enabled('install-link')} onClick={openInstall}>Open steps</button></div>}
+            {step.id === 'pair' && <div className="pref-actions">{pairControl}</div>}
+            {step.id === 'assistant' && <>
+              <div className="pref-actions">{repairControl}</div>
+              <OtherClients />
+              <div className="pref-actions">{copyControls}</div>
+            </>}
+          </li>)}
+        </ol>
+        <p className="pref-status" aria-live={pairing > 0 ? 'off' : 'polite'}>{pairingStatus}</p>
+        <div className="pref-actions">
+          <button type="button" className="outline-button" onClick={dismissChecklist}>Dismiss checklist</button>
+          {forgetControl}
+        </div>
+      </> : <>
+        <p className="pref-status" aria-live={pairing > 0 ? 'off' : 'polite'}>{pairingStatus}</p>
+        <div className="pref-actions">
+          <button type="button" className="outline-button" disabled={!enabled('install-link')} onClick={openInstall}>Open steps</button>
+          {pairControl}
+          {forgetControl}
+          {repairControl}
+          <button type="button" className="outline-button" onClick={() => setRevealed(true)}>Show checklist</button>
+        </div>
+      </>}
       <p className="pref-note">Forget pairing takes a new token. Browsers have to pair again, and a copied MCP connection has to be copied again.</p>
       {extensionNotice && <p className="pref-note">Orbiter Link {extensionNotice} is on this release. Load the new zip or xpi. Orbiter does not install it for you.</p>}
       {native && !!service?.paired.length && <div className="setting browser-names"><span><strong>Browser names</strong><small>Rename a browser after it connects. The name is only a label in Orbiter.</small></span><div>{service.paired.map(client => <BrowserNameForm key={client.origin} client={client} onRefresh={onRefresh} onNotice={onNotice} />)}</div></div>}
@@ -154,13 +257,13 @@ export default function Preferences({
     if (id === 'connection') return <>
       <p className="pref-status">{service ? 'MCP on this computer' : 'No MCP URL yet'}</p>
       {service && <p className="pref-url">{mcpUrl(service.port)}</p>}
-      <p className="pref-note">{service ? 'The URL has no pairing token. Copy connection JSON includes the token. Paste that into a client on this computer, not into a chat or a file you sync.' : 'The companion service is not running, so there is no URL yet.'}</p>
+      <p className="pref-note">{service ? 'The URL has no pairing token. Copy connection JSON includes the token. Paste that into a client on this computer, not into a chat or a file you sync. Orbiter does not write a config for ChatGPT, Cursor, Grok, Grok Bot, or Claude Code.' : 'The companion service is not running, so there is no URL yet.'}</p>
+      <OtherClients />
       <div className="pref-actions">
-        <button type="button" className="outline-button" aria-label="Copy MCP URL" disabled={!enabled('copy-url')} onClick={() => void copy('copy-url')}>Copy URL</button>
-        <button type="button" className="outline-button" aria-label="Copy connection JSON" disabled={!enabled('copy-connection')} onClick={() => void copy('copy-connection')}>Copy connection JSON</button>
-        <button type="button" className="outline-button" disabled={!enabled('connect-claude')} onClick={() => { void invoke<string>('connect_claude_desktop').then(message => onNotice(message)).catch(() => onNotice('Could not connect Claude Desktop.')); }}>Connect with Claude</button>
+        {copyControls}
+        {repairControl}
       </div>
-      <p className="pref-note">Connect with Claude adds Orbiter as a local MCP server. The previous config file is copied beside it. Restart Claude Desktop after.</p>
+      <p className="pref-note">Check and repair reads the Claude Desktop config. It copies that file to a timestamped backup before it changes anything. A file that is not JSON is left unchanged. Restart Claude Desktop after a repair. The pairing token is not written into that config.</p>
     </>;
     if (id === 'providers') return <>
       <p className="pref-note">Turn a provider on or off. One stays on. One can be the default for a new chat.</p>
@@ -200,6 +303,20 @@ export default function Preferences({
       <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
       <div className="shortcut-row"><span>{native ? 'Move the pill' : 'Move the pill in the desktop app'}</span><kbd>{native ? (caps?.move_shortcut === false ? 'Unavailable here' : caps?.move_shortcut_label || (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)) : (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)}</kbd></div>
       <label className="pill-place"><span>Where that shortcut puts it</span><select aria-label="Where the move shortcut puts the pill" value={pillPlace(settings.pillPlace)} disabled={!enabled('pill-place')} onChange={event => onPlace(pillPlace(event.target.value) as PillPlace)}>{PILL_PLACES.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}</select></label>
+      <label className="choice-row"><span>Default browser</span><select aria-label="Default browser" value={selectedDefaultBrowser(settings.defaultBrowser, browserOptions)} disabled={!enabled('default-browser')} onChange={event => onBrowser(event.target.value)}>{browserOptions.map(option => <option key={option.id || 'system'} value={option.id}>{option.label}</option>)}</select></label>
+      {browserPlan.status && <p className="pref-status" aria-live="polite">{browserPlan.status}</p>}
+      <p className="pref-note">Web chats and links open in this browser. System default is the browser this computer already uses. Provider browser is the override: per provider, then this choice, then the system default.</p>
+      {providers.map(provider => {
+        const map = keptProviderBrowsers(settings.providerBrowsers);
+        const stored = Object.prototype.hasOwnProperty.call(map, provider.id) ? map[provider.id] : undefined;
+        const options = providerBrowserOptions({ paired: service?.paired ?? [], installed, selected: stored || '' });
+        const value = selectedProviderBrowser(stored, options);
+        const plan = stored === undefined ? null : resolveDefaultBrowser(stored, { paired: service?.paired ?? [], installed, installedKnown });
+        return <div key={provider.id}>
+          <label className="choice-row"><span>{provider.name}</span><select aria-label={`Default browser for ${provider.name}`} value={value} disabled={!enabled('provider-browser')} onChange={event => onProviderBrowser(provider.id, event.target.value)}>{options.map(option => <option key={option.id || 'system'} value={option.id}>{option.label}</option>)}</select></label>
+          {plan?.status && plan.status !== browserPlan.status && <p className="pref-status" aria-live="polite">{plan.status}</p>}
+        </div>;
+      })}
       <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbiter removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
     </>;
     return <>
@@ -241,6 +358,10 @@ export default function Preferences({
 
 function mcpUrl(port: number) {
   return `http://127.0.0.1:${port}/mcp`;
+}
+
+function OtherClients() {
+  return <ul className="pref-note">{otherClientGuidance().map(entry => <li key={entry.id}><strong>{entry.label}.</strong> {entry.detail}</li>)}</ul>;
 }
 
 function BrowserNameForm({ client, onRefresh, onNotice }: {
@@ -290,7 +411,7 @@ function BrowserNameForm({ client, onRefresh, onNotice }: {
     }).finally(() => setSaving(false));
   }}>
     <label>
-      <span className="browser-origin" title={client.origin}>{client.origin}</span>
+      <span className="browser-origin" title={client.origin}>{connectedBrowserName(client) ? `${connectedBrowserName(client)} · ` : ''}{shownPairOrigin(client.origin)}</span>
       <input aria-label={`Name for ${client.origin}`} value={draft} onChange={event => { if (submitted.current !== null) editedAfterSubmit.current = true; setDraft(clampBrowserName(event.target.value)); }} required />
     </label>
     <button className="outline-button" type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Saving…' : 'Rename'}</button>
