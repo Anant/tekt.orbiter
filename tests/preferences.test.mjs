@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ago, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, pairingLine, resyncNotice, settingsSectionOrder, settingsTabs, setupLine, setupMark, setupSteps } from '../src/preference-groups.mjs';
+import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, otherClientGuidance, pairingLine, requiredOpenIds, resyncNotice, settingsSectionOrder, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, writeDismissed } from '../src/preference-groups.mjs';
 import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure, withTimeout } from '../src/updates.mjs';
 
 const token = 'ab'.repeat(32);
@@ -14,7 +14,7 @@ const connection = JSON.stringify({
 const link = { url, connection };
 
 test('preferences follow setup order: pairing, connection, providers, sync, then the rest', () => {
-  assert.deepEqual(settingsSectionOrder(), ['Pairing', 'Connection', 'Providers', 'Sync', 'Appearance', 'Behavior', 'Advanced']);
+  assert.deepEqual(settingsSectionOrder(), ['Connect', 'Connection', 'Providers', 'Sync', 'Appearance', 'Behavior', 'Advanced']);
   assert.deepEqual(settingsTabs.map(tab => tab.title), ['Setup', 'Work', 'More']);
   assert.deepEqual(settingsTabs.map(tab => tab.sections), [
     ['pairing', 'connection'],
@@ -27,7 +27,7 @@ test('preferences follow setup order: pairing, connection, providers, sync, then
   const providers = groups.find(group => group.id === 'providers');
   assert.deepEqual(providers.controls.map(control => control.label), ['Claude', 'ChatGPT', 'Grok', 'Gemini', 'Copilot']);
   assert.deepEqual(groups.find(group => group.id === 'pairing').controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing']);
-  assert.deepEqual(groups.find(group => group.id === 'connection').controls.map(control => control.label), ['Connect with Claude', 'Copy connection JSON', 'Copy MCP URL']);
+  assert.deepEqual(groups.find(group => group.id === 'connection').controls.map(control => control.label), ['Check and repair', 'Copy connection JSON', 'Copy MCP URL']);
   assert.deepEqual(groups.find(group => group.id === 'sync').controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
   assert.deepEqual(groups.find(group => group.id === 'advanced').controls.map(control => control.label), ['Check now']);
   assert.deepEqual(groups.find(group => group.id === 'behavior').controls.map(control => control.label), ['Move the pill']);
@@ -180,6 +180,117 @@ test('first-run setup follows pairing and the index, and the panel shows it', ()
   assert.equal(panel.includes('setupLine(steps)'), true);
   assert.equal(panel.includes('setupSteps('), true);
   assert.equal(panel.includes('setupMark(step)'), true);
+  assert.equal(panel.includes('aria-label="First-run checklist"'), true);
+  assert.equal(panel.includes('Dismiss checklist'), true);
+  assert.equal(panel.includes('Show checklist'), true);
+  assert.equal(panel.includes('checklistVisible'), true);
+  assert.equal(panel.includes('settledDismissal'), true);
+  assert.equal(panel.includes('check_claude_desktop'), true);
+  assert.equal(panel.includes("invoke<ClaudeReport>('connect_claude_desktop')"), true);
+  assert.equal(panel.includes('does not block Orbiter'), true);
+  assert.equal(/[0-9a-fA-F]{64}/.test(panel), false);
+});
+
+test('the checklist advances as each step completes and a dismiss does not hide a later step', () => {
+  const base = { native: true, service: true, chats: 0, projects: 0, assistant: 'unchecked' };
+  const fresh = setupSteps({ ...base, paired: false });
+  assert.deepEqual(fresh.map(step => step.done), [false, false, false, null]);
+  assert.deepEqual(requiredOpenIds(fresh), ['install', 'pair', 'import']);
+  assert.equal(checklistVisible('', fresh, false), true);
+  const storage = { value: '', getItem: () => storage.value, setItem: (_key, value) => { storage.value = value; } };
+  const hidden = writeDismissed(storage, fresh);
+  assert.equal(hidden, checklistKey(fresh));
+  assert.equal(checklistVisible(hidden, fresh, false), false);
+  assert.equal(checklistVisible(hidden, fresh, true), true);
+  const opening = setupSteps({ ...base, paired: false, pairingOpen: true });
+  assert.match(opening.find(step => step.id === 'pair').detail, /Pairing is open/);
+  assert.equal(opening.find(step => step.id === 'pair').done, false);
+  const paired = setupSteps({ ...base, paired: true });
+  assert.equal(paired.find(step => step.id === 'install').done, true);
+  assert.equal(paired.find(step => step.id === 'pair').done, true);
+  assert.match(paired.find(step => step.id === 'pair').detail, /This browser is paired/);
+  assert.deepEqual(requiredOpenIds(paired), ['import']);
+  assert.equal(settledDismissal(hidden, paired), 'import');
+  assert.equal(checklistVisible(hidden, paired, false), false);
+  const imported = setupSteps({ ...base, paired: true, chats: 4, projects: 1 });
+  assert.deepEqual(requiredOpenIds(imported), []);
+  assert.match(imported.find(step => step.id === 'import').detail, /4 chats indexed and 1 project/);
+  assert.equal(checklistVisible(hidden, imported, false), false);
+  assert.match(setupLine(imported), /Orbiter Link is paired/);
+  const stale = setupSteps({ ...base, paired: true, chats: 4, projects: 1, assistant: 'stale' });
+  assert.equal(checklistVisible('', stale, false), true);
+  const dismissedStale = writeDismissed(storage, stale);
+  assert.equal(checklistVisible(dismissedStale, stale, false), false);
+  const repaired = setupSteps({ ...base, paired: true, chats: 4, projects: 1, assistant: 'repaired' });
+  assert.equal(repaired.find(step => step.id === 'assistant').done, true);
+  assert.equal(settledDismissal(dismissedStale, repaired), '');
+  assert.equal(checklistVisible('', repaired, false), false);
+});
+
+test('a resolved dismiss does not hide the same steps when they open again', () => {
+  const saved = { native: true, service: true, chats: 2, projects: 0, assistant: 'unchecked' };
+  const unpaired = setupSteps({ ...saved, paired: false });
+  assert.equal(checklistKey(unpaired), 'install,pair');
+  let stored = checklistKey(unpaired);
+  assert.equal(checklistVisible(stored, unpaired, false), false);
+  const paired = setupSteps({ ...saved, paired: true });
+  stored = settledDismissal(stored, paired);
+  assert.equal(stored, '');
+  const forgotten = setupSteps({ ...saved, paired: false });
+  assert.equal(checklistVisible(stored, forgotten, false), true);
+
+  const stale = setupSteps({ ...saved, paired: true, assistant: 'stale' });
+  stored = checklistKey(stale);
+  assert.equal(stored, 'assistant:stale');
+  assert.equal(checklistVisible(stored, stale, false), false);
+  const unknown = setupSteps({ ...saved, paired: true, assistant: 'unchecked' });
+  assert.equal(settledDismissal(stored, unknown), 'assistant:stale');
+  assert.equal(checklistVisible(stored, unknown, false), false);
+  const fixed = setupSteps({ ...saved, paired: true, assistant: 'repaired' });
+  stored = settledDismissal(stored, fixed);
+  assert.equal(stored, '');
+  const staleAgain = setupSteps({ ...saved, paired: true, assistant: 'stale' });
+  assert.equal(checklistVisible(stored, staleAgain, false), true);
+});
+
+test('each assistant status has its own mark and detail', () => {
+  const marks = {
+    unchecked: 'Optional.',
+    missing: 'Not connected.',
+    valid: 'Done.',
+    stale: 'Out of date.',
+    malformed: 'Left unchanged.',
+    repaired: 'Done.',
+  };
+  const seen = new Set();
+  for (const status of ASSISTANT_STATUSES) {
+    const steps = setupSteps({ native: true, service: true, paired: true, chats: 1, projects: 0, assistant: status });
+    const step = steps.find(item => item.id === 'assistant');
+    assert.equal(step.status, status);
+    assert.equal(step.optional, true);
+    assert.equal(assistantMark(status), marks[status]);
+    assert.equal(setupMark(step), marks[status]);
+    const detail = assistantDetail(status);
+    assert.equal(step.detail, detail);
+    assert.equal(seen.has(detail), false, status);
+    seen.add(detail);
+    if (status === 'malformed') assert.match(detail, /left unchanged/);
+    if (status === 'valid' || status === 'repaired') assert.equal(step.done, true);
+    else if (status === 'unchecked') assert.equal(step.done, null);
+    else assert.equal(step.done, false);
+  }
+  assert.equal(assistantFromReport({ status: 'stale' }), 'stale');
+  assert.equal(assistantFromReport({ status: 'nope' }), 'unchecked');
+  assert.equal(assistantFromReport(null), 'unchecked');
+  const guidance = otherClientGuidance();
+  assert.deepEqual(guidance.map(item => item.id), ['chatgpt', 'cursor', 'grok', 'grok-bot', 'claude-code']);
+  for (const item of guidance) {
+    assert.match(item.detail, /does not write|does not open/);
+    assert.equal(/[0-9a-fA-F]{64}/.test(item.detail), false);
+  }
+  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  assert.equal(panel.includes('OtherClients'), true);
+  assert.match(panel, /does not write a config for ChatGPT, Cursor, Grok, Grok Bot, or Claude Code/);
 });
 
 test('local setup names the streamable HTTP transport for each client', () => {

@@ -275,8 +275,15 @@ fn open_in_browser(
 }
 
 #[tauri::command]
-fn connect_claude_desktop() -> Result<String, String> {
-    claude_desktop::install_default()
+fn check_claude_desktop() -> Result<claude_desktop::ClaudeReport, String> {
+    claude_desktop::check_default()
+}
+
+/// Check Claude Desktop's stdio config and repair it. A timestamped backup is written before
+/// any change. A malformed file is left unchanged. The pairing token is not written.
+#[tauri::command]
+fn connect_claude_desktop() -> Result<claude_desktop::ClaudeReport, String> {
+    claude_desktop::repair_default()
 }
 
 /// The copyable MCP URL and connection JSON. The token stays out of every file: it is only
@@ -667,7 +674,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

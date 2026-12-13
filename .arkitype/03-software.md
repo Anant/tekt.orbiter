@@ -34,7 +34,17 @@ commands:
   start_pairing:    { returns: seconds, behaviour: open the pairing window }
   stop_pairing:     {}
   unpair_browsers:  { behaviour: new token, every browser must pair again }
-  connect_claude_desktop: { behaviour: stdio MCP entry in Claude Desktop's config; the pairing token is not written }
+  check_claude_desktop:
+    returns: "{ status, changed, path, backup, message }"
+    behaviour: >
+      Reads Claude Desktop's config and does not write it. status is missing, valid, stale, or
+      malformed. The pairing token is not returned.
+  connect_claude_desktop:
+    returns: "{ status, changed, path, backup, message }"
+    behaviour: >
+      Check and repair of the stdio MCP entry. A timestamped backup is written before any change.
+      A valid entry is left unchanged. A malformed file is left unchanged and no backup is written.
+      The pairing token is not written. Other MCP clients are not written.
   mcp_link:
     returns: "{ url, connection }"
     behaviour: >
