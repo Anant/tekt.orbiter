@@ -121,6 +121,22 @@ async function tryOrg(ask, org, read, found, seen) {
   return unfinished(Object.assign(again, { switched: true }));
 }
 
+/** The label and whether another import could read it. Kept off the saved rows. */
+function accountOf(org, failure) {
+  const empty = orgRefused(failure) && !org.capabilities.includes('chat');
+  return { name: orgLabel(org), retry: !empty };
+}
+
+function rememberAccounts(list, entries) {
+  const accounts = Array.isArray(list.accounts) ? [...list.accounts] : [];
+  for (const entry of entries) {
+    if (!entry?.name || accounts.some(item => item.name === entry.name && item.retry === entry.retry)) continue;
+    accounts.push({ name: entry.name, retry: entry.retry === true });
+  }
+  Object.defineProperty(list, 'accounts', { value: accounts, writable: true, configurable: true });
+  return list;
+}
+
 function orgNote(org, failure) {
   const name = orgLabel(org);
   if (!orgRefused(failure)) {
@@ -176,13 +192,16 @@ async function eachOrganisation(ask, onProgress, read) {
     const chatFailed = failed.filter(item => item.org.capabilities.includes('chat'));
     const named = chatFailed.length ? chatFailed : failed;
     const names = named.map(item => orgLabel(item.org)).join(', ');
-    if (!chatFailed.length) {
-      throw Error(`${names} ${named.length === 1 ? 'has' : 'have'} no claude.ai chats.`);
-    }
-    throw Error(`could not read ${names}.`);
+    const error = Error(!chatFailed.length
+      ? `${names} ${named.length === 1 ? 'has' : 'have'} no claude.ai chats.`
+      : `could not read ${names}.`);
+    // The sentence cannot be split back into labels: a name may contain a comma or parentheses.
+    error.accounts = named.map(item => accountOf(item.org, item.failure));
+    throw error;
   }
   for (const item of failed) {
     annotate(found, orgNote(item.org, item.failure));
+    rememberAccounts(found, [accountOf(item.org, item.failure)]);
     // A Console organization has nothing to sweep away. A chat organization we could not read might.
     if (!orgRefused(item.failure) || item.org.capabilities.includes('chat')) markOrgGap(found);
   }
@@ -392,7 +411,10 @@ export async function claudeProjects(ask, onProgress, context = newContext()) {
   }
   if (legacyFailure) {
     if (!found.length) throw legacyFailure;
+    // Coordinators can still be on `found`. The organization labels stay with them, so a
+    // Console organization is not reported as a short read of the coordinator list.
     markIncomplete(annotate(found, `could not read legacy projects (${legacyFailure.message}), so they were not indexed`));
+    if (Array.isArray(legacyFailure.accounts)) rememberAccounts(found, legacyFailure.accounts);
   }
   return found;
 }
