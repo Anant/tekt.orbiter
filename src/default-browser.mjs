@@ -10,6 +10,10 @@
  *  default only when that browser can no longer be launched, and the status says why. */
 
 import { connectedBrowserName } from './preference-groups.mjs';
+import { providers } from './providers.mjs';
+
+/** Select value for “follow the global choice”. It is not a browser name: `keptDefaultBrowser` refuses a `browser:` prefix. */
+export const SAME_AS_DEFAULT = 'browser:default';
 
 const LIMIT = 40;
 const CONTROL = /\p{Cc}/u;
@@ -161,6 +165,81 @@ export function openingStatus(resolved, opened) {
   const warning = opened?.warning;
   if (typeof warning === 'string' && warning.trim()) return warning;
   return '';
+}
+
+/** Provider ids already in the launcher list. This does not add or rename one. */
+export function providerIds() {
+  return (providers || []).map(provider => provider?.id).filter(id => typeof id === 'string' && id);
+}
+
+/**
+ * Overrides only. A missing key inherits the global choice. `''` is the system
+ * default for that provider. A name Orbiter would not launch is left out, so it
+ * inherits rather than becoming a silent system default.
+ * @param {unknown} value
+ * @param {string[]} [ids]
+ * @returns {Record<string, string>}
+ */
+export function keptProviderBrowsers(value, ids = providerIds()) {
+  const allowed = new Set(ids);
+  /** @type {Record<string, string>} */
+  const kept = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return kept;
+  for (const id of allowed) {
+    if (!Object.prototype.hasOwnProperty.call(value, id)) continue;
+    const raw = value[id];
+    if (raw === '' || raw === null) {
+      kept[id] = '';
+      continue;
+    }
+    const name = keptDefaultBrowser(raw);
+    if (name) kept[id] = name;
+  }
+  return kept;
+}
+
+/** Per-provider, then the global choice, then the system default (`''`). */
+export function openingBrowser(settings, provider) {
+  const map = keptProviderBrowsers(settings?.providerBrowsers);
+  if (provider && Object.prototype.hasOwnProperty.call(map, provider)) return map[provider];
+  return keptDefaultBrowser(settings?.defaultBrowser);
+}
+
+/** Same list as the global setting, with “Same as the default” first. */
+export function providerBrowserOptions(args = {}) {
+  return [{ id: SAME_AS_DEFAULT, label: 'Same as the default' }, ...defaultBrowserOptions(args)];
+}
+
+/** `undefined` means the provider has no override. `''` is its system default. */
+export function selectedProviderBrowser(stored, options) {
+  if (stored === undefined) return SAME_AS_DEFAULT;
+  if (!stored) return '';
+  const hit = (options || []).find(option => option.id && option.id !== SAME_AS_DEFAULT && same(option.id, stored));
+  return hit ? hit.id : SAME_AS_DEFAULT;
+}
+
+/**
+ * The map to store after one provider changes.
+ * `browser:default` drops that provider. `''` keeps an explicit system default.
+ * @param {unknown} current
+ * @param {string} provider
+ * @param {string} value
+ * @returns {Record<string, string>}
+ */
+export function withProviderBrowser(current, provider, value) {
+  const next = keptProviderBrowsers(current);
+  if (!providerIds().includes(provider)) return next;
+  if (value === SAME_AS_DEFAULT) {
+    delete next[provider];
+    return next;
+  }
+  const name = keptDefaultBrowser(value);
+  if (value !== '' && !name) {
+    delete next[provider];
+    return next;
+  }
+  next[provider] = name;
+  return next;
 }
 
 /** Tauri rejects a `Result<(), String>` as the string itself. */

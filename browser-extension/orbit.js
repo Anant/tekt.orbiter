@@ -88,14 +88,30 @@ export async function searchChats(port, token, query) {
 }
 
 /**
+ * The import body. `sourceBrowser` is the name Link already reports for itself, and nothing else.
+ * No profile: Link cannot see one, and an empty profile would look like the current one.
+ * A report with no name omits the field. The desktop does not guess.
+ * @param {unknown[]} items
+ * @param {object | undefined} sweep
+ * @param {{ name?: string } | null | undefined} report
+ */
+export function chatBody(items, sweep, report) {
+  const body = sweep ? { items, sweep } : { items };
+  const name = typeof report?.name === 'string' ? report.name.trim() : '';
+  if (!name) return body;
+  return { ...body, sourceBrowser: { name } };
+}
+
+/**
  * Posts conversations to Orbiter. Throws with a readable reason; a 401 also clears the stored token
  * so the popup asks to pair again.
  */
 export async function sendChats(port, token, items, sweep) {
+  const report = await loadLinkBrowser();
   const response = await fetch(await linkUrl(port, '/chats'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(sweep ? { items, sweep } : { items }),
+    body: JSON.stringify(chatBody(items, sweep, report)),
     signal: AbortSignal.timeout(30000),
   });
   if (response.status === 401) {

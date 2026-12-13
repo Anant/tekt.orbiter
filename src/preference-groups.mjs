@@ -59,6 +59,7 @@ export const groups = [
     controls: [
       { id: 'pill-place', label: 'Move the pill' },
       { id: 'default-browser', label: 'Default browser' },
+      { id: 'provider-browser', label: 'Provider browser' },
     ],
   },
   {
@@ -128,6 +129,7 @@ export function controlEnabled(id, state = {}) {
     case 'robot':
     case 'pill-place':
     case 'default-browser':
+    case 'provider-browser':
       return !!state.ready;
     case 'check-updates':
       return native;

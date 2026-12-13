@@ -20,6 +20,12 @@ commands:
       overwriting a concurrent service write. See knowledge principle 7.
   open_url:         { args: { url }, behaviour: validated against provider hosts, then opened in the system default browser. The window calls this when the saved default browser is the system default, or when that choice can no longer be launched. }
   installed_browsers: { returns: "{ name }[]", purpose: browsers this computer can launch, names only }
+  source_browsers:
+    returns: "{ id, name, profile }[]"
+    purpose: >
+      Source browsers Link recorded for indexed items. Pairing keys are not included.
+      A chat with no row is absent. The window does not guess. The list is empty when
+      the table does not exist yet, and reading it does not create the table.
   open_in_browser:
     args: { url, browser: "a name, or { name, profile }" }
     behaviour: >
@@ -57,6 +63,7 @@ events_emitted:
   open-launcher: shortcut or tray asked for the finder
   move-pill:     the move shortcut asked the window to place the pill; the window saves the new position the same way a drag does
   chats-added:   items the service added or re-linked, so the window merges rather than re-reads
+  source-browsers-changed: Link stored a source browser for at least one indexed item
 ```
 
 ## Companion service
@@ -83,6 +90,10 @@ routes:
     note: >
       sourceBrowser is stored per item id in source_browsers, not on the item row.
       A missing field does not guess a browser. An item with no row reads as unknown.
+      Link sends `sourceBrowser: { name }` on this body when it could name itself.
+      That is the same name as the `browser` query, and it is not a profile.
+      The query alone still does not write an item row. A write emits
+      `source-browsers-changed` so the window can read the list.
       Link also sends `browser` (`{ "name" }`) on this route and on /apps, /search,
       and /renames, so a browser that paired before the report existed is named
       on its next call. `/health` does not carry it.

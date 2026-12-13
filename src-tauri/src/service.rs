@@ -1586,6 +1586,7 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     if let Err(fail) = crate::source_browser::store(&db, &pending) {
         return error(fail.status, &fail.message, origin);
     }
+    let sources_changed = !pending.is_empty();
     let kept = |item: &serde_json::Value| persisted.iter().any(|saved| saved["id"] == item["id"]);
     let added = merged.added.iter().filter(|item| kept(item)).count();
     let linked = merged.linked.iter().filter(|item| kept(item)).count();
@@ -1599,6 +1600,9 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     };
     // Released before the window is told, so the UI's own read does not wait on this request.
     drop(db);
+    if sources_changed {
+        let _ = app.emit("source-browsers-changed", ());
+    }
 
     if !persisted.is_empty() {
         // Only rows the store kept. A tombstone can refuse a scan that merge_chats accepted.

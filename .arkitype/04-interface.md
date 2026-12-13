@@ -69,7 +69,7 @@ tray_double_click: >
 ```yaml
 views:
   new:      { purpose: launch a provider, shows: importable and web providers as cards }
-  find:     { purpose: search saved work, shows: one-line rows, filters by provider, order: pinned first, then most recently updated (the default) or alphabetical. The choice is kept in settings. }
+  find:     { purpose: search saved work, shows: one-line rows, filters by provider, order: pinned first, then most recently updated (the default) or alphabetical. The choice is kept in settings. A row whose source browser Link recorded shows that name and a small mark. A missing row shows neither. The context menu includes Open in…, the same browser list as Default browser. }
   projects: { purpose: list projects, detail: folder, actions, and the chats filed under it }
   settings: { purpose: preferences, see below }
 row_density:
@@ -124,8 +124,8 @@ preferences:
   - id: behavior
     tab: More
     title: Behavior
-    controls: [Move the pill, Default browser]
-    note: "The shortcuts, where the move shortcut puts the pill, and which browser opens web chats and links. System default, or a paired browser (its kind, shown with the rename) or an installed browser. No profile. A choice that is unpaired, forgotten, or not installed opens in the system default, and the status says so."
+    controls: [Move the pill, Default browser, Provider browser]
+    note: "The shortcuts, where the move shortcut puts the pill, and which browser opens web chats and links. System default, or a paired browser (its kind, shown with the rename) or an installed browser. No profile. Each provider can override that choice (Same as the default, System default, or a named browser). Precedence is the provider, then the global choice, then the system default. A choice that is unpaired, forgotten, or not installed opens in the system default, and the status says so."
   - id: advanced
     tab: More
     title: Advanced

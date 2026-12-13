@@ -8,6 +8,7 @@
 
 use crate::browsers;
 use rusqlite::{Connection, OptionalExtension};
+use serde::Serialize;
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -41,6 +42,20 @@ struct Source {
 #[derive(Debug)]
 pub struct Pending {
     rows: Vec<(String, String, String)>,
+}
+
+impl Pending {
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+/// One indexed item. Pairing keys are not included: they are not chats.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListedSource {
+    pub id: String,
+    pub name: String,
+    pub profile: String,
 }
 
 /// `sourceBrowser` on a pairing query. Absent is `Ok(None)`. A present field that
@@ -146,6 +161,37 @@ pub fn remember(
     }
     ensure(db)?;
     write_row(db, item_id, name, profile)
+}
+
+/// Item rows for the index. A pairing key is not a chat. A database from before
+/// this table exists is an empty list, and reading it does not create the table.
+/// A row with no name is left out: that is unknown, not a blank icon.
+pub fn list_items(db: &Connection) -> Result<Vec<ListedSource>, String> {
+    if !table_exists(db)? {
+        return Ok(Vec::new());
+    }
+    let mut statement = db
+        .prepare("SELECT item_id, name, profile FROM source_browsers ORDER BY item_id")
+        .map_err(|error| format!("Could not read the source browsers: {error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|error| format!("Could not read the source browsers: {error}"))?;
+    let mut listed = Vec::new();
+    for row in rows {
+        let (id, name, profile) =
+            row.map_err(|error| format!("Could not read the source browsers: {error}"))?;
+        if strict_id_str(&id).is_none() || name.trim().is_empty() {
+            continue;
+        }
+        listed.push(ListedSource { id, name, profile });
+    }
+    Ok(listed)
 }
 
 /// A chat with no row is unknown. Pairing keys are not item ids, so they do not
@@ -356,6 +402,36 @@ mod tests {
         assert!(pending.rows.is_empty());
         store(&db, &pending).unwrap();
         assert_eq!(read_item(&db, "chatgpt-1").unwrap(), SourceRecord::Unknown);
+        assert!(list_items(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_window_list_is_item_rows_and_not_a_pairing_key() {
+        let db = memory();
+        assert!(list_items(&db).unwrap().is_empty());
+        let tables: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'source_browsers'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0);
+        let pending = prepare_import(&json!({
+            "sourceBrowser": {"name": "Firefox", "profile": "default-release"},
+            "items": [{"id": "chatgpt-1"}]
+        }))
+        .unwrap();
+        store(&db, &pending).unwrap();
+        remember(&db, "paired:browser:firefox", "Firefox", "").unwrap();
+        assert_eq!(
+            list_items(&db).unwrap(),
+            vec![ListedSource {
+                id: "chatgpt-1".into(),
+                name: "Firefox".into(),
+                profile: "default-release".into(),
+            }]
+        );
     }
 
     #[test]

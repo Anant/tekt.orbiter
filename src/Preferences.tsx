@@ -4,9 +4,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
 import { ago, assistantFromReport, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, rememberDismissal, resyncNotice, settingsTabKey, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeClipboard, writeDismissed } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
-import { changeApp, LAUNCH_IDS } from './providers.mjs';
+import { changeApp, LAUNCH_IDS, providers } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
-import { defaultBrowserOptions, resolveDefaultBrowser, selectedDefaultBrowser } from './default-browser.mjs';
+import { defaultBrowserOptions, keptProviderBrowsers, providerBrowserOptions, resolveDefaultBrowser, selectedDefaultBrowser, selectedProviderBrowser } from './default-browser.mjs';
 import ProviderMark from './provider-mark';
 import type { Item, LaunchId, PillPlace, Settings } from './types';
 
@@ -22,7 +22,7 @@ type SettingsFocus = { section: string; nonce: number } | null;
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
   version, availableUpdate, updateError, checkNote, checking, checkedAt, updating, focus,
-  installed, installedKnown, onToggle, onApps, onPlace, onBrowser, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
+  installed, installedKnown, onToggle, onApps, onPlace, onBrowser, onProviderBrowser, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
 }: {
   native: boolean;
   ready: boolean;
@@ -48,6 +48,7 @@ export default function Preferences({
   onToggle: (key: 'robot') => void;
   onPlace: (place: PillPlace) => void;
   onBrowser: (browser: string) => void;
+  onProviderBrowser: (provider: string, browser: string) => void;
   onApps: (change: { ok: boolean; reason: string; apps: Settings['apps']; defaultApp: Settings['defaultApp']; grok: boolean }) => void;
   onExport: () => void;
   onImport: () => void;
@@ -304,7 +305,18 @@ export default function Preferences({
       <label className="pill-place"><span>Where that shortcut puts it</span><select aria-label="Where the move shortcut puts the pill" value={pillPlace(settings.pillPlace)} disabled={!enabled('pill-place')} onChange={event => onPlace(pillPlace(event.target.value) as PillPlace)}>{PILL_PLACES.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}</select></label>
       <label className="choice-row"><span>Default browser</span><select aria-label="Default browser" value={selectedDefaultBrowser(settings.defaultBrowser, browserOptions)} disabled={!enabled('default-browser')} onChange={event => onBrowser(event.target.value)}>{browserOptions.map(option => <option key={option.id || 'system'} value={option.id}>{option.label}</option>)}</select></label>
       {browserPlan.status && <p className="pref-status" aria-live="polite">{browserPlan.status}</p>}
-      <p className="pref-note">Web chats and links open in this browser. System default is the browser this computer already uses.</p>
+      <p className="pref-note">Web chats and links open in this browser. System default is the browser this computer already uses. Provider browser is the override: per provider, then this choice, then the system default.</p>
+      {providers.map(provider => {
+        const map = keptProviderBrowsers(settings.providerBrowsers);
+        const stored = Object.prototype.hasOwnProperty.call(map, provider.id) ? map[provider.id] : undefined;
+        const options = providerBrowserOptions({ paired: service?.paired ?? [], installed, selected: stored || '' });
+        const value = selectedProviderBrowser(stored, options);
+        const plan = stored === undefined ? null : resolveDefaultBrowser(stored, { paired: service?.paired ?? [], installed, installedKnown });
+        return <div key={provider.id}>
+          <label className="choice-row"><span>{provider.name}</span><select aria-label={`Default browser for ${provider.name}`} value={value} disabled={!enabled('provider-browser')} onChange={event => onProviderBrowser(provider.id, event.target.value)}>{options.map(option => <option key={option.id || 'system'} value={option.id}>{option.label}</option>)}</select></label>
+          {plan?.status && plan.status !== browserPlan.status && <p className="pref-status" aria-live="polite">{plan.status}</p>}
+        </div>;
+      })}
       <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbiter removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
     </>;
     return <>

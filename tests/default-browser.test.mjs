@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { defaultBrowserOptions, keptDefaultBrowser, launchStatus, openFailure, openingStatus, resolveDefaultBrowser, selectedDefaultBrowser } from '../src/default-browser.mjs';
+import { SAME_AS_DEFAULT, defaultBrowserOptions, keptDefaultBrowser, keptProviderBrowsers, launchStatus, openFailure, openingBrowser, openingStatus, providerBrowserOptions, resolveDefaultBrowser, selectedDefaultBrowser, selectedProviderBrowser, withProviderBrowser } from '../src/default-browser.mjs';
 import { mergeWorkspace } from '../src/workspace.mjs';
 
 const brave = {
@@ -138,6 +138,64 @@ test('a launch asks the machine, and a fallback names unpaired, forgotten, or mi
   );
   assert.equal(launchStatus('', [], notInstalled), notInstalled.fallback);
   assert.equal(launchStatus('Brave', [], { warning: 'left as it was' }), 'left as it was');
+});
+
+test('a provider browser is used before the global choice, and the fallback sentence stays the same', () => {
+  assert.deepEqual(
+    keptProviderBrowsers({ chatgpt: 'Brave', grok: '', claude: 'browser:firefox', nope: 'Edge', gemini: 'firefox;rm', codex: '  Edge  ' }),
+    { chatgpt: 'Brave', grok: '', codex: 'Edge' },
+  );
+  const settings = { defaultBrowser: 'Firefox', providerBrowsers: { chatgpt: 'Brave', grok: '' } };
+  assert.equal(openingBrowser(settings, 'chatgpt'), 'Brave');
+  assert.equal(openingBrowser(settings, 'grok'), '');
+  assert.equal(openingBrowser(settings, 'claude'), 'Firefox');
+  assert.equal(openingBrowser({ defaultBrowser: 'Edge' }, 'chatgpt'), 'Edge');
+  assert.equal(openingBrowser({ defaultBrowser: '' }, ''), '');
+
+  const options = providerBrowserOptions({
+    paired: [brave],
+    installed: [{ name: 'Firefox' }],
+    selected: 'Brave',
+  });
+  assert.equal(options[0].id, SAME_AS_DEFAULT);
+  assert.equal(options[0].label, 'Same as the default');
+  assert.equal(options[1].label, 'System default');
+  assert.equal(options.some(option => option.id === 'Brave'), true);
+  assert.equal(selectedProviderBrowser(undefined, options), SAME_AS_DEFAULT);
+  assert.equal(selectedProviderBrowser('', options), '');
+  assert.equal(selectedProviderBrowser('brave', options), 'Brave');
+  assert.deepEqual(withProviderBrowser({ chatgpt: 'Brave', grok: '' }, 'chatgpt', SAME_AS_DEFAULT), { grok: '' });
+  assert.deepEqual(withProviderBrowser({ chatgpt: 'Brave' }, 'chatgpt', ''), { chatgpt: '' });
+  assert.deepEqual(withProviderBrowser({}, 'not-a-provider', 'Edge'), {});
+  assert.deepEqual(withProviderBrowser({ claude: 'Firefox' }, 'claude', 'firefox;rm'), {});
+
+  const missing = resolveDefaultBrowser(openingBrowser(settings, 'chatgpt'), {
+    paired: [brave],
+    installed: [{ name: 'Firefox' }],
+    installedKnown: true,
+  });
+  assert.equal(missing.browser, '');
+  assert.equal(missing.reason, 'missing');
+  assert.equal(missing.status, 'Brave is not installed, so this opens in the system default browser.');
+  const forgotten = resolveDefaultBrowser(openingBrowser({ defaultBrowser: 'Brave', providerBrowsers: { grok: 'Brave' } }, 'grok'), {
+    paired: [],
+    installed: [],
+    installedKnown: true,
+  });
+  assert.equal(forgotten.status, 'The paired browsers were forgotten, so Brave opens in the system default browser.');
+});
+
+test('clearing one provider browser leaves the others, including one this window has not seen', () => {
+  const changed = mergeWorkspace(
+    { items: [], settings: { defaultBrowser: 'Firefox', providerBrowsers: { chatgpt: 'Chrome', grok: 'Firefox' } } },
+    { items: [], settings: { defaultBrowser: 'Firefox', providerBrowsers: { grok: 'Firefox' } } },
+    { items: [], settings: { defaultBrowser: 'Firefox', providerBrowsers: { chatgpt: 'Chrome', grok: 'Firefox', gemini: 'Safari' } } },
+    [],
+  );
+  assert.equal('chatgpt' in changed.settings.providerBrowsers, false);
+  assert.equal(changed.settings.providerBrowsers.grok, 'Firefox');
+  assert.equal(changed.settings.providerBrowsers.gemini, 'Safari');
+  assert.equal(changed.settings.defaultBrowser, undefined);
 });
 
 test('an open that fails names the failure', () => {
