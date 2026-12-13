@@ -126,11 +126,17 @@ toggles:
 ```yaml
 open_decisions:
   - id: workspace-api
-    question: Is there one HTTP workspace API that the desktop frontend itself consumes?
-    why_it_matters: >
-      A web client, a phone and a remote server all need it. Writing it twice — once as Tauri IPC,
-      once as HTTP — guarantees drift. Define it once; let the desktop use it locally.
-    affects: [01, 02, 04]
+    decided: 2026-12-12
+    decision: >
+      One loopback HTTP API on ports 41489–41493 calls the row-store read and write. The desktop
+      uses it, and falls back to the direct connection when it is not there. The browser preview
+      reads the same workspace when Orbiter is running.
+    rules_out: >
+      Widening the companion service, which stays write-only for a paired extension. Sending
+      Access-Control-Allow-Origin to a public page, including Origin null. Choosing the store
+      again on each save. Treating a pin, a note, or a folder as unchanged because the title,
+      the project, and updated did not move.
+    affects: [01, 03, 04]
     see: .manage/issue.0007.workspace-api.md
   - id: read-endpoint
     question: May the extension read the workspace, not only write to it?

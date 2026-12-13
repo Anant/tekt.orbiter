@@ -94,8 +94,8 @@ open_decisions:
   - id: product-surface
     question: Is the desktop widget the product, or one client of a service?
     leaning: >
-      One client. A web/mobile client and a chosen server are both wanted, which means the
-      workspace API has to exist independently of Tauri. Nothing is committed yet.
+      One client. The local workspace API now exists on loopback, and the desktop uses it.
+      A chosen remote server is still a different program, not a flag on this listener.
     affects: [01, 02, 03]
   - id: naming-of-a-shared-space
     question: What is a joined workspace called to the user — an orbit, a space, a workspace?
