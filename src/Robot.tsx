@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { advanceGlance, glanceAngle } from './glance.mjs';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { advanceGlance, chestLamp, REST_YAW, robotPose } from './glance.mjs';
+import { buildMascot } from './mascot.mjs';
 
 export default function Robot({ active = false }: { active?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
@@ -12,80 +14,95 @@ export default function Robot({ active = false }: { active?: boolean }) {
     let renderer: THREE.WebGLRenderer;
     try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); }
     catch { setFailed(true); return; }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setClearColor(0x000000, 0);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    container.appendChild(renderer.domElement);
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(33, 1, 0.1, 100);
-    camera.position.set(3.5, 2.6, 5.5); camera.lookAt(0, 1.1, 0);
-    scene.add(new THREE.HemisphereLight(0xd4eaff, 0x293039, 2.8));
-    const key = new THREE.DirectionalLight(0xffffff, 4); key.position.set(-3, 5, 4); scene.add(key);
-    const rim = new THREE.DirectionalLight(0x69e6de, 3); rim.position.set(3, 2, -2); scene.add(rim);
-    const metal = new THREE.MeshStandardMaterial({ color: 0x929fa8, metalness: 0.72, roughness: 0.3 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x111c25, metalness: 0.35, roughness: 0.44 });
-    const rubber = new THREE.MeshStandardMaterial({ color: 0x17212a, roughness: 0.85 });
-    const glass = new THREE.MeshPhysicalMaterial({ color: 0x102a3b, metalness: 0.6, roughness: 0.12, clearcoat: 1 });
-    const cyan = new THREE.MeshStandardMaterial({ color: 0x86fff1, emissive: 0x28c5b6, emissiveIntensity: 2 });
-    const robot = new THREE.Group(); scene.add(robot);
-    function mesh(geometry: THREE.BufferGeometry, material: THREE.Material, x: number, y: number, z: number, group = robot) {
-      const object = new THREE.Mesh(geometry, material); object.position.set(x,y,z); group.add(object); return object;
+    let cleanup = () => { renderer.dispose(); container.replaceChildren(); };
+    try {
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setClearColor(0x000000, 0);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.05;
+      container.appendChild(renderer.domElement);
+      // Bare metalness with no environment map renders near black, which is how
+      // the old can read as a flat grey lump. The room is generated, not a texture file.
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const room = new RoomEnvironment();
+      const env = pmrem.fromScene(room, 0.04);
+      room.dispose();
+      pmrem.dispose();
+      const scene = new THREE.Scene();
+      scene.environment = env.texture;
+      scene.environmentIntensity = 0.62;
+      const camera = new THREE.PerspectiveCamera(33, 1, 0.1, 100);
+      scene.add(new THREE.HemisphereLight(0xfff3e4, 0x1a242c, 1.5));
+      const key = new THREE.DirectionalLight(0xfff8f0, 3.1); key.position.set(-3.2, 5.4, 4.2); scene.add(key);
+      const fill = new THREE.DirectionalLight(0xd5e4f2, 1.05); fill.position.set(4.2, 1.8, 2.6); scene.add(fill);
+      const rim = new THREE.DirectionalLight(0x8ef3e4, 1.7); rim.position.set(2.2, 2.4, -3.4); scene.add(rim);
+      const { robot, head, lamp, lampLight, materials } = buildMascot(THREE);
+      scene.add(robot);
+      const frameCamera = () => {
+        robot.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(robot);
+        const sphere = box.getBoundingSphere(new THREE.Sphere(new THREE.Vector3(), 1));
+        const center = sphere.center;
+        const half = Math.tan((camera.fov * Math.PI) / 360);
+        const dist = (sphere.radius / half) / Math.min(1, camera.aspect) * 1.22;
+        // Shallow three-quarter. A steeper angle hides the far arm inside the body at the tiny stage.
+        const dir = new THREE.Vector3(2.2, 1.35, 6.2).normalize();
+        camera.position.copy(center).addScaledVector(dir, dist);
+        camera.lookAt(center);
+        camera.updateProjectionMatrix();
+      };
+      const resize = () => {
+        const { width, height } = container.getBoundingClientRect();
+        if (width < 2 || height < 2) return;
+        renderer.setSize(width, height);
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix();
+        const yaw = robot.rotation.y;
+        robot.rotation.y = REST_YAW;
+        frameCamera();
+        robot.rotation.y = yaw;
+      };
+      const observer = new ResizeObserver(resize); observer.observe(container); resize();
+      let frame = 0; const clock = new THREE.Clock();
+      const media = matchMedia('(prefers-reduced-motion: reduce)');
+      let visible = true; const visibility = () => { visible = !document.hidden; }; document.addEventListener('visibilitychange', visibility);
+      let headPhase = 0, last = 0;
+      const animate = () => {
+        frame = requestAnimationFrame(animate);
+        const now = clock.getElapsedTime();
+        const dt = now - last; last = now;
+        if (!visible) return;
+        const reduced = media.matches;
+        if (!reduced) headPhase = advanceGlance(headPhase, dt, activeRef.current ? 1.6 : 0.9);
+        const pose = robotPose(headPhase, now, reduced);
+        robot.rotation.y = pose.body;
+        head.rotation.y = pose.head;
+        const glow = chestLamp(activeRef.current);
+        lamp.emissiveIntensity = glow.emissive;
+        lampLight.intensity = glow.light;
+        renderer.render(scene, camera);
+      };
+      animate();
+      cleanup = () => {
+        cancelAnimationFrame(frame);
+        observer.disconnect();
+        document.removeEventListener('visibilitychange', visibility);
+        const geometries = new Set<THREE.BufferGeometry>();
+        scene.traverse(object => { if (object instanceof THREE.Mesh) geometries.add(object.geometry); });
+        geometries.forEach(geometry => geometry.dispose());
+        materials.forEach(material => material.dispose());
+        env.dispose();
+        renderer.dispose();
+        container.replaceChildren();
+      };
+    } catch (error) {
+      console.error('Robot preview failed to start', error);
+      cleanup();
+      setFailed(true);
+      return;
     }
-    const cylinder = (r: number, h: number) => new THREE.CylinderGeometry(r, r, h, 64);
-    mesh(cylinder(.62, 1.1), metal, 0, .98, 0);
-    mesh(cylinder(.64, .08), dark, 0, .46, 0);
-    mesh(cylinder(.55, .13), dark, 0, 1.55, 0);
-    const head = new THREE.Group(); head.position.y = 1.77; robot.add(head);
-    mesh(cylinder(.69, .34), glass, 0, 0, 0, head);
-    mesh(cylinder(.72, .08), metal, 0, .21, 0, head);
-    mesh(cylinder(.72, .07), metal, 0, -.21, 0, head);
-    mesh(cylinder(.6, .07), metal, 0, .28, 0, head);
-    for (let i=0;i<8;i++) {
-      const angle = i * Math.PI / 4;
-      const lens = new THREE.Group(); lens.position.set(Math.sin(angle)*.69, 0, Math.cos(angle)*.69); lens.rotation.y = angle; head.add(lens);
-      const bezel = mesh(cylinder(.105, .06), metal, 0, 0, .025, lens); bezel.rotation.x = Math.PI/2;
-      const optic = mesh(cylinder(.076, .067), glass, 0, 0, .053, lens); optic.rotation.x = Math.PI/2;
-      mesh(new THREE.SphereGeometry(.027, 12, 12), cyan, -.025, .022, .092, lens);
-    }
-    mesh(new THREE.BoxGeometry(.05,.29,.025), cyan, 0, 1.03, .626);
-    for(let i=0;i<5;i++) mesh(new THREE.BoxGeometry(.25,.014,.028), dark, 0, .7+i*.04, .616);
-    for(const side of [-1,1]) {
-      const tire=mesh(cylinder(.39,.23),rubber,side*.7,.38,0); tire.rotation.z=Math.PI/2;
-      const hub=mesh(cylinder(.27,.245),metal,side*.7,.38,0); hub.rotation.z=Math.PI/2;
-      const ring=mesh(new THREE.TorusGeometry(.275,.012,8,48),cyan,side*.837,.38,0); ring.rotation.y=Math.PI/2;
-      for(let i=0;i<24;i++) {
-        const a=i*Math.PI/12;
-        const tread=mesh(new THREE.BoxGeometry(.24,.03,.07), dark,side*.7,.38+Math.cos(a)*.388,Math.sin(a)*.388); tread.rotation.x=a;
-      }
-      mesh(new THREE.SphereGeometry(.14,20,20),dark,side*.65,1.28,0);
-      const arm=mesh(new THREE.BoxGeometry(.16,.44,.19),metal,side*.79,1.06,.03); arm.rotation.z=side*.38;
-      mesh(new THREE.SphereGeometry(.1,16,16),dark,side*.87,.82,.08);
-      const forearm=mesh(new THREE.BoxGeometry(.12,.28,.15),metal,side*.84,.66,.19); forearm.rotation.x=-.5;
-      for(const finger of [-1,1]) mesh(new THREE.BoxGeometry(.045,.14,.08),dark,side*.84+finger*.055,.47,.25);
-    }
-    const resize=()=>{ const {width,height}=container.getBoundingClientRect(); renderer.setSize(width,height); camera.aspect=width/height; camera.updateProjectionMatrix(); };
-    const observer=new ResizeObserver(resize); observer.observe(container); resize();
-    let frame=0; const clock=new THREE.Clock();
-    const media=matchMedia('(prefers-reduced-motion: reduce)');
-    let visible=true; const visibility=()=>{visible=!document.hidden;}; document.addEventListener('visibilitychange',visibility);
-    // Idle used to be sin(t*0.25): a full glance about every 25s, which read as a stuck head.
-    // The phase is accumulated so opening the panel speeds the head up without snapping it.
-    let headPhase=0, last=0;
-    const animate=()=>{
-      frame=requestAnimationFrame(animate);
-      const now=clock.getElapsedTime();
-      const dt=now-last; last=now;
-      if(!visible) return;
-      if(media.matches){robot.rotation.y=-.15;head.rotation.y=0;}
-      else {
-        headPhase=advanceGlance(headPhase,dt,activeRef.current?1.6:.9);
-        robot.rotation.y=Math.sin(now*.7)*.1-.15;
-        head.rotation.y=glanceAngle(headPhase,.22);
-      }
-      renderer.render(scene,camera);
-    }; animate();
-    return ()=>{ cancelAnimationFrame(frame); observer.disconnect(); document.removeEventListener('visibilitychange',visibility); scene.traverse(o=>{if(o instanceof THREE.Mesh)o.geometry.dispose();}); [metal,dark,rubber,glass,cyan].forEach(m=>m.dispose()); renderer.dispose(); container.replaceChildren(); };
-  },[]);
-  return <div ref={host} className="robot-render" aria-label="3D miniature robot with a panoramic camera ring">{failed&&<span className="robot-fallback">◉<small>Robot preview unavailable</small></span>}</div>;
+    return () => cleanup();
+  }, []);
+  return <div ref={host} className="robot-render" aria-label="3D miniature robot with a panoramic camera ring">{failed && <span className="robot-fallback">◉<small>Robot preview unavailable</small></span>}</div>;
 }

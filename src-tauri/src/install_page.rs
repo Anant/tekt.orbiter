@@ -130,10 +130,11 @@ pub fn render(agent: Option<&str>, paired: bool) -> String {
         ),
     };
     let pairing = if paired {
-        "<p><strong>This browser is already paired with Orbiter.</strong> Saving a chat from the extension will put it in the app.</p>"
+        "<p><strong>This browser is already paired with Orbiter.</strong> You can save a chat from Orbiter Link, or import the chats you already have.</p>"
     } else {
-        "<h2>Pair it</h2><ol><li>In Orbiter, open Preferences and choose Pair a browser.</li><li>Open Orbiter Link and choose Allow Orbiter access, then Pair with Orbiter.</li></ol>"
+        "<h2>Pair it</h2><ol><li>In Orbiter, open Settings and choose Connect.</li><li>Choose Pair a browser.</li><li>In Orbiter Link, choose Allow Orbiter access, then Pair with Orbiter.</li></ol>"
     };
+    let import = "<h2>Import the chats you already have</h2><ol><li>Open Orbiter Link.</li><li>Choose <strong>Import existing chats and projects</strong>.</li><li>In Orbiter, New chat says how many conversations are saved. Find lists them.</li></ol><p>If nothing is saved yet, New chat says <strong>0 saved conversations yet</strong>. Choose <strong>Start a new chat</strong> to pick a provider, or <strong>Import existing chats with Orbiter Link</strong> to open Settings, then Connect.</p>";
     let others = match named {
         Some(_) => format!("<h2>Other browsers</h2>{}", table()),
         None => table(),
@@ -162,9 +163,15 @@ td,th{{text-align:left;vertical-align:top;padding:0.45rem 0.6rem 0.45rem 0;borde
 <main>
 <p class="muted">Orbiter Link</p>
 <h1>{heading}</h1>
-<p>The extension is not in a browser store, and Orbiter does not install it for you. Download <a href="{release}">an Orbiter release</a> and unzip <code>Orbiter-Link-&lt;version&gt;.zip</code> into a folder you keep. The same archive is attached as <code>Orbiter-Link-&lt;version&gt;.xpi</code> for Firefox. Chromium browsers load the <strong>unzipped folder</strong>, not the zip. A checkout of the repository can load <code>browser-extension/</code> directly instead.</p>
+<p>Orbiter does not install the extension for you, and it is not in a browser store yet.</p>
+<ol>
+<li><strong>Download.</strong> Open <a href="{release}">an Orbiter release</a> and save <code>Orbiter-Link-&lt;version&gt;.zip</code>. Firefox can use <code>Orbiter-Link-&lt;version&gt;.xpi</code> from that same release.</li>
+<li><strong>Unzip</strong> it into a folder you keep. Chromium browsers load that folder, not the zip. A checkout of this repository can load <code>browser-extension/</code> instead.</li>
+<li><strong>Load it</strong> in this browser. Paste the address below into the address bar. A link cannot open it.</li>
+</ol>
 {first}
 {pairing}
+{import}
 {others}
 <p class="muted">Orbiter stores titles and links. It does not read message content, and this page has no pairing token.</p>
 </main>
@@ -188,6 +195,7 @@ document.querySelectorAll('[data-copy]').forEach(function (button) {{
         release = RELEASE,
         first = first,
         pairing = pairing,
+        import = import,
         others = others,
     )
 }
@@ -270,6 +278,33 @@ mod tests {
             Some("Mozilla/5.0 Chrome/120.0.0.0"),
             "Firefox"
         ));
+    }
+
+    #[test]
+    fn the_page_says_what_to_download_how_to_load_it_and_what_to_click_next() {
+        let chrome = render(Some("Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36"), false);
+        assert!(chrome.contains("<strong>Download.</strong>"));
+        assert!(chrome.contains("Orbiter-Link-&lt;version&gt;.zip"));
+        assert!(chrome.contains("<strong>Unzip</strong>"));
+        assert!(chrome.contains("Load unpacked"));
+        assert!(chrome.contains("Paste the address below"));
+        assert!(chrome.contains("Choose Pair a browser."));
+        assert!(chrome.contains("Pair with Orbiter"));
+        assert!(chrome.contains("Import existing chats and projects"));
+        assert!(chrome.contains("0 saved conversations yet"));
+        assert!(!chrome.contains("href=\"chrome://"));
+        let firefox = render(Some("Mozilla/5.0 Firefox/128.0"), false);
+        assert!(firefox.contains("Import existing chats and projects"));
+        assert!(firefox.contains("manifest.json"));
+        assert!(!firefox.contains("href=\"about:"));
+        let paired = render(
+            Some("Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0"),
+            true,
+        );
+        assert!(paired.contains("already paired"));
+        assert!(paired.contains("Import existing chats and projects"));
+        assert!(!paired.contains("Choose Pair a browser"));
+        assert!(!paired.to_lowercase().contains("token="));
     }
 
     #[test]

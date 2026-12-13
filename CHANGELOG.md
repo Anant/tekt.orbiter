@@ -10,6 +10,11 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Changed
 
+- **New chat says whether anything is saved** ([#94](https://github.com/Anant/tekt.orbiter/issues/94)).
+  An empty index says "0 saved conversations yet" and offers Start a new chat or Import
+  existing chats with Orbiter Link, which opens Settings → Connect. A saved index shows
+  the count and opens Find. The local install page says what to download, how to load it,
+  and what to click to pair and import.
 - **The endpoints note says Orbiter Link** ([#99](https://github.com/Anant/tekt.orbiter/issues/99)).
   The updater release is retitled Orbiter whenever a later publish touches it, including one
   that leaves the feed version in place. The manifest description is short enough for the

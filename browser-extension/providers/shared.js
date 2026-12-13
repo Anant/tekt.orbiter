@@ -1,0 +1,520 @@
+// Reading a provider's own conversation and project lists, through the endpoints its web app uses.
+//
+// These are internal endpoints: undocumented, unversioned and free to change without notice. Each
+// scanner is therefore defensive about response shapes and fails with a message a person can act
+// on, rather than assuming a schema. Only titles, ids and timestamps are read — never message
+// content — and the request rides the session already in the browser, so no credential is handled
+// here.
+//
+// A scanner never fetches for itself: it is handed an `ask` function by the caller, which is how
+// the same scan can run from the background page or from inside a tab on the provider. Every
+// request it makes is recorded, so a failed import can say exactly what came back.
+
+
+/** ChatGPT rejects a limit above 100, so this is the largest page both services accept. */
+const PAGE = 100;
+/**
+ * A stop so a runaway response cannot loop forever. Paging otherwise continues until the provider
+ * says the list is finished: a short page, or a cursor that is missing or repeated. Stopping at a
+ * fixed 3,000 chats (30 pages) left anything past that unindexed and still reported success.
+ */
+export const SAFETY_PAGES = 200;
+/** A short wait between pages, to stay gentle on the provider. The test runner does not wait. */
+const PAUSE_MS = 250;
+
+export function pause() {
+  if (globalThis.process?.env?.NODE_TEST_CONTEXT) return Promise.resolve();
+  return wait(PAUSE_MS);
+}
+
+/** A note about what a scan could not finish. Kept off the item list so it is never saved. */
+export function annotate(list, note) {
+  if (!note) return list;
+  const notes = Array.isArray(list.notes) ? list.notes : [];
+  notes.push(note);
+  Object.defineProperty(list, 'notes', { value: notes, writable: true, configurable: true });
+  return list;
+}
+
+/**
+ * The read did not see the whole list. Separate from the note: a note is for the person, and not
+ * every note means entries are missing. A sweep must look at this, or it deletes what it never read.
+ */
+export function markIncomplete(list) {
+  Object.defineProperty(list, 'incomplete', { value: true, writable: true, configurable: true });
+  return list;
+}
+
+export function isIncomplete(list) {
+  return list?.incomplete === true;
+}
+
+/** A real 429. Separate from the note text, so a workspace named "slow down" is not a throttle. */
+export function markThrottled(list) {
+  Object.defineProperty(list, 'throttled', { value: true, writable: true, configurable: true });
+  return list;
+}
+
+export function isThrottled(list) {
+  return list?.throttled === true;
+}
+
+/** The 429 we throw. A workspace name in some other sentence is not this. */
+export function throttleError(message = 'that service asked us to slow down. Try again in a minute.') {
+  const error = Error(message);
+  error.throttled = true;
+  return error;
+}
+
+export function isThrottleError(failure) {
+  if (failure?.throttled === true) return true;
+  const message = String(failure?.message ?? '');
+  return message.includes('asked us to slow down') || message.includes('asked to slow down');
+}
+
+/**
+ * One Claude organization refused while another was read to the end. The finished pages are not
+ * "stopped early". A sweep still must not run: the refused organization may hold chats of its own.
+ */
+export function markOrgGap(list) {
+  Object.defineProperty(list, 'orgGap', { value: true, writable: true, configurable: true });
+  return list;
+}
+
+export function hasOrgGap(list) {
+  return list?.orgGap === true;
+}
+
+/**
+ * A project list is safe to delete against only when that one read reached the end.
+ * ChatGPT bots ride the project scan: some in the sidebar response, the rest from the
+ * custom-GPT list. A list of only bots is not a project scan, so it must not stand in
+ * for one and delete projects the sidebar did not name. Claude Project Coordinators are
+ * tagged bot on the Claude project scan. A coordinator read that fails marks that scan
+ * incomplete, so the sweep does not run.
+ */
+export function projectSweep(sweeps, list) {
+  if (!sweeps || isIncomplete(list) || hasOrgGap(list)) return null;
+  if (sweeps.provider === 'chatgpt' && sweeps.type === 'project') {
+    const projects = (list ?? []).filter(item => !item?.tags?.includes('bot'));
+    if (!projects.length) return null;
+  }
+  return sweeps;
+}
+
+
+
+export function notesOf(list) {
+  return Array.isArray(list?.notes) ? [...list.notes] : [];
+}
+
+/** "Claude chats 12, Grok chats 3", for the import report. */
+export function importSummary(counts) {
+  if (!Array.isArray(counts) || !counts.length) return '';
+  return counts.map(row => `${row.label} ${row.found}`).join(', ');
+}
+
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** Retries transient failures (such as a cold-start socket no-response) with backoff. */
+export async function retryWithBackoff(fn, { delays = [400, 1200], shouldRetry = () => true, sleep } = {}) {
+  const customSleep = typeof sleep === 'function';
+  const sleeper = customSleep ? sleep : wait;
+  const waits = !customSleep && globalThis.process?.env?.NODE_TEST_CONTEXT ? delays.map(() => 0) : delays;
+  let lastError;
+  for (let attempt = 0; attempt <= waits.length; attempt += 1) {
+    try {
+      return await fn(attempt);
+    } catch (failure) {
+      lastError = failure;
+      if (attempt >= waits.length || !shouldRetry(failure, attempt)) throw failure;
+      const delay = waits[attempt];
+      if (delay > 0) await sleeper(delay);
+    }
+  }
+  throw lastError;
+}
+
+/** Keys these services have been seen to hold their lists under, most likely first. */
+const LIST_KEYS = ['items', 'data', 'conversations', 'projects', 'results', 'chat_conversations'];
+
+/**
+ * Finds the list inside a response whose shape we do not control. Returns null when there is no
+ * array to be found, which the caller turns into a message naming what did arrive.
+ */
+export function rowsOf(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== 'object') return null;
+  for (const key of LIST_KEYS) {
+    if (Array.isArray(payload[key])) return payload[key];
+  }
+  const nested = Object.values(payload)
+    .find(value => Array.isArray(value) && value.every(entry => entry && typeof entry === 'object'));
+  return nested ?? null;
+}
+
+export function describe(payload) {
+  if (payload === null || payload === undefined) return 'nothing';
+  if (Array.isArray(payload)) return 'an empty list';
+  if (typeof payload !== 'object') return typeof payload;
+  const keys = Object.keys(payload);
+  return keys.length ? keys.slice(0, 8).join(', ') : 'an empty object';
+}
+
+/**
+ * What a response held, for the report a person can hand back when an import goes wrong. Field
+ * *names* only, never a value: naming the keys of the first row is what a wrong mapping needs, and
+ * it cannot carry anything someone wrote in a conversation.
+ */
+export function held(data) {
+  const rows = rowsOf(data);
+  const shape = Array.isArray(data)
+    ? `array(${data.length})`
+    : data === undefined
+      ? 'not JSON'
+      : data === null || typeof data !== 'object'
+        ? String(data)
+        : Object.keys(data).slice(0, 8).join('|') || 'empty object';
+  const first = rows?.find(row => row && typeof row === 'object');
+  return first ? `${shape} rows:{${Object.keys(first).slice(0, 14).join('|')}}` : shape;
+}
+
+/**
+ * The path stored in the copied import report. A Grok workspace id and a project-list page
+ * token are private identifiers, so those query values are not what gets pasted. A chat page
+ * token stays: that cursor was already in the chat trace before projects were imported.
+ */
+/**
+ * Short, redacted API error summary for HTTP 400 diagnostics (#171).
+ * Only reads structured JSON error fields and strips UUIDs, emails, and opaque tokens
+ * so raw response bodies or session values never enter the shareable import report.
+ */
+export function errorDetail(data) {
+  const clean = value => String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, 'redacted')
+    .replace(/\b[^\s@]+@[^\s@]+\.[^\s@]+\b/g, 'redacted')
+    .replace(/\bBearer\s+\S+/gi, 'Bearer redacted')
+    .replace(/\b[A-Za-z0-9_-]{24,}\b/g, 'redacted')
+    .trim();
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    const code = data.code ?? data.error?.code;
+    const msg = typeof data.message === 'string' ? data.message
+      : typeof data.error === 'string' ? data.error
+        : typeof data.error?.message === 'string' ? data.error.message
+          : typeof data.detail === 'string' ? data.detail : '';
+    const extra = Array.isArray(data.details)
+      ? data.details
+        .map(entry => (typeof entry === 'string' ? entry : (entry?.message ?? entry?.reason ?? '')))
+        .filter(Boolean)
+        .slice(0, 2)
+        .join('; ')
+      : '';
+    const parts = [];
+    if (code !== undefined && code !== null && clean(code)) parts.push(clean(code));
+    if (clean(msg)) parts.push(clean(msg));
+    if (clean(extra)) parts.push(clean(extra));
+    const joined = parts.join(': ');
+    if (joined) return joined.length > 180 ? `${joined.slice(0, 179)}…` : joined;
+  }
+  return '';
+}
+
+function reportedUrl(url) {
+  const bare = url.replace(/^[a-z]+:\/\/[^/]+/i, '');
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return bare;
+  }
+  const workspaceList = parsed.pathname === '/rest/workspaces' || parsed.pathname === '/rest/workspaces/shared';
+  const hideWorkspace = parsed.searchParams.has('workspaceId');
+  const hideBotAgent = parsed.hostname === 'grok.com' && parsed.searchParams.has('botAgentId');
+  const hideCursor = workspaceList && parsed.searchParams.has('pageToken');
+  // f.sid is the Gemini page session. `at` is the batchexecute token. Neither belongs in a paste.
+  const hideSid = parsed.hostname === 'gemini.google.com' && parsed.searchParams.has('f.sid');
+  const hideAt = parsed.hostname === 'gemini.google.com' && parsed.searchParams.has('at');
+  // The Copilot continuation cursor is an account-specific token, same as a Grok page token.
+  // Agent lists page the same way. api-version is not a secret.
+  const copilotList = parsed.hostname === 'copilot.microsoft.com'
+    && (parsed.pathname === '/c/api/conversations' || parsed.pathname === '/c/api/agents' || parsed.pathname === '/c/api/customgpts');
+  const hideCopilot = copilotList && [...parsed.searchParams.keys()].some(key => key !== 'api-version');
+  // The bot socket's uid is the session user id. It is not a title and does not belong in a paste.
+  const hideGrokUid = parsed.hostname === 'grok.com' && parsed.searchParams.has('uid');
+  // The channel page cursor is an account token, same as a Grok page token.
+  const hideChannel = parsed.hostname === 'claude.ai' && parsed.pathname === '/v1/code/channels'
+    && parsed.searchParams.has('cursor');
+  // A ChatGPT gizmo cursor is the same kind of token. Chat lists page by offset, not cursor.
+  const hideGizmo = parsed.hostname === 'chatgpt.com' && parsed.searchParams.has('cursor');
+  const hideChatgptProject = parsed.hostname === 'chatgpt.com' && /^\/backend-api\/gizmos\/[^/]+\/conversations$/.test(parsed.pathname);
+  if (!hideWorkspace && !hideBotAgent && !hideCursor && !hideSid && !hideAt && !hideCopilot && !hideChannel && !hideGizmo && !hideGrokUid && !hideChatgptProject) return bare;
+  if (hideWorkspace) parsed.searchParams.set('workspaceId', 'redacted');
+  if (hideBotAgent) parsed.searchParams.set('botAgentId', 'redacted');
+  if (hideCursor) parsed.searchParams.set('pageToken', 'redacted');
+  if (hideSid) parsed.searchParams.set('f.sid', 'redacted');
+  if (hideAt) parsed.searchParams.set('at', 'redacted');
+  if (hideGrokUid) parsed.searchParams.set('uid', 'redacted');
+  if (hideCopilot) {
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (key !== 'api-version') parsed.searchParams.set(key, 'redacted');
+    }
+  }
+  if (hideChannel || hideGizmo) parsed.searchParams.set('cursor', 'redacted');
+  const pathname = hideChatgptProject ? '/backend-api/gizmos/redacted/conversations' : parsed.pathname;
+  const query = parsed.searchParams.toString();
+  return `${pathname}${query ? `?${query}` : ''}`;
+}
+
+/**
+ * Turns a transport — one request reported as `{ status, data, text }`, never throwing for an HTTP
+ * status — into the `ask` a scanner uses. A third argument is a POST body. Gemini's page is HTML
+ * and its list is a batchexecute frame, so those are parsed here before the report is written:
+ * the report keeps field names, and the session token never reaches it. It records every request,
+ * and turns a status into a sentence that says what to do about it.
+ */
+export function asker(transport, trace, signIn) {
+  const ask = async (url, headers, body) => {
+    let response;
+    try {
+      response = await transport(url, headers, body);
+    } catch (failure) {
+      if (failure && typeof failure === 'object' && failure.noResponse !== false) {
+        failure.noResponse = true;
+      }
+      // A socket that never answers still has to show up in the copied report.
+      trace.push({ url: reportedUrl(url), status: 0, held: 'no response' });
+      throw failure;
+    }
+    const status = response?.status;
+    let data = response?.data;
+    if (data === undefined && typeof response?.text === 'string') {
+      data = geminiPage(response.text) ?? batchEnvelope(response.text) ?? undefined;
+    }
+    // Log structured, redacted error detail only for HTTP 400 (#171); other errors keep field names only.
+    const detail = status === 400 ? errorDetail(data) : '';
+    trace.push({ url: reportedUrl(url), status, held: detail ? `${held(data)} (${detail})` : held(data) });
+    if (status === 401 || status === 403) throw Error(signIn);
+    if (status === 429) throw throttleError();
+    if (status < 200 || status >= 300) {
+      throw Error(detail ? `that request came back as ${status} (${detail}).` : `that request came back as ${status}.`);
+    }
+    if (data === undefined) throw Error('that request did not return JSON. Open the service and sign in.');
+    return data;
+  };
+  // The Claude retry sets the active organization, then reads again through this same ask.
+  if (typeof transport?.activateOrg === 'function') ask.activateOrg = transport.activateOrg;
+  if (typeof transport?.finishOrg === 'function') ask.finishOrg = transport.finishOrg;
+  return ask;
+}
+
+/**
+ * The project a conversation row says it belongs to. Claude names it `project_uuid`; ChatGPT ties a
+ * conversation to a project through the gizmo it was started in. Both have been spelt more than one
+ * way, so every known name is tried and the first that holds a string wins.
+ */
+export function projectReference(row) {
+  const candidates = [
+    row?.project_uuid,
+    row?.project_id,
+    row?.project?.uuid,
+    row?.project?.id,
+    row?.gizmo_id,
+    row?.conversation_template_id,
+    row?.conversation_origin?.gizmo_id,
+    row?.conversation_origin?.id,
+  ];
+  return candidates.find(value => typeof value === 'string' && value) ?? '';
+}
+
+/** Keys a project row has been seen to carry its own conversations under. */
+const CONVERSATION_KEYS = ['conversations', 'recent_conversations', 'items'];
+
+/**
+ * Remembers which project a conversation belongs to when the *project* row is the one that says so,
+ * rather than the conversation. The projects of each service are read before its chats, so by the
+ * time a chat is mapped the answer is already here.
+ */
+export function rememberLinks(context, projectId, row) {
+  for (const key of CONVERSATION_KEYS) {
+    const raw = row?.[key] ?? row?.gizmo?.[key];
+    const list = Array.isArray(raw) ? raw : rowsOf(raw);
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      const id = typeof entry === 'string' ? entry : (entry?.id ?? entry?.conversation_id);
+      if (typeof id === 'string' && id) context.links.set(`chatgpt-${id}`, projectId);
+    }
+  }
+}
+
+/** A fresh set of cross-list findings for one import. */
+export const newContext = () => ({
+  links: new Map(),
+  bots: new Set(),
+  chatgptProjects: [],
+  grokProjects: [],
+  grokBots: [],
+  grokHiddenBots: [],
+  geminiGems: new Set(),
+  copilotAgents: new Set(),
+});
+
+/** The lists one scan attempt has filed, copied so a later attempt can be discarded. */
+export function snapshotContext(context) {
+  return {
+    links: new Map(context?.links ?? []),
+    bots: new Set(context?.bots ?? []),
+    chatgptProjects: [...(context?.chatgptProjects ?? [])],
+    chatgptProjectsIncomplete: context?.chatgptProjectsIncomplete === true,
+    grokProjects: [...(context?.grokProjects ?? [])],
+    grokProjectsIncomplete: context?.grokProjectsIncomplete === true,
+    grokBots: [...(context?.grokBots ?? [])],
+    grokHiddenBots: [...(context?.grokHiddenBots ?? [])],
+    grokBotsIncomplete: context?.grokBotsIncomplete === true,
+    geminiGems: new Set(context?.geminiGems ?? []),
+    geminiGemsIncomplete: context?.geminiGemsIncomplete === true,
+    geminiSession: context?.geminiSession,
+    copilotAgents: new Set(context?.copilotAgents ?? []),
+    copilotAgentsIncomplete: context?.copilotAgentsIncomplete === true,
+    rateLimited: context?.rateLimited === true,
+  };
+}
+
+/** Puts a snapshot back. A failed page retry must not leave the worker's flags changed. */
+export function restoreContext(context, saved) {
+  context.links.clear();
+  for (const [id, project] of saved.links) context.links.set(id, project);
+  context.bots.clear();
+  for (const id of saved.bots) context.bots.add(id);
+  context.chatgptProjects = saved.chatgptProjects;
+  context.chatgptProjectsIncomplete = saved.chatgptProjectsIncomplete;
+  context.grokProjects = saved.grokProjects;
+  context.grokProjectsIncomplete = saved.grokProjectsIncomplete;
+  context.grokBots = saved.grokBots;
+  context.grokHiddenBots = saved.grokHiddenBots;
+  context.grokBotsIncomplete = saved.grokBotsIncomplete;
+  context.geminiGems = saved.geminiGems;
+  context.geminiGemsIncomplete = saved.geminiGemsIncomplete;
+  context.geminiSession = saved.geminiSession;
+  context.copilotAgents = saved.copilotAgents;
+  context.copilotAgentsIncomplete = saved.copilotAgentsIncomplete;
+  context.rateLimited = saved.rateLimited;
+}
+
+/** Accepts an ISO string or epoch seconds, which the two services use interchangeably. */
+export function toMillis(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.round(value > 1e12 ? value : value * 1000);
+  }
+  const parsed = Date.parse(value ?? '');
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
+
+export function title(value, fallback) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return text || fallback;
+}
+
+/**
+ * Walks an offset-paged list until the provider returns a short page. A full page of nothing new
+ * means the endpoint ignored `offset` and is repeating itself. Hitting the safety cap while the
+ * page was still full is reported; those later entries were not indexed.
+ */
+export async function pages(ask, url, map, onProgress, into, seen) {
+  const joiner = url.includes('?') ? '&' : '?';
+  let offset = 0;
+  for (let page = 0; page < SAFETY_PAGES; page += 1) {
+    const payload = await ask(`${url}${joiner}limit=${PAGE}&offset=${offset}`);
+    const rows = rowsOf(payload);
+    if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
+    let fresh = 0;
+    for (const row of rows) {
+      const item = map(row);
+      if (!item || seen.has(item.id)) continue;
+      seen.add(item.id);
+      into.push(item);
+      fresh += 1;
+    }
+    onProgress(into.length);
+    if (!rows.length || !fresh) return into;
+    // Some endpoints cap the returned page size below PAGE or filter rows out of a slice while
+    // reporting a larger `total`. Respect the server's `limit` and `total` so paging does not stop early.
+    const step = typeof payload?.limit === 'number' && Number.isInteger(payload.limit) && payload.limit > 0 && payload.limit < PAGE
+      ? payload.limit
+      : PAGE;
+    const total = typeof payload?.total === 'number' && Number.isFinite(payload.total) && payload.total >= 0
+      ? payload.total
+      : null;
+    offset += step;
+    if (total !== null) {
+      if (offset >= total) return into;
+    } else if (rows.length < step) {
+      return into;
+    }
+    await pause();
+  }
+  return markIncomplete(annotate(
+    into,
+    `listed ${into.length} and stopped while the service still returned a full page, so later entries were not indexed`,
+  ));
+}
+
+export function slowed(failure) {
+  return isThrottleError(failure);
+}
+
+// Gemini answers with page HTML or a batchexecute body, not JSON. `asker` decodes both here, so
+// the transport does not depend on a provider module.
+/** The app HTML holds the batchexecute token. Values stay out of the import report. */
+export function geminiPage(text) {
+  if (typeof text !== 'string' || !text.includes('"SNlM0e"')) return null;
+  const pick = key => {
+    const match = text.match(new RegExp(`"${key}":"([^"\\\\]{1,400})"`));
+    return match?.[1] ?? '';
+  };
+  const at = pick('SNlM0e');
+  if (!at) return null;
+  return { at, bl: pick('cfb2h'), sid: pick('FdrFJe') };
+}
+
+/**
+ * A batchexecute body is `)]}'` plus length-prefixed JSON frames. The inner payload is a
+ * JSON string on the `wrb.fr` tuple. Returns `{ batch: { rpcid: inner } }`, or null.
+ */
+export function batchEnvelope(text) {
+  if (typeof text !== 'string' || !text.includes('wrb.fr')) return null;
+  const frames = [];
+  let rest = text.replace(/^\)\]\}'\s*/, '');
+  for (let guard = 0; guard < 20 && rest.length; guard += 1) {
+    const nl = rest.indexOf('\n');
+    if (nl <= 0) break;
+    const len = Number(rest.slice(0, nl).trim());
+    if (!Number.isInteger(len) || len <= 0) break;
+    const chunk = rest.slice(nl + 1, nl + 1 + len);
+    if (chunk.length !== len) break;
+    try {
+      frames.push(JSON.parse(chunk));
+    } catch {
+      break;
+    }
+    rest = rest.slice(nl + 1 + len).replace(/^\s+/, '');
+  }
+  if (!frames.length) {
+    const start = text.indexOf('[');
+    if (start >= 0) {
+      try { frames.push(JSON.parse(text.slice(start))); } catch { /* not one JSON value */ }
+    }
+  }
+  const batch = {};
+  const visit = value => {
+    if (!Array.isArray(value)) return;
+    if (value[0] === 'wrb.fr' && typeof value[1] === 'string' && typeof value[2] === 'string') {
+      try { batch[value[1]] = JSON.parse(value[2]); } catch { /* the frame was not a list */ }
+      return;
+    }
+    for (const entry of value) visit(entry);
+  };
+  for (const frame of frames) visit(frame);
+  return Object.keys(batch).length ? { batch } : null;
+}

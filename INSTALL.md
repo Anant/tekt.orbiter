@@ -13,23 +13,27 @@ Orbiter Link in the browser you already use. See [the rename queue](docs/rename-
 
 Three steps. None of them needs a terminal. The pictures are the current app.
 
-1. **Install Orbiter.** Download the file for your computer in the table below and open it.
+1. **Install the desktop app.** Download the file for your computer in the table below and open it.
    These builds are not signed yet, so the first open can warn you. Windows: **More info → Run anyway**.
    Mac: drag Orbiter to Applications, then **System Settings → Privacy & Security → Open Anyway**.
-2. **Connect Orbiter Link.** In Orbiter, Preferences → **Install Orbiter Link**. Load the extension
-   in the browser you already use, then **Pair with Orbiter**. That Preferences screen is
+2. **Connect Orbiter Link.** In Orbiter, Settings → **Connect** → **Install Orbiter Link**. Load the
+   extension in the browser you already use, then **Pair with Orbiter**. That screen is
    [first-run.png](docs/screenshots/first-run.png). The extension popup is
    [orbiter-link-popup.png](docs/screenshots/orbiter-link-popup.png).
-3. **Bring in the chats you already have, or start a new one.** In Orbiter Link, choose
-   **Import existing chats and projects**. Find lists them, and Preferences says how many are
-   indexed. [import.png](docs/screenshots/import.png) is that pass. New chat is the
-   "Where shall we begin?" screen: it opens Claude, ChatGPT, Grok, Gemini, or Copilot on the
-   provider's own site. If nothing is saved yet, Find is empty and Preferences says
-   "Nothing indexed yet."
+3. **Import your existing chats.** In Orbiter Link, choose **Import existing chats and projects**.
+   Find lists them. [import.png](docs/screenshots/import.png) is that pass.
 
-Preferences → Connect keeps the same four steps (install, pair, import, and an optional assistant
-connection) and marks each one from pairing and the index. Connect with Claude copies the previous
-config file, then adds Orbiter. Other local clients use **Copy connection JSON**.
+The first screen is **Where shall we begin?** When nothing is saved it says **0 saved conversations yet**
+and offers **Start a new chat** or **Import existing chats with Orbiter Link** (that opens Settings →
+Connect). When something is already saved, the same screen shows the count and opens Find.
+
+![New chat with nothing saved yet](docs/screenshots/new-chat-empty.png)
+
+![New chat when conversations are already saved](docs/screenshots/new-chat-saved.png)
+
+Settings → Connect keeps the same four steps (install, pair, import, and an optional assistant
+connection) and marks each one from pairing and the index. Check and repair copies the previous
+Claude Desktop config, then adds Orbiter. Other local clients use **Copy connection JSON**.
 
 ## Download
 
