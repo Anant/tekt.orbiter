@@ -1,6 +1,7 @@
 // Saves the current conversation into Orbiter's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, linkUrl, readApps, searchChats, sendChats, stored } from './orbit.js';
+import { visibleImportLines, formatImportReport } from './background/import-report.js';
 import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannersFor } from './providers.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps } from './open.js';
@@ -89,10 +90,19 @@ async function hold(item) {
   await setQueue(waiting);
 }
 
+function fillLines(node, lines) {
+  node.replaceChildren();
+  lines.forEach((line, index) => {
+    if (index) node.append(document.createElement('br'));
+    node.append(document.createTextNode(line));
+  });
+}
+
 /** The report a person can paste back when an import does not do what they expected. */
 function reportText(state) {
   const lines = [
     `Orbiter import ${new Date(state.at ?? Date.now()).toISOString()}`,
+    ...formatImportReport(state.report),
     `added ${state.added ?? 0}, already saved ${state.skipped ?? 0}, filed ${state.linked ?? 0}`,
   ];
   const listed = importSummary(state.counts);
@@ -122,7 +132,10 @@ function renderImport(state) {
   }
   importButton.disabled = false;
   if (polling) { clearInterval(polling); polling = null; }
-  if (state.error) {
+  const lines = visibleImportLines(state);
+  if (lines.length) {
+    fillLines(progress, lines);
+  } else if (state.error) {
     progress.textContent = `Import stopped: ${state.error}`;
   } else {
     const listed = importSummary(state.counts);
@@ -135,8 +148,8 @@ function renderImport(state) {
       `Imported ${state.added} chats and projects, ${state.skipped} already saved.`
       + `${listed ? ` Listed ${listed}.` : ''}${filed}${renamed}${removed}${problems}`;
   }
-  // Offered only when something went wrong, since that is when the detail is worth having.
-  reportButton.hidden = !(state.error || state.problems?.length);
+  // The counts are how a person tells a finished import from one that should be run again.
+  reportButton.hidden = !(state.error || state.problems?.length || state.report?.rows?.length);
   reportButton.dataset.report = reportText(state);
 }
 

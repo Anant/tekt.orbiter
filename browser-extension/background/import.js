@@ -7,6 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from '../orbit.js';
+import { buildImportReport } from './import-report.js';
 import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, asker, coverImport, isIncomplete, isThrottled, isThrottleError, newContext, notesOf, projectSweep, restoreContext, scannersFor, snapshotContext, upgradeImportStamp } from '../providers.js';
 import { onMessage } from './messages.js';
 import { direct, inPage, providerTab } from './page.js';
@@ -186,8 +187,9 @@ export async function runImport(providers, options = {}) {
     }
     const runnableIds = new Set(runnable.map(scanner => scanner.id));
     let halted = '';
+    const outcomes = [];
     // Always cover every scanner in SCANNERS so [chatgpt-*], [gemini-*], [copilot-*] are never silently absent.
-    const reportedTrace = () => coverImport(SCANNERS, trace, scanner => {
+    const skipReason = scanner => {
       if (providers && !providers.includes(scanner.provider)) {
         return 'skipped: not in this catch-up run';
       }
@@ -198,16 +200,51 @@ export async function runImport(providers, options = {}) {
       if (!runnableIds.has(scanner.id)) return 'skipped: no permission';
       if (halted) return `skipped: ${halted}`;
       return 'skipped: this list was not read.';
-    });
+    };
+    const reportedTrace = () => coverImport(SCANNERS, trace, skipReason);
+    const record = (scanner, result, counts = {}) => {
+      const reasons = [];
+      if (result?.reason) reasons.push(result.reason);
+      if (counts.refused) reasons.push(counts.refused);
+      if (counts.reason) reasons.push(counts.reason);
+      outcomes.push({
+        id: scanner.id,
+        added: counts.added ?? 0,
+        filed: counts.filed ?? 0,
+        skipped: counts.skipped ?? 0,
+        failed: counts.failed ?? 0,
+        incomplete: Boolean(result && isIncomplete(result.found)),
+        throttle: Boolean(counts.throttle || (result && isThrottled(result.found))),
+        refused: Boolean(counts.refused),
+        empty: Boolean(result && result.found.length === 0),
+        reason: reasons.join(' ') || null,
+        notes: result?.notes ?? [],
+      });
+    };
+    const seal = state => {
+      const recorded = new Set(outcomes.map(outcome => outcome.id));
+      return {
+        ...state,
+        report: buildImportReport({
+          scanners: SCANNERS.map(scanner => ({ id: scanner.id, provider: scanner.provider, label: scanner.label })),
+          providers: NEW_CHATS.map(provider => ({ id: provider.id, name: provider.name })),
+          outcomes,
+          skips: SCANNERS.filter(scanner => !recorded.has(scanner.id)).map(scanner => ({
+            id: scanner.id,
+            reason: skipReason(scanner),
+          })),
+        }),
+      };
+    };
     const grokWanted = !providers || providers.includes('grok');
     const grokOff = appChoice?.apps?.grok === false;
     const grokRan = new Map();
     if (!runnable.length) {
       if (problems.length) {
         const grok = !grokWanted ? undefined : grokOff ? 'off' : 'blocked';
-        return await rememberImport({
+        return await rememberImport(seal({
           running: false, added, skipped, linked, renamed, removed, counts, problems, trace: reportedTrace(), grok,
-        });
+        }));
       }
       throw Error('Permission to read your chat lists was not granted.');
     }
@@ -228,8 +265,12 @@ export async function runImport(providers, options = {}) {
         }
         if (!result.found.length) {
           // A zero is never silent: it is the one thing that cannot be told apart from a bug.
-          // An empty list that finished is still a finished read.
-          problems.push(`${scanner.label}: nothing came back to import.`);
+          // An empty list that finished is still a finished read. One that stopped early already
+          // has its own reason, and "nothing came back" would hide that.
+          if (!isIncomplete(result.found) && !result.reason && !(result.notes?.length)) {
+            problems.push(`${scanner.label}: nothing came back to import.`);
+          }
+          record(scanner, result);
           continue;
         }
         const sent = await sendInBatches(
@@ -256,6 +297,12 @@ export async function runImport(providers, options = {}) {
         // A refused sweep is the one thing here the user has to hear about: the list read short,
         // so Orbiter is still showing entries the provider may no longer have.
         if (sent.refused) problems.push(`${scanner.label}: ${sent.refused}`);
+        record(scanner, result, {
+          added: sent.added,
+          filed: sent.linked,
+          skipped: sent.skipped,
+          refused: sent.refused,
+        });
         if (context.rateLimited || isThrottled(result.found)) {
           context.rateLimited = true;
           problems.push('That service asked to slow down, so the rest of the import was not read.');
@@ -266,6 +313,12 @@ export async function runImport(providers, options = {}) {
         if (scanner.provider === 'grok') grokRan.set(scanner.id, { failed: true, incomplete: true });
         trace.push({ scanner: scanner.id, requests: failure.trace ?? [] });
         problems.push(`${scanner.label}: ${failure.message}`);
+        const noChats = /(?:has|have) no claude\.ai chats/.test(String(failure.message ?? ''));
+        record(scanner, null, {
+          failed: noChats ? 0 : 1,
+          reason: failure.message,
+          throttle: slowedMessage(failure),
+        });
         // The list may already have recorded a throttle, then the save of those rows failed.
         // That save error is still reported. It does not start the next list.
         if (context.rateLimited || slowedMessage(failure)) {
@@ -286,9 +339,9 @@ export async function runImport(providers, options = {}) {
       });
       grok = grokOff ? 'off' : blocked || unfinished ? 'failed' : 'done';
     }
-    return await rememberImport({
+    return await rememberImport(seal({
       running: false, added, skipped, linked, renamed, removed, counts, problems, trace: reportedTrace(), grok,
-    });
+    }));
   } catch (failure) {
     return await rememberImport({ running: false, error: failure.message });
   } finally {
