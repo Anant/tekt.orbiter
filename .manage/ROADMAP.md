@@ -132,6 +132,10 @@ has observed yet.
       already use: popup Find (#10) → optional new-tab search + frequent chats → provider-only
       side panel later. Sticky notes on links = Linkwarden in Konotree, not Orbit.
 
+- [ ] `2026.12.12.parity-roadmap.plan.md` — #158: parity across threads, projects, bots, message
+      counts and named artifacts; move chat as a scoped exception under #62. Fourteen proposals
+      (P-1…P-14) specced in `docs/issues/158-*.md`, awaiting triage before any is filed.
+
 ## Raised here, held for a decision
 
 - [ ] `issue.0036.local-area-scanning.md` — a Craigslist/Nextdoor scan list and crawler, already
