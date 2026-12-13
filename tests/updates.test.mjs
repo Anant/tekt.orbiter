@@ -1,16 +1,28 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  APP_VERSION,
   BUNDLED_EXTENSION_VERSION,
+  MANIFEST_CHECK_MS,
   UPDATE_ENDPOINT,
   UPDATE_INTERVAL_MS,
+  UpdateManifestError,
+  UpdateTimeoutError,
   compareSemver,
+  explicitUpdateFailure,
   extensionOffer,
+  isVersion,
+  updateChannel,
   updateFailure,
+  validateUpdateManifest,
+  withTimeout,
 } from '../src/updates.mjs';
+import { UpdateSignatureError, signedVersion, verifyUpdateManifest } from '../scripts/verify-update-signatures.mjs';
+import { assembleFromDirectory, readFragments } from '../scripts/assemble-update-manifest.mjs';
 import { publishUpdaterFeed, UPDATER_TITLE } from '../scripts/publish-updater-feed.mjs';
 import { updaterFeedAction } from '../scripts/updater-feed.mjs';
 import {
@@ -355,4 +367,282 @@ test('the manifest is refused until every platform has signed', () => {
   assert.equal(manifest.version, '0.3.0-alpha.3');
   assert.equal(manifest.extensionVersion, '0.3.1');
   assert.deepEqual(Object.keys(manifest.platforms).sort(), [...UPDATE_PLATFORMS].sort());
+});
+
+// ── #45: the update path every local install depends on ──────────────────────────────────────
+// The app's own "is this newer" is the updater plugin's semver comparison in Rust. compareSemver
+// decides the extension notice and whether a tag may replace the feed, so it must agree with it.
+
+test('alpha.N is offered alpha.N+1, across the 9 to 10 boundary, and every prerelease reaches stable', () => {
+  for (let n = 1; n <= 20; n += 1) {
+    const installed = `0.3.0-alpha.${n}`;
+    const next = `0.3.0-alpha.${n + 1}`;
+    assert.ok(compareSemver(next, installed) > 0, `${next} should be newer than ${installed}`);
+    assert.ok(compareSemver(installed, next) < 0, `${installed} should be older than ${next}`);
+    assert.equal(updaterFeedAction(next, installed), 'replace');
+    assert.equal(updaterFeedAction(installed, next), 'keep');
+    assert.ok(compareSemver('0.3.0', installed) > 0, `0.3.0 should be newer than ${installed}`);
+  }
+  const shuffled = ['0.4.0', '0.3.0-alpha.10', '0.3.0', '0.3.1-alpha.1', '0.3.0-rc.1', '0.3.0-alpha.2', '0.3.0-beta.1', '0.3.0-alpha.1', '0.2.9'];
+  assert.deepEqual([...shuffled].sort(compareSemver), [
+    '0.2.9', '0.3.0-alpha.1', '0.3.0-alpha.2', '0.3.0-alpha.10', '0.3.0-beta.1', '0.3.0-rc.1', '0.3.0', '0.3.1-alpha.1', '0.4.0',
+  ]);
+  // Someone on the stable build is not offered a prerelease of the version they already have.
+  assert.ok(compareSemver('0.3.0-alpha.7', '0.3.0') < 0);
+  assert.ok(compareSemver('0.3.1-alpha.1', '0.3.0') > 0);
+  assert.equal(compareSemver('v0.3.0-alpha.4', '0.3.0-alpha.4'), 0);
+  assert.equal(compareSemver('0.3.0-alpha.4+9', '0.3.0-alpha.4+1'), 0);
+  assert.equal(updateChannel('0.3.0-alpha.4'), 'alpha');
+  assert.equal(updateChannel('0.3.0'), 'release');
+});
+
+test('a version that is not one throws instead of comparing as zero', () => {
+  for (const bad of ['', 'latest', '0..1', '.3.0', 'v']) {
+    assert.throws(() => compareSemver(bad, '0.3.0'), /Not a version/, JSON.stringify(bad));
+  }
+  assert.equal(isVersion('0.3.0-alpha.4'), true);
+  assert.equal(isVersion('v0.3.0'), true);
+  assert.equal(isVersion('0.3.0+7'), true);
+  for (const bad of ['', '0.3', '0.3.0-', '03.0.0', 'latest', 3, null]) assert.equal(isVersion(bad), false, JSON.stringify(bad));
+});
+
+test('the manifest check gives up at exactly eight seconds, and a slow answer under that is read', async () => {
+  assert.equal(MANIFEST_CHECK_MS, 8000);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let settled = false;
+    const hung = withTimeout(() => new Promise(() => {}), MANIFEST_CHECK_MS);
+    hung.catch(() => {}).finally(() => { settled = true; });
+    await flush();
+    mock.timers.tick(MANIFEST_CHECK_MS - 1);
+    await flush();
+    assert.equal(settled, false, 'gave up before eight seconds');
+    mock.timers.tick(1);
+    await assert.rejects(hung, error => error instanceof UpdateTimeoutError && error.ms === 8000 && /timed out/.test(error.message));
+
+    let answer;
+    const slow = withTimeout(() => new Promise(resolve => { answer = resolve; }), MANIFEST_CHECK_MS);
+    await flush();
+    mock.timers.tick(MANIFEST_CHECK_MS - 1);
+    answer({ extensionVersion: '0.3.6' });
+    assert.equal(extensionOffer(await slow), '0.3.6');
+  } finally {
+    mock.timers.reset();
+  }
+  const timeout = new UpdateTimeoutError(MANIFEST_CHECK_MS);
+  assert.equal(updateFailure(timeout), '', 'a timeout on the six-hour timer stays quiet');
+  assert.equal(explicitUpdateFailure(timeout), 'The update source did not answer within 8 seconds.');
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /AbortSignal\.timeout\(MANIFEST_CHECK_MS\)/);
+  assert.match(app, /withTimeout\(/);
+});
+
+// Messages as tauri-plugin-updater 2.14.1, minisign-verify 0.3, reqwest 0.13 and base64 0.22
+// print them. The plugin's JS check() rejects with that string.
+const FEED = 'https://github.com/Anant/tekt.orbiter/releases/download/updater/latest.json';
+const LOUD = [
+  'The signature verification failed',
+  'The signature was created with a different key than the one provided',
+  'Invalid encoding in minisign data',
+  'Unexpected signature algorithm',
+  'Invalid symbol 45, offset 3.',
+  'Invalid padding',
+  'The signature abc could not be decoded, please check if it is a valid base64 string. The signature must be the contents of the `.sig` file generated by the Tauri bundler, as a string.',
+  'The update was signed for version 0.3.0-alpha.3 but the update endpoint announced version 0.3.0-alpha.4. The endpoint response may have been tampered with to force installing a different release.',
+  "The update signature does not specify the version it was signed for, which `requireSignedVersion` requires. Re-sign and re-publish this release, or disable `requireSignedVersion`.",
+  `error decoding response body for url (${FEED})`,
+  'missing field `platforms` at line 1 column 42',
+  'invalid type: integer `3`, expected a string at line 1 column 14',
+  'the platform `linux-x86_64` was not found in the response `platforms` object',
+  'None of the fallback platforms `["linux-x86_64-appimage"]` were found in the response `platforms` object',
+];
+const QUIET = [
+  `error sending request for url (${FEED})`,
+  'operation timed out',
+  'error resolving DNS',
+  'Could not fetch a valid release JSON from the remote',
+];
+
+test('a bad signature or a malformed manifest is shown word for word; a missed check is not', () => {
+  for (const message of LOUD) {
+    assert.equal(updateFailure(message), message, `hidden: ${message}`);
+    assert.equal(updateFailure(Error(message)), message);
+    assert.equal(explicitUpdateFailure(message), message);
+  }
+  for (const message of QUIET) {
+    assert.equal(updateFailure(message), '', `shown on the timer: ${message}`);
+    assert.equal(explicitUpdateFailure(message), 'Could not reach the update source.');
+  }
+  const named = new UpdateManifestError('latest.json extensionVersion is not a version: "soon".');
+  assert.equal(named.name, 'UpdateManifestError');
+  assert.equal(updateFailure(named), named.message);
+});
+
+function goodManifest(overrides = {}) {
+  const base = 'https://github.com/Anant/tekt.orbiter/releases/download/v0.3.0-alpha.4/';
+  return {
+    version: '0.3.0-alpha.4',
+    notes: 'Orbiter 0.3.0-alpha.4. Orbiter Link 0.3.5.',
+    pub_date: '2026-12-09T00:00:00Z',
+    extensionVersion: '0.3.5',
+    platforms: {
+      'linux-x86_64': { signature: 'c2ln', url: `${base}Orbiter_0.3.0-alpha.4_amd64.AppImage` },
+      'windows-x86_64': { signature: 'c2ln', url: `${base}Orbiter_0.3.0-alpha.4_x64-setup.exe` },
+      'darwin-aarch64': { signature: 'c2ln', url: `${base}Orbiter_aarch64.app.tar.gz` },
+      'darwin-x86_64': { signature: 'c2ln', url: `${base}Orbiter_x64.app.tar.gz` },
+    },
+    ...overrides,
+  };
+}
+
+test('a malformed manifest is refused by name, with the field that moved', () => {
+  assert.equal(validateUpdateManifest(goodManifest(), { platforms: UPDATE_PLATFORMS }).version, '0.3.0-alpha.4');
+  const linuxOnly = { 'linux-x86_64': goodManifest().platforms['linux-x86_64'] };
+  const cases = [
+    [null, /is not a JSON object/],
+    [[], /is not a JSON object/],
+    [goodManifest({ version: undefined }), /version is not a version: undefined/],
+    [goodManifest({ version: 'latest' }), /version is not a version: "latest"/],
+    [goodManifest({ version: 3 }), /version is not a version: 3/],
+    [goodManifest({ platforms: undefined }), /has no platforms object/],
+    [goodManifest({ platforms: [] }), /has no platforms object/],
+    [goodManifest({ platforms: {} }), /has no platforms\./],
+    [goodManifest({ platforms: { 'linux-x86_64': { url: 'https://example.invalid/a' } } }), /linux-x86_64 has no signature/],
+    [goodManifest({ platforms: { 'linux-x86_64': { signature: 'c2ln', url: 'http://example.invalid/a' } } }), /linux-x86_64 url is not https/],
+    [goodManifest({ extensionVersion: 'soon' }), /extensionVersion is not a version: "soon"/],
+  ];
+  for (const [manifest, pattern] of cases) {
+    assert.throws(() => validateUpdateManifest(manifest), error => error instanceof UpdateManifestError
+      && error.name === 'UpdateManifestError' && pattern.test(error.message), String(pattern));
+  }
+  assert.throws(() => validateUpdateManifest(goodManifest({ platforms: linuxOnly }), { platforms: UPDATE_PLATFORMS }),
+    error => error instanceof UpdateManifestError && /is missing windows-x86_64/.test(error.message));
+  const assembled = assembleManifest(UPDATE_PLATFORMS.map(platform => ({
+    version: '0.3.0-alpha.4',
+    platforms: { [platform]: goodManifest().platforms[platform] },
+  })), { extensionVersion: '0.3.5', pubDate: '2026-12-09T00:00:00Z' });
+  assert.doesNotThrow(() => validateUpdateManifest(assembled, { platforms: UPDATE_PLATFORMS }));
+});
+
+test('the Orbiter Link notice offers only a newer version and names a broken one', () => {
+  for (const manifest of [null, undefined, 'latest', {}, { extensionVersion: null }, { extensionVersion: '' }]) {
+    assert.equal(extensionOffer(manifest), '', JSON.stringify(manifest));
+  }
+  assert.equal(extensionOffer({ extensionVersion: BUNDLED_EXTENSION_VERSION }), '');
+  assert.equal(extensionOffer({ extensionVersion: ' 0.3.6 ' }), '0.3.6');
+  assert.equal(extensionOffer({ extensionVersion: 'v0.3.6' }), '0.3.6');
+  assert.equal(extensionOffer({ extensionVersion: '0.4.0' }), '0.4.0');
+  assert.equal(extensionOffer({ extensionVersion: '0.3.6-beta.1' }), '0.3.6-beta.1');
+  assert.equal(extensionOffer({ extensionVersion: '0.3.5-beta.1' }), '', 'a prerelease of the bundled version is older');
+  assert.equal(extensionOffer({ extensionVersion: '0.3.6' }, '0.3.6'), '');
+  assert.equal(extensionOffer({ extensionVersion: '0.3.6' }, '0.3.4'), '0.3.6');
+  for (const field of ['soon', 3, '0.3', { v: 1 }]) {
+    assert.throws(() => extensionOffer({ extensionVersion: field }),
+      error => error instanceof UpdateManifestError && /extensionVersion is not a version/.test(error.message), JSON.stringify(field));
+  }
+});
+
+test('package.json, tauri.conf.json and the bundled APP_VERSION are one version, and the release stamp moves all of them', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(APP_VERSION, pkg.version);
+  assert.equal(tauri.version, pkg.version);
+  assert.equal(tauri.bundle.windows.wix.version, wixVersion(pkg.version));
+  assert.ok(isVersion(APP_VERSION));
+  // A literal here is what the stamp missed: alpha.4 to alpha.6 bundled '0.3.0-alpha.3'.
+  const source = readFileSync(new URL('../src/updates.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /APP_VERSION\s*=\s*['"]/);
+  assert.match(source, /from '\.\.\/package\.json' with \{ type: 'json' \}/);
+
+  const root = mkdtempSync(join(tmpdir(), 'orbit-stamp-'));
+  mkdirSync(join(root, 'src-tauri'));
+  copyFileSync(new URL('../package.json', import.meta.url), join(root, 'package.json'));
+  copyFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), join(root, 'src-tauri', 'tauri.conf.json'));
+  const script = new URL('../scripts/stamp-release-version.mjs', import.meta.url).pathname;
+  execFileSync(process.execPath, [script, 'v0.3.0-alpha.11'], { cwd: root, stdio: 'pipe' });
+  const stampedPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const stampedTauri = JSON.parse(readFileSync(join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  assert.equal(stampedPkg.version, '0.3.0-alpha.11');
+  assert.equal(stampedTauri.version, '0.3.0-alpha.11');
+  assert.equal(stampedTauri.bundle.windows.wix.version, '0.3.0.11');
+});
+
+const fixture = name => new URL(`./fixtures/updater/${name}`, import.meta.url);
+const TEST_PUBKEY = readFileSync(fixture('test-key.pub')).toString('base64');
+const OTHER_PUBKEY = readFileSync(fixture('other-key.pub')).toString('base64');
+const PAYLOAD = 'Orbiter_0.3.0-alpha.4_amd64.AppImage';
+const SIGNATURE = readFileSync(fixture(`${PAYLOAD}.sig`)).toString('base64');
+const sig = (trusted, untrusted = 'untrusted comment: signature from tauri secret key') =>
+  Buffer.from(`${untrusted}\nRUQ=\ntrusted comment: ${trusted}\nAAA=\n`).toString('base64');
+
+test('the signed version is the trusted comment field, so alpha.1 cannot pass as alpha.10', () => {
+  assert.equal(signedVersion(readFileSync(fixture(`${PAYLOAD}.sig`), 'utf8')), '0.3.0-alpha.4');
+  assert.equal(signedVersion('untrusted comment: x\nRUQ=\ntrusted comment: timestamp:1\tfile:a\n'), '');
+  assert.equal(signedVersion('nothing here'), '');
+  const manifest = goodManifest({ version: '0.3.0-alpha.1' });
+  for (const entry of Object.values(manifest.platforms)) entry.signature = sig('timestamp:1\tfile:a\tversion:0.3.0-alpha.10');
+  assert.throws(() => verifyUpdateManifest(manifest, { pubkey: TEST_PUBKEY, download() {}, minisign() {} }),
+    error => error instanceof UpdateSignatureError && /signed for 0\.3\.0-alpha\.10, but latest\.json announces 0\.3\.0-alpha\.1/.test(error.message));
+});
+
+test('signature verification names the platform and what failed', () => {
+  const withSig = signature => {
+    const manifest = goodManifest();
+    for (const entry of Object.values(manifest.platforms)) entry.signature = signature;
+    return manifest;
+  };
+  const signed = sig('timestamp:1\tfile:a\tversion:0.3.0-alpha.4');
+  const ok = { pubkey: TEST_PUBKEY, download() {}, minisign() {} };
+  assert.deepEqual(verifyUpdateManifest(withSig(signed), ok), Object.keys(goodManifest().platforms));
+  assert.throws(() => verifyUpdateManifest(withSig(signed), { ...ok, pubkey: '' }), UpdateSignatureError);
+  assert.throws(() => verifyUpdateManifest(withSig(Buffer.from('raw bytes').toString('base64')), ok),
+    error => error instanceof UpdateSignatureError && /linux-x86_64 signature is not the base64 of a minisign \.sig file/.test(error.message));
+  assert.throws(() => verifyUpdateManifest(withSig(sig('timestamp:1\tfile:a')), ok),
+    error => error instanceof UpdateSignatureError && /names no version/.test(error.message));
+  assert.throws(() => verifyUpdateManifest(withSig(signed), { ...ok, minisign() { throw Object.assign(Error('Command failed'), { status: 1 }); } }),
+    error => error instanceof UpdateSignatureError && /^linux-x86_64 signature does not verify against the app public key \(minisign 1\)/.test(error.message));
+  assert.throws(() => verifyUpdateManifest(withSig(signed), { ...ok, download() { throw Object.assign(Error('curl'), { status: 22 }); } }),
+    error => error instanceof UpdateSignatureError && /was not on the release \(curl 22\)/.test(error.message));
+  assert.throws(() => verifyUpdateManifest(goodManifest({ version: 'next' }), ok), UpdateManifestError);
+  const missing = withSig(signed);
+  delete missing.platforms['darwin-x86_64'];
+  assert.throws(() => verifyUpdateManifest(missing, ok), error => error instanceof UpdateManifestError && /missing darwin-x86_64/.test(error.message));
+});
+
+const MINISIGN = process.env.MINISIGN || 'minisign';
+const hasMinisign = spawnSync(MINISIGN, ['-v']).status === 0;
+
+test('a real minisign accepts the test payload and refuses a tampered one or another key', { skip: !hasMinisign && 'minisign is not on PATH (set MINISIGN to its path)' }, () => {
+  const manifest = goodManifest({ platforms: { 'linux-x86_64': { signature: SIGNATURE, url: `https://example.invalid/${PAYLOAD}` } } });
+  const minisign = args => execFileSync(MINISIGN, args, { stdio: 'pipe' });
+  const serve = bytes => (_url, path) => writeFileSync(path, bytes);
+  const real = readFileSync(fixture(PAYLOAD));
+  const options = { pubkey: TEST_PUBKEY, platforms: ['linux-x86_64'], minisign, download: serve(real) };
+  assert.deepEqual(verifyUpdateManifest(manifest, options), ['linux-x86_64']);
+  assert.throws(() => verifyUpdateManifest(manifest, { ...options, download: serve(Buffer.concat([real, Buffer.from('x')])) }),
+    error => error instanceof UpdateSignatureError && /linux-x86_64 signature does not verify/.test(error.message));
+  assert.throws(() => verifyUpdateManifest(manifest, { ...options, pubkey: OTHER_PUBKEY }),
+    error => error instanceof UpdateSignatureError && /does not verify against the app public key/.test(error.message));
+});
+
+test('assembly names a fragment that does not parse and checks the result before it is written', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-fragments-'));
+  assert.throws(() => assembleFromDirectory(root, { extensionVersion: '0.3.5' }),
+    error => error instanceof UpdateManifestError && /No updater fragments/.test(error.message));
+  for (const platform of UPDATE_PLATFORMS) {
+    mkdirSync(join(root, `updater-${platform}`));
+    writeFileSync(join(root, `updater-${platform}`, 'updater-fragment.json'), JSON.stringify({
+      version: '0.3.0-alpha.4',
+      platforms: { [platform]: goodManifest().platforms[platform] },
+    }));
+  }
+  const manifest = assembleFromDirectory(root, { extensionVersion: '0.3.5', pubDate: '2026-12-09T00:00:00Z' });
+  assert.equal(manifest.version, '0.3.0-alpha.4');
+  assert.deepEqual(Object.keys(manifest.platforms).sort(), [...UPDATE_PLATFORMS].sort());
+  assert.throws(() => assembleFromDirectory(root, { extensionVersion: 'soon' }),
+    error => error instanceof UpdateManifestError && /extensionVersion is not a version/.test(error.message));
+  const broken = join(root, 'updater-linux-x86_64', 'updater-fragment.json');
+  writeFileSync(broken, '{"version": "0.3.0-alpha.4", ');
+  assert.throws(() => readFragments(root),
+    error => error instanceof UpdateManifestError && error.message.includes(broken) && /is not JSON/.test(error.message));
 });
