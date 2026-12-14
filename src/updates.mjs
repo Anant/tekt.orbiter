@@ -1,8 +1,8 @@
 // How Orbiter notices a newer build, and a newer Orbiter Link, without installing either by itself.
 //
-// GitHub's /releases/latest skips prereleases, so a check there would never offer alpha.4 to
-// someone on alpha.3. The endpoint is a release named `updater` whose latest.json is replaced
-// on every release, including prereleases. The signature is checked by the updater plugin.
+// The app polls a standing release named `updater`, whose latest.json is replaced on every
+// release. GitHub Latest is the download page, not this feed: a version tag is marked Latest,
+// and the updater release is not. The signature is checked by the updater plugin.
 
 import packageJson from '../package.json' with { type: 'json' };
 
@@ -10,7 +10,7 @@ import packageJson from '../package.json' with { type: 'json' };
 export const UPDATE_ENDPOINT =
   'https://github.com/Anant/tekt.orbiter/releases/download/updater/latest.json';
 
-/** Where a person downloads an installer. Not the updater feed: GitHub Latest hides prereleases. */
+/** Where a person downloads an installer. Version tags are published as this Latest release. */
 export const LATEST_RELEASE_PAGE = 'https://github.com/Anant/tekt.orbiter/releases/latest';
 
 /** Launch checks once. A running app checks again on this interval. */

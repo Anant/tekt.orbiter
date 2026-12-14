@@ -32,6 +32,7 @@ import {
 import { UpdateSignatureError, signedVersion, verifyUpdateManifest } from '../scripts/verify-update-signatures.mjs';
 import { assembleFromDirectory, readFragments } from '../scripts/assemble-update-manifest.mjs';
 import { publishUpdaterFeed, UPDATER_TITLE } from '../scripts/publish-updater-feed.mjs';
+import { latestReleaseAction, promoteLatestRelease } from '../scripts/promote-latest-release.mjs';
 import { updaterFeedAction } from '../scripts/updater-feed.mjs';
 import {
   UPDATE_PLATFORMS,
@@ -300,6 +301,7 @@ test('a dispatch of an older tag uploads that release and leaves a newer feed', 
     'release download updater',
   ]);
   const edit = calls.find(args => args[1] === 'edit');
+  assert.ok(edit.includes('--latest=false'), 'the updater release must not become Latest');
   assert.equal(edit[edit.indexOf('--title') + 1], UPDATER_TITLE);
   assert.equal(/\bOrbit update manifest\b/.test(edit[edit.indexOf('--title') + 1]), false);
   const releaseYml = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
@@ -327,6 +329,8 @@ test('a missing updater release is created with the Orbiter title', () => {
   });
   assert.equal(action, 'create');
   const create = calls.find(args => args[1] === 'create');
+  assert.ok(create.includes('--prerelease'));
+  assert.ok(create.includes('--latest=false'), 'a new updater release must not become Latest');
   assert.equal(create[create.indexOf('--title') + 1], UPDATER_TITLE);
   assert.match(create[create.indexOf('--notes') + 1], /Orbiter's update check/);
   assert.equal(calls.some(args => args[1] === 'edit'), false);
@@ -755,6 +759,37 @@ test('a local feed that hangs, answers non-2xx, or names a bad extension version
   assert.equal(updaterFeedAction(dev, '0.3.0-alpha.6'), 'keep');
 });
 
+test('an older tag does not take Latest back, and a newer one does', () => {
+  assert.equal(latestReleaseAction('v0.3.0-alpha.7', 'v0.3.0-alpha.8'), 'keep');
+  assert.equal(latestReleaseAction('v0.3.0-alpha.8', 'v0.3.0-alpha.7'), 'replace');
+  assert.equal(latestReleaseAction('v0.3.0-alpha.8', 'v0.3.0-alpha.8'), 'replace');
+  assert.equal(latestReleaseAction('v0.3.0-alpha.8', ''), 'replace');
+  assert.equal(latestReleaseAction('v0.3.0-alpha.8', null), 'replace');
+  assert.equal(latestReleaseAction('v0.3.0-alpha.8', 'updater'), 'replace');
+  assert.equal(latestReleaseAction('v0.3.0', 'v0.3.0-alpha.10'), 'replace');
+  assert.equal(latestReleaseAction('v0.3.0-alpha.6.dev', 'v0.3.0-alpha.6'), 'keep');
+  assert.throws(() => latestReleaseAction('updater', 'v0.3.0-alpha.6'), /Not a version/);
+
+  const calls = [];
+  let reads = 0;
+  const tags = ['v0.3.0-alpha.6', 'v0.3.0-alpha.8'];
+  const action = promoteLatestRelease({
+    tag: 'v0.3.0-alpha.7',
+    gh(args) { calls.push(args); },
+    readLatest() { return tags[reads++] ?? tags.at(-1); },
+  });
+  assert.equal(action, 'keep');
+  assert.equal(calls.length, 0, 'an older tag must not edit Latest');
+
+  const forward = [];
+  promoteLatestRelease({
+    tag: 'v0.3.0-alpha.8',
+    gh(args) { forward.push(args); },
+    readLatest() { return 'v0.3.0-alpha.7'; },
+  });
+  assert.deepEqual(forward, [['release', 'edit', 'v0.3.0-alpha.8', '--prerelease=false', '--latest']]);
+});
+
 test('download pages point at the latest release', () => {
   for (const file of ['README.md', 'INSTALL.md', 'src-tauri/src/install_page.rs', '.github/workflows/release.yml']) {
     const text = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
@@ -766,6 +801,21 @@ test('download pages point at the latest release', () => {
   assert.match(install, /releases\/latest\/download\/install\.ps1/);
   const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(release, /releases\/download\/\$\{\{ github\.ref_name \}\}/);
+  assert.match(release, /prerelease:\s*false/);
+  assert.doesNotMatch(release, /prerelease:\s*\$\{\{\s*contains\(github\.ref_name,\s*'-'\)\s*\}\}/);
+  const prepare = release.slice(release.indexOf('  prepare:'), release.indexOf('  publish:'));
+  const publish = release.slice(release.indexOf('  publish:'), release.indexOf('  extension:'));
+  const promote = release.slice(release.indexOf('  promote:'));
+  assert.match(prepare, /--prerelease=false/);
+  assert.match(prepare, /--latest=false/);
+  assert.match(publish, /needs: prepare/);
+  assert.doesNotMatch(publish, /gh release edit[^\n]*--latest/);
+  assert.match(promote, /needs: \[publish, extension\]/);
+  assert.match(promote, /group: orbiter-release-latest/);
+  assert.match(promote, /node scripts\/promote-latest-release\.mjs "\$GITHUB_REF_NAME"/);
+  const feed = readFileSync(new URL('../scripts/publish-updater-feed.mjs', import.meta.url), 'utf8');
+  assert.match(feed, /--latest=false/);
+  assert.doesNotMatch(feed, /--latest(?!=false)/);
   assert.equal(LATEST_RELEASE_PAGE, 'https://github.com/Anant/tekt.orbiter/releases/latest');
   assert.equal(UPDATE_ENDPOINT.includes('/releases/latest/'), false);
 });
