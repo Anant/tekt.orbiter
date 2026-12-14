@@ -1,3 +1,5 @@
+/** The button mounts this early procedural mascot. The can it replaced and the
+ *  later cast meshes live under src/robots and are not drawn. */
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
