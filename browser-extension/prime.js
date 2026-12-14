@@ -28,6 +28,9 @@ const NAMES = {
 
 // Why ?q= is not attached. Grok is the one that would send.
 const PREFILL_WHY = {
+  // A signed-out ChatGPT session has been seen to send ?q= on load. Orbiter cannot see that
+  // session before the navigation, and a notice afterwards cannot take the send back.
+  chatgpt: 'ChatGPT has been seen to send a prompt that arrives in the link when you are signed out, so Orbiter does not put one there.',
   grok: 'Grok sends a prompt that arrives in the link, so Orbiter does not put one there.',
   gemini: 'Gemini ignores a prompt in the link.',
   copilot: 'Copilot does not take a prompt in the new-chat link.',
@@ -77,19 +80,15 @@ export function isNewChatUrl(provider, url) {
 }
 
 function prefillUrl(provider, url, text) {
-  // Claude fills and waits. ChatGPT ?q= was asked for by name; a signed-in session fills,
-  // and a signed-out one has been seen to send, which the report says.
-  if (provider !== 'claude' && provider !== 'chatgpt') return null;
+  // Claude fills and waits. ChatGPT's ?q= can send when the browser is signed out, so it is not used.
+  if (provider !== 'claude') return null;
   const next = new URL(url);
   next.searchParams.set('q', text);
   next.hash = '';
   return next.href;
 }
 
-function prefillReport(provider) {
-  if (provider === 'chatgpt') {
-    return 'Opened ChatGPT with the prompt in the link. Nothing was sent from here. If the composer is empty, ChatGPT ignored it. If you are signed out, ChatGPT has been seen to send this kind of link on its own.';
-  }
+function prefillReport() {
   return 'Opened Claude with the prompt in the link. Nothing was sent from here. If the composer is empty, Claude ignored it.';
 }
 
@@ -123,7 +122,7 @@ export function decidePrime({ provider, url, prompt, insertEnabled = false, surf
   const selector = COMPOSERS[provider] || null;
   if (isNewChatUrl(provider, safeUrl)) {
     const filled = prefillUrl(provider, safeUrl, text);
-    if (filled) return { mode: 'prefill', url: filled, selector: null, open: true, submitted: false, report: prefillReport(provider) };
+    if (filled) return { mode: 'prefill', url: filled, selector: null, open: true, submitted: false, report: prefillReport() };
     const why = PREFILL_WHY[provider] || `${name} does not take a prompt in the new-chat link.`;
     if (!settingsKnown) {
       return { mode: 'skipped', url: safeUrl, selector: null, open: true, submitted: false, report: `${why} Orbiter Link has not read Settings yet, so the prompt was not typed. Nothing was sent.` };
@@ -169,15 +168,24 @@ export function decidePrime({ provider, url, prompt, insertEnabled = false, surf
 
 /**
  * Type `text` into the one element `selector` names. A miss, a second match, or a draft
- * stops. This does not click, and it does not press Enter. It is self-contained so the
- * extension can run this same function inside the tab.
+ * stops. This does not click, and it does not press Enter.
+ *
+ * The extension passes this function itself to `scripting.executeScript`. Chrome's isolated
+ * world forbids `eval` and `new Function`, so the call cannot compile a source string there.
+ * A first argument with no `querySelectorAll` is the payload, and the page's document is used.
+ * @param {Document | { selector?: string, text?: string, waitMs?: number, now?: () => number, sleep?: (ms: number) => Promise<void> }} doc
+ * @param {{ selector?: string, text?: string, waitMs?: number, now?: () => number, sleep?: (ms: number) => Promise<void> }} [options]
  */
 export async function primeComposer(doc, options = {}) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') {
+    options = doc && typeof doc === 'object' ? doc : options;
+    doc = globalThis.document;
+  }
   const selector = typeof options.selector === 'string' ? options.selector : '';
   const text = typeof options.text === 'string' ? options.text : '';
   const waitMs = Number(options.waitMs) > 0 ? Number(options.waitMs) : 0;
   const now = typeof options.now === 'function' ? options.now : () => Date.now();
-  const sleep = typeof options.sleep === 'function' ? options.sleep : async () => {};
+  const sleep = typeof options.sleep === 'function' ? options.sleep : (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const missing = {
     ok: false,
     code: 'missing',

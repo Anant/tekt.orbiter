@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { COMPOSERS, PROMPT_LIMIT, decidePrime, primeComposer, splitFindPrompt } from '../browser-extension/prime.js';
 import { placePrime } from '../browser-extension/background/prime.js';
 
@@ -11,6 +12,7 @@ test('find splits on the first > and keeps a later one in the prompt', () => {
   assert.deepEqual(splitFindPrompt('budget > say a > b'), { query: 'budget', prompt: 'say a > b' });
   assert.deepEqual(splitFindPrompt('> hello'), { query: '', prompt: 'hello' });
   assert.deepEqual(splitFindPrompt('budget >   '), { query: 'budget', prompt: '' });
+  assert.deepEqual(splitFindPrompt('robot > line one\nline two'), { query: 'robot', prompt: 'line one\nline two' });
 });
 
 test('a wrong selector reports and does not touch anything else', async () => {
@@ -128,10 +130,13 @@ test('new chats use ?q= only where that does not send, and say so otherwise', ()
   assert.match(claude.report, /ignored/);
   assert.match(claude.report, /Nothing was sent/);
 
-  const chatgpt = decidePrime({ provider: 'chatgpt', url: 'https://chatgpt.com/', prompt, surface: 'desktop' });
-  assert.equal(chatgpt.mode, 'prefill');
-  assert.equal(new URL(chatgpt.url).searchParams.get('q'), prompt);
+  const chatgpt = decidePrime({ provider: 'chatgpt', url: 'https://chatgpt.com/', prompt, insertEnabled: false, surface: 'desktop' });
+  assert.equal(chatgpt.mode, 'refused');
+  assert.equal(new URL(chatgpt.url).searchParams.get('q'), null);
   assert.match(chatgpt.report, /signed out/);
+  const chatgptTyped = decidePrime({ provider: 'chatgpt', url: 'https://chatgpt.com/', prompt, insertEnabled: true, surface: 'extension' });
+  assert.equal(chatgptTyped.mode, 'insert');
+  assert.equal(new URL(chatgptTyped.url).searchParams.get('q'), null);
 
   const thread = decidePrime({ provider: 'chatgpt', url: 'https://chatgpt.com/c/abc', prompt, insertEnabled: true, surface: 'extension' });
   assert.equal(thread.mode, 'insert');
@@ -213,9 +218,11 @@ function browser(scriptResult, tabs = []) {
       scripting: {
         executeScript: async options => {
           scripts.push(options);
-          if (options.args[1] !== COMPOSERS.claude && options.args[1] !== COMPOSERS.grok && options.args[1] !== '#not-a-composer') {
-            throw new Error(`guessed ${options.args[1]}`);
-          }
+          const selector = options.args?.[0]?.selector;
+          const allowed = new Set([...Object.values(COMPOSERS), '#not-a-composer']);
+          if (!allowed.has(selector)) throw new Error(`guessed ${selector}`);
+          if (options.func !== primeComposer) throw new Error('the injected function is not primeComposer');
+          if (String(options.func).includes('new Function')) throw new Error('the injected function compiles code');
           return [{ result: scriptResult }];
         },
       },
@@ -236,7 +243,8 @@ test('a missing composer is reported once and the tab stays inactive', async () 
   assert.equal(result.code, 'missing');
   assert.equal(result.submitted, false);
   assert.equal(fake.scripts.length, 1);
-  assert.equal(fake.scripts[0].args[1], COMPOSERS.claude);
+  assert.equal(fake.scripts[0].args[0].selector, COMPOSERS.claude);
+  assert.equal(fake.scripts[0].func, primeComposer);
   assert.deepEqual(fake.created, [{ url: 'https://claude.ai/chat/abc', active: false }]);
   assert.equal(fake.api.wasActivated(), false);
   assert.equal(result.report.includes(prompt), false);
@@ -260,11 +268,11 @@ test('an existing draft stops the extension, and an open tab is not focused', as
   assert.match(result.report, /draft/);
 });
 
-test('Claude and ChatGPT new chats are prefilled in a background tab and not typed twice', async () => {
+test('Claude new chats are prefilled in a background tab and not typed twice', async () => {
   const fake = browser({ ok: true, code: 'typed', submitted: false, report: 'should not run' });
   const result = await placePrime(fake.api, {
-    provider: 'chatgpt',
-    url: 'https://chatgpt.com/',
+    provider: 'claude',
+    url: 'https://claude.ai/new',
     prompt,
     insertEnabled: true,
     settingsKnown: true,
@@ -275,6 +283,33 @@ test('Claude and ChatGPT new chats are prefilled in a background tab and not typ
   assert.equal(fake.created[0].active, false);
   assert.equal(new URL(fake.created[0].url).searchParams.get('q'), prompt);
   assert.equal(fake.api.wasActivated(), false);
+});
+
+test('the page function runs without compiling source, and ChatGPT gets no q', async () => {
+  const worker = readFileSync(new URL('../browser-extension/background/prime.js', import.meta.url), 'utf8');
+  assert.equal(/new Function\s*\(/.test(worker), false);
+  const previous = globalThis.document;
+  globalThis.document = { querySelectorAll: () => [] };
+  try {
+    const typed = await primeComposer({ selector: '#not-a-composer', text: prompt, waitMs: 0 });
+    assert.equal(typed.code, 'missing');
+    assert.equal(typed.submitted, false);
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+  const fake = browser({ ok: true, code: 'typed', submitted: false, report: 'The prompt is in the composer. Nothing was sent.' });
+  const result = await placePrime(fake.api, {
+    provider: 'chatgpt',
+    url: 'https://chatgpt.com/',
+    prompt,
+    insertEnabled: true,
+    settingsKnown: true,
+  });
+  assert.equal(result.mode, 'insert');
+  assert.equal(new URL(fake.created[0].url).searchParams.get('q'), null);
+  assert.equal(fake.scripts[0].func, primeComposer);
+  assert.equal(fake.created[0].active, false);
 });
 
 test('Grok never receives ?q=, and a refused new chat opens without it', async () => {

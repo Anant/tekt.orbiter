@@ -41,22 +41,11 @@ async function existingTab(browser, url) {
 }
 
 async function typeInTab(browser, tabId, selector, text) {
-  // The same function the tests call. executeScript cannot see this module's
-  // other bindings, so the function source is what runs in the tab.
-  const source = primeComposer.toString();
+  // primeComposer is the function Chrome runs. Isolated-world pages reject dynamic code.
   const [injected] = await browser.scripting.executeScript({
     target: { tabId },
-    args: [source, selector, text],
-    func: async (body, chosen, value) => {
-      const fn = new Function(`return (${body})`)();
-      return fn(document, {
-        selector: chosen,
-        text: value,
-        waitMs: 8000,
-        now: () => Date.now(),
-        sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
-      });
-    },
+    args: [{ selector, text, waitMs: 8000 }],
+    func: primeComposer,
   });
   return injected?.result ?? {
     ok: false,

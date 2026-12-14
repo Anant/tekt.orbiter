@@ -69,11 +69,12 @@ the link the browser opens. It is not written into the workspace.
 
 Rahul, on the three open questions:
 
-1. **Yes — prefill new chats with `?q=`** on Claude (`https://claude.ai/new?q=`) and ChatGPT
-   (`https://chatgpt.com/?q=`). Claude has been seen to fill and wait. ChatGPT fills when the
-   person is signed in; a signed-out ChatGPT has been seen to send the same link, and the notice
-   says that. If the composer is empty, the notice says the site ignored `q`. No other provider
-   gets `q`.
+1. **Yes — prefill a new Claude chat with `?q=`** (`https://claude.ai/new?q=`). Claude has been
+   seen to fill and wait. If the composer is empty, the notice says Claude ignored `q`.
+   ChatGPT was included in the same yes. It is not used: a signed-out ChatGPT session has been
+   seen to send `?q=` on load, Orbiter cannot see that session before the page opens, and a
+   notice after the fact cannot undo the send. ChatGPT is typed into only when in-thread typing
+   is on, the same as Grok. No other provider gets `q`.
 2. **Yes, as an option — the extension may type into an open composer.** The setting is
    **Type into an open chat**, under Settings → Behavior, **off** by default. The off state and
    the on state are both written on the switch. It never presses Enter. Orbiter Link does the
