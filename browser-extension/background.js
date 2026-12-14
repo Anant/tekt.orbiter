@@ -9,8 +9,10 @@ import { registerBrowser } from './background/browser.js';
 import { registerCatchUp } from './background/catch-up.js';
 import { registerImport } from './background/import.js';
 import { registerMessages } from './background/messages.js';
+import { registerPrime } from './background/prime.js';
 
 registerBrowser();
 registerImport();
 registerCatchUp();
+registerPrime();
 registerMessages();
