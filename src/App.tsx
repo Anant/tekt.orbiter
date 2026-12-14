@@ -39,8 +39,9 @@ function startResize(direction: string) {
 }
 // Long enough to tell a double-click from a click; only a collapsed robot waits this long.
 const DOUBLE_CLICK_MS = 220;
-// The drawn robot is about this fraction of its stage's width, so this much of the stage may pass the window's edge.
-const ROBOT_REACH = 0.3;
+// Half the robot button's width: the drawn robot stays inside the work area while the transparent
+// window padding around it may overhang an edge so the robot can sit flush against it.
+const ROBOT_REACH = 0.5;
 // The native window's vertical padding (.native in styles.css), between its edge and the robot's stage.
 const WINDOW_PAD = 8;
 /** Two entries are the same when they share an id, or the same link as the same kind of entry. */
@@ -294,7 +295,7 @@ export default function App() {
         if(!m||!area){if(!stale())await w.setSize(new LogicalSize(width,height));return;}
         const a=m.workArea,left=a.position.x/s,top=a.position.y/s;
         const stageHeight=fit.stage;
-        const reach=(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth??width)*ROBOT_REACH;
+        const reach=(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth||width)*ROBOT_REACH;
         // Anchored on the robot rather than the window, so opening and closing never moves it: the
         // panel opens below or above, and the robot slides sideways instead of off a screen edge.
         const drawn=drawnStage.current??stageHeight;
@@ -302,7 +303,7 @@ export default function App() {
         drawnStage.current=stageHeight;
         // Closing returns to exactly where the robot was put, unless the window was dragged while open.
         const back=!expanded&&home.current&&Math.abs(p.x-home.current.opened.x)<2&&Math.abs(p.y-home.current.opened.y)<2?home.current:null;
-        const next=back?{x:back.x,y:back.y,above:back.above,shift:back.shift,height}:place({anchor,pad:WINDOW_PAD,width,height,minHeight:Math.min(height,fit.floor),stage:stageHeight,expanded,area:{left,top,right:left+area.width,bottom:top+area.height},reach,keep:Math.round(stageHeight*ROBOT_REACH)});
+        const next=back?{x:back.x,y:back.y,above:back.above,shift:back.shift,height}:place({anchor,pad:WINDOW_PAD,width,height,minHeight:Math.min(height,fit.floor),stage:stageHeight,expanded,area:{left,top,right:left+area.width,bottom:top+area.height},reach});
         // What the window already is, judged by what it was last asked for rather than by what it
         // reports: GTK counts the invisible resize border in `outerSize` and not in `setSize`, so a
         // window given the size it already has reports a different one, is resized again, and is
@@ -312,7 +313,7 @@ export default function App() {
         const positioned=Math.abs(p.x-next.x)<2&&Math.abs(p.y-next.y)<2;
         const settled=sized&&positioned&&next.above===placed.current.above&&next.shift===placed.current.shift;
         const moved=!!home.current&&(Math.abs(p.x-home.current.opened.x)>=2||Math.abs(p.y-home.current.opened.y)>=2);
-        const kept=moved?keptClosed({window:{x:p.x,y:p.y,width:before.width,height:before.height},drawn,shift:placed.current.shift,above:placed.current.above,fit,area:{left,top,right:left+area.width,bottom:top+area.height},pad:WINDOW_PAD,reach,keep:Math.round(stageHeight*ROBOT_REACH)}):null;
+        const kept=moved?keptClosed({window:{x:p.x,y:p.y,width:before.width,height:before.height},drawn,shift:placed.current.shift,above:placed.current.above,fit,area:{left,top,right:left+area.width,bottom:top+area.height},pad:WINDOW_PAD,reach}):null;
         home.current=nextHome({expanded,home:home.current,here:{x:p.x,y:p.y,shift:placed.current.shift,above:placed.current.above},opened:{x:next.x,y:next.y},kept});
         const limit=Math.max(0,width/2-fit.pillHalf);
         placed.current={above:next.above,shift:next.shift};
@@ -521,7 +522,7 @@ export default function App() {
       const stage=fit.stage;
       // The robot is read with the stage it is drawn with; the destination's sizes only place the
       // closed window around it. Closed or open, what is remembered is that closed window.
-      const kept=keptClosed({window:{x:next.logicalX,y:next.logicalY,width:outer.width,height:outer.height},drawn:drawnStage.current??stage,shift:placed.current.shift,above:placed.current.above,fit,area:next.area,pad:WINDOW_PAD,reach:(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth??outer.width)*ROBOT_REACH,keep:Math.round(stage*ROBOT_REACH)});
+      const kept=keptClosed({window:{x:next.logicalX,y:next.logicalY,width:outer.width,height:outer.height},drawn:drawnStage.current??stage,shift:placed.current.shift,above:placed.current.above,fit,area:next.area,pad:WINDOW_PAD,reach:(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth||outer.width)*ROBOT_REACH});
       // Closing an open panel returns to this closed window, not to where it was opened on the old screen.
       home.current=expandedRef.current?{x:kept.x,y:kept.y,shift:kept.shift,above:kept.above,opened:{x:next.logicalX,y:next.logicalY}}:null;
       const physical=os==='windows'?{windowPhysicalX:Math.round(kept.x*next.scale),windowPhysicalY:Math.round(kept.y*next.scale)}:null;

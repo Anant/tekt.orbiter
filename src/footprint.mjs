@@ -91,10 +91,10 @@ export function restoreAt({ saved, fit, current, pad = 0 }) {
  * put it 26 points off between the compact and tiny layouts. The destination's sizes are used only
  * for the closed window placed around it.
  */
-export function keptClosed({ window: win, drawn, shift = 0, above = false, fit, area, pad = 0, reach, keep }) {
+export function keptClosed({ window: win, drawn, shift = 0, above = false, fit, area, pad = 0, reach = fit.collapsed.width / 2, keep = fit.stage }) {
   const robot = anchorOf({ ...win, stage: drawn, shift, above, pad });
   return place({
     anchor: robot, pad, width: fit.collapsed.width, height: fit.collapsed.height, stage: fit.stage,
-    expanded: false, area, reach: reach ?? fit.collapsed.width / 2, keep: keep ?? fit.stage,
+    expanded: false, area, reach, keep,
   });
 }
