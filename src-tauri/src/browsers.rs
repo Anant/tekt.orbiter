@@ -843,6 +843,7 @@ fn detect_linux(host: &dyn Host) -> Vec<InstalledBrowser> {
         } else if let Some(index) = hits.iter().position(|hit| spec_matches_name(spec, hit)) {
             let hit = hits.remove(index);
             hits.retain(|other| !spec_matches_name(spec, other));
+            let family = infer_family(&hit.bin_name);
             found.push(InstalledBrowser {
                 id: spec.id.into(),
                 name: spec.name.into(),
@@ -850,7 +851,7 @@ fn detect_linux(host: &dyn Host) -> Vec<InstalledBrowser> {
                 desktop_id: hit.desktop_id,
                 bundle_id: String::new(),
                 default: false,
-                family: spec.family,
+                family,
                 exec_tail: hit.tail,
                 flatpak: hit.flatpak,
             });
@@ -1710,6 +1711,32 @@ Categories=Network;
         let found = detect(Os::Linux, &host);
         let names: Vec<&str> = found.iter().map(|browser| browser.name.as_str()).collect();
         assert_eq!(names, vec!["Chrome", "Google Chrome Beta"]);
+    }
+
+    #[test]
+    fn a_name_only_wrapper_keeps_its_exec_arguments_when_launched() {
+        let wrapper = "\
+[Desktop Entry]
+Name=Mozilla Firefox
+Exec=/usr/local/bin/my-launcher --open %U
+Type=Application
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/https;
+";
+        let host = MapHost::new()
+            .env("HOME", "/home/mint")
+            .env("PATH", "/usr/local/bin:/usr/bin")
+            .file(
+                "/home/mint/.local/share/applications/my-launcher.desktop",
+                wrapper,
+            )
+            .file("/usr/local/bin/my-launcher", "");
+        let found = detect(Os::Linux, &host);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Firefox");
+        let plan = launch_command(Os::Linux, &host, "Firefox", "", URL).unwrap();
+        assert_eq!(plan.program, "/usr/local/bin/my-launcher");
+        assert_eq!(plan.args, vec!["--open", URL]);
     }
 
     #[test]
