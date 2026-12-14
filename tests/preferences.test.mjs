@@ -215,13 +215,13 @@ test('the checklist advances as each step completes and a dismiss does not hide 
   assert.equal(hidden, checklistKey(fresh));
   assert.equal(checklistVisible(hidden, fresh, false), false);
   assert.equal(checklistVisible(hidden, fresh, true), true);
-  const opening = setupSteps({ ...base, paired: false, pairingOpen: true });
+  const opening = setupSteps({ ...base, paired: [], pairingOpen: true });
   assert.match(opening.find(step => step.id === 'pair').detail, /Pairing is open/);
   assert.equal(opening.find(step => step.id === 'pair').done, false);
-  const paired = setupSteps({ ...base, paired: true });
+  const paired = setupSteps({ ...base, paired: [{ label: 'Chrome', kind: 'Chrome' }] });
   assert.equal(paired.find(step => step.id === 'install').done, true);
   assert.equal(paired.find(step => step.id === 'pair').done, true);
-  assert.match(paired.find(step => step.id === 'pair').detail, /This browser is paired/);
+  assert.equal(paired.find(step => step.id === 'pair').detail, 'Paired with Chrome.');
   assert.deepEqual(requiredOpenIds(paired), ['import']);
   assert.equal(settledDismissal(hidden, paired), 'import');
   assert.equal(checklistVisible(hidden, paired, false), false);
@@ -318,4 +318,35 @@ test('local setup names the streamable HTTP transport for each client', () => {
   assert.match(guide, /no event stream|There is no event stream|405/);
   assert.equal(/[0-9a-f]{64}/.test(guide), false);
   assert.match(guide, /does not listen on the LAN|not on the LAN|loopback only/i);
+});
+
+test('the Pair setup step names each paired browser and keeps the Install and unpaired texts', () => {
+  const base = { native: true, service: true, chats: 0, projects: 0 };
+  const pairOf = paired => setupSteps({ ...base, paired }).find(step => step.id === 'pair');
+  const installOf = paired => setupSteps({ ...base, paired }).find(step => step.id === 'install');
+
+  assert.equal(pairOf([]).done, false);
+  assert.equal(pairOf([]).detail, 'Choose Pair a browser, then Pair with Orbiter in Orbiter Link.');
+  assert.equal(
+    setupSteps({ ...base, paired: [], pairingOpen: true }).find(step => step.id === 'pair').detail,
+    'Pairing is open. In Orbiter Link, choose Pair with Orbiter. This step updates when the browser connects.',
+  );
+
+  const one = [{ label: 'Chrome', kind: 'Chrome' }];
+  assert.equal(pairOf(one).done, true);
+  assert.equal(pairOf(one).detail, 'Paired with Chrome.');
+  assert.equal(installOf(one).detail, 'Orbiter Link has paired, so it is installed.');
+
+  assert.equal(pairOf([{ label: 'Work laptop', kind: 'Brave' }]).detail, 'Paired with Work laptop (Brave).');
+  assert.equal(
+    pairOf([{ label: 'Chrome', kind: 'Chrome' }, { label: 'Firefox', kind: 'Firefox' }]).detail,
+    'Paired with Chrome and Firefox.',
+  );
+  assert.equal(
+    pairOf([{ label: 'Chrome', kind: 'Chrome' }, { label: 'Firefox', kind: 'Firefox' }, { label: 'Work laptop', kind: 'Brave' }]).detail,
+    'Paired with Chrome, Firefox, and Work laptop (Brave).',
+  );
+
+  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /setupSteps\(\{[^}]*paired:\s*service\?\.paired/);
 });
