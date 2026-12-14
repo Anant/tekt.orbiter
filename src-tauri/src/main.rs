@@ -676,12 +676,37 @@ fn probe_host_registered() -> Option<bool> {
         ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if output.status.success() {
-        parse_dbus_bool(&String::from_utf8_lossy(&output.stdout))
-    } else {
-        None
+        .output();
+    match output {
+        Ok(out) if out.status.success() => parse_dbus_bool(&String::from_utf8_lossy(&out.stdout)),
+        Ok(_) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let gdbus = Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--timeout",
+                    "1",
+                    "--dest",
+                    "org.kde.StatusNotifierWatcher",
+                    "--object-path",
+                    "/StatusNotifierWatcher",
+                    "--method",
+                    "org.freedesktop.DBus.Properties.Get",
+                    "org.kde.StatusNotifierWatcher",
+                    "IsStatusNotifierHostRegistered",
+                ])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            if gdbus.status.success() {
+                parse_dbus_bool(&String::from_utf8_lossy(&gdbus.stdout))
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
     }
 }
 
