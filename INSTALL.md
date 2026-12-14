@@ -95,6 +95,9 @@ These builds are not signed or notarized.
   `msiexec`.
 
 - **Linux.** `chmod +x` the AppImage, or use the tarball the script already marks executable.
+  The tray icon needs a StatusNotifier/AppIndicator host: on XFCE add the **Status Tray Plugin**
+  to your panel, and on GNOME enable the **AppIndicator** extension. Without one, Orbiter keeps
+  a taskbar entry instead.
 
 ## Orbiter Link
 
