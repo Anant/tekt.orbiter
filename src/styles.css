@@ -150,3 +150,20 @@ button.resize-grip.edge-nw::before{left:2px;top:2px;border-left-width:2px;border
 .native.compact .search-box:has(textarea){height:auto;min-height:40px}
 .launch-prompt{display:block;margin:0 0 12px;font-size:12px;color:var(--muted)}
 .launch-prompt textarea{display:block;width:100%;margin-top:6px;min-height:64px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:#ffffff0a;color:inherit;resize:vertical;font-family:inherit}
+/* Toasts sit above the panel footer when open, and never intercept clicks outside their own box. */
+.panel-toasts{display:flex;flex-direction:column;gap:8px;margin:8px 0;flex-shrink:0}
+.panel-toasts .toast,.native .panel-toasts .toast{position:static;margin:0}
+.toast-stack{display:flex;flex-direction:column;gap:8px;margin-top:12px;pointer-events:none}
+.toast-stack .toast{margin:0;pointer-events:auto}
+.native .toast-stack{position:fixed;bottom:10px;left:16px;right:16px;z-index:30;margin-top:0}
+.native .toast-stack .toast{position:static}
+/* Footer Settings link: comfortable hit target (>= 32x24 px) and visible focus ring. */
+.panel-footer>span:nth-child(2){display:inline-flex;align-items:center;gap:4px}
+.panel-footer button{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:26px;padding:4px 8px;margin:-4px 0;border-radius:6px;color:#a2b0b6;font-size:11px;line-height:1.2}
+.panel-footer button:hover{color:#e8eeef;background:#ffffff0d}
+.panel-footer button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px;color:#e8eeef}
+.native.compact .panel-footer{padding:11px 18px 11px 15px}
+/* WebKitGTK draws native <select> popups with the GTK theme unless color-scheme and option colors are explicit. */
+.pill-place select,.choice-row select,.modal select{color-scheme:dark}
+.pill-place select option,.choice-row select option{background:#10171c;color:#d7e6e3}
+.modal select option{background:#1c292f;color:#d9e6e6}

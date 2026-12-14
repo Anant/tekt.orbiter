@@ -327,7 +327,7 @@ export default function Preferences({
       <p className="pref-status">Orbiter Link {BUNDLED_EXTENSION_VERSION} is bundled with this app.</p>
       {checkStatus && <p className="pref-status" aria-live="polite">{checkStatus}</p>}
       <div className="pref-actions">
-        <button type="button" className="outline-button" disabled={!enabled('check-updates') || checking || updating} aria-busy={checking} onClick={onCheck}>{checking ? 'Checking…' : 'Check now'}</button>
+        <button type="button" className="outline-button" disabled={!enabled('check-updates') || checking || updating} aria-busy={checking} onClick={onCheck}>{checking ? 'Checking…' : checkNote || updateError ? 'Retry' : 'Check now'}</button>
         {availableUpdate && <button type="button" className="outline-button" disabled={updating} onClick={onInstall}>{updating ? 'Installing…' : 'Install and restart'}</button>}
       </div>
     </>;
