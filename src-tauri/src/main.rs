@@ -48,14 +48,26 @@ struct Capabilities {
 
 struct CapabilityState(Mutex<Capabilities>);
 
-/// Tracks whether the window was just opened onto Find/All by a summon or reveal,
-/// so a second Ctrl/Cmd+Shift+Space press while focused hides it instead of looking like a no-op.
+/// Whether Find on All is on screen. The webview sets this through `set_all_search_open`
+/// because a panel change does not blur the window. Hide and blur clear it too.
+/// A second shortcut press hides the window only while this is set.
 struct SummonState(AtomicBool);
 
 fn set_summon_open_all(app: &tauri::AppHandle, open_all: bool) {
     if let Some(state) = app.try_state::<SummonState>() {
         state.0.store(open_all, Ordering::Relaxed);
     }
+}
+
+/// The webview reports whether Find on All is actually showing. A Chats, Projects,
+/// or Bots scope is not All, so the next shortcut opens All instead of hiding.
+#[tauri::command]
+fn set_all_search_open(app: tauri::AppHandle, open: bool) -> Result<(), String> {
+    if app.try_state::<SummonState>().is_none() {
+        return Err("The shortcut could not record whether All search is open.".into());
+    }
+    set_summon_open_all(&app, open);
+    Ok(())
 }
 
 const SHORTCUT_LABEL: &str = if cfg!(target_os = "macos") {
@@ -507,8 +519,9 @@ fn show_view(app: &tauri::AppHandle, view: &str) {
 }
 
 /// What Ctrl/Cmd+Shift+Space does. A hidden or minimised window is summoned onto All.
-/// While the window is focused, the first press opens/focuses All search, and a second
-/// press hides the window. A visible window that does not have focus also hides.
+/// While the window is focused, a press opens All search unless it is already showing,
+/// in which case the press hides the window. `already_open_all` is the webview's last
+/// report, not a guess from the last summon. A visible window without focus also hides.
 #[derive(PartialEq, Debug)]
 enum Summon {
     Reveal,
@@ -528,6 +541,18 @@ fn summon(visible: bool, minimized: bool, focused: bool, already_open_all: bool)
     }
 }
 
+fn summon_log_line(
+    decision: &Summon,
+    visible: bool,
+    minimized: bool,
+    focused: bool,
+    already_open_all: bool,
+) -> String {
+    format!(
+        "Global shortcut ({SHORTCUT_LABEL}): {decision:?} (visible={visible}, minimized={minimized}, focused={focused}, already_open_all={already_open_all})"
+    )
+}
+
 fn toggle(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
@@ -539,8 +564,10 @@ fn toggle(app: &tauri::AppHandle) {
         .try_state::<SummonState>()
         .is_some_and(|state| state.0.load(Ordering::Relaxed));
     let decision = summon(visible, minimized, focused, already_open_all);
+    // #196: every press names the decision, so a grab that did nothing is not this line.
     eprintln!(
-        "Global shortcut ({SHORTCUT_LABEL}): {decision:?} (visible={visible}, minimized={minimized}, focused={focused}, already_open_all={already_open_all})"
+        "{}",
+        summon_log_line(&decision, visible, minimized, focused, already_open_all)
     );
     match decision {
         Summon::Hide => {
@@ -859,6 +886,8 @@ fn desktop() {
                 .build(),
         )
         .on_window_event(|window, event| {
+            // A blur is not a panel change; the webview reports those. Clearing here
+            // keeps an unfocused press on the hide path instead of leaving All set.
             if let tauri::WindowEvent::Focused(false) = event {
                 set_summon_open_all(window.app_handle(), false);
             }
@@ -946,7 +975,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {
@@ -961,7 +990,8 @@ fn desktop() {
 mod tests {
     use super::{
         effective_tray, move_shortcut, parse_dbus_bool, should_skip_taskbar,
-        status_notifier_host_available, summon, summon_shortcut, Summon,
+        status_notifier_host_available, summon, summon_log_line, summon_shortcut, Summon,
+        SHORTCUT_LABEL,
     };
 
     #[test]
@@ -973,6 +1003,40 @@ mod tests {
         assert_eq!(summon(true, false, true, true), Summon::Hide);
         assert_eq!(summon(true, false, false, false), Summon::Hide);
         assert_eq!(summon(true, false, false, true), Summon::Hide);
+    }
+
+    #[test]
+    fn the_shortcut_opens_all_after_the_user_leaves_it() {
+        // Summon a hidden window onto All. A second press, with All still showing, hides.
+        assert_eq!(summon(false, false, false, false), Summon::Reveal);
+        assert_eq!(summon(true, false, true, true), Summon::Hide);
+
+        // The webview reports All search closed for each of these. The window stays
+        // visible and focused, and the press opens All instead of hiding the panel.
+        for panel in [
+            "Projects",
+            "Settings",
+            "New chat",
+            "an open project",
+            "Chats",
+            "Projects scope",
+            "Bots",
+        ] {
+            assert_eq!(summon(true, false, true, false), Summon::OpenAll, "{panel}");
+        }
+    }
+
+    #[test]
+    fn the_shortcut_still_logs_each_decision() {
+        assert_eq!(
+            summon_log_line(&Summon::OpenAll, true, false, true, false),
+            format!("Global shortcut ({SHORTCUT_LABEL}): OpenAll (visible=true, minimized=false, focused=true, already_open_all=false)")
+        );
+        assert_eq!(
+            summon_log_line(&Summon::Hide, true, false, true, true),
+            format!("Global shortcut ({SHORTCUT_LABEL}): Hide (visible=true, minimized=false, focused=true, already_open_all=true)")
+        );
+        assert!(summon_log_line(&Summon::Reveal, false, false, false, false).contains("Reveal"));
     }
 
     #[test]
