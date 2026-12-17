@@ -91,7 +91,7 @@ export default function Preferences({
   const state = { native, ready, service: !!service, paired: !!service?.paired.length };
   const enabled = (id: string) => controlEnabled(id, state);
   const counted = liveIndex ?? index ?? countIndex(items);
-  const steps = setupSteps({ native, service: !!service, paired: !!service?.paired.length, chats: counted.chats, projects: counted.projects, assistant, pairingOpen: pairing > 0 });
+  const steps = setupSteps({ native, service: !!service, paired: service?.paired ?? [], chats: counted.chats, projects: counted.projects, assistant, pairingOpen: pairing > 0 });
   const showChecklist = checklistVisible(dismissed, steps, revealed);
   const openKey = checklistKey(steps);
   useEffect(() => {
@@ -327,7 +327,7 @@ export default function Preferences({
       <p className="pref-status">Orbiter Link {BUNDLED_EXTENSION_VERSION} is bundled with this app.</p>
       {checkStatus && <p className="pref-status" aria-live="polite">{checkStatus}</p>}
       <div className="pref-actions">
-        <button type="button" className="outline-button" disabled={!enabled('check-updates') || checking || updating} aria-busy={checking} onClick={onCheck}>{checking ? 'Checking…' : 'Check now'}</button>
+        <button type="button" className="outline-button" disabled={!enabled('check-updates') || checking || updating} aria-busy={checking} onClick={onCheck}>{checking ? 'Checking…' : checkNote || updateError ? 'Retry' : 'Check now'}</button>
         {availableUpdate && <button type="button" className="outline-button" disabled={updating} onClick={onInstall}>{updating ? 'Installing…' : 'Install and restart'}</button>}
       </div>
     </>;

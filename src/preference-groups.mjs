@@ -421,7 +421,9 @@ export function writeDismissed(storage, steps) {
 export function setupSteps(state = {}) {
   const native = !!state.native;
   const service = !!state.service;
-  const paired = !!state.paired;
+  const pairedList = Array.isArray(state.paired) ? state.paired : null;
+  const paired = pairedList ? pairedList.length > 0 : !!state.paired;
+  const pairedNames = pairedList ? pairedList.map(client => connectedBrowserName(client)).filter(Boolean) : [];
   const chats = setupCount(state.chats);
   const projects = setupCount(state.projects);
   const saved = chats + projects;
@@ -445,7 +447,7 @@ export function setupSteps(state = {}) {
     ];
   }
   const pairDetail = paired
-    ? 'This browser is paired.'
+    ? (pairedNames.length ? `Paired with ${joinNames(pairedNames)}.` : 'This browser is paired.')
     : state.pairingOpen
       ? 'Pairing is open. In Orbiter Link, choose Pair with Orbiter. This step updates when the browser connects.'
       : 'Choose Pair a browser, then Pair with Orbiter in Orbiter Link.';

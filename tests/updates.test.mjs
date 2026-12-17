@@ -481,6 +481,11 @@ const LOUD = [
 const QUIET = [
   `error sending request for url (${FEED})`,
   'error resolving DNS',
+  'Load failed',
+  'TypeError: Load failed',
+  'Failed to fetch',
+  'NetworkError when attempting to fetch resource',
+  'TypeError',
 ];
 
 test('a bad signature or a malformed manifest is shown word for word; a missed check is not', () => {
@@ -505,6 +510,53 @@ test('a bad signature or a malformed manifest is shown word for word; a missed c
   assert.equal(updateFailure('operation timed out'), '', 'the timer classifier stays quiet; Check now says it');
   assert.match(explicitUpdateFailure('operation timed out'), /within 15 seconds/);
   assert.match(explicitUpdateFailure('operation timed out'), /Check now to try again/);
+  for (const text of ['Load failed', 'Failed to fetch', 'NetworkError when attempting to fetch resource']) {
+    const err = new TypeError(text);
+    assert.equal(updateFailure(err), '', `TypeError(${text}) must stay quiet on background check`);
+    assert.equal(explicitUpdateFailure(err), 'Could not reach the update source.');
+  }
+});
+
+test('fetchUpdateManifest reads through Rust invoke when invokeImpl is provided', async () => {
+  const calls = [];
+  const manifest = await fetchUpdateManifest(UPDATE_ENDPOINT, {
+    timeoutMs: 12000,
+    async invokeImpl(cmd, args) {
+      calls.push([cmd, args]);
+      return { status: 200, url: UPDATE_ENDPOINT, body: JSON.stringify({ version: '0.3.0-alpha.7', extensionVersion: '0.3.6' }) };
+    },
+  });
+  assert.deepEqual(calls, [['fetch_update_manifest', { timeoutMs: 12000 }]]);
+  assert.equal(manifest.version, '0.3.0-alpha.7');
+  assert.equal(extensionOffer(manifest), '0.3.6');
+
+  await assert.rejects(
+    fetchUpdateManifest(UPDATE_ENDPOINT, {
+      timeoutMs: 5000,
+      async invokeImpl() { return { status: 503, url: UPDATE_ENDPOINT, body: '' }; },
+    }),
+    error => error instanceof UpdateFeedError && error.status === 503 && error.url === UPDATE_ENDPOINT,
+  );
+
+  await assert.rejects(
+    fetchUpdateManifest(UPDATE_ENDPOINT, {
+      timeoutMs: 5000,
+      async invokeImpl() { return { status: 200, url: UPDATE_ENDPOINT, body: '{not json' }; },
+    }),
+    error => error instanceof UpdateManifestError && /is not JSON/.test(error.message),
+  );
+
+  await assert.rejects(
+    fetchUpdateManifest(UPDATE_ENDPOINT, {
+      timeoutMs: 5000,
+      async invokeImpl() { throw 'operation timed out: deadline elapsed'; },
+    }),
+    error => error instanceof UpdateTimeoutError && error.ms === 5000 && error.url === UPDATE_ENDPOINT,
+  );
+
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /fetchUpdateManifest\(UPDATE_ENDPOINT,\{invokeImpl:invoke,timeoutMs:APP_CHECK_MS\}\)/);
+  assert.match(app, />Retry<\/button>\s*<button type="button" className="text-button" onClick=\{\(\)=>setUpdateError\(''\)\}>Dismiss<\/button>/);
 });
 
 function goodManifest(overrides = {}) {

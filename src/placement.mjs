@@ -2,6 +2,13 @@
 // the work area actually has. Logical pixels throughout; `area` is the monitor's work area, so the
 // taskbar or Dock is already excluded.
 const clamp = (value, low, high) => Math.max(low, Math.min(value, Math.max(low, high)));
+// Round inside the integer range that still fits. Rounding the clamped edge of a fractional
+// scale (412.5px in a work area that ends at 1920) would step one pixel back out.
+const snapInside = (value, low, high) => {
+  if (!(high >= low)) return Math.round(low);
+  const rounded = Math.round(clamp(value, low, high));
+  return Math.min(Math.floor(high), Math.max(Math.ceil(low), rounded));
+};
 
 /**
  * Open size for the companion. It scales down from the design size so it stays within `footprint`
@@ -60,20 +67,22 @@ export function anchorOf({ x, y, width, height, stage, shift = 0, above = false,
   return { cx: x + width / 2 + shift, top: above ? y + height - stage - pad : y + pad };
 }
 
-// `reach` is how far the robot may come to the window's edge as it slides sideways inside it.
-// `keep` is how much of the robot's stage has to stay inside the work area vertically. The sides let
-// the robot slide to the window's edge and hang past the screen's; the bottom had no equivalent, so
-// the whole stage had to fit and a robot dropped over the taskbar sprang back up to 200px later.
+// `reach` is half the drawn robot's width (from its centre to its side edge): closed, the
+// transparent window padding may hang past a side edge so the robot can sit flush against it;
+// open, the robot may slide sideways inside the window up to that margin.
+// `keep` is how much of the robot's stage has to stay inside the work area vertically, defaulting
+// to the whole stage so the drawn robot stays fully inside the work area on all four sides.
 export function place({ anchor, width, height, minHeight = height, stage, expanded, area, reach = width / 2, pad = 0, keep = stage }) {
   const { left, top, right, bottom } = area;
   const limit = Math.max(0, width / 2 - reach);
   if (!expanded) {
-    // Closed, only the robot has to stay on screen. Where the pill would land behind the Dock or
-    // taskbar it moves above the robot instead, and the window moves up so the robot does not.
-    const x = Math.round(clamp(anchor.cx - width / 2, left - limit, right - width + limit));
-    const robot = clamp(anchor.top, top - (stage - keep), bottom - keep), above = robot + height - 2 * pad > bottom;
+    // Closed, the drawn robot stays inside the work area on all four sides; only the transparent
+    // window padding may extend past an edge. Where the pill would land behind the Dock or taskbar
+    // it moves above the robot instead, and the window moves up so the robot does not.
+    const x = snapInside(anchor.cx - width / 2, left - limit, right - width + limit);
+    const robot = snapInside(anchor.top, top - (stage - keep), bottom - keep), above = robot + height - 2 * pad > bottom;
     const y = Math.round(above ? robot + stage + pad - height : robot - pad);
-    return { x, y, above, shift: Math.round(anchor.cx - (x + width / 2)), height };
+    return { x, y, above, shift: 0, height };
   }
   const below = bottom - anchor.top + pad, overhead = anchor.top + stage + pad - top;
   const fits = below >= height || overhead >= height;
@@ -280,13 +289,6 @@ export function placePill({
     x = place.endsWith('right') ? right - width - inset : left + inset;
     y = place.startsWith('bottom') ? bottom - height - inset : top + inset;
   }
-  // Round inside the integer range that still fits. Rounding the clamped edge of a fractional
-  // scale (412.5px in a work area that ends at 1920) would step one pixel back out.
-  const snapInside = (value, low, limit) => {
-    if (!(limit >= low)) return Math.round(low);
-    const rounded = Math.round(clamp(value, low, limit));
-    return Math.min(Math.floor(limit), Math.max(Math.ceil(low), rounded));
-  };
   x = snapInside(x, left, right - width);
   y = snapInside(y, top, bottom - height);
   const logicalX = scaleOfPointer == null ? x / host.scale : x;

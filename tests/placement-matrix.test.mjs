@@ -128,17 +128,18 @@ test('fitted size stays at or above the floor on every low-resolution Windows wo
   }
 });
 
-test('the open window stays on the work area, and a closed robot keeps a grabbable slice', () => {
+test('the open window stays on the work area, and a closed robot stays fully inside it', () => {
+  const buttonHalf = { normal: 115, compact: 83, tiny: 66 };
   for (const mon of matrix()) {
     const workWidth = mon.area.right - mon.area.left;
     const workHeight = mon.area.bottom - mon.area.top;
     const fit = footprint({ workWidth, workHeight });
-    const keep = Math.round(fit.stage * 0.3);
+    const reach = buttonHalf[fit.layout];
     for (const [spot, cx, top] of spots(mon.area)) {
       const anchor = { cx, top };
       const opened = place({
         anchor, pad: PAD, width: fit.open.width, height: fit.open.height, minHeight: MIN.height,
-        stage: fit.stage, expanded: true, area: mon.area, reach: fit.open.width * 0.3, keep,
+        stage: fit.stage, expanded: true, area: mon.area, reach,
       });
       const openLabel = `${mon.id} open ${spot}`;
       assert.ok(opened.height >= MIN.height, openLabel);
@@ -147,15 +148,18 @@ test('the open window stays on the work area, and a closed robot keeps a grabbab
 
       const closed = place({
         anchor, pad: PAD, width: fit.collapsed.width, height: fit.collapsed.height,
-        stage: fit.stage, expanded: false, area: mon.area, reach: fit.collapsed.width * 0.3, keep,
+        stage: fit.stage, expanded: false, area: mon.area, reach,
       });
       const closedLabel = `${mon.id} closed ${spot}`;
       assert.equal(closed.height, fit.collapsed.height, closedLabel);
+      assert.equal(closed.shift, 0, closedLabel);
       assert.ok(closed.height >= mainWindow.minHeight && fit.collapsed.width >= mainWindow.minWidth, closedLabel);
-      const limit = Math.max(0, fit.collapsed.width / 2 - fit.collapsed.width * 0.3);
-      assert.ok(closed.x >= mon.area.left - limit - 1, `${closedLabel} slid past its reach`);
-      assert.ok(closed.x + fit.collapsed.width <= mon.area.right + limit + 1, `${closedLabel} slid past its reach`);
-      keptOnScreen(closed, fit.collapsed.width, fit.stage, keep, mon.area, closedLabel);
+      const drawn = anchorOf({ ...closed, width: fit.collapsed.width, stage: fit.stage, pad: PAD });
+      assert.ok(drawn.cx - reach >= mon.area.left, `${closedLabel} left past work area`);
+      assert.ok(drawn.cx + reach <= mon.area.right, `${closedLabel} right past work area`);
+      assert.ok(drawn.top >= mon.area.top, `${closedLabel} top past work area`);
+      assert.ok(drawn.top + fit.stage <= mon.area.bottom, `${closedLabel} bottom past work area`);
+      keptOnScreen(closed, fit.collapsed.width, fit.stage, fit.stage, mon.area, closedLabel);
       if (spot === 'centre') assertInside(closed.x, closed.y, fit.collapsed.width, closed.height, mon.area, closedLabel);
     }
 
@@ -163,13 +167,13 @@ test('the open window stays on the work area, and a closed robot keeps a grabbab
       const anchor = { cx: (mon.area.left + mon.area.right) / 2, top: mon.area.top + Math.min(PAD, workHeight - fit.open.height) };
       const opened = place({
         anchor, pad: PAD, width: fit.open.width, height: fit.open.height, minHeight: MIN.height,
-        stage: fit.stage, expanded: true, area: mon.area, reach: fit.open.width * 0.3, keep,
+        stage: fit.stage, expanded: true, area: mon.area, reach,
       });
       const back = anchorOf({ ...opened, width: fit.open.width, stage: fit.stage, pad: PAD });
       assert.ok(Math.abs(back.cx - anchor.cx) <= 1 && Math.abs(back.top - anchor.top) <= 1, `${mon.id} moved the robot to open`);
       const home = place({
         anchor: back, pad: PAD, width: fit.collapsed.width, height: fit.collapsed.height,
-        stage: fit.stage, expanded: false, area: mon.area, reach: fit.collapsed.width * 0.3, keep,
+        stage: fit.stage, expanded: false, area: mon.area, reach,
       });
       const robot = anchorOf({ ...home, width: fit.collapsed.width, stage: fit.stage, pad: PAD });
       assert.ok(Math.abs(robot.cx - back.cx) <= 1 && Math.abs(robot.top - back.top) <= 1, `${mon.id} did not return the robot on close`);

@@ -218,7 +218,7 @@ export function updateFailure(error) {
   }
   // A non-2xx body is "Could not fetch a valid release JSON from the remote". That is the feed
   // answering, not a missed check, so it is shown. The HTTP status is on UpdateFeedError.
-  if (/sending request|timed out|timeout|dns|connect|offline|network|not found|refused|unreachable/i.test(message)) {
+  if (/sending request|timed out|timeout|dns|connect|offline|network|not found|refused|unreachable|load failed|failed to fetch|^typeerror\b/i.test(message)) {
     return '';
   }
   return message;
@@ -239,8 +239,30 @@ export function withTimeout(work, ms) {
 /**
  * Reads latest.json. A non-2xx throws UpdateFeedError with the status and the URL.
  * A hang throws UpdateTimeoutError. The caller shows either one and offers another try.
+ * @param {string} [url]
+ * @param {{ fetchImpl?: typeof globalThis.fetch, invokeImpl?: (cmd: string, args?: Record<string, unknown>) => Promise<any>, timeoutMs?: number }} [options]
  */
-export async function fetchUpdateManifest(url = UPDATE_ENDPOINT, { fetchImpl = globalThis.fetch, timeoutMs = APP_CHECK_MS } = {}) {
+export async function fetchUpdateManifest(url = UPDATE_ENDPOINT, { fetchImpl = globalThis.fetch, invokeImpl = undefined, timeoutMs = APP_CHECK_MS } = {}) {
+  if (invokeImpl) {
+    let reply;
+    try {
+      reply = await invokeImpl('fetch_update_manifest', { timeoutMs });
+    } catch (error) {
+      if (isUpdateTimeout(error)) throw new UpdateTimeoutError(timeoutMs, url);
+      throw error;
+    }
+    const source = reply?.url || url;
+    if (!reply || typeof reply.status !== 'number') {
+      throw new UpdateManifestError(`latest.json from ${source} returned no response.`);
+    }
+    if (reply.status < 200 || reply.status >= 300) throw new UpdateFeedError(reply.status, source);
+    try {
+      return JSON.parse(reply.body);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new UpdateManifestError(`latest.json from ${source} is not JSON: ${detail}.`);
+    }
+  }
   let response;
   try {
     response = await fetchImpl(url, { cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) });

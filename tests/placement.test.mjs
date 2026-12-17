@@ -53,9 +53,13 @@ test('closed with room below, the pill stays under the robot', () => {
 });
 
 test('closed, the robot can sit closer to a side edge than the window is wide', () => {
-  const p = place({ ...closed, anchor: at(1250, 100), area });
-  assert.equal(p.x + 165 + p.shift, 1250);
+  const p = place({ ...closed, anchor: at(1180, 100), area });
+  assert.equal(p.x + 165 + p.shift, 1180);
+  assert.equal(p.shift, 0);
   assert.ok(p.x + 330 > 1280, 'transparent margin past the edge');
+  const clamped = place({ ...closed, anchor: at(1250, 100), area });
+  assert.equal(clamped.x + 165 + clamped.shift, 1280 - closed.reach);
+  assert.equal(clamped.shift, 0);
 });
 
 test('near the left edge the window stays on screen and the robot slides toward the edge', () => {
@@ -123,6 +127,45 @@ test('a robot dropped above the top edge keeps the same slice', () => {
 test('the whole stage still has to fit when no slice is named', () => {
   const p = place({ ...robot, keep: undefined, anchor: at(2255, 1250), area: screen });
   assert.equal(topOf(p), 1360 - 185);
+});
+
+test('closed drag clamp keeps the drawn robot inside the work area on all four corners and edges', () => {
+  const pad = 8;
+  const spec = { width: 318, height: 205, stage: 126, expanded: false, reach: 83, pad };
+  const areas = [
+    ['full screen', { left: 0, top: 0, right: 1920, bottom: 1080 }],
+    ['bottom taskbar', { left: 0, top: 0, right: 1920, bottom: 1040 }],
+    ['top panel', { left: 0, top: 32, right: 1920, bottom: 1080 }],
+    ['left dock', { left: 48, top: 0, right: 1920, bottom: 1080 }],
+    ['right dock', { left: 0, top: 0, right: 1872, bottom: 1080 }],
+    ['left monitor', { left: -1280, top: 0, right: 0, bottom: 1024 }],
+    ['scaled HiDPI', { left: 0, top: 0, right: 1366 / 1.75, bottom: (768 - 70) / 1.75 }],
+  ];
+  for (const [name, work] of areas) {
+    const midX = (work.left + work.right) / 2;
+    const midY = (work.top + work.bottom) / 2;
+    const drags = [
+      ['top-left corner', at(work.left - 120, work.top - 120), false],
+      ['top-right corner', at(work.right + 120, work.top - 120), false],
+      ['bottom-left corner', at(work.left - 120, work.bottom + 120), true],
+      ['bottom-right corner', at(work.right + 120, work.bottom + 120), true],
+      ['left edge', at(work.left - 120, midY), null],
+      ['right edge', at(work.right + 120, midY), null],
+      ['top edge', at(midX, work.top - 120), false],
+      ['bottom edge', at(midX, work.bottom + 120), true],
+    ];
+    for (const [spot, anchor, expectAbove] of drags) {
+      const p = place({ ...spec, anchor, area: work });
+      const drawn = anchorOf({ ...p, width: spec.width, stage: spec.stage, pad });
+      const label = `${name} ${spot}`;
+      assert.equal(p.shift, 0, label);
+      assert.ok(drawn.cx - spec.reach >= work.left, `${label} left ${drawn.cx - spec.reach} < ${work.left}`);
+      assert.ok(drawn.cx + spec.reach <= work.right, `${label} right ${drawn.cx + spec.reach} > ${work.right}`);
+      assert.ok(drawn.top >= work.top, `${label} top ${drawn.top} < ${work.top}`);
+      assert.ok(drawn.top + spec.stage <= work.bottom, `${label} bottom ${drawn.top + spec.stage} > ${work.bottom}`);
+      if (expectAbove !== null) assert.equal(p.above, expectAbove, label);
+    }
+  }
 });
 
 const desk = { left: 0, top: 0, right: 1920, bottom: 1080 };

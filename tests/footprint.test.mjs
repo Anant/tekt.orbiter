@@ -170,3 +170,43 @@ test('a closed window moved to another layout is remembered at the new closed si
   assert.equal(kept.x + compact.collapsed.width / 2 + kept.shift, win.x + big.collapsed.width / 2);
   assert.equal(kept.y + pad, win.y + pad);
 });
+
+test('keptClosed clamps the drawn robot inside the work area on all four corners and edges', () => {
+  const areas = [
+    ['full screen', { left: 0, top: 0, right: 1920, bottom: 1080 }],
+    ['bottom taskbar', { left: 0, top: 0, right: 1920, bottom: 1040 }],
+    ['top and left bars', { left: 48, top: 32, right: 1920, bottom: 1080 }],
+    ['left monitor', { left: -1280, top: 0, right: 0, bottom: 1024 }],
+    ['scaled HiDPI', { left: 0, top: 0, right: 1366 / 1.5, bottom: (768 - 60) / 1.5 }],
+  ];
+  for (const [name, area] of areas) {
+    const fit = footprint({ workWidth: area.right - area.left, workHeight: area.bottom - area.top });
+    const reach = fit.layout === 'normal' ? 115 : fit.layout === 'compact' ? 83 : 66;
+    const midX = (area.left + area.right) / 2 - fit.collapsed.width / 2;
+    const midY = (area.top + area.bottom) / 2 - fit.collapsed.height / 2;
+    const positions = [
+      ['top-left', area.left - 200, area.top - 200, false],
+      ['top-right', area.right + 200, area.top - 200, false],
+      ['bottom-left', area.left - 200, area.bottom + 200, true],
+      ['bottom-right', area.right + 200, area.bottom + 200, true],
+      ['left edge', area.left - 200, midY, null],
+      ['right edge', area.right + 200, midY, null],
+      ['top edge', midX, area.top - 200, false],
+      ['bottom edge', midX, area.bottom + 200, true],
+    ];
+    for (const [spot, x, y, expectAbove] of positions) {
+      const kept = keptClosed({
+        window: { x, y, width: fit.collapsed.width, height: fit.collapsed.height },
+        drawn: fit.stage, fit, area, pad, reach,
+      });
+      const drawn = anchorOf({ ...kept, width: fit.collapsed.width, stage: fit.stage, pad });
+      const label = `${name} ${spot}`;
+      assert.equal(kept.shift, 0, label);
+      assert.ok(drawn.cx - reach >= area.left, `${label} left`);
+      assert.ok(drawn.cx + reach <= area.right, `${label} right`);
+      assert.ok(drawn.top >= area.top, `${label} top`);
+      assert.ok(drawn.top + fit.stage <= area.bottom, `${label} bottom`);
+      if (expectAbove !== null) assert.equal(kept.above, expectAbove, label);
+    }
+  }
+});
