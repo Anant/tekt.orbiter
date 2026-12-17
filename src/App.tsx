@@ -81,7 +81,6 @@ export default function App() {
   const [availableUpdate,setAvailableUpdate]=useState('');
   const [extensionNotice,setExtensionNotice]=useState('');
   const [updateError,setUpdateError]=useState('');
-  const [updateCanRetry,setUpdateCanRetry]=useState(false);
   const [updating,setUpdating]=useState(false);
   const declinedUpdate=useRef('');
   const declinedExtension=useRef('');
@@ -577,32 +576,36 @@ export default function App() {
   const refreshIndex=()=>invoke<IndexStatus>('index_status').then(status=>{setIndex(status);setIndexError('');return status;}).catch(error=>{setIndexError(error instanceof Error&&error.message?error.message:'The index could not be read.');throw error;});
   const updatesStopped=useRef(false);
   // Once at launch, then every six hours. Not now holds for this running app only.
-  // An explicit check says so when the network is missed; the timer stays quiet.
-  // A timeout and a non-2xx feed are said either way: both name the feed and can be retried.
+  // An explicit check says so when the network is missed or times out; the timer stays quiet.
+  // A non-2xx feed or bad signature is said either way, and can be retried or dismissed.
   const checkUpdates=async(asked:boolean)=>{
     if(!native)return;
     setChecking(true);
+    if(asked){setCheckNote('');setUpdateError('');}
     const report=(error:unknown)=>{
       if(updatesStopped.current)return;
       const timedOut=error instanceof UpdateTimeoutError||isUpdateTimeout(error);
       const feed=error instanceof UpdateFeedError;
-      if(timedOut||feed){
-        const said=error instanceof UpdateTimeoutError||error instanceof UpdateFeedError?error.message:timeoutMessage(APP_CHECK_MS);
-        setUpdateError(said);setCheckNote(said);setUpdateCanRetry(true);setCheckedAt(Date.now());
+      if(feed){
+        setUpdateError(error.message);setCheckNote(error.message);setCheckedAt(Date.now());
         return;
       }
-      // A missed network check stays out of the toast. That toast has no dismiss and sits
-      // on the footer. The Updates section says it. A bad signature still uses the toast.
+      if(timedOut){
+        const said=error instanceof UpdateTimeoutError?error.message:timeoutMessage(APP_CHECK_MS);
+        if(asked){setUpdateError(said);setCheckNote(said);setCheckedAt(Date.now());}
+        return;
+      }
+      // A missed network check stays out of the toast on background checks.
+      // The Updates section says it when asked. A bad signature still uses the toast.
       const serious=updateFailure(error);
-      setUpdateCanRetry(false);
-      if(serious){setUpdateError(serious);setCheckNote('');}
+      if(serious){setUpdateError(serious);setCheckNote(serious);}
       else if(asked){setCheckNote(explicitUpdateFailure(error));setUpdateError('');}
       if(asked||serious)setCheckedAt(Date.now());
     };
     try{
       let manifest:unknown;
       try{
-        manifest=await withTimeout(()=>fetchUpdateManifest(UPDATE_ENDPOINT,{timeoutMs:APP_CHECK_MS}),APP_CHECK_MS);
+        manifest=await withTimeout(()=>fetchUpdateManifest(UPDATE_ENDPOINT,{invokeImpl:invoke,timeoutMs:APP_CHECK_MS}),APP_CHECK_MS);
       }catch(error){
         report(error);
         return;
@@ -616,7 +619,7 @@ export default function App() {
         const {check}=await import('@tauri-apps/plugin-updater');
         const update=await withTimeout(()=>check({timeout:APP_CHECK_MS}),APP_CHECK_MS);
         if(updatesStopped.current)return;
-        setUpdateError('');setCheckNote('');setUpdateCanRetry(false);
+        setUpdateError('');setCheckNote('');
         if(update){
           setAvailableUpdate(update.version);
           if(asked||update.version!==declinedUpdate.current)setUpdateOffer(update.version);
@@ -660,7 +663,6 @@ export default function App() {
     }catch(error){
       const timedOut=error instanceof UpdateTimeoutError||isUpdateTimeout(error);
       const feed=error instanceof UpdateFeedError;
-      setUpdateCanRetry(timedOut||feed);
       const said=error instanceof UpdateTimeoutError||feed? (error instanceof Error?error.message:String(error)) : timedOut?timeoutMessage(APP_CHECK_MS) : (error instanceof Error?error.message:String(error));
       setUpdateError(said);
     }finally{setUpdating(false);}
@@ -838,6 +840,11 @@ export default function App() {
       return {...current,...at,openIn,rows};
     });
   };
+  const hasToast=!!(updateOffer||extensionNotice||updateError||notice);
+  const toasts=<>
+    {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} <button type="button" className="text-button" disabled={checking||updating} onClick={()=>void (updateOffer?installUpdate():checkRef.current(true))}>Retry</button> <button type="button" className="text-button" onClick={()=>setUpdateError('')}>Dismiss</button> </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button type="button" className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button type="button" className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>{extensionNotice.startsWith('unknown/invalid')?<>Orbiter Link version is {extensionNotice}. The update feed's extensionVersion could not be read. </>:<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. </>}<button type="button" className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
+    {notice&&<div className="toast" role="status"><span>{notice}{fallback&&<> <button type="button" className="text-button" onClick={()=>{void tryOpen(fallback);setNotice('');setFallback('');}}>Open web version <ArrowUpRight size={12}/></button></>}</span><button type="button" className="icon-button" aria-label="Dismiss message" onClick={()=>{setNotice('');setFallback('');}}><X size={14}/></button></div>}
+  </>;
   return <div className={`${native?`app native${layout==='normal'?'':layout==='tiny'?' compact tiny':' compact'}`:'app browser'}${data.settings.robot?'':' flat'}`}>
     {native&&<div className="resize-grips">{RESIZE_GRIPS.map(grip=><button key={grip.edge} type="button" className={`resize-grip edge-${grip.edge}${grip.corner?' is-corner':''}`} aria-label={grip.label} title={grip.label} onMouseDown={event=>{if(event.button!==0)return;event.preventDefault();event.stopPropagation();startResize(grip.direction);}}/>)}</div>}
     {!native&&<><header className="page-header"><a className="brand" href="#"><span className="brand-symbol">◉</span> Orbiter<span className="version">EARLY BUILD 01</span></a><span className="header-caption">Your AI workspace, within reach.</span><button className="outline-button" onClick={()=>navigate('settings')}><SettingsIcon size={15}/> Preferences</button></header><aside className="intro"><div className="eyebrow"><span/> DESKTOP COMPANION</div><h1>A small robot. <br/>A doorway to <br/><em>all your work.</em></h1><p>Start a conversation, pick up a thread,<br/>or return to your next big idea.</p><div className="intro-rule"/><div className="principles"><span><ShieldCheck size={16}/> Your accounts. Your subscriptions.</span><span><Folder size={16}/> Chats and projects, together.</span><span><Command size={16}/> One shortcut away.</span></div><div className="preview-label"><span className="status-dot"/> Interactive browser preview <small>The floating companion runs in the desktop app.</small></div></aside></>}
@@ -853,11 +860,11 @@ export default function App() {
         :view==='settings'?<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onInsertDraft={()=>setData(d=>({...d,settings:{...d.settings,insertDraft:d.settings.insertDraft!==true}}))} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} installed={installedBrowsers} installedKnown={installedKnown} onBrowser={browser=>setData(d=>{const next=keptDefaultBrowser(browser);return d.settings.defaultBrowser===next?d:{...d,settings:{...d.settings,defaultBrowser:next}};})} onProviderBrowser={(provider,browser)=>setData(d=>{const next=withProviderBrowser(d.settings.providerBrowsers,provider,browser);return JSON.stringify(next)===JSON.stringify(d.settings.providerBrowsers)?d:{...d,settings:{...d.settings,providerBrowsers:next}};})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>
         :<><div className="search-box"><Search size={18}/><textarea ref={searchRef} rows={1} aria-label="Search saved chats, projects, and bots" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats, then > and a prompt':scope==='bot'?'Search bots…':'Search, then > and a prompt'} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={event=>{if(event.key==='Escape'){onEscapeRef.current(event.nativeEvent);return;}if(event.key!=='Enter'||event.shiftKey||event.altKey||event.ctrlKey||event.metaKey||event.nativeEvent.isComposing)return;event.preventDefault();if(asked.prompt&&results[0])void openItem(results[0], asked.prompt);}}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div>{asked.prompt&&<p className="prime-hint" role="status">The text after &gt; is typed into the chat, not sent. Enter uses the first result. Shift+Enter adds a line.</p>}<div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P'],['bot','Bots',mac?'⌘⇧B':'Ctrl Shift B']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="scope-switch" role="group" aria-label="Sort chats">{([['recent','Recent','Most recently updated first'],['alpha','Alphabetical','Alphabetical by title']] as const).map(([id,label,hint])=><button key={id} type="button" className={sort===id?'active':''} aria-pressed={sort===id} title={hint} onClick={()=>setData(d=>d.settings.chatSort===id?d:{...d,settings:{...d.settings,chatSort:id}})}>{label}</button>)}</div><div className="section-label">{query?'RESULTS':scope==='project'?'PROJECTS':scope==='chat'?'CHATS':scope==='bot'?'BOTS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} source={sources[item.id]} key={item.id} onOpen={item=>void openItem(item, asked.prompt)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:scope==='bot'?<Bot size={26}/>:<Search size={26}/>}</span><strong>{query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':scope==='bot'?'Room for the bots you use.':'Your work starts here.'}</strong><p>{emptyDetail(view,Boolean(query)||filter!=='all',scope)}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="panel-tail"><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div><div className="apps-section"><div className="section-label">APPS</div><div className="filters" role="group" aria-label="Apps"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{filters.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}><ProviderMark id={p.id} size={12}/>{p.name}</button>)}</div></div></div></>}
         </div>
-        <footer className="panel-footer"><span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span><span>{data.items.length} saved <span className="footer-divider">/</span> <button onClick={()=>navigate('settings')}>Settings</button></span></footer>
+        {hasToast&&<div className="panel-toasts">{toasts}</div>}
+        <footer className="panel-footer"><span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span><span>{data.items.length} saved <span className="footer-divider">/</span> <button type="button" onClick={()=>navigate('settings')}>Settings</button></span></footer>
       </section>}
-      {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} {updateCanRetry&&<button className="text-button" disabled={checking||updating} onClick={()=>void checkRef.current(true)}>Retry</button>} </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>{extensionNotice.startsWith('unknown/invalid')?<>Orbiter Link version is {extensionNotice}. The update feed's extensionVersion could not be read. </>:<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. </>}<button className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
+      {!expanded&&hasToast&&<div className="toast-stack">{toasts}</div>}
       {menu&&(()=>{const item=data.items.find(entry=>entry.id===menu.id);if(!item)return null;const options=defaultBrowserOptions({paired:service?.paired??[],installed:installedBrowsers,selected:data.settings.defaultBrowser});const actions=menuActions(item,{openIn:!!menu.openIn,options,native});const box=menuBox(actions.length,window.innerHeight);return <div ref={menuPopup} className="row-menu" role="menu" style={{left:menu.x,top:menu.y,maxHeight:box.height}} onMouseDown={event=>event.stopPropagation()} onBlur={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;closeRowMenu(false);}} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeRowMenu(true);return;}if(event.key==='Tab'){event.preventDefault();const opener=menuOpener.current;closeRowMenu(false);const tabbables=[...document.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])')].filter(el=>el.tabIndex>=0&&!el.hidden);(tabNeighbor(opener,tabbables,event.shiftKey)||opener)?.focus();return;}const buttons=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];const active=buttons.indexOf(document.activeElement as HTMLButtonElement);if(event.key==='ArrowRight'&&actions[active]?.id==='open-in'){event.preventDefault();toggleOpenIn(item);return;}if(event.key==='ArrowLeft'&&menu.openIn){event.preventDefault();toggleOpenIn(item);return;}const index=nextMenuIndex(actions,active,event.key);if(index===null)return;event.preventDefault();buttons[index]?.focus({preventScroll:true});buttons[index]?.scrollIntoView({block:'nearest'});}}>{actions.map(action=><button key={action.id} type="button" role="menuitem" tabIndex={-1} disabled={!!action.disabled} title={action.title||undefined} data-choice={action.choice?'' :undefined} data-open-in={action.id==='open-in'?'' :undefined} className={action.choice?'is-choice':undefined} onClick={()=>{if(action.id==='open-in'){toggleOpenIn(item);return;}closeRowMenu(true);if(action.id==='copy-name'||action.id==='copy-link'){void writeClipboard(action.text||'').then(()=>setNotice('Copied.')).catch(()=>setNotice('Could not copy that.'));}else if(action.id==='open'){void openLink(item.url,item.provider);}else if(action.choice){void openLink(item.url,item.provider,action.browser||'');}else if(action.id==='pin'){updateItems(items=>items.map(entry=>entry.id===item.id?{...entry,pinned:!entry.pinned}:entry));}}}>{action.label}</button>)}</div>;})()}
-      {notice&&<div className="toast" role="status"><span>{notice}{fallback&&<> <button className="text-button" onClick={()=>{void tryOpen(fallback);setNotice('');setFallback('');}}>Open web version <ArrowUpRight size={12}/></button></>}</span><button className="icon-button" aria-label="Dismiss message" onClick={()=>{setNotice('');setFallback('');}}><X size={14}/></button></div>}
     </main>
     {!native&&<footer className="page-footer"><span>Built to stay out of your way.</span><span>LOCAL FIRST <span>·</span> SUBSCRIPTION FRIENDLY</span></footer>}
     <input ref={importRef} hidden type="file" accept="application/json,.json" onChange={e=>{const file=e.target.files?.[0];if(file)void importData(file);}}/>

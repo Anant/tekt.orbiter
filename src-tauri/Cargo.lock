@@ -2665,8 +2665,10 @@ version = "0.3.0-alpha.6.dev"
 dependencies = [
  "dunce",
  "open",
+ "reqwest",
  "rfd",
  "rusqlite",
+ "rustls",
  "semver",
  "serde",
  "serde_json",
