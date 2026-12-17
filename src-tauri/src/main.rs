@@ -22,6 +22,7 @@ mod workspace_api;
 
 use rusqlite::Connection;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -47,6 +48,28 @@ struct Capabilities {
 }
 
 struct CapabilityState(Mutex<Capabilities>);
+
+/// Whether Find on All is on screen. The webview sets this through `set_all_search_open`
+/// because a panel change does not blur the window. Hide and blur clear it too.
+/// A second shortcut press hides the window only while this is set.
+struct SummonState(AtomicBool);
+
+fn set_summon_open_all(app: &tauri::AppHandle, open_all: bool) {
+    if let Some(state) = app.try_state::<SummonState>() {
+        state.0.store(open_all, Ordering::Relaxed);
+    }
+}
+
+/// The webview reports whether Find on All is actually showing. A Chats, Projects,
+/// or Bots scope is not All, so the next shortcut opens All instead of hiding.
+#[tauri::command]
+fn set_all_search_open(app: tauri::AppHandle, open: bool) -> Result<(), String> {
+    if app.try_state::<SummonState>().is_none() {
+        return Err("The shortcut could not record whether All search is open.".into());
+    }
+    set_summon_open_all(&app, open);
+    Ok(())
+}
 
 const SHORTCUT_LABEL: &str = if cfg!(target_os = "macos") {
     "Cmd + Shift + Space"
@@ -483,6 +506,7 @@ fn show_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
 
 fn reveal(app: &tauri::AppHandle) {
     if let Some(window) = show_window(app) {
+        set_summon_open_all(app, true);
         let _ = window.emit("open-launcher", ());
     }
 }
@@ -490,13 +514,15 @@ fn reveal(app: &tauri::AppHandle) {
 /// Opens the companion straight onto one of its panels, for the tray menu.
 fn show_view(app: &tauri::AppHandle, view: &str) {
     if let Some(window) = show_window(app) {
+        set_summon_open_all(app, false);
         let _ = window.emit("open-view", view);
     }
 }
 
 /// What Ctrl/Cmd+Shift+Space does. A hidden or minimised window is summoned onto All.
-/// While the window is focused, the chord is the All search scope, so it stays up. A visible
-/// window that does not have focus is the second press of the summon, so it hides.
+/// While the window is focused, a press opens All search unless it is already showing,
+/// in which case the press hides the window. `already_open_all` is the webview's last
+/// report, not a guess from the last summon. A visible window without focus also hides.
 #[derive(PartialEq, Debug)]
 enum Summon {
     Reveal,
@@ -504,9 +530,9 @@ enum Summon {
     Hide,
 }
 
-fn summon(visible: bool, minimized: bool, focused: bool) -> Summon {
+fn summon(visible: bool, minimized: bool, focused: bool, already_open_all: bool) -> Summon {
     if visible && !minimized {
-        if focused {
+        if focused && !already_open_all {
             Summon::OpenAll
         } else {
             Summon::Hide
@@ -516,23 +542,237 @@ fn summon(visible: bool, minimized: bool, focused: bool) -> Summon {
     }
 }
 
+fn summon_log_line(
+    decision: &Summon,
+    visible: bool,
+    minimized: bool,
+    focused: bool,
+    already_open_all: bool,
+) -> String {
+    format!(
+        "Global shortcut ({SHORTCUT_LABEL}): {decision:?} (visible={visible}, minimized={minimized}, focused={focused}, already_open_all={already_open_all})"
+    )
+}
+
 fn toggle(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    match summon(
-        window.is_visible().unwrap_or(false),
-        window.is_minimized().unwrap_or(false),
-        window.is_focused().unwrap_or(false),
-    ) {
+    let visible = window.is_visible().unwrap_or(false);
+    let minimized = window.is_minimized().unwrap_or(false);
+    let focused = window.is_focused().unwrap_or(false);
+    let already_open_all = app
+        .try_state::<SummonState>()
+        .is_some_and(|state| state.0.load(Ordering::Relaxed));
+    let decision = summon(visible, minimized, focused, already_open_all);
+    // #196: every press names the decision, so a grab that did nothing is not this line.
+    eprintln!(
+        "{}",
+        summon_log_line(&decision, visible, minimized, focused, already_open_all)
+    );
+    match decision {
         Summon::Hide => {
-            let _ = window.hide();
+            set_summon_open_all(app, false);
+            let has_tray = app
+                .try_state::<CapabilityState>()
+                .and_then(|state| state.0.lock().ok().map(|caps| caps.tray))
+                .unwrap_or(true);
+            if has_tray {
+                let _ = window.hide();
+            } else {
+                // Without a tray icon, hiding unmaps the window from the taskbar too;
+                // minimizing keeps the taskbar entry available to bring it back.
+                let _ = window.minimize();
+            }
         }
         Summon::OpenAll => {
+            set_summon_open_all(app, true);
             let _ = window.emit("open-launcher", ());
         }
         Summon::Reveal => reveal(app),
     }
+}
+
+/// Parses a boolean answer from `dbus-send --print-reply` (`boolean true`) or `gdbus` (`(true,)`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_dbus_bool(output: &str) -> Option<bool> {
+    let mut tokens = output.split_whitespace();
+    while let Some(token) = tokens.next() {
+        if token == "boolean" {
+            return match tokens.next() {
+                Some("true") => Some(true),
+                Some("false") => Some(false),
+                _ => None,
+            };
+        }
+    }
+    let trimmed = output.trim();
+    if trimmed == "(true,)" || trimmed == "(<true>,)" {
+        return Some(true);
+    }
+    if trimmed == "(false,)" || trimmed == "(<false>,)" {
+        return Some(false);
+    }
+    None
+}
+
+/// Whether a Linux StatusNotifier host is available to render an AppIndicator tray icon.
+/// `None` means the probe tool could not run, so the tray is not falsely disabled.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn status_notifier_host_available(
+    watcher_has_owner: Option<bool>,
+    host_registered: Option<bool>,
+) -> bool {
+    match watcher_has_owner {
+        Some(false) => false,
+        Some(true) => host_registered != Some(false),
+        None => true,
+    }
+}
+
+fn effective_tray(tray_built: bool, host_available: bool) -> bool {
+    tray_built && host_available
+}
+
+fn should_skip_taskbar(tray: bool, shortcut: bool) -> bool {
+    tray && shortcut
+}
+
+#[cfg(target_os = "linux")]
+fn probe_watcher_owner() -> Option<bool> {
+    use std::process::{Command, Stdio};
+    let output = Command::new("dbus-send")
+        .args([
+            "--session",
+            "--reply-timeout=1000",
+            "--dest=org.freedesktop.DBus",
+            "--type=method_call",
+            "--print-reply",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.NameHasOwner",
+            "string:org.kde.StatusNotifierWatcher",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(out) if out.status.success() => parse_dbus_bool(&String::from_utf8_lossy(&out.stdout)),
+        Ok(_) => Some(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let gdbus = Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--timeout",
+                    "1",
+                    "--dest",
+                    "org.freedesktop.DBus",
+                    "--object-path",
+                    "/org/freedesktop/DBus",
+                    "--method",
+                    "org.freedesktop.DBus.NameHasOwner",
+                    "org.kde.StatusNotifierWatcher",
+                ])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            if gdbus.status.success() {
+                parse_dbus_bool(&String::from_utf8_lossy(&gdbus.stdout))
+            } else {
+                Some(false)
+            }
+        }
+        Err(_) => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_host_registered() -> Option<bool> {
+    use std::process::{Command, Stdio};
+    let output = Command::new("dbus-send")
+        .args([
+            "--session",
+            "--reply-timeout=1000",
+            "--dest=org.kde.StatusNotifierWatcher",
+            "--type=method_call",
+            "--print-reply",
+            "/StatusNotifierWatcher",
+            "org.freedesktop.DBus.Properties.Get",
+            "string:org.kde.StatusNotifierWatcher",
+            "string:IsStatusNotifierHostRegistered",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(out) if out.status.success() => parse_dbus_bool(&String::from_utf8_lossy(&out.stdout)),
+        Ok(_) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let gdbus = Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--timeout",
+                    "1",
+                    "--dest",
+                    "org.kde.StatusNotifierWatcher",
+                    "--object-path",
+                    "/StatusNotifierWatcher",
+                    "--method",
+                    "org.freedesktop.DBus.Properties.Get",
+                    "org.kde.StatusNotifierWatcher",
+                    "IsStatusNotifierHostRegistered",
+                ])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            if gdbus.status.success() {
+                parse_dbus_bool(&String::from_utf8_lossy(&gdbus.stdout))
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_status_notifier_host_available() -> bool {
+    let watcher = probe_watcher_owner();
+    let host = if watcher == Some(true) {
+        probe_host_registered()
+    } else {
+        None
+    };
+    status_notifier_host_available(watcher, host)
+}
+
+#[cfg(target_os = "linux")]
+fn schedule_tray_host_recheck(app: tauri::AppHandle) {
+    let _ = std::thread::Builder::new()
+        .name("orbit-tray-host".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            if !linux_status_notifier_host_available() {
+                return;
+            }
+            let skip = {
+                let Some(state) = app.try_state::<CapabilityState>() else {
+                    return;
+                };
+                let Ok(mut caps) = state.0.lock() else {
+                    return;
+                };
+                caps.tray = true;
+                should_skip_taskbar(caps.tray, caps.shortcut)
+            };
+            eprintln!("StatusNotifier host appeared: tray available");
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_skip_taskbar(skip);
+            }
+        });
 }
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -638,6 +878,7 @@ fn desktop() {
                         return;
                     }
                     if shortcut == &move_shortcut() {
+                        eprintln!("Global shortcut ({MOVE_SHORTCUT_LABEL}): MovePill");
                         let _ = app.emit("move-pill", ());
                     } else {
                         toggle(app);
@@ -645,6 +886,13 @@ fn desktop() {
                 })
                 .build(),
         )
+        .on_window_event(|window, event| {
+            // A blur is not a panel change; the webview reports those. Clearing here
+            // keeps an unfocused press on the hide path instead of leaving All set.
+            if let tauri::WindowEvent::Focused(false) = event {
+                set_summon_open_all(window.app_handle(), false);
+            }
+        })
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -689,17 +937,38 @@ fn desktop() {
                 Ok(()) => caps.move_shortcut = true,
                 Err(error) => eprintln!("Move shortcut unavailable: {error}"),
             }
-            match build_tray(app) {
-                Ok(()) => caps.tray = true,
-                Err(error) => eprintln!("Tray unavailable: {error}"),
-            }
+            let tray_built = match build_tray(app) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("Tray unavailable: {error}");
+                    false
+                }
+            };
+            #[cfg(target_os = "linux")]
+            let host_available = if tray_built {
+                let available = linux_status_notifier_host_available();
+                if !available {
+                    eprintln!("No StatusNotifier host: tray hidden, using the taskbar entry");
+                }
+                available
+            } else {
+                false
+            };
+            #[cfg(not(target_os = "linux"))]
+            let host_available = tray_built;
+            caps.tray = effective_tray(tray_built, host_available);
             if let Some(window) = app.get_webview_window("main") {
                 // Without a tray or shortcut the taskbar/dock entry is the only reliable way back to a hidden window.
-                if !(caps.tray && caps.shortcut) {
+                if !should_skip_taskbar(caps.tray, caps.shortcut) {
                     let _ = window.set_skip_taskbar(false);
                 }
             }
             app.manage(CapabilityState(Mutex::new(caps)));
+            app.manage(SummonState(AtomicBool::new(false)));
+            #[cfg(target_os = "linux")]
+            if tray_built && !host_available {
+                schedule_tray_host_recheck(app.handle().clone());
+            }
             // An alpha.3 install recorded the old program path. A rename of that folder
             // would otherwise leave Claude Desktop starting a file that is no longer there.
             if let Err(error) = claude_desktop::retarget_retired_install() {
@@ -707,7 +976,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, update_manifest::fetch_update_manifest])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, update_manifest::fetch_update_manifest])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {
@@ -720,14 +989,55 @@ fn desktop() {
 
 #[cfg(test)]
 mod tests {
-    use super::{move_shortcut, summon, summon_shortcut, Summon};
+    use super::{
+        effective_tray, move_shortcut, parse_dbus_bool, should_skip_taskbar,
+        status_notifier_host_available, summon, summon_log_line, summon_shortcut, Summon,
+        SHORTCUT_LABEL,
+    };
 
     #[test]
-    fn the_summon_opens_all_when_focused_and_hides_when_it_is_only_visible() {
-        assert_eq!(summon(false, false, false), Summon::Reveal);
-        assert_eq!(summon(true, true, false), Summon::Reveal);
-        assert_eq!(summon(true, false, true), Summon::OpenAll);
-        assert_eq!(summon(true, false, false), Summon::Hide);
+    fn the_summon_opens_all_when_focused_and_hides_on_second_press_or_unfocused() {
+        assert_eq!(summon(false, false, false, false), Summon::Reveal);
+        assert_eq!(summon(false, false, false, true), Summon::Reveal);
+        assert_eq!(summon(true, true, false, false), Summon::Reveal);
+        assert_eq!(summon(true, false, true, false), Summon::OpenAll);
+        assert_eq!(summon(true, false, true, true), Summon::Hide);
+        assert_eq!(summon(true, false, false, false), Summon::Hide);
+        assert_eq!(summon(true, false, false, true), Summon::Hide);
+    }
+
+    #[test]
+    fn the_shortcut_opens_all_after_the_user_leaves_it() {
+        // Summon a hidden window onto All. A second press, with All still showing, hides.
+        assert_eq!(summon(false, false, false, false), Summon::Reveal);
+        assert_eq!(summon(true, false, true, true), Summon::Hide);
+
+        // The webview reports All search closed for each of these. The window stays
+        // visible and focused, and the press opens All instead of hiding the panel.
+        for panel in [
+            "Projects",
+            "Settings",
+            "New chat",
+            "an open project",
+            "Chats",
+            "Projects scope",
+            "Bots",
+        ] {
+            assert_eq!(summon(true, false, true, false), Summon::OpenAll, "{panel}");
+        }
+    }
+
+    #[test]
+    fn the_shortcut_still_logs_each_decision() {
+        assert_eq!(
+            summon_log_line(&Summon::OpenAll, true, false, true, false),
+            format!("Global shortcut ({SHORTCUT_LABEL}): OpenAll (visible=true, minimized=false, focused=true, already_open_all=false)")
+        );
+        assert_eq!(
+            summon_log_line(&Summon::Hide, true, false, true, true),
+            format!("Global shortcut ({SHORTCUT_LABEL}): Hide (visible=true, minimized=false, focused=true, already_open_all=true)")
+        );
+        assert!(summon_log_line(&Summon::Reveal, false, false, false, false).contains("Reveal"));
     }
 
     #[test]
@@ -736,5 +1046,36 @@ mod tests {
         let place = move_shortcut();
         assert_ne!(summon, place);
         assert_ne!(summon.key, place.key);
+    }
+
+    #[test]
+    fn status_notifier_host_detection_falls_back_to_taskbar_when_missing() {
+        assert!(!status_notifier_host_available(Some(false), None));
+        assert!(!status_notifier_host_available(Some(true), Some(false)));
+        assert!(status_notifier_host_available(Some(true), Some(true)));
+        assert!(status_notifier_host_available(Some(true), None));
+        assert!(status_notifier_host_available(None, None));
+
+        assert!(!effective_tray(true, false));
+        assert!(effective_tray(true, true));
+        assert!(!effective_tray(false, true));
+
+        assert!(should_skip_taskbar(true, true));
+        assert!(!should_skip_taskbar(false, true));
+        assert!(!should_skip_taskbar(true, false));
+        assert!(!should_skip_taskbar(false, false));
+    }
+
+    #[test]
+    fn dbus_bool_parser_reads_dbus_send_and_gdbus_replies() {
+        let dbus_true = "method return time=1.0 sender=org.freedesktop.DBus -> destination=:1.20 serial=3 reply_serial=2\n   boolean true\n";
+        let dbus_variant_false = "method return time=1.0 sender=:1.6 -> destination=:1.22 serial=4 reply_serial=2\n   variant       boolean false\n";
+        assert_eq!(parse_dbus_bool(dbus_true), Some(true));
+        assert_eq!(parse_dbus_bool(dbus_variant_false), Some(false));
+        assert_eq!(parse_dbus_bool("(true,)\n"), Some(true));
+        assert_eq!(parse_dbus_bool("(false,)\n"), Some(false));
+        assert_eq!(parse_dbus_bool("(<true>,)\n"), Some(true));
+        assert_eq!(parse_dbus_bool("(<false>,)\n"), Some(false));
+        assert_eq!(parse_dbus_bool(""), None);
     }
 }

@@ -12,6 +12,7 @@ import { RESIZE_GRIPS, resizeDirection } from './resize-grips.mjs';
 import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, pairBadgeVisible } from './pair-badge.mjs';
 import { anchorOf, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from './placement.mjs';
 import { dismissEscape, escapeStep, filterWantsFocus, focusFilter, searchScopeShortcut } from './focus.mjs';
+import { allSearchOpen } from './summon-state.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
 import { menuActions, menuBox, menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mjs';
 import { countIndex, itemsAfterResync, writeClipboard } from './preference-groups.mjs';
@@ -541,6 +542,19 @@ export default function App() {
     const subscription=listen('open-launcher',()=>{setExpanded(true);setView('find');setScope('all');setProject(null);setTimeout(()=>focusFilter(searchRef.current),60);});
     return()=>{void subscription.then(unlisten=>unlisten());};
   },[]);
+  useEffect(()=>{
+    if(!native)return;
+    // Panel changes do not blur the window, so the shortcut still thinks All search
+    // is open unless this reports the screen that is actually showing.
+    let current=true;
+    const open=allSearchOpen({expanded,view,scope,project});
+    void invoke('set_all_search_open',{open}).catch(error=>{
+      if(!current)return;
+      const message=error instanceof Error&&error.message?error.message:typeof error==='string'?error:'';
+      setNotice(message?`Could not tell the shortcut whether All search is open: ${message}`:'Could not tell the shortcut whether All search is open.');
+    });
+    return()=>{current=false;};
+  },[expanded,view,scope,project]);
   useEffect(()=>{
     if(!native)return;
     // The tray menu opens the companion straight onto a panel.

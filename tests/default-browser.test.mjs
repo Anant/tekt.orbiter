@@ -204,3 +204,30 @@ test('an open that fails names the failure', () => {
   assert.equal(openFailure(''), 'Could not open the link. Check your default browser.');
   assert.equal(openFailure(null), 'Could not open the link. Check your default browser.');
 });
+
+test('known browser aliases fold into one canonical option and map stored selections', () => {
+  assert.equal(keptDefaultBrowser('Google Chrome'), 'Chrome');
+  assert.equal(keptDefaultBrowser('Mozilla Firefox'), 'Firefox');
+  assert.equal(keptDefaultBrowser('Google Chrome Beta'), 'Google Chrome Beta');
+
+  const options = defaultBrowserOptions({
+    paired: [{ origin: 'browser:chrome', label: 'Chrome', kind: 'Chrome' }],
+    installed: [{ name: 'Chrome' }, { name: 'Google Chrome' }, { name: 'Google Chrome Beta' }],
+    selected: 'Google Chrome',
+  });
+  assert.deepEqual(options.map(option => option.id), ['', 'Chrome', 'Google Chrome Beta']);
+  assert.equal(selectedDefaultBrowser('Google Chrome', options), 'Chrome');
+
+  const providerOptions = providerBrowserOptions({
+    paired: [{ origin: 'browser:chrome', label: 'Chrome', kind: 'Chrome' }],
+    installed: [{ name: 'Google Chrome' }],
+    selected: 'Google Chrome',
+  });
+  assert.deepEqual(providerOptions.map(option => option.id), [SAME_AS_DEFAULT, '', 'Chrome']);
+  assert.equal(selectedProviderBrowser('Google Chrome', providerOptions), 'Chrome');
+
+  assert.deepEqual(
+    resolveDefaultBrowser('Google Chrome', { installed: [{ name: 'Chrome' }], installedKnown: true }),
+    { browser: 'Chrome', status: '', reason: '' },
+  );
+});

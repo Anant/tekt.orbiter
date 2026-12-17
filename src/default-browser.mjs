@@ -19,9 +19,44 @@ const LIMIT = 40;
 const CONTROL = /\p{Cc}/u;
 const REFUSED = /[/\\"';&$`|<>=]/u;
 const COARSE = new Set(['chrome or edge', 'a browser']);
+const KNOWN_ALIASES = new Map([
+  ['safari', 'Safari'],
+  ['chrome', 'Chrome'],
+  ['google chrome', 'Chrome'],
+  ['google-chrome', 'Chrome'],
+  ['google-chrome-stable', 'Chrome'],
+  ['firefox', 'Firefox'],
+  ['mozilla firefox', 'Firefox'],
+  ['firefox web browser', 'Firefox'],
+  ['firefox-esr', 'Firefox'],
+  ['edge', 'Edge'],
+  ['microsoft edge', 'Edge'],
+  ['msedge', 'Edge'],
+  ['microsoft-edge', 'Edge'],
+  ['brave', 'Brave'],
+  ['brave browser', 'Brave'],
+  ['brave-browser', 'Brave'],
+  ['chromium', 'Chromium'],
+  ['chromium-browser', 'Chromium'],
+  ['opera', 'Opera'],
+  ['opera browser', 'Opera'],
+  ['vivaldi', 'Vivaldi'],
+  ['vivaldi browser', 'Vivaldi'],
+  ['arc', 'Arc'],
+  ['arc browser', 'Arc'],
+  ['librewolf', 'LibreWolf'],
+  ['libre wolf', 'LibreWolf'],
+  ['waterfox', 'Waterfox'],
+]);
+
+function canonicalBrowser(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  return KNOWN_ALIASES.get(text.toLowerCase()) || text;
+}
 
 function same(left, right) {
-  return String(left || '').trim().toLowerCase() === String(right || '').trim().toLowerCase();
+  return canonicalBrowser(left).toLowerCase() === canonicalBrowser(right).toLowerCase();
 }
 
 /** `''` is the system default. Anything Orbiter would refuse to put on a command line is too. */
@@ -34,7 +69,7 @@ export function keptDefaultBrowser(value) {
   if (lower.startsWith('browser:') || text.includes(' browser:')) return '';
   if ([...text].length > LIMIT) return '';
   if (CONTROL.test(text) || REFUSED.test(text)) return '';
-  return text;
+  return canonicalBrowser(text);
 }
 
 function launchableKind(value) {

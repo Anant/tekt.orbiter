@@ -823,7 +823,9 @@ fn detect_linux(host: &dyn Host) -> Vec<InstalledBrowser> {
         }
         if let Some(index) = hits.iter().position(|hit| spec_matches_desktop(spec, hit)) {
             let hit = hits.remove(index);
-            hits.retain(|other| !spec_matches_desktop(spec, other));
+            hits.retain(|other| {
+                !spec_matches_desktop(spec, other) && !spec_matches_name(spec, other)
+            });
             found.push(InstalledBrowser {
                 id: spec.id.into(),
                 name: spec.name.into(),
@@ -836,7 +838,23 @@ fn detect_linux(host: &dyn Host) -> Vec<InstalledBrowser> {
                 flatpak: hit.flatpak,
             });
         } else if let Some(program) = find_linux_bin(host, spec) {
+            hits.retain(|other| !spec_matches_name(spec, other));
             found.push(known(spec, program, String::new(), ""));
+        } else if let Some(index) = hits.iter().position(|hit| spec_matches_name(spec, hit)) {
+            let hit = hits.remove(index);
+            hits.retain(|other| !spec_matches_name(spec, other));
+            let family = infer_family(&hit.bin_name);
+            found.push(InstalledBrowser {
+                id: spec.id.into(),
+                name: spec.name.into(),
+                program: hit.program,
+                desktop_id: hit.desktop_id,
+                bundle_id: String::new(),
+                default: false,
+                family,
+                exec_tail: hit.tail,
+                flatpak: hit.flatpak,
+            });
         }
     }
     for hit in hits {
@@ -898,6 +916,19 @@ fn spec_matches_desktop(spec: &Spec, hit: &DesktopHit) -> bool {
             .linux_bins
             .iter()
             .any(|bin| hit.bin_name.eq_ignore_ascii_case(bin))
+}
+
+fn spec_matches_name(spec: &Spec, hit: &DesktopHit) -> bool {
+    let name = hit.name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    name.eq_ignore_ascii_case(spec.name)
+        || name.eq_ignore_ascii_case(spec.id)
+        || spec
+            .aliases
+            .iter()
+            .any(|alias| name.eq_ignore_ascii_case(alias))
 }
 
 fn infer_family(bin: &str) -> Family {
@@ -1602,6 +1633,110 @@ MimeType=x-scheme-handler/https;
         let opened = launch_command(Os::Linux, &host, "google chrome", "Profile 1", URL).unwrap();
         assert_eq!(opened.program, "/usr/bin/google-chrome-stable");
         assert_eq!(opened.args, vec!["--profile-directory=Profile 1", URL]);
+    }
+
+    #[test]
+    fn a_wrapper_desktop_file_matching_a_known_alias_folds_into_the_real_browser() {
+        let chrome = "\
+[Desktop Entry]
+Name=Google Chrome
+Exec=/usr/bin/google-chrome-stable %U
+Type=Application
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/https;
+";
+        let wrapper = "\
+[Desktop Entry]
+Name=Google Chrome
+Exec=/usr/local/bin/box-chrome --new-window %U
+Type=Application
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;
+";
+        let host = MapHost::new()
+            .env("HOME", "/home/mint")
+            .env("PATH", "/usr/local/bin:/usr/bin")
+            .file(
+                "/home/mint/.local/share/applications/box-chrome.desktop",
+                wrapper,
+            )
+            .file("/usr/share/applications/google-chrome.desktop", chrome)
+            .file("/usr/local/bin/box-chrome", "")
+            .file("/usr/bin/google-chrome-stable", "");
+        let found = detect(Os::Linux, &host);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].name, "Chrome");
+        assert_eq!(found[0].id, "chrome");
+        assert_eq!(found[0].desktop_id, "google-chrome.desktop");
+        assert_eq!(found[0].program, "/usr/bin/google-chrome-stable");
+    }
+
+    #[test]
+    fn a_distinct_browser_whose_name_only_contains_a_known_name_is_not_folded() {
+        let chrome = "\
+[Desktop Entry]
+Name=Google Chrome
+Exec=/usr/bin/google-chrome-stable %U
+Type=Application
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/https;
+";
+        let beta = "\
+[Desktop Entry]
+Name=Google Chrome Beta
+Exec=/usr/bin/google-chrome-beta %U
+Type=Application
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/https;
+";
+        let remote = "\
+[Desktop Entry]
+Name=Chrome Remote Desktop
+Exec=/usr/bin/chrome-remote-desktop
+Type=Application
+Categories=Network;
+";
+        let host = MapHost::new()
+            .env("HOME", "/home/mint")
+            .env("PATH", "/usr/bin")
+            .file("/usr/share/applications/google-chrome.desktop", chrome)
+            .file("/usr/share/applications/google-chrome-beta.desktop", beta)
+            .file(
+                "/usr/share/applications/chrome-remote-desktop.desktop",
+                remote,
+            )
+            .file("/usr/bin/google-chrome-stable", "")
+            .file("/usr/bin/google-chrome-beta", "")
+            .file("/usr/bin/chrome-remote-desktop", "");
+        let found = detect(Os::Linux, &host);
+        let names: Vec<&str> = found.iter().map(|browser| browser.name.as_str()).collect();
+        assert_eq!(names, vec!["Chrome", "Google Chrome Beta"]);
+    }
+
+    #[test]
+    fn a_name_only_wrapper_keeps_its_exec_arguments_when_launched() {
+        let wrapper = "\
+[Desktop Entry]
+Name=Mozilla Firefox
+Exec=/usr/local/bin/my-launcher --open %U
+Type=Application
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/https;
+";
+        let host = MapHost::new()
+            .env("HOME", "/home/mint")
+            .env("PATH", "/usr/local/bin:/usr/bin")
+            .file(
+                "/home/mint/.local/share/applications/my-launcher.desktop",
+                wrapper,
+            )
+            .file("/usr/local/bin/my-launcher", "");
+        let found = detect(Os::Linux, &host);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Firefox");
+        let plan = launch_command(Os::Linux, &host, "Firefox", "", URL).unwrap();
+        assert_eq!(plan.program, "/usr/local/bin/my-launcher");
+        assert_eq!(plan.args, vec!["--open", URL]);
     }
 
     #[test]
