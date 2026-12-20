@@ -11,6 +11,7 @@ system is constituted) or `.manage/` (what we intend to do about it).
 | [orbit.principles.md](orbit.principles.md) | The rules Orbiter is not allowed to break, and why each exists |
 | [provider.web.endpoints.md](provider.web.endpoints.md) | What is known about Claude's and ChatGPT's own list endpoints, how it was learned, and what remains a guess |
 | [import.reconciliation.md](import.reconciliation.md) | What a re-import must mean: duplicates, upstream renames, upstream deletes |
+| [third-party.licences.md](third-party.licences.md) | BSL 1.1 stays; third-party notices, the build-fresh rule, and model-weight attribution |
 
 ## Related
 

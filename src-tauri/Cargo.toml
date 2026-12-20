@@ -3,6 +3,7 @@ name = "orbit"
 version = "0.3.0-alpha.6.dev"
 description = "Orbiter: a local desktop robot launcher for AI chats and projects"
 license-file = "../LICENSE"
+publish = false
 edition = "2021"
 rust-version = "1.90"
 
@@ -13,12 +14,12 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 serde_json = "1"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 open = "5"
 rfd = "0.15"
 url = "2"
 tauri-plugin-single-instance = "2"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 dunce = "1"
 tiny_http = { version = "0.12", default-features = false }
 tauri-plugin-updater = "2.14.1"

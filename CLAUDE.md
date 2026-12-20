@@ -32,6 +32,7 @@ decision **rules out**, not only what it chose; otherwise the next person helpfu
 ```sh
 pnpm build && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo deny --manifest-path src-tauri/Cargo.toml check
 ./manage status
 ```
 

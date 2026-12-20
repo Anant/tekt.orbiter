@@ -85,6 +85,7 @@ test('store zips drop Firefox keys and the Firefox zip keeps them', () => {
     assert.equal(names.includes('manifest.json'), true);
     assert.equal(names.includes('LICENSE'), true);
     assert.equal(names.includes('NOTICE'), true);
+    assert.equal(names.includes('THIRD_PARTY_LICENSES/freefall-MIT.txt'), true);
     assert.equal(names.includes('icons/128.png'), true);
     assert.equal(names.some(name => name.startsWith('.')), false);
     assert.equal(zipText(zip, 'LICENSE'), license);

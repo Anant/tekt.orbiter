@@ -114,6 +114,8 @@ html:has(.native),body:has(.native){overflow:hidden}
 .settings-section .section-toggle svg{color:#7f969c;transition:transform .15s ease}
 .settings-section.open .section-toggle svg{transform:rotate(180deg)}
 .settings-section .section-body{padding-bottom:var(--space-3)}
+.about-credits{margin:var(--space-3) 0 0;padding-left:1.1em}
+.about-credits li{margin:0 0 var(--space-2)}
 /* The window has no decorations, so the edges and the bottom-right corner have to say they can be grabbed. */
 .resize-grips{position:fixed;inset:0;z-index:25;pointer-events:none}
 button.resize-grip{position:absolute;pointer-events:auto;padding:0;border-radius:2px}

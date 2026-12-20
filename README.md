@@ -332,7 +332,8 @@ workspace between computers.
 ## License
 
 Orbiter is source-available under the [Business Source License 1.1](LICENSE). It is not an
-open-source license. Keep [LICENSE](LICENSE) and [NOTICE](NOTICE), and display the attribution in
+open-source license. Keep [LICENSE](LICENSE), [NOTICE](NOTICE), and
+[THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES/), and display the attribution in
 `NOTICE`, wherever you distribute it. You may run it for yourself and for customers as consulting
 or integration work. A commercial hosted service whose main value is Orbiter needs a commercial
 license from Anant Corporation. Versions convert to Apache 2.0 on 2030-10-30, or four years after

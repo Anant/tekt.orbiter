@@ -3,7 +3,8 @@
 Tekt Orbiter is **source-available** under the [Business Source License 1.1](LICENSE) (BSL 1.1),
 the same license Anant Corporation uses for [Sovrant](https://github.com/Anant/sovrant). It is not
 "open source" in the OSI sense; please call it source-available. This page is a plain-English
-summary, not a substitute for `LICENSE` and `NOTICE`.
+summary, not a substitute for `LICENSE` and `NOTICE`. Third-party components keep their own
+licenses; see `NOTICE` and `THIRD_PARTY_LICENSES/`.
 
 | | |
 | --- | --- |
@@ -14,7 +15,7 @@ summary, not a substitute for `LICENSE` and `NOTICE`.
 
 ## You can
 
-- Read, modify and redistribute the source, keeping `LICENSE` and `NOTICE`.
+- Read, modify and redistribute the source, keeping `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES/`.
 - Run it for yourself, your team, or for customers as part of consulting or integration work.
 - Embed it in a product whose main value is something else.
 

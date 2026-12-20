@@ -70,13 +70,18 @@ export const groups = [
       { id: 'check-updates', label: 'Check now' },
     ],
   },
+  {
+    id: 'about',
+    title: 'About',
+    controls: [],
+  },
 ];
 
 /** Three tabs fit the open panel. The sections inside stay in setup order. */
 export const settingsTabs = [
   { id: 'setup', title: 'Setup', sections: ['pairing', 'connection'] },
   { id: 'work', title: 'Work', sections: ['providers', 'sync'] },
-  { id: 'more', title: 'More', sections: ['appearance', 'behavior', 'advanced'] },
+  { id: 'more', title: 'More', sections: ['appearance', 'behavior', 'advanced', 'about'] },
 ];
 
 export function settingsSectionOrder() {
