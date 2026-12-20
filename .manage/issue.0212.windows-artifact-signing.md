@@ -49,6 +49,11 @@ change.
   for Artifact Signing; see the docs.
 - Failing pull-request CI when the Azure names are absent. Those jobs stay
   unsigned on purpose.
+- A string `signCommand`. Tauri splits that form on spaces and leaves quote
+  characters in the `-File` argument. The generated overlay uses the object
+  form with an unquoted script path.
+- Authenticode-checking `target/release/orbit.exe` after bundling. Tauri
+  restores that file unsigned. Verification covers the NSIS and MSI installers.
 
 ## Done when
 
