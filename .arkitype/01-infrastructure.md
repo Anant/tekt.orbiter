@@ -67,7 +67,13 @@ release:
   signing:
     macos: automatic once APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
            APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID exist as repository secrets
-    windows: not set up; installers are unsigned and warn on first launch
+    windows: Microsoft Artifact Signing, gated on AZURE_CLIENT_ID, AZURE_TENANT_ID,
+             AZURE_SUBSCRIPTION_ID, AZURE_ARTIFACT_SIGNING_ENDPOINT,
+             AZURE_ARTIFACT_SIGNING_ACCOUNT, AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE.
+             Absent: unsigned installer, release stays green. Partial: the job fails.
+             SignCommand runs during tauri build so the updater minisign signature is
+             computed over the Authenticode-signed installer. See docs/windows-artifact-signing.md.
+             Pull-request CI stays unsigned.
 
 browser_extension:
   location: browser-extension/
