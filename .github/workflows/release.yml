@@ -70,6 +70,9 @@ jobs:
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin --bundles app,dmg
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
@@ -100,6 +103,37 @@ jobs:
         shell: bash
         run: node scripts/stamp-release-version.mjs "$GITHUB_REF_NAME"
 
+      # Artifact Signing is gated: none of the six names means an unsigned installer and a
+      # green job. A partial set fails and names what is missing. Signing runs inside
+      # tauri-action through signCommand so the updater .sig is computed after Authenticode.
+      - name: Configure Windows Artifact Signing
+        id: windows_signing
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT || secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT || secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE: ${{ vars.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE || secrets.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE }}
+        run: node scripts/windows-artifact-signing.mjs configure
+
+      - name: Azure login for Artifact Signing
+        if: runner.os == 'Windows' && steps.windows_signing.outputs.mode == 'sign'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install the Artifact Signing PowerShell module
+        if: runner.os == 'Windows' && steps.windows_signing.outputs.mode == 'sign'
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name ArtifactSigning -RequiredVersion 0.1.24 -Force -Scope CurrentUser
+
       # macOS signing and notarization switch on automatically once these repository secrets exist.
       - name: Enable macOS signing when configured
         if: runner.os == 'macOS'
@@ -125,6 +159,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT || secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT || secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE: ${{ vars.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE || secrets.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE }}
         with:
           # Each platform only sees its own signature. A later job writes one latest.json.
           # The input is includeUpdaterJson. uploadUpdaterJson is ignored, and the default then
@@ -153,7 +190,7 @@ jobs:
             - **Windows:** if "Windows protected your PC" appears, click **More info** → **Run anyway**.
             - **Mac:** open the .dmg, drag Orbiter to Applications. If macOS says it can't be opened, open **System Settings → Privacy & Security** and click **Open Anyway** next to Orbiter.
             - **Linux AppImage:** right-click the file → Properties → allow running as a program, then double-click it. The `.tar.gz` needs WebKitGTK 4.1 and is what `install.sh` uses.
-            - These builds are unsigned. macOS: System Settings → Privacy & Security → Open Anyway, or `xattr -dr com.apple.quarantine /Applications/Orbiter.app`. Windows SmartScreen: More info → Run anyway.
+            - These builds may be unsigned. macOS: System Settings → Privacy & Security → Open Anyway, or `xattr -dr com.apple.quarantine /Applications/Orbiter.app`. Windows SmartScreen: More info → Run anyway. Windows installers are Authenticode-signed only after Artifact Signing is configured; that signature is not the updater signature.
 
             ### One line
             Download the latest release: https://github.com/Anant/tekt.orbiter/releases/latest
@@ -180,7 +217,12 @@ jobs:
           # pass --latest: a platform that finishes first would move the download page
           # before install.sh exists, and an older tag would take it back from a newer one.
           prerelease: false
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }}${{ steps.windows_signing.outputs.config_arg }}
+
+      - name: Verify Windows Authenticode
+        if: runner.os == 'Windows' && steps.windows_signing.outputs.mode == 'sign'
+        shell: pwsh
+        run: ./scripts/verify-windows-authenticode.ps1
 
       - name: Attach the Linux tarball and the install scripts
         if: runner.os == 'Linux'

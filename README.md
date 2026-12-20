@@ -206,7 +206,7 @@ git push origin v0.2.0
 
 The **Release** workflow builds Windows, macOS (Apple Silicon and Intel) and Linux installers and publishes them on the GitHub Release for that tag. The version number comes from the tag. Every pull request also builds unsigned installers as CI artifacts.
 
-macOS signing and notarization switch on automatically once the repo has the `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` secrets. Windows signing needs a code-signing certificate (not set up yet).
+macOS signing and notarization switch on automatically once the repo has the `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` secrets. Windows Artifact Signing switches on the same way once the six names in [`docs/windows-artifact-signing.md`](docs/windows-artifact-signing.md) exist; until then the Windows installer stays unsigned. The Tauri updater signature is a separate check and is not replaced by Authenticode.
 
 ## Roadmap
 
