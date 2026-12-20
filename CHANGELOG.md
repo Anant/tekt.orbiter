@@ -31,6 +31,13 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Third-party licence scaffolding** ([#208](https://github.com/Anant/tekt.orbiter/issues/208)).
+  `NOTICE` lists reused code, native libraries, and model-weight rules.
+  `THIRD_PARTY_LICENSES/` carries the texts, including Freefall MIT for
+  `freefall-gate` and `freefall-lines` if Phase 1B reuses them. Settings → About
+  shows the attribution. `cargo-deny` runs in CI. Audio and speech-to-text stay
+  built fresh, with no opendive attribution unless code is copied later.
+
 - **Chrome and Edge store packages for Orbiter Link** ([#100](https://github.com/Anant/tekt.orbiter/issues/100), [#101](https://github.com/Anant/tekt.orbiter/issues/101), [#89](https://github.com/Anant/tekt.orbiter/issues/89), [#114](https://github.com/Anant/tekt.orbiter/issues/114)).
   `pnpm package:extension` writes `orbiter-link-chrome-v<version>.zip` and
   `orbiter-link-edge-v<version>.zip` with the Firefox-only manifest keys removed, and

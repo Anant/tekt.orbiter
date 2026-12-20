@@ -168,7 +168,7 @@ jobs:
             2. Chrome or Edge: open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, click **Load unpacked**, and choose that folder. Firefox: open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `Orbiter-Link-*.xpi` or the folder's `manifest.json`. Firefox removes a temporary add-on when it quits. Paste those addresses into the address bar; a browser will not follow them as links.
             3. In Orbiter, open **Preferences → Browser extension → Pair a browser**, then open Orbiter Link in the browser and click **Pair with Orbiter**.
 
-            `orbiter-link-chrome-v*.zip` and `orbiter-link-edge-v*.zip` are the store packages. They omit the Firefox-only manifest keys and include LICENSE and NOTICE. Load `Orbiter-Link-*.zip` yourself until a store listing exists. This workflow does not submit those packages.
+            `orbiter-link-chrome-v*.zip` and `orbiter-link-edge-v*.zip` are the store packages. They omit the Firefox-only manifest keys and include LICENSE, NOTICE, and THIRD_PARTY_LICENSES. Load `Orbiter-Link-*.zip` yourself until a store listing exists. This workflow does not submit those packages.
 
             Orbiter checks for an update when it opens and every 6 hours after that. Install and restart, or Not now. Orbiter Link stays a zip you load yourself; Orbiter says when a newer one is on the release.
 
@@ -195,8 +195,9 @@ jobs:
           cp "$bin" "$stage/orbit"
           cp scripts/orbiter.sh "$stage/orbiter"
           cp LICENSE NOTICE "$stage/"
+          cp -R THIRD_PARTY_LICENSES "$stage/"
           chmod +x "$stage/orbit" "$stage/orbiter"
-          tar -C "$stage" -czf "Orbiter_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE
+          tar -C "$stage" -czf "Orbiter_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE THIRD_PARTY_LICENSES
           # Only the default assignment. A global replace also rewrites the sentinel, and the
           # published script then refuses the tag it was given.
           sh scripts/bake-release-tag.sh "$GITHUB_REF_NAME" .
@@ -226,7 +227,7 @@ jobs:
           version=$(node -p 'require("./browser-extension/manifest.json").version')
           out=dist-extension
           # Firefox zip and xpi keep gecko and background.scripts. The Chrome and Edge
-          # zips are the same bytes with those keys removed. LICENSE and NOTICE ride in each.
+          # zips are the same bytes with those keys removed. LICENSE, NOTICE, and THIRD_PARTY_LICENSES ride in each.
           node scripts/package-extension.mjs "$out"
           gh release upload "$GITHUB_REF_NAME" \
             "$out/Orbiter-Link-$version.zip" \

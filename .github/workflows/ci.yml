@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 
 concurrency:
@@ -11,6 +11,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny --manifest-path src-tauri/Cargo.toml check
+
   build:
     name: ${{ matrix.name }}
     strategy:
@@ -100,9 +111,10 @@ jobs:
           cp "$bin" "$stage/orbit"
           cp scripts/orbiter.sh "$stage/orbiter"
           cp LICENSE NOTICE "$stage/"
+          cp -R THIRD_PARTY_LICENSES "$stage/"
           chmod +x "$stage/orbit" "$stage/orbiter"
           mkdir -p dist-release
-          tar -C "$stage" -czf "dist-release/Orbiter_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE
+          tar -C "$stage" -czf "dist-release/Orbiter_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE THIRD_PARTY_LICENSES
 
       - name: Test the curl installer and Claude Desktop config
         shell: bash

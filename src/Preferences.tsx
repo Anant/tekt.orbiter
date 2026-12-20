@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
 import { ago, assistantFromReport, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, rememberDismissal, resyncNotice, settingsTabKey, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeClipboard, writeDismissed } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
+import { ABOUT_LINES, BUILD_FRESH_NOTE, MODEL_WEIGHTS_NOTE, THIRD_PARTY_CREDITS } from './third-party.mjs';
 import { changeApp, LAUNCH_IDS, providers } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
 import { defaultBrowserOptions, keptProviderBrowsers, providerBrowserOptions, resolveDefaultBrowser, selectedDefaultBrowser, selectedProviderBrowser } from './default-browser.mjs';
@@ -320,6 +321,14 @@ export default function Preferences({
       })}
       <div className="setting"><span><strong>Type into an open chat</strong><small>{settings.insertDraft ? 'On. Orbiter Link types a prompt into the composer and does not press Enter. A draft that is already there is left alone. If the composer cannot be found, Orbiter says so.' : 'Off. A prompt in Find opens the chat and leaves the composer alone. Turn this on to let Orbiter Link type into an open chat. It never sends.'}</small></span><button type="button" role="switch" aria-checked={settings.insertDraft === true} aria-label="Type into an open chat" disabled={!enabled('insert-draft')} className={`toggle ${settings.insertDraft ? 'on' : ''}`} onClick={onInsertDraft}><span /></button></div>
       <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbiter removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
+    </>;
+    if (id === 'about') return <>
+      {ABOUT_LINES.map(line => <p className="pref-status" key={line}>{line}</p>)}
+      <p className="pref-note">{MODEL_WEIGHTS_NOTE}</p>
+      <p className="pref-note">{BUILD_FRESH_NOTE}</p>
+      <ul className="pref-note about-credits" aria-label="Third-party attribution">
+        {THIRD_PARTY_CREDITS.map(entry => <li key={entry.name}><strong>{entry.name}.</strong> {entry.license}. {entry.detail}.</li>)}
+      </ul>
     </>;
     return <>
       <p className="pref-status">Orbiter {version}</p>

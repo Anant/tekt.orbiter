@@ -5,6 +5,10 @@ This product includes software developed by Anant Corporation:
 Tekt Orbiter (the Orbit desktop companion and the Orbit Link browser extension),
 https://github.com/Anant/tekt.orbiter
 
+Orbiter is source-available under the Business Source License 1.1 (see LICENSE).
+It is not an open-source license. Product branding is Tekt Orbiter, Orbit, and
+Orbit Link.
+
 Attribution required. If you distribute this software, a modified version of it, or a product
 that includes substantial portions of it, you must:
 
@@ -17,5 +21,168 @@ Trademarks. "Tekt", "Orbit", "Orbit Link" and the robot mark are not licensed to
 state the attribution above. Do not use them to suggest your product is made or endorsed by
 Anant Corporation.
 
-Third-party components are used under their own licenses; see each dependency's license in the
-package manifests (package.json, Cargo.toml) and their lockfiles.
+Third-party components keep their own licenses. The layout below follows the
+NOTICE / THIRD_PARTY_LICENSES pattern used by DeskDive as an idea only: DeskDive
+code is not copied. Full texts live in THIRD_PARTY_LICENSES/. Settings → About
+shows the same attribution.
+
+Build-fresh rule
+----------------
+Audio capture, hotkeys, and speech-to-text are built fresh in src-tauri.
+No code is copied from sourabhsinha396/opendive. No opendive attribution is
+included. If code is copied later, NOTICE and THIRD_PARTY_LICENSES must be
+updated before that copy lands.
+
+opendive, DeskDive, freefall-windows and opensky may be consulted for ideas
+only (consent, overlay, model-download UX). Ideas without copied code do not
+need those projects' licence texts.
+
+Reused third-party code
+-----------------------
+This tree does not yet contain Freefall sources. Phase 1B is expected to reuse
+MIT Rust primitives from walidboulanouar/freefall at commit 67d3757, including
+freefall-gate (safety gate) and freefall-lines (command parser) if GitHub
+issue 235 copies them. The MIT texts are already here so that copy can land
+with attribution:
+
+freefall
+Copyright (c) 2026 Freefall contributors
+https://github.com/walidboulanouar/freefall
+Pinned commit 67d3757. MIT.
+THIRD_PARTY_LICENSES/freefall-MIT.txt
+
+freefall-gate
+clients/brain/gate in the same repository and commit. MIT.
+THIRD_PARTY_LICENSES/freefall-gate-MIT.txt
+
+freefall-lines
+clients/brain/lines in the same repository and commit. MIT.
+THIRD_PARTY_LICENSES/freefall-lines-MIT.txt
+
+When those crates are copied, the copied files keep the MIT copyright and
+this notice applies.
+
+JavaScript libraries bundled in the UI
+-------------------------------------
+react 19.3.0 and react-dom 19.3.0
+Copyright (c) Meta Platforms, Inc. and affiliates.
+https://github.com/facebook/react
+MIT. THIRD_PARTY_LICENSES/react-MIT.txt
+
+three 0.180.0
+Copyright © 2010-2025 three.js authors
+https://github.com/mrdoob/three.js
+MIT. THIRD_PARTY_LICENSES/three-MIT.txt
+
+lucide-react 0.468.0
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT).
+All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+https://github.com/lucide-icons/lucide
+ISC. THIRD_PARTY_LICENSES/lucide-ISC.txt
+
+@tauri-apps/api, @tauri-apps/plugin-process, @tauri-apps/plugin-updater
+Copyright (c) 2017 - Present Tauri Apps Contributors
+https://github.com/tauri-apps/tauri
+Apache-2.0 OR MIT. Orbiter takes MIT.
+THIRD_PARTY_LICENSES/tauri-MIT.txt
+THIRD_PARTY_LICENSES/Apache-2.0.txt
+
+The UI names DM Sans and Manrope and falls back to the system sans-serif.
+Those font files are not bundled.
+
+Rust crates
+-----------
+Direct dependencies are declared in src-tauri/Cargo.toml and pinned in
+src-tauri/Cargo.lock. cargo-deny (deny.toml) checks the graph in CI.
+
+Notable crates:
+
+tauri, wry, tao, rusqlite, serde, serde_json, reqwest, rustls
+Most of the graph is MIT OR Apache-2.0. THIRD_PARTY_LICENSES/tauri-MIT.txt
+and THIRD_PARTY_LICENSES/Apache-2.0.txt apply.
+
+ring 0.17.14
+Copyright 2015-2025 Brian Smith, with BoringSSL portions under Apache-2.0 and ISC.
+Apache-2.0 AND ISC.
+THIRD_PARTY_LICENSES/ring-LICENSE.txt
+THIRD_PARTY_LICENSES/ring-ISC.txt
+THIRD_PARTY_LICENSES/ring-BoringSSL.txt
+
+cssparser, cssparser-macros, selectors, option-ext, dtoa-short
+MPL-2.0. THIRD_PARTY_LICENSES/MPL-2.0.txt
+Covered files stay under MPL-2.0. Orbiter as a larger work stays BSL 1.1.
+
+unicode-ident and the ICU4X crates
+Unicode-3.0, and MIT OR Apache-2.0 where dual-licensed.
+THIRD_PARTY_LICENSES/Unicode-3.0.txt
+
+webpki-root-certs
+CDLA-Permissive-2.0. THIRD_PARTY_LICENSES/CDLA-Permissive-2.0.txt
+
+subtle, alloc-no-stdlib, alloc-stdlib
+BSD-3-Clause. THIRD_PARTY_LICENSES/subtle-BSD-3-Clause.txt
+
+foldhash, zlib-rs
+Zlib. THIRD_PARTY_LICENSES/Zlib.txt
+
+r-efi
+MIT OR Apache-2.0 OR LGPL-2.1-or-later. Orbiter takes MIT or Apache-2.0.
+
+Native dependencies
+-------------------
+SQLite
+Bundled through rusqlite 0.41 (`bundled` feature) and compiled into the desktop
+binary. SQLite is public domain. THIRD_PARTY_LICENSES/SQLite-public-domain.txt
+rusqlite and libsqlite3-sys are MIT.
+
+WebKitGTK (Linux)
+The Tauri webview on Linux uses WebKitGTK, typically LGPL-2.1-or-later,
+dynamically linked to the system library (or to the library bundled by an
+AppImage). THIRD_PARTY_LICENSES/LGPL-2.1.txt
+GTK 3, Ayatana AppIndicator, and librsvg are system libraries used for the
+window and tray.
+
+WebView2 (Windows)
+Microsoft Edge WebView2 Runtime. Installed by the bootstrapper named in
+tauri.conf.json. Not relicensed as Orbiter.
+
+WKWebView (macOS)
+Apple system framework.
+
+Model weights
+-------------
+No speech-to-text model and no local model weights are bundled in this tree
+or in the current installers. THIRD_PARTY_LICENSES/model-weights.md records
+the rule for when weights are added. Whisper weights published by OpenAI
+are MIT; any other engine keeps the licence of the weights it loads.
+
+Existing notices
+----------------
+LICENSE — Business Source License 1.1 for Tekt Orbiter
+LICENSING.md — plain-English summary of that licence
+NOTICE — this file: Orbiter attribution plus third-party notices
+THIRD_PARTY_LICENSES/ — licence texts named above
+
+License texts
+-------------
+THIRD_PARTY_LICENSES/freefall-MIT.txt
+THIRD_PARTY_LICENSES/freefall-gate-MIT.txt
+THIRD_PARTY_LICENSES/freefall-lines-MIT.txt
+THIRD_PARTY_LICENSES/react-MIT.txt
+THIRD_PARTY_LICENSES/three-MIT.txt
+THIRD_PARTY_LICENSES/lucide-ISC.txt
+THIRD_PARTY_LICENSES/tauri-MIT.txt
+THIRD_PARTY_LICENSES/Apache-2.0.txt
+THIRD_PARTY_LICENSES/MPL-2.0.txt
+THIRD_PARTY_LICENSES/Unicode-3.0.txt
+THIRD_PARTY_LICENSES/ISC.txt
+THIRD_PARTY_LICENSES/Zlib.txt
+THIRD_PARTY_LICENSES/CDLA-Permissive-2.0.txt
+THIRD_PARTY_LICENSES/LLVM-exception.txt
+THIRD_PARTY_LICENSES/SQLite-public-domain.txt
+THIRD_PARTY_LICENSES/LGPL-2.1.txt
+THIRD_PARTY_LICENSES/ring-LICENSE.txt
+THIRD_PARTY_LICENSES/ring-ISC.txt
+THIRD_PARTY_LICENSES/ring-BoringSSL.txt
+THIRD_PARTY_LICENSES/subtle-BSD-3-Clause.txt
+THIRD_PARTY_LICENSES/model-weights.md

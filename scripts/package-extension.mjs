@@ -117,11 +117,24 @@ function extensionEntries(extensionDir, manifestText) {
   return entries;
 }
 
+function licenseEntries(root) {
+  const dir = join(root, 'THIRD_PARTY_LICENSES');
+  if (!existsSync(dir)) throw Error('THIRD_PARTY_LICENSES is missing.');
+  const entries = [];
+  for (const name of readdirSync(dir).sort()) {
+    if (name.startsWith('.')) continue;
+    entries.push({ name: `THIRD_PARTY_LICENSES/${name}`, data: readFileSync(join(dir, name)) });
+  }
+  if (!entries.length) throw Error('THIRD_PARTY_LICENSES is empty.');
+  return entries;
+}
+
 function archiveEntries(extensionDir, root, manifestText) {
   return [
     ...extensionEntries(extensionDir, manifestText),
     { name: 'LICENSE', data: readFileSync(join(root, 'LICENSE')) },
     { name: 'NOTICE', data: readFileSync(join(root, 'NOTICE')) },
+    ...licenseEntries(root),
   ];
 }
 
@@ -140,6 +153,7 @@ export function packageExtension({ root = repoRoot(), outDir } = {}) {
   for (const size of ['16', '32', '48', '128']) requireFile(join(extensionDir, 'icons', `${size}.png`), `Icon ${size}`);
   requireFile(join(root, 'LICENSE'), 'LICENSE');
   requireFile(join(root, 'NOTICE'), 'NOTICE');
+  requireFile(join(root, 'THIRD_PARTY_LICENSES'), 'THIRD_PARTY_LICENSES');
   const names = extensionAssetNames(manifest.version);
   mkdirSync(outDir, { recursive: true });
   const firefoxZip = join(outDir, names.firefoxZip);

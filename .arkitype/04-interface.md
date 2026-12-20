@@ -130,6 +130,10 @@ preferences:
     tab: More
     title: Advanced
     note: "Current version, the channel named by that version, and Check now. The channel is not a switch."
+  - id: about
+    tab: More
+    title: About
+    note: "BSL 1.1, Anant Corporation copyright, and third-party attribution. Full texts are in NOTICE and THIRD_PARTY_LICENSES/."
   removed: ["Sync (Coming soon)", "Show Grok"]
 notices: one toast, naming what happened — "Saved 3 chats from your browser",
          "Filed 7 chats under their projects"
