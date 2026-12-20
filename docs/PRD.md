@@ -1,14 +1,16 @@
 # Orbiter: cross-platform desktop robot companion
 
-**Version:** 1.1 · **Date:** October 9, 2026 · **Status:** Implementation-ready specification
+**Version:** 1.2 · **Date:** December 20, 2026 · **Status:** Implementation-ready specification
+
+**Changed in 1.2 (#205, W7-0.1):** voice search and dictation enter scope (Phase 1A); screen capture and gated assist are Phase 1B; model calls are optional, off by default and limited to three user-chosen paths. Principles 1, 2, 5, 8 and 9 in `.knowledge/orbit.principles.md` govern these changes.
 
 **Product owner:** Rahul · **Implementer:** Codex on the Linux computer
 
 ## 1. Product decision
 
-Build a local desktop companion that lets Rahul start an AI conversation, find saved conversations, and reopen projects from one small floating robot. Support Claude, Claude Code, ChatGPT, and Codex; Grok is optional. Use the user's existing accounts and eligible subscriptions through official websites and local clients. No model API key is required by Orbiter.
+Build a local desktop companion that lets Rahul start an AI conversation, find saved conversations, and reopen projects from one small floating robot. Support Claude, Claude Code, ChatGPT, and Codex; Grok is optional. Use the user's existing accounts and eligible subscriptions through official websites and local clients. No model API key is required by Orbiter, and a default install makes zero model calls; optional assist and intent features use only a model path the user turns on (§7).
 
-The visual character is a miniature mechanical 3D robot with an omnidirectional camera ring. It should resemble an engineered miniature bot, with metal surfaces and practical proportions. The camera ring is decorative; this application does not capture a webcam or screen.
+The visual character is a miniature mechanical 3D robot with an omnidirectional camera ring. It should resemble an engineered miniature bot, with metal surfaces and practical proportions. The camera ring is decorative; this application never captures a webcam. Screen capture is a Phase 1B opt-in capability only (R10), never part of Phase 1A.
 
 **Required platforms:** Windows, macOS, and Linux are first-release targets with the same core workflows. Linux is Rahul's primary development machine, not a restriction on supported operating systems. Use one shared codebase with explicit operating-system adapters and native build/test jobs. A successful Linux build alone does not satisfy this release. In this desktop-companion specification, “all platforms” means the three major desktop operating systems; mobile apps are a separate potential product, not evidence of desktop-platform completion.
 
@@ -28,7 +30,8 @@ These are release targets, not measurements already achieved:
 | Recover saved work | Locate a known entry within 5 seconds in a collection of 1,000 items | Local benchmark plus task test |
 | Keep the desktop usable | Drag, collapse, hide, and restore the companion without losing access | Native desktop test |
 | Preserve work | Saved chats, projects, preferences, and pins survive restarts and backup/import | Automated storage and migration tests |
-| Respect subscriptions | Orbiter makes zero model API requests and never silently substitutes API-key billing | Network and launch-policy tests |
+| Respect subscriptions | A default install makes zero model calls. Model calls are opt-in only, through a path the user chose, with the recipient shown before the first call; Orbiter never silently substitutes API-key billing | Network and launch-policy tests; first-call consent test |
+| Keep the user in control | Voice, dictation and assist stop immediately on the stop hotkey, indicator, spoken stop, kill switch or user input; nothing persists audio, transcripts or frames | Native stop/kill-switch tests; storage inspection |
 
 Leading indicators: completion of new-chat, save/find, and project-reopen tasks; activation failures; search latency. Lagging indicators: during a seven-day personal trial, use Orbiter on at least five days and reopen saved work on at least three days. Track these through a local test log and user review; do not add remote analytics.
 
@@ -66,14 +69,25 @@ Leading indicators: completion of new-chat, save/find, and project-reopen tasks;
 
 - Live extension synchronization, additional distributions/architectures, and optional GrokBot integration after an official integration path is verified. Windows/macOS support must not be deferred to this tier.
 - An in-companion AI chat surface only if a provider officially permits the intended subscription integration. This is not a prerequisite for the launcher.
+- Content indexing L1 (request/reply text, opt-in per provider, local, encrypted when synced) and L2 (model-made compacted chats) in v0.6, in a separate table and full-text index. Phase 1 indexes L0 only: titles, names, URLs, notes and tags. See the #62 decision record (#206).
+
+### W7: voice, dictation and gated assist
+
+- **Phase 1A — voice + search + dictation.** Push-to-talk voice search over the L0 index (R8) and dictation into the focused composer without submitting it (R9). Optional LLM intent routing is allowed, opt-in only (§7). Phase 1A requests **no screen-capture permission** and shows no screen-capture prompt.
+- **Phase 1B — gated assist.** Assist (R10), including screen capture, behind per-capability, per-recipient consent with a visible indicator and application exclusions.
+- The Rust audio/STT layer (`AudioIn`, `Hotkey`, local STT) is built fresh in `src-tauri`. No code is reused from `sourabhsinha396/opendive`; it, `DeskDive`, `freefall-windows` and `opensky` are ideas only. Protocol and safety specs start from `walidboulanouar/freefall` at `67d3757`; its MIT Phase 1B Windows/Linux Rust primitives may be adopted with attribution notices.
+
+*Decided:* 2026-12-20, Rahul (#205): optional LLM intent routing allowed in Phase 1A (opt-in); audio/STT built fresh with no opendive code reuse; screen capture deferred to Phase 1B.
 
 ### Explicit non-goals
 
 - Pooling subscriptions between providers: each account and its usage limits remain separate.
 - Automatic access to every historical conversation: the initial index contains saved/imported metadata, not all provider history.
 - Scraping private service APIs, copying authentication cookies/tokens, or using a subscription credential as an unofficial model API key.
-- Autonomous cross-service prompt dispatch, automatic message sending, webcam capture, screen recording, and voice input.
-- Cloud sync, team features, billing, telemetry, and model inference inside Orbiter.
+- Autonomous cross-service prompt dispatch, automatic message sending (including submitting a composer after dictation or insertion), and webcam capture.
+- Cloud sync, team features, billing, telemetry, and model calls on a default install or through an Orbiter-owned key.
+
+*Decided:* 2026-12-20 (#205): voice input and screen recording are removed from the non-goals; voice is Phase 1A and screen capture is gated Phase 1B. Webcam capture, autonomous dispatch and automatic sending stay ruled out.
 
 ## 6. Experience and visual requirements
 
@@ -122,7 +136,19 @@ Claude Code documents subscription authentication and credential precedence. Cod
 
 ### Subscription-only launch policy
 
-Orbiter must not ask for, store, or use model API keys. Open web services in the user's normal external browser; do not embed login pages and assume they share its sessions.
+Orbiter does not ask for, store, or use model API keys for launching, saving, finding or dictation. Open web services in the user's normal external browser; do not embed login pages and assume they share its sessions.
+
+### Optional model calls
+
+A default install makes **zero model calls**. A model call is allowed only for an assist or intent feature the user has turned on, and only through one of three paths the user selects explicitly, with the model and the billing named:
+
+1. **The user's signed-in official CLI** (for example `claude` or `codex`), under the same child-process rules as the coding-client policy below.
+2. **A local model** running on the user's machine.
+3. **The user's own API key**, entered by the user and stored only in the operating-system keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service). Never in the workspace, preferences, backups, logs, environment or command arguments.
+
+Orbiter never ships a key. **No silent fallback:** if the chosen path is unavailable, signed out or refused, the feature stops and says which path failed; it never retries on a different path or switches from subscription to API-key billing. The recipient is shown before the first call to it (principle 8), and Orbiter discloses that the model provider may retain what it is sent.
+
+*Decided:* 2026-12-20, Rahul (#205). Optional LLM intent routing is allowed in Phase 1A on these terms.
 
 For coding clients:
 
@@ -167,6 +193,18 @@ Use transactional SQLite persistence and versioned migrations. A failed read mus
 
 Import the existing prototype's unversioned `{ items, settings }` format as a documented legacy version. Preserve titles, notes, pins, project associations, and Grok preference. Treat paths from another OS or machine as unresolved metadata; offer explicit per-machine folder replacement rather than creating or guessing those paths. Preserve project identity and relationships during replacement. Missing project references become unassigned chats with an import notice.
 
+### R8. Voice search (Phase 1A)
+
+A push-to-talk hotkey starts listening; releasing it, or the stop command, ends it. Speech is recognised locally by default and the text runs the R4 search over the L0 index (titles, names, URLs, notes, tags). Optional LLM intent routing may interpret the query only if the user turned it on (§7). Audio and the recognised text are not persisted, logged or synced. While the microphone is open a visible indicator shows it. A missing microphone, permission or STT engine is reported with a recovery action, and typed Find keeps working.
+
+### R9. Dictation (Phase 1A)
+
+Dictation inserts recognised text into the focused composer or field. It **never submits**: no Enter, no send control; the text stays until the user sends it. Insertion into an excluded application is refused and says so. If insertion is unsupported on the platform or session (for example a Wayland session without a permitted input path), Orbiter says so and offers copy to clipboard instead. Destination applications and the OS may retain inserted text; Orbiter discloses this on first use.
+
+### R10. Assist (gated, Phase 1B)
+
+Assist may read the screen and call a model only after per-capability, per-recipient consent (screen capture, model call, each recipient separately), with a visible indicator while active and the user's application exclusions honoured. Sensitive actions need a separate confirmation. Stop commands and physical user input override assist immediately; assist does not resume on its own. Screen frames are not persisted, logged or synced. Not shipped, and no screen-capture permission requested, in Phase 1A.
+
 ## 9. Cross-platform desktop compatibility
 
 Perform a capability spike before broad UI work. Inspect OS/version, architecture, desktop/session type, GPU/WebGL support, and terminal applications. Return capability states to the UI instead of treating OS detection as proof of support.
@@ -192,6 +230,12 @@ Core New chat, saved-chat Find, Projects, browser/folder opening, backups, and p
 | Keyboard | Ctrl+K; default Ctrl+Shift+Space activation | Cmd+K; default Cmd+Shift+Space activation | Ctrl+K; default Ctrl+Shift+Space activation where supported |
 | Local terminal | Windows Terminal or explicit supported PowerShell adapter | Terminal.app; optional iTerm2 adapter | Verified GNOME Terminal, Konsole, or Xfce adapter |
 | Lifecycle | Close/hide and explicit Quit remain distinct | Dock/menu-bar policy, Cmd+Q, application reopen, and last-window behavior are explicit | Missing tray/shortcut never leaves the application inaccessible |
+| Audio (R8, R9) | WASAPI microphone; Windows microphone privacy consent | Core Audio; microphone TCC consent and usage string | PipeWire/PulseAudio; portal or device access where sandboxed |
+| Push-to-talk / stop hotkey | Global hotkey registration with conflict report | Global hotkey; Input Monitoring only if strictly required, otherwise focused-only | X11 global grab; XDG GlobalShortcuts portal on Wayland, else focused-only |
+| Input insertion (R9) | SendInput / UI Automation; refused into excluded or elevated windows | Accessibility consent for insertion; clipboard fallback | X11 XTest; Wayland via a permitted portal/input method, else clipboard fallback |
+| Screen capture (R10, Phase 1B only) | Windows Graphics Capture | ScreenCaptureKit; screen-recording consent | XDG ScreenCast portal / PipeWire; X11 capture |
+
+**Say what is unavailable.** Each audio, hotkey, input and capture capability reports `available`, `missing`, `unsupported`, `denied` or `unknown` with the reason and a fallback. Orbiter never implies voice, dictation or assist is working when the capability is not, and never prompts for a permission its current phase does not use (no screen-capture prompt in Phase 1A).
 
 Do not assume identical global shortcuts, absolute window placement, tray support, or full-screen overlay behavior across OSes. Detect/test actual behavior; explain unavailable features and offer the compatibility window. Test multiple monitors and scale factors, monitor removal, sleep/resume, keyboard layouts, and focus restoration. The robot must not steal typing focus merely by animating or showing status.
 
@@ -213,7 +257,7 @@ If the development machine lacks a GUI session, compile and run headless-safe ch
 
 Use the existing lockfile as the starting point. Resolve compatibility problems deliberately and pin reproducible versions. Do not silently replace the desktop stack with Electron or a web-only site.
 
-Suggested native boundaries: `storage`, `providers`, `subscription_status`, `terminal_launcher`, `desktop_capabilities`, and `window_state`. Return typed states such as `available`, `missing`, `unsupported`, `unknown`, and `error`, plus user-facing recovery information. Native code is responsible for validation even when the frontend has already checked inputs.
+Suggested native boundaries: `storage`, `providers`, `subscription_status`, `terminal_launcher`, `desktop_capabilities`, `window_state`, and for W7 `audio_in`, `hotkey`, `stt`, `text_insert`, `model_path` (CLI, local model, keychain key) and, in Phase 1B only, `screen_capture`. Return typed states such as `available`, `missing`, `unsupported`, `unknown`, and `error`, plus user-facing recovery information. Native code is responsible for validation even when the frontend has already checked inputs.
 
 ### Data model
 
@@ -228,7 +272,7 @@ Use relational tables/constraints for the release rather than relying permanentl
 
 ### Platform adapters and terminal safety
 
-Use a shared interface for browser opening, folder selection/opening, application activation, tray/menu-bar behavior, shortcuts, terminal launch, and capability reporting. Keep implementation differences in Rust modules such as `platform/windows`, `platform/macos`, and `platform/linux`; use conditional compilation only at these boundaries. UI workflows, schema, provider definitions, and robot assets stay shared.
+Use a shared interface for browser opening, folder selection/opening, application activation, tray/menu-bar behavior, shortcuts, terminal launch, microphone input, global hotkeys, text insertion, screen capture (Phase 1B), and capability reporting. Keep implementation differences in Rust modules such as `platform/windows`, `platform/macos`, and `platform/linux`; use conditional compilation only at these boundaries. UI workflows, schema, provider definitions, and robot assets stay shared.
 
 Use process argument arrays, canonical executable paths, and working-directory APIs. On Windows, safely handle official CLI `.cmd`/`.ps1` shims rather than assuming every client is an `.exe`. On macOS, resolve installed clients explicitly because a Finder-launched app may have a different PATH from an interactive shell; use documented terminal automation with tested escaping if required. On Linux, choose a verified terminal adapter rather than assuming a universal `-e` option. Never splice arbitrary user strings into a shell or AppleScript command.
 
@@ -313,6 +357,13 @@ No delivery date is fixed. Keep all three desktop platforms in scope from the fi
 - [ ] New chat, saved-chat Find, Projects, folder opening, and backups have feature parity across supported OSes.
 - [ ] Official local coding clients launch safely or expose a tested setup/web fallback on every OS.
 - [ ] API credentials/unknown subscription status never initiate an automatic billable task.
+- [ ] A default install makes zero model calls; each model path is opt-in, shows its recipient before the first call, and never falls back silently to another path or to API-key billing. User keys live only in the OS keychain.
+- [ ] Consent is per capability and per recipient; each capability can be revoked on its own; application exclusions are honoured.
+- [ ] A visible indicator is shown whenever the microphone, insertion or capture is live.
+- [ ] Stop hotkey, indicator, spoken stop, the kill switch and physical user input stop voice, dictation and assist immediately, release the microphone/capture, and do not auto-resume.
+- [ ] Dictation and insertion never submit a provider's composer.
+- [ ] No audio, transcript or screen frame is persisted, logged or synced; third-party retention is disclosed.
+- [ ] Phase 1A builds request no screen-capture permission.
 - [ ] Storage migrations, failed reads/writes, backup merges, and legacy project references are tested.
 - [ ] Cross-platform import preserves relationships and requests replacement of unusable folder bindings.
 - [ ] Single-instance activation, close/hide/quit, absent tray, absent shortcut, and WebGL failure are tested per OS.
@@ -320,7 +371,7 @@ No delivery date is fixed. Keep all three desktop platforms in scope from the fi
 - [ ] Paths containing spaces, quotes, metacharacters, and Unicode stay literal on every terminal adapter.
 - [ ] Hidden rendering stops; reduced-motion settings work; the robot does not steal typing focus.
 - [ ] On reported 4-core/8-GB baselines, target idle CPU below 3% of one core, RSS below 250 MB, and launcher-open p95 below 200 ms; measure each OS and investigate overruns. Exclude provider/browser processes.
-- [ ] No remote telemetry, hosted backend, credential copying, or model API calls are introduced.
+- [ ] No remote telemetry, hosted backend, credential copying, or model calls outside the opt-in paths in §7 are introduced.
 - [ ] Native test evidence, signing status, install instructions, checksums, and remaining limitations are documented.
 
 A Linux-only artifact is a development checkpoint. The requested cross-platform product is complete only when every required platform meets its release criteria, or remaining external runner/account/signing dependencies are explicitly reported as blocking release.

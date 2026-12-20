@@ -6,29 +6,80 @@ rediscovering the constraint by breaking something.
 
 ## 1. The user's subscription, never an API bill
 
-Orbiter never asks for an API key and never calls a model API. It opens the official site, or the
-official local tool, signed in as the user already is.
+Orbiter makes **zero model calls by default**. A fresh install never calls a model, never asks for
+an API key, and opens the official site, or the official local tool, signed in as the user already
+is.
+
+A model call is allowed only when the user has turned on an assist or intent feature that needs
+one, and only through a path the user chose explicitly, with the model and the billing named:
+
+1. the user's own signed-in official CLI (for example `claude` or `codex` on their subscription);
+2. a local model running on the user's machine;
+3. the user's own API key, entered by the user and stored in the operating system keychain.
+
+Orbiter never ships a key, never stores a key outside the keychain, and **never falls back
+silently** from a subscription to an API key, or from one path to another. If the chosen path is
+unavailable, the feature stops and says so (principle 6). The recipient of a model call is shown
+before the first call (principle 8).
 
 *Why:* the product's whole value is that it costs nothing beyond what the user already pays. The
-moment a key is involved, Orbiter owns a bill and a secret, and it becomes a different product.
+moment Orbiter owns a key it owns a bill and a secret, and it becomes a different product. Opt-in
+paths the user selects and pays for themselves keep the bill and the secret theirs, visibly.
 
-*Consequence:* anything Orbiter "does" inside a provider must happen in the user's own browser
-session. There is no headless path. Features that need one are not available at any price.
+*Consequence:* anything Orbiter "does" inside a provider's web page must happen in the user's own
+browser session. There is no headless path into a provider's site.
 
-## 2. Titles and links, never message content
+*Consequence:* optional LLM intent routing in Phase 1A is permitted on these terms and no others.
 
-Orbiter stores a conversation's title, its id, its link, its dates, and the user's own note. It never
-reads, requests or stores the body of a conversation.
+*Decided:* 2026-12-20, Rahul (#205). Optional LLM intent routing is allowed in Phase 1A, opt-in
+only, through the user's signed-in CLI, a local model, or the user's own key in the OS keychain.
+Zero model calls by default; never fall back silently from subscription to API key.
+*Rules out:* a bundled or Orbiter-owned key; any model call on a default install; a key kept in
+the workspace, preferences, a config file or the environment; automatic retry on a different
+path or billing source when the selected one fails.
+
+## 2. Titles, names and links first; message text deferred, not ruled out
+
+Orbiter stores a conversation's title, its id, its link, its dates, project and account names, and
+the user's own note and tags. In Phase 1 it does not read, request or store the body of a provider
+conversation.
+
+The index is stepped, and each step is a separate decision:
+
+- **L0 — Phase 1.** Titles, names and URLs (plus notes and tags), ranked search. This is all that
+  voice search and dictation index.
+- **L1 — deferred to v0.6, opt-in.** Request and reply text, opt-in **per provider**, kept local,
+  encrypted when synced.
+- **L2 — deferred to v0.6, opt-in.** Model-made compacted chats (which also needs a model path the
+  user turned on, principle 1).
+
+L1 and L2 live in their own table and full-text index so either can be deleted whole without
+touching L0. See the #62 decision record (#206).
+
+Orbiter does **not persist, log or sync transient audio, transcripts or screen frames.** Audio and
+frames exist in memory only for as long as the request that needs them; the recognised text of a
+voice query is used and dropped, not saved as history.
 
 *Why:* this is what keeps the blast radius of a leak, a sync bug or a shared workspace small. A
-leaked Orbiter entry exposes the fact that a conversation exists and what it is called. A leaked
-transcript exposes everything.
+leaked L0 entry exposes the fact that a conversation exists and what it is called. A leaked
+transcript exposes everything, so content enters the index only as a separate, opt-in,
+deletable layer.
+
+*Disclosure:* Orbiter can guarantee what **it** does with captured data. It cannot guarantee what
+others keep. When data leaves Orbiter, Orbiter must say that an external model provider, the
+destination application (for example the chat site a dictation is inserted into) or the operating
+system (for example a system speech service) may retain it under its own terms.
 
 *Consequence:* the import report records response **field names only, never values**, so the
 diagnostic the user is invited to paste into an issue cannot carry their content.
 
 *Consequence:* a shared workspace is an index of what people are working on, not shared content.
 A provider link only opens for whoever owns that session, so sharing an entry grants no access.
+
+*Decided:* 2026-12-20, Rahul (#205, #206): "progressively… chat titles, names, urls, then text of
+requests/replies, then compacted chat". L0 in Phase 1; L1/L2 deferred to v0.6 as opt-in.
+*Rules out:* message text in Phase 1; L1/L2 mixed into the L0 tables; L1 turned on for all
+providers at once; storing audio, transcripts or screen frames; a voice-query history.
 
 ## 3. Local by default, and local stays sufficient
 
@@ -48,9 +99,15 @@ browser-extension caller. A web page that discovers the port can do nothing.
 different program with per-user credentials and TLS, not a flag on this one. See
 `.manage/issue.0014.shared-workspaces.md`.
 
-## 5. Orbiter does not act as the user without being asked
+## 5. Orbiter does not act without being asked
 
-Orbiter may open a page, and may fill in a composer. It does not submit on the user's behalf.
+Acting requires a user request. Orbiter may open a page, and may fill in a composer, because the
+user asked it to. **Sensitive actions require a separate confirmation** — anything that spends
+quota or money, sends something to a third party for the first time, deletes, or changes
+something outside Orbiter.
+
+**Orbiter never automatically submits a provider's chat composer.** Dictation and insertion are not
+submission: text Orbiter types or pastes stays in the composer until the user sends it themselves.
 
 *Why:* submitting spends a message from the user's quota, in a window they may not be looking at,
 in a conversation they may not have chosen. And the send control is the part of a provider's page
@@ -58,6 +115,10 @@ most likely to move, so automating it is both the riskiest and the most fragile 
 
 *Decided:* 2026-10-23, in conversation. "lets not prime the chat directly from the widget and hit
 run, maybe if it primes it and stays put that could be useful".
+*Decided:* 2026-12-20, #205. Renamed from "does not act as the user without being asked"; adds
+separate confirmation for sensitive actions and the never-auto-submit rule for dictation.
+*Rules out:* pressing Enter or the send control after dictation or insertion; an "auto-send"
+preference; a voice command that submits; autonomous cross-service dispatch.
 
 ## 6. Degrade loudly
 
@@ -77,3 +138,38 @@ seen rather than replacing the whole of it.
 *Why:* learned the hard way. A full-workspace write from the window silently dropped entries the
 service had just imported, and a later batch re-added one of them without its project. Nothing
 errored. See `.archive/` for the fix, and principle 6 for why it was so hard to notice.
+
+## 8. Consent per capability and per recipient
+
+Each capability that captures or sends something — microphone, global hotkey, text insertion into
+another application, screen capture, a model call — is turned on separately, by the user, and can
+be turned off separately. Consent to send to one recipient (a local model, a CLI, a named API
+provider) is not consent to send to another; the recipient is shown before the first call.
+
+While a capability is live, a **visible indicator** says so. The user can **exclude applications**
+(password managers, banking, anything they choose) and Orbiter does not capture from or insert
+into them.
+
+*Why:* voice, insertion and capture reach outside Orbiter's own window. Blanket consent hides who
+receives what; an indicator is the only way the user can tell, at a glance, that it is happening.
+
+*Decided:* 2026-12-20, #205. Screen capture is Phase 1B only; Phase 1A is voice, search and
+dictation with **no screen-capture permission prompt**.
+*Rules out:* one switch that enables every capability; consent that carries over to a new
+recipient; capture with no indicator; requesting screen-capture permission in Phase 1A.
+
+## 9. Stop always wins
+
+A stop command — the hotkey, the indicator, a spoken "stop", the kill switch in preferences — and
+physical user intervention (the user moving the mouse, typing, or taking focus) override any agent
+or model in progress. Orbiter stops at once, releases the microphone and any capture, and does not
+resume on its own.
+
+*Why:* once Orbiter listens or types into other applications, the user must be able to take control
+back faster than anything can go wrong, without having to find the right window first.
+
+*Decided:* 2026-12-20, #205. The audio/STT layer (`AudioIn`, `Hotkey`, local STT) is built fresh in
+`src-tauri`; no code is reused from `sourabhsinha396/opendive` (ideas only, as are `DeskDive`,
+`freefall-windows` and `opensky`).
+*Rules out:* a model or agent finishing its step after a stop; automatic resume; a stop that only
+mutes the indicator; competing with the user's own input.
