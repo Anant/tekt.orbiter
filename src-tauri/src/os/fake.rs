@@ -1,0 +1,271 @@
+//! Stand-ins for every `os` trait, so voice, dictation and the session controller are tested with
+//! no microphone, keyboard or window. Compiled into the binary as well as tests: a later "demo
+//! mode" or a headless CI smoke run can drive the real controller with them.
+
+use super::*;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+// ---------------------------------------------------------------------------------------------
+
+/// Plays back scripted frames, then reports `Closed`. Counts open streams so a test can prove the
+/// microphone was released.
+pub struct FakeAudioIn {
+    frames: Vec<AudioFrame>,
+    open_error: Option<AudioError>,
+    live: Arc<AtomicUsize>,
+}
+
+impl FakeAudioIn {
+    /// `frames` of `frame_len` samples each, every sample set to its frame's index.
+    pub fn tones(frames: usize, frame_len: usize) -> Self {
+        let frames = (0..frames)
+            .map(|i| AudioFrame {
+                first_sample: (i * frame_len) as u64,
+                samples: vec![i as i16; frame_len],
+            })
+            .collect();
+        Self {
+            frames,
+            open_error: None,
+            live: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn failing(error: AudioError) -> Self {
+        Self {
+            frames: Vec::new(),
+            open_error: Some(error),
+            live: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// How many streams are open right now.
+    pub fn live_streams(&self) -> Arc<AtomicUsize> {
+        self.live.clone()
+    }
+}
+
+impl AudioIn for FakeAudioIn {
+    fn open(&mut self) -> Result<Box<dyn AudioStream>, AudioError> {
+        if let Some(e) = &self.open_error {
+            return Err(e.clone());
+        }
+        self.live.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(FakeStream {
+            frames: self.frames.clone().into(),
+            live: self.live.clone(),
+        }))
+    }
+}
+
+struct FakeStream {
+    frames: VecDeque<AudioFrame>,
+    live: Arc<AtomicUsize>,
+}
+
+impl AudioStream for FakeStream {
+    fn next_frame(&mut self, _timeout: Duration) -> Result<Option<AudioFrame>, AudioError> {
+        self.frames.pop_front().map(Some).ok_or(AudioError::Closed)
+    }
+}
+
+impl Drop for FakeStream {
+    fn drop(&mut self) {
+        self.live.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+type Registrations = Arc<Mutex<Vec<(HotkeyId, Chord, Sink<HotkeyEvent>)>>>;
+
+/// A hotkey you press from the test. With `supports_release` false, `release` delivers nothing,
+/// as on platforms that only see key-down.
+#[derive(Clone)]
+pub struct FakeHotkey {
+    supports_release: bool,
+    registered: Registrations,
+}
+
+impl FakeHotkey {
+    pub fn new(supports_release: bool) -> Self {
+        Self {
+            supports_release,
+            registered: Arc::default(),
+        }
+    }
+
+    fn emit(&self, id: HotkeyId, edge: Edge) {
+        let sink = self
+            .registered
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(i, _, _)| *i == id)
+            .map(|(_, _, s)| s.clone());
+        if let Some(sink) = sink {
+            sink(HotkeyEvent { id, edge });
+        }
+    }
+
+    pub fn press(&self, id: HotkeyId) {
+        self.emit(id, Edge::Pressed);
+    }
+
+    pub fn release(&self, id: HotkeyId) {
+        if self.supports_release {
+            self.emit(id, Edge::Released);
+        }
+    }
+}
+
+impl Hotkey for FakeHotkey {
+    fn supports_release(&self) -> bool {
+        self.supports_release
+    }
+
+    fn register(
+        &mut self,
+        chord: &Chord,
+        events: Sink<HotkeyEvent>,
+    ) -> Result<HotkeyId, HotkeyError> {
+        let mut reg = self.registered.lock().unwrap();
+        if reg.iter().any(|(_, c, _)| c == chord) {
+            return Err(HotkeyError::Conflict);
+        }
+        let id = HotkeyId(reg.len() as u32 + 1);
+        reg.push((id, chord.clone(), events));
+        Ok(id)
+    }
+
+    fn unregister(&mut self, id: HotkeyId) {
+        self.registered.lock().unwrap().retain(|(i, _, _)| *i != id);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+/// Focus that the test moves by hand.
+#[derive(Clone, Default)]
+pub struct FakeFocus(Arc<Mutex<Option<FocusTarget>>>);
+
+impl FakeFocus {
+    pub fn set(&self, target: Option<FocusTarget>) {
+        *self.0.lock().unwrap() = target;
+    }
+}
+
+impl Focus for FakeFocus {
+    fn current(&self) -> Result<FocusTarget, FocusError> {
+        self.0.lock().unwrap().clone().ok_or(FocusError::NoTarget)
+    }
+}
+
+/// Records what would have been typed, and where.
+#[derive(Clone, Default)]
+pub struct FakeTextInput(Arc<Mutex<Vec<(FocusTarget, String)>>>);
+
+impl FakeTextInput {
+    pub fn inserted(&self) -> Vec<(FocusTarget, String)> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl TextInput for FakeTextInput {
+    fn insert(&mut self, target: &FocusTarget, text: &InsertText) -> Result<(), InsertError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((target.clone(), text.as_str().to_string()));
+        Ok(())
+    }
+}
+
+/// Returns a solid frame. Exists so Phase 1B code has something to test against; nothing in
+/// Phase 1A constructs it.
+pub struct FakeCapture {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Capture for FakeCapture {
+    fn capture(&mut self, _target: &CaptureTarget) -> Result<CaptureFrame, CaptureError> {
+        let len = (self.width * self.height * 4) as usize;
+        Ok(CaptureFrame {
+            width: self.width,
+            height: self.height,
+            bgra: vec![0x80; len],
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+/// A kill switch fed by hand, standing in for the OS hook. It runs the real `EscEscDetector` and,
+/// like the real hooks, forwards every key it sees: `forwarded` is what other applications got.
+#[derive(Clone)]
+pub struct FakeKillSwitch {
+    state: Arc<Mutex<FakeKillState>>,
+}
+
+struct FakeKillState {
+    detector: EscEscDetector,
+    on_trip: Option<Sink<KillTrip>>,
+    forwarded: Vec<KeyObservation>,
+}
+
+impl Default for FakeKillSwitch {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(FakeKillState {
+                detector: EscEscDetector::default(),
+                on_trip: None,
+                forwarded: Vec::new(),
+            })),
+        }
+    }
+}
+
+impl FakeKillSwitch {
+    /// What the hook callback does on every key: observe, maybe trip, always pass it on.
+    pub fn key(&self, key: ObservedKey, edge: Edge, at_ms: u64) {
+        let observation = KeyObservation {
+            key,
+            edge,
+            at: Duration::from_millis(at_ms),
+        };
+        let (trip, sink) = {
+            let mut s = self.state.lock().unwrap();
+            s.forwarded.push(observation);
+            let trip = s
+                .on_trip
+                .is_some()
+                .then(|| s.detector.observe(observation))
+                .flatten();
+            (trip, s.on_trip.clone())
+        };
+        // Outside the lock: the sink stops a session, which must not wait on the hook.
+        if let (Some(trip), Some(sink)) = (trip, sink) {
+            sink(trip);
+        }
+    }
+
+    pub fn forwarded(&self) -> Vec<KeyObservation> {
+        self.state.lock().unwrap().forwarded.clone()
+    }
+}
+
+impl KillSwitch for FakeKillSwitch {
+    fn arm(&mut self, on_trip: Sink<KillTrip>) -> Result<(), KillSwitchError> {
+        let mut s = self.state.lock().unwrap();
+        s.detector = EscEscDetector::default();
+        s.on_trip = Some(on_trip);
+        Ok(())
+    }
+
+    fn disarm(&mut self) {
+        self.state.lock().unwrap().on_trip = None;
+    }
+}

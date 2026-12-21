@@ -1,0 +1,697 @@
+//! What Orbiter needs from the operating system for voice, dictation and (Phase 1B) assist, as
+//! traits that `voice/`, `assist/` and `session` program against, plus fakes that stand in for a
+//! device in tests.
+//!
+//! The rule that keeps this portable: `#[cfg(target_os)]` and OS crates appear only under
+//! `os/<platform>/`. This file and everything outside `os/` name no platform. Each platform module
+//! is compiled on every target and answers `None` off its own OS, so its capability table is
+//! type-checked and tested on all four CI jobs, not only the one it describes.
+//!
+//! Written fresh for #209; nothing here is taken from `opendive` (principle 9, #205).
+
+// The contracts land before their first caller (W7-1.x); until then only the tests use them.
+#![allow(dead_code)]
+
+pub mod fake;
+pub mod linux;
+pub mod macos;
+pub mod windows;
+
+use serde::Serialize;
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Events from an adapter's own thread (a hook, an audio callback) arrive through one of these.
+/// The receiver must return quickly: a keyboard hook that blocks delays every key on the system.
+pub type Sink<T> = Arc<dyn Fn(T) + Send + Sync>;
+
+// ---------------------------------------------------------------------------------------------
+// Capability report
+
+/// The five states PRD §9 lets a capability report. Nothing claims `Available` until an adapter
+/// has actually opened the device or registered the hook on this machine.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CapabilityState {
+    Available,
+    Missing,
+    Unsupported,
+    Denied,
+    Unknown,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct CapabilityStatus {
+    pub state: CapabilityState,
+    /// Why, in words the preferences panel can show as they are.
+    pub reason: &'static str,
+    /// The OS mechanism an adapter will use, so a report names what is missing rather than only
+    /// that something is.
+    pub backend: &'static str,
+    /// What the user can do instead. `None` only when the capability is available.
+    pub fallback: Option<&'static str>,
+}
+
+impl CapabilityStatus {
+    pub fn unsupported(
+        reason: &'static str,
+        backend: &'static str,
+        fallback: &'static str,
+    ) -> Self {
+        Self {
+            state: CapabilityState::Unsupported,
+            reason,
+            backend,
+            fallback: Some(fallback),
+        }
+    }
+
+    pub fn unknown(reason: &'static str, backend: &'static str, fallback: &'static str) -> Self {
+        Self {
+            state: CapabilityState::Unknown,
+            reason,
+            backend,
+            fallback: Some(fallback),
+        }
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.state == CapabilityState::Available
+    }
+}
+
+/// One row per capability the voice and assist features depend on.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub os: &'static str,
+    /// Linux: `x11`, `wayland` or `unknown`; elsewhere `native`.
+    pub session: &'static str,
+    pub audio_in: CapabilityStatus,
+    pub hotkey: CapabilityStatus,
+    /// Whether key-up reaches us. Without it push-to-talk degrades to press-to-toggle.
+    pub hotkey_release: CapabilityStatus,
+    pub text_input: CapabilityStatus,
+    pub focus: CapabilityStatus,
+    pub kill_switch: CapabilityStatus,
+    /// Phase 1B only. Phase 1A never requests screen-capture permission (principle 8).
+    pub capture: CapabilityStatus,
+}
+
+impl Capabilities {
+    pub fn rows(&self) -> [(&'static str, &CapabilityStatus); 7] {
+        [
+            ("audio_in", &self.audio_in),
+            ("hotkey", &self.hotkey),
+            ("hotkey_release", &self.hotkey_release),
+            ("text_input", &self.text_input),
+            ("focus", &self.focus),
+            ("kill_switch", &self.kill_switch),
+            ("capture", &self.capture),
+        ]
+    }
+
+    pub fn unavailable(&self) -> Vec<(&'static str, &CapabilityStatus)> {
+        self.rows()
+            .into_iter()
+            .filter(|(_, s)| !s.is_available())
+            .collect()
+    }
+}
+
+/// The report for the OS this binary was built for.
+pub fn report() -> Capabilities {
+    windows::report()
+        .or_else(linux::report)
+        .or_else(macos::report)
+        .unwrap_or_else(other_os)
+}
+
+fn other_os() -> Capabilities {
+    let none = || {
+        CapabilityStatus::unsupported(
+            "Orbiter has no adapters for this operating system",
+            "none",
+            "typed Find and copy to clipboard",
+        )
+    };
+    Capabilities {
+        os: std::env::consts::OS,
+        session: "unknown",
+        audio_in: none(),
+        hotkey: none(),
+        hotkey_release: none(),
+        text_input: none(),
+        focus: none(),
+        kill_switch: none(),
+        capture: none(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Audio
+
+/// Every adapter resamples and downmixes to this before a frame leaves it, so STT never sees the
+/// device's own format.
+pub const SAMPLE_RATE_HZ: u32 = 16_000;
+
+/// A run of 16 kHz mono signed 16-bit samples.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioFrame {
+    /// Index of `samples[0]` since the stream opened, so a dropped buffer shows as a gap.
+    pub first_sample: u64,
+    pub samples: Vec<i16>,
+}
+
+impl AudioFrame {
+    pub fn duration(&self) -> Duration {
+        Duration::from_micros(self.samples.len() as u64 * 1_000_000 / SAMPLE_RATE_HZ as u64)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AudioError {
+    /// No input device at all.
+    NoDevice,
+    /// The OS privacy setting or a portal refused the microphone.
+    PermissionDenied,
+    /// Another application holds the device exclusively.
+    Busy,
+    /// The device went away mid-stream (unplugged, Bluetooth dropped, sleep).
+    DeviceLost,
+    /// The device cannot be brought to 16 kHz mono by this adapter.
+    Format(String),
+    /// The stream has ended and will yield nothing more.
+    Closed,
+    Backend(String),
+}
+
+/// Opens the microphone. Each call to `open` is one listening session.
+pub trait AudioIn: Send {
+    fn open(&mut self) -> Result<Box<dyn AudioStream>, AudioError>;
+}
+
+/// A live microphone. Dropping it releases the device; nothing else is required to stop
+/// listening, so a cancelled session cannot leave the microphone open (principle 9).
+pub trait AudioStream: Send {
+    /// Waits up to `timeout`. `Ok(None)` means nothing arrived yet, not end of stream.
+    fn next_frame(&mut self, timeout: Duration) -> Result<Option<AudioFrame>, AudioError>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hotkey
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Chord {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// Cmd on macOS, the Windows key elsewhere.
+    pub meta: bool,
+    /// A W3C `KeyboardEvent.code` name such as `Space` or `KeyV`, the same names the webview uses.
+    pub code: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HotkeyId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Pressed,
+    Released,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HotkeyEvent {
+    pub id: HotkeyId,
+    pub edge: Edge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HotkeyError {
+    /// Another application or the OS already owns the chord; preferences offer another.
+    Conflict,
+    /// The chord cannot be expressed on this platform (for example a portal that refuses it).
+    Invalid(String),
+    PermissionDenied,
+    Unsupported,
+    Backend(String),
+}
+
+/// A global hotkey. Auto-repeat is the adapter's problem: a held key yields one `Pressed`.
+pub trait Hotkey: Send {
+    /// False where only key-down reaches us (some portals, `RegisterHotKey`), and push-to-talk
+    /// then works as press-to-start, press-to-stop.
+    fn supports_release(&self) -> bool;
+    fn register(
+        &mut self,
+        chord: &Chord,
+        events: Sink<HotkeyEvent>,
+    ) -> Result<HotkeyId, HotkeyError>;
+    fn unregister(&mut self, id: HotkeyId);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Focus
+
+/// The window text will go into, captured when dictation starts and checked again before every
+/// insertion. Deliberately carries no window title: titles hold message and document text.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FocusTarget {
+    /// Bundle id on macOS, executable file name on Windows, `WM_CLASS` or app id on Linux.
+    pub app_id: String,
+    pub pid: u32,
+    /// The platform's window handle, opaque outside the adapter.
+    pub window: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FocusError {
+    /// The platform will not say which window is focused (Wayland without a helper).
+    Unknowable,
+    /// Focus is on Orbiter itself or the desktop; there is nothing to insert into.
+    NoTarget,
+    Backend(String),
+}
+
+pub trait Focus: Send {
+    fn current(&self) -> Result<FocusTarget, FocusError>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Text input
+
+/// Text that is safe to insert: no line breaks and no control characters, so inserting it can
+/// never press Enter and send a composer (R9: dictation never submits). The only way to build one
+/// is `InsertText::new`, and `TextInput` takes nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InsertText(String);
+
+impl InsertText {
+    pub fn new(text: impl Into<String>) -> Result<Self, InsertError> {
+        let text = text.into();
+        if text
+            .chars()
+            .any(|c| c == '\r' || c == '\n' || c == '\u{2028}' || c == '\u{2029}')
+        {
+            return Err(InsertError::WouldSubmit);
+        }
+        if text.chars().any(|c| c.is_control() && c != '\t') {
+            return Err(InsertError::ControlCharacter);
+        }
+        Ok(Self(text))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InsertError {
+    /// A line break would act as Enter in most composers.
+    WouldSubmit,
+    ControlCharacter,
+    /// The user excluded this application (principle 8).
+    Excluded(String),
+    /// Focus is no longer the window dictation was bound to.
+    FocusMoved,
+    /// Elevated windows on Windows, secure input on macOS, Wayland without a permitted path.
+    Refused(String),
+    PermissionDenied,
+    Unsupported,
+    Backend(String),
+}
+
+/// Inserts text into the focused application. Phase 1 is insertion only: there is deliberately no
+/// method for key presses, shortcuts or a send action, so none can be added without a new trait.
+pub trait TextInput: Send {
+    fn insert(&mut self, target: &FocusTarget, text: &InsertText) -> Result<(), InsertError>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Capture (Phase 1B)
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureTarget {
+    Window(u64),
+    /// Index into the platform's monitor list.
+    Display(u32),
+}
+
+/// Tightly packed 8-bit BGRA, top row first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureError {
+    PermissionDenied,
+    Excluded(String),
+    TargetGone,
+    Unsupported,
+    Backend(String),
+}
+
+/// Defined now so Phase 1B has a shape to fill; no platform implements it in Phase 1A, and nothing
+/// in Phase 1A may request screen-capture permission. `screen.rs` already covers pointer
+/// placement and is unrelated.
+pub trait Capture: Send {
+    fn capture(&mut self, target: &CaptureTarget) -> Result<CaptureFrame, CaptureError>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kill switch
+
+/// What a keyboard hook saw. Only Escape is named: the detector needs nothing else, and a hook
+/// that records which other keys were pressed would be a keylogger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObservedKey {
+    Escape,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyObservation {
+    pub key: ObservedKey,
+    pub edge: Edge,
+    /// Monotonic time from any fixed origin; only differences are used.
+    pub at: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KillTrip {
+    pub at: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KillSwitchError {
+    /// macOS Input Monitoring, or a Linux session that does not allow observing keys.
+    PermissionDenied,
+    Unsupported,
+    Backend(String),
+}
+
+/// `Esc` pressed twice, quickly, anywhere, stops every session (principle 9).
+///
+/// `tauri-plugin-global-shortcut` cannot do this: registering Escape as a global shortcut takes
+/// it away from every other application. So the switch is a low-level hook that **observes and
+/// forwards every key and consumes none** — `WH_KEYBOARD_LL` returning `CallNextHookEx` on
+/// Windows, a listen-only `CGEventTap` on macOS, XRecord (not a grab) on X11. A single Esc still
+/// reaches the application that has focus; so do both presses of a double Esc. Implementations
+/// feed what they see to `EscEscDetector` and call `on_trip` from the hook thread.
+pub trait KillSwitch: Send {
+    fn arm(&mut self, on_trip: Sink<KillTrip>) -> Result<(), KillSwitchError>;
+    fn disarm(&mut self);
+}
+
+/// The double-Esc rule, kept apart from any hook so every platform trips on exactly the same
+/// sequences and the rule is testable without a keyboard.
+///
+/// Trips when Escape goes down within `window` of the previous Escape coming up, with no other key
+/// pressed between. Auto-repeat of a held Escape is not a second press: the key has to come up.
+#[derive(Clone, Debug)]
+pub struct EscEscDetector {
+    window: Duration,
+    esc_down: bool,
+    last_release: Option<Duration>,
+    /// The Escape that tripped is still down; its release must not start a new pair.
+    tripped_press: bool,
+}
+
+impl EscEscDetector {
+    pub const DEFAULT_WINDOW: Duration = Duration::from_millis(400);
+
+    pub fn new(window: Duration) -> Self {
+        Self {
+            window,
+            esc_down: false,
+            last_release: None,
+            tripped_press: false,
+        }
+    }
+
+    pub fn observe(&mut self, key: KeyObservation) -> Option<KillTrip> {
+        match (key.key, key.edge) {
+            (ObservedKey::Other, Edge::Pressed) => self.last_release = None,
+            (ObservedKey::Other, Edge::Released) => {}
+            (ObservedKey::Escape, Edge::Pressed) => {
+                if self.esc_down {
+                    return None;
+                }
+                self.esc_down = true;
+                if let Some(prev) = self.last_release.take() {
+                    if key.at.saturating_sub(prev) <= self.window {
+                        self.tripped_press = true;
+                        return Some(KillTrip { at: key.at });
+                    }
+                }
+            }
+            (ObservedKey::Escape, Edge::Released) => {
+                self.esc_down = false;
+                if std::mem::take(&mut self.tripped_press) {
+                    self.last_release = None;
+                } else {
+                    self.last_release = Some(key.at);
+                }
+            }
+        }
+        None
+    }
+}
+
+impl Default for EscEscDetector {
+    fn default() -> Self {
+        Self::new(Self::DEFAULT_WINDOW)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+macro_rules! display_via_debug {
+    ($($t:ty),*) => {$(
+        impl fmt::Display for $t {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Debug::fmt(self, f)
+            }
+        }
+        impl std::error::Error for $t {}
+    )*};
+}
+
+display_via_debug!(
+    AudioError,
+    HotkeyError,
+    FocusError,
+    InsertError,
+    CaptureError,
+    KillSwitchError
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obs(key: ObservedKey, edge: Edge, ms: u64) -> KeyObservation {
+        KeyObservation {
+            key,
+            edge,
+            at: Duration::from_millis(ms),
+        }
+    }
+
+    fn run(events: &[(ObservedKey, Edge, u64)]) -> Vec<u64> {
+        let mut d = EscEscDetector::default();
+        events
+            .iter()
+            .filter_map(|&(k, e, ms)| d.observe(obs(k, e, ms)))
+            .map(|t| t.at.as_millis() as u64)
+            .collect()
+    }
+
+    use Edge::{Pressed as D, Released as U};
+    use ObservedKey::{Escape as Esc, Other};
+
+    #[test]
+    fn a_quick_double_escape_trips_once() {
+        assert_eq!(
+            run(&[(Esc, D, 0), (Esc, U, 60), (Esc, D, 250), (Esc, U, 300)]),
+            vec![250]
+        );
+    }
+
+    #[test]
+    fn a_single_escape_never_trips() {
+        assert!(run(&[(Esc, D, 0), (Esc, U, 60)]).is_empty());
+    }
+
+    #[test]
+    fn a_slow_pair_does_not_trip() {
+        assert!(run(&[(Esc, D, 0), (Esc, U, 60), (Esc, D, 900), (Esc, U, 950)]).is_empty());
+    }
+
+    #[test]
+    fn a_held_escape_is_not_a_double_press() {
+        assert!(run(&[(Esc, D, 0), (Esc, D, 30), (Esc, D, 60), (Esc, U, 90)]).is_empty());
+    }
+
+    #[test]
+    fn another_key_between_breaks_the_pair() {
+        assert!(run(&[
+            (Esc, D, 0),
+            (Esc, U, 40),
+            (Other, D, 80),
+            (Other, U, 90),
+            (Esc, D, 120)
+        ])
+        .is_empty());
+    }
+
+    #[test]
+    fn a_triple_escape_trips_once_and_a_fourth_starts_over() {
+        let esc = |d, u| [(Esc, D, d), (Esc, U, u)];
+        let seq: Vec<_> = [esc(0, 20), esc(100, 120), esc(200, 220), esc(300, 320)]
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(run(&seq), vec![100, 300]);
+    }
+
+    #[test]
+    fn insert_text_cannot_carry_enter() {
+        assert_eq!(InsertText::new("hello\n"), Err(InsertError::WouldSubmit));
+        assert_eq!(InsertText::new("a\rb"), Err(InsertError::WouldSubmit));
+        assert_eq!(InsertText::new("x\u{2028}"), Err(InsertError::WouldSubmit));
+        assert_eq!(
+            InsertText::new("\u{1b}[A"),
+            Err(InsertError::ControlCharacter)
+        );
+        assert_eq!(
+            InsertText::new("tabs\tare fine").unwrap().as_str(),
+            "tabs\tare fine"
+        );
+    }
+
+    #[test]
+    fn every_platform_reports_what_is_unavailable_with_a_reason_and_a_fallback() {
+        let reports = [
+            windows::capabilities(),
+            macos::capabilities(),
+            linux::capabilities(linux::Session::X11),
+            linux::capabilities(linux::Session::Wayland),
+            linux::capabilities(linux::Session::Unknown),
+            other_os(),
+        ];
+        for caps in &reports {
+            assert!(
+                !caps.unavailable().is_empty(),
+                "{} claims everything works",
+                caps.os
+            );
+            for (name, status) in caps.unavailable() {
+                assert!(
+                    !status.reason.is_empty(),
+                    "{}/{name} has no reason",
+                    caps.os
+                );
+                assert!(
+                    status.fallback.is_some(),
+                    "{}/{name} has no fallback",
+                    caps.os
+                );
+            }
+            assert_eq!(
+                caps.capture.state,
+                CapabilityState::Unsupported,
+                "{}: capture is 1B",
+                caps.os
+            );
+        }
+    }
+
+    #[test]
+    fn exactly_one_platform_answers_for_this_build() {
+        let answers = [
+            windows::report().is_some(),
+            linux::report().is_some(),
+            macos::report().is_some(),
+        ];
+        assert!(answers.iter().filter(|a| **a).count() <= 1);
+        let caps = report();
+        assert_eq!(caps.os, std::env::consts::OS);
+        let json = serde_json::to_value(&caps).unwrap();
+        assert_eq!(json["capture"]["state"], "unsupported");
+    }
+
+    /// The portability rule, enforced: platform conditionals and OS crates live only under
+    /// `os/<platform>/`, and `voice/` and `assist/` name no Tauri or OS type.
+    #[test]
+    fn platform_code_stays_under_os_platform_dirs() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let read = |p: std::path::PathBuf| -> Vec<(std::path::PathBuf, String)> {
+            let mut out = Vec::new();
+            let mut stack = vec![p];
+            while let Some(p) = stack.pop() {
+                if p.is_dir() {
+                    stack.extend(std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
+                } else if p.extension().is_some_and(|e| e == "rs") {
+                    out.push((p.clone(), std::fs::read_to_string(&p).unwrap()));
+                }
+            }
+            out
+        };
+        let os_crates = [
+            "windows_sys",
+            "windows::",
+            "objc",
+            "core_foundation",
+            "x11",
+            "libc::",
+        ];
+        let cfg = ["target_os", "#[cfg(windows)]", "#[cfg(unix)]"];
+        for (path, text) in read(src.join("voice"))
+            .into_iter()
+            .chain(read(src.join("assist")))
+        {
+            for bad in [
+                "tauri",
+                "crate::os::windows",
+                "crate::os::linux",
+                "crate::os::macos",
+            ]
+            .iter()
+            .chain(os_crates.iter())
+            {
+                assert!(!text.contains(bad), "{} mentions {bad}", path.display());
+            }
+            for bad in &cfg {
+                assert!(!text.contains(bad), "{} has {bad}", path.display());
+            }
+        }
+        let shared = ["mod.rs", "fake.rs"].map(|f| src.join("os").join(f));
+        for path in shared
+            .iter()
+            .chain(std::iter::once(&src.join("session.rs")))
+        {
+            let text = std::fs::read_to_string(path).unwrap();
+            let code: String = text
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            // This test's own string literals are the only allowed mention.
+            let code = code
+                .split("fn platform_code_stays_under_os_platform_dirs")
+                .next()
+                .unwrap();
+            assert!(
+                !code.contains("cfg(target_os") && !code.contains("cfg!(target_os"),
+                "{} branches on the platform",
+                path.display()
+            );
+        }
+    }
+}

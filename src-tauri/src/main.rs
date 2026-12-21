@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assist;
 mod browsers;
 mod claude_desktop;
 mod clients;
@@ -7,17 +8,21 @@ mod index;
 mod install_page;
 mod link_browser;
 mod mcp;
+mod model_clients;
+mod os;
 mod paths;
 mod providers;
 mod renames;
 mod screen;
 mod service;
+mod session;
 mod source_browser;
 mod store;
 mod terminal;
 mod update_manifest;
 #[cfg(test)]
 mod version;
+mod voice;
 mod workspace_api;
 
 use rusqlite::Connection;
@@ -1003,6 +1008,7 @@ fn desktop() {
             }
             app.manage(CapabilityState(Mutex::new(caps)));
             app.manage(SummonState(AtomicBool::new(false)));
+            app.manage(model_clients::InFlight::default());
             #[cfg(target_os = "linux")]
             if tray_built && !host_available {
                 schedule_tray_host_recheck(app.handle().clone());
@@ -1014,7 +1020,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, update_manifest::fetch_update_manifest])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, update_manifest::fetch_update_manifest, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {
