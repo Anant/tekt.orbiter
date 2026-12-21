@@ -51,7 +51,7 @@ jobs:
           for path in "${files[@]+"${files[@]}"}"; do
             case "$path" in
               src-tauri/*|src/*|tests/*|browser-extension/*|scripts/*) code=true ;;
-              index.html|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|tsconfig.json|vite.config.ts|deny.toml) code=true ;;
+              index.html|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|tsconfig.json|vite.config.ts|vite.extension.config.ts|deny.toml) code=true ;;
               .github/workflows/ci.yml) code=true ;;
             esac
             if [ "$code" = true ]; then
@@ -126,6 +126,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm build:extension
       - run: pnpm test
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --manifest-path src-tauri/Cargo.toml

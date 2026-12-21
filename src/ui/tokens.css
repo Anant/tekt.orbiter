@@ -1,0 +1,34 @@
+:root {
+  --canvas: #10171c;
+  --panel: #182126;
+  --cyan: #9be6d5;
+  --muted: #8d9da6;
+  --line: #ffffff13;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --font-body: 'DM Sans', sans-serif;
+  --font-heading: 'Manrope', sans-serif;
+
+  /* Adjacent results share a single faint divider. Use the modifier to remove it. */
+  --result-row-background: transparent;
+  --result-row-divider: 1px solid rgb(255 255 255 / 4%);
+  --result-row-borderless: none;
+}
+
+.ui-result-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  border: 0;
+  background: var(--result-row-background);
+}
+.ui-result-row + .ui-result-row {
+  border-block-start: var(--result-row-divider);
+}
+.ui-result-row--borderless {
+  --result-row-divider: var(--result-row-borderless);
+}

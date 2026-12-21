@@ -112,7 +112,7 @@ function extensionEntries(extensionDir, manifestText) {
   }
   walk(extensionDir, '');
   if (!entries.some(entry => entry.name === 'manifest.json')) {
-    throw Error('browser-extension/manifest.json was not packaged.');
+    throw Error('build-extension/manifest.json was not packaged.');
   }
   return entries;
 }
@@ -143,10 +143,10 @@ function writeArchive(path, entries) {
   if (!existsSync(path)) throw Error(`The archive was not written (${path}).`);
 }
 
-export function packageExtension({ root = repoRoot(), outDir } = {}) {
+export function packageExtension({ root = repoRoot(), outDir, extensionDir = join(root, 'build-extension') } = {}) {
   if (!outDir) throw Error('Pass an output directory for the Orbiter Link packages.');
-  const extensionDir = join(root, 'browser-extension');
   const manifestPath = join(extensionDir, 'manifest.json');
+  requireFile(join(extensionDir, 'popup.html'), 'Built popup (run pnpm build:extension)');
   const manifestText = readFileSync(manifestPath, 'utf8');
   const manifest = JSON.parse(manifestText);
   auditSourceManifest(manifest);
@@ -168,7 +168,7 @@ export function packageExtension({ root = repoRoot(), outDir } = {}) {
   writeArchive(chromeZip, archiveEntries(extensionDir, root, `${JSON.stringify(chromiumManifest(manifest), null, 2)}\n`));
   copyFileSync(chromeZip, edgeZip);
   if (readFileSync(manifestPath, 'utf8') !== manifestText) {
-    throw Error('Packaging rewrote browser-extension/manifest.json.');
+    throw Error('Packaging rewrote build-extension/manifest.json.');
   }
   return {
     version: manifest.version,

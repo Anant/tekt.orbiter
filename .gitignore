@@ -10,3 +10,4 @@ src-tauri/tauri.windows-signing.conf.json
 docs/screenshots/frames*/
 __pycache__/
 *.pyc
+/build-extension/
