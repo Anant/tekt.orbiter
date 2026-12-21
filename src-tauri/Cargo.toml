@@ -26,6 +26,7 @@ tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.4.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "multipart", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+ring = "0.17"
 tokio = { version = "1", features = ["process", "time", "sync", "macros", "io-util", "rt"] }
 # Each answer-only CLI turn runs in an empty throwaway directory (#224).
 tempfile = "3"
