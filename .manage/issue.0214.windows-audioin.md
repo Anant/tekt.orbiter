@@ -43,6 +43,13 @@ GitHub issue #214 (`W7-1.1`). This file is our reading of it, and a record of ho
 - `DeviceLost` for a device that goes away mid-stream; `Busy`, `Format`, and `Backend` (with
   cpal's message) for the rest. Overruns, reroutes to a new default device and a refused
   real-time priority do not end the session.
+- A Windows default-microphone switch is cpal 0.18.2 WASAPI `StreamInvalidated` when a
+  replacement default endpoint still exists (`DeviceNotAvailable` when none exists). cpal does
+  not move the open audio client. `StreamInvalidated` during streaming raises a reopen flag;
+  `WasapiStream::next_frame` drops the invalidated stream, opens the current default input
+  (including `I24` mix format), rebuilds `Converter` for the new rate and channel count, and
+  keeps the session `first_sample` timeline. Reopening is never done inside the cpal error
+  callback. If no default input can be reopened, the session ends with `DeviceLost`.
 
 ## Ruled out
 
@@ -59,18 +66,23 @@ GitHub issue #214 (`W7-1.1`). This file is our reading of it, and a record of ho
 - **cpal on Linux and macOS for now.** On Linux it needs ALSA headers; those adapters are W7-1.x
   follow-ups and will reuse `os::pcm`.
 - **Screen capture.** Nothing here touches `Capture`; no permission prompt is added.
+- **Treating `StreamInvalidated` as `DeviceLost`.** That is the notification the locked WASAPI
+  backend sends when the default microphone changes and another default still exists. Mapping it
+  to `DeviceLost` aborted recording on a switch the issue already said should keep going.
+- **Reopening inside the cpal error callback.** WASAPI is not re-entered from that thread; the
+  reader reopens on `next_frame`.
 
 ## Verified
 
-- `cargo test` on Linux: the new `os::pcm` and `os::windows::audio` tests pass.
-  (`terminal::tests::linux_adapters_put_folder_in_its_own_argument` fails in a container with xterm
-  installed, on `dev` without this change too.)
+- `cargo test` on Linux: the new `os::pcm` and `os::windows::audio` tests pass, including
+  `StreamInvalidated` reopen, converter retune with a monotonic `first_sample`, and `DeviceLost`
+  when no replacement default can be opened.
 - `cargo deny check`: advisories, bans, licences and sources ok; cpal adds duplicate-version
   warnings only (`multiple-versions = "warn"`).
 - `pnpm build && pnpm test`: pass.
-- The `os/` tree type-checks and is clippy-clean for `x86_64-pc-windows-msvc`,
-  `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu` (the tree linked into a scratch crate with
-  cpal; a full cross-build of the app stops at `ring`'s C build, which needs MSVC).
+- `cargo fmt --check`: pass.
+- `SampleFormat::I24 => build::<cpal::I24>(...)` type-checks against cpal 0.18.2
+  (`f32: FromSample<cpal::I24>`), and `orbit` checks for `x86_64-pc-windows-gnu`.
 
 ## Not verified
 

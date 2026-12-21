@@ -172,6 +172,13 @@ impl FrameTx {
         self.fault.clone()
     }
 
+    /// Point conversion at a new mix format after the default endpoint changes. The session
+    /// timeline (`next_sample` / `first_sample`) keeps going; only the resampler state is rebuilt.
+    pub fn retune(&mut self, input_rate: u32, channels: u16) -> Result<(), AudioError> {
+        self.converter = Converter::new(input_rate, channels)?;
+        Ok(())
+    }
+
     /// Converts and queues one device buffer. When the reader is behind and the queue is full the
     /// frame is dropped, not waited on: blocking here would stall the OS audio thread. The sample
     /// counter still advances, so the reader sees the gap.
@@ -365,5 +372,36 @@ mod tests {
             rx.next_frame(Duration::from_millis(10)),
             Err(AudioError::Closed)
         );
+    }
+
+    /// A default-device switch rebuilds the converter for the new mix format. `first_sample` is
+    /// the session clock, so it must keep climbing rather than restart at 0.
+    #[test]
+    fn retuning_keeps_the_session_timeline() {
+        let (mut tx, mut rx) = pipe(Converter::new(48_000, 2).unwrap(), 16);
+        tx.push(&vec![0.1; 48_000 * 2 / 10]);
+        let before = rx.next_frame(Duration::ZERO).unwrap().unwrap();
+        assert_eq!(before.first_sample, 0);
+        let mut cursor = before.first_sample + before.samples.len() as u64;
+        while let Ok(Some(frame)) = rx.next_frame(Duration::ZERO) {
+            assert_eq!(frame.first_sample, cursor);
+            cursor = frame.first_sample + frame.samples.len() as u64;
+        }
+        assert!(cursor > 0);
+
+        tx.retune(16_000, 1).unwrap();
+        tx.push(&[0.2; 320]);
+        let after = rx.next_frame(Duration::ZERO).unwrap().unwrap();
+        assert!(
+            after.first_sample >= cursor,
+            "timeline reset across retune: {} then {}",
+            cursor,
+            after.first_sample
+        );
+        assert_ne!(after.first_sample, 0);
+        tx.retune(44_100, 2).unwrap();
+        tx.push(&vec![0.3; 44_100 * 2 / 20]);
+        let later = rx.next_frame(Duration::ZERO).unwrap().unwrap();
+        assert!(later.first_sample >= after.first_sample + after.samples.len() as u64);
     }
 }

@@ -53,6 +53,11 @@ const NOT_FOUND: [&str; 2] = ["-2147023728", "0x80070490"];
 /// What a cpal error means for a listening session. `None` for the ones that are not fatal: an
 /// overrun is a glitch the frame counter already shows, a reroute to the new default device keeps
 /// the stream alive, and a refused real-time priority still records.
+///
+/// cpal 0.18.2 WASAPI does **not** emit `DeviceChanged` when Windows switches the default
+/// microphone. `default_device_change_error` sends `StreamInvalidated` when a replacement default
+/// endpoint still exists, and `DeviceNotAvailable` when none exists. cpal does not move the open
+/// audio client, so `StreamInvalidated` is recovered by reopening, not by treating it as loss.
 pub fn classify(kind: Kind, message: &str, phase: Phase) -> Option<AudioError> {
     let lower = message.to_ascii_lowercase();
     let has = |codes: [&str; 2]| codes.iter().any(|c| lower.contains(c));
@@ -61,11 +66,10 @@ pub fn classify(kind: Kind, message: &str, phase: Phase) -> Option<AudioError> {
     }
     Some(match (kind, phase) {
         (Kind::Xrun | Kind::DeviceChanged | Kind::RealtimeDenied, _) => return None,
+        (Kind::StreamInvalidated, Phase::Streaming) => return None,
         (Kind::DeviceNotAvailable, Phase::Opening) => AudioError::NoDevice,
         (_, Phase::Opening) if has(NOT_FOUND) => AudioError::NoDevice,
-        (Kind::DeviceNotAvailable | Kind::StreamInvalidated, Phase::Streaming) => {
-            AudioError::DeviceLost
-        }
+        (Kind::DeviceNotAvailable, Phase::Streaming) => AudioError::DeviceLost,
         (Kind::DeviceBusy, _) => AudioError::Busy,
         (Kind::UnsupportedConfig, _) => AudioError::Format(format!("WASAPI: {message}")),
         (Kind::HostUnavailable, _) => AudioError::Backend(format!(
@@ -73,6 +77,56 @@ pub fn classify(kind: Kind, message: &str, phase: Phase) -> Option<AudioError> {
         )),
         (kind, _) => AudioError::Backend(format!("WASAPI {kind:?}: {message}")),
     })
+}
+
+/// What the streaming error callback should tell the reader. Reopening happens on the reader,
+/// never inside the cpal callback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamSignal {
+    Ignore,
+    Reopen,
+    Fatal(AudioError),
+}
+
+/// Classify a mid-stream cpal notification. `StreamInvalidated` asks for a reopen; it is not
+/// `DeviceLost` while a replacement default endpoint may still exist.
+pub fn stream_signal(kind: Kind, message: &str) -> StreamSignal {
+    if kind == Kind::StreamInvalidated {
+        if classify(kind, message, Phase::Streaming) == Some(AudioError::PermissionDenied) {
+            return StreamSignal::Fatal(AudioError::PermissionDenied);
+        }
+        return StreamSignal::Reopen;
+    }
+    match classify(kind, message, Phase::Streaming) {
+        Some(e) => StreamSignal::Fatal(e),
+        None => StreamSignal::Ignore,
+    }
+}
+
+/// A failed reopen after the session was already running. No default endpoint is `DeviceLost`,
+/// not `NoDevice`: listening had started. Privacy and format errors keep their names.
+pub fn after_reopen_error(error: AudioError) -> AudioError {
+    match error {
+        AudioError::NoDevice => AudioError::DeviceLost,
+        other => other,
+    }
+}
+
+/// Apply a streaming notification on the reader thread. `reopen` returns the new mix format
+/// `(sample_rate, channels)` after the replacement default endpoint is open.
+pub fn follow_default_device(
+    signal: StreamSignal,
+    tx: &mut crate::os::pcm::FrameTx,
+    reopen: impl FnOnce() -> Result<(u32, u16), AudioError>,
+) -> Result<(), AudioError> {
+    match signal {
+        StreamSignal::Ignore => Ok(()),
+        StreamSignal::Fatal(e) => Err(e),
+        StreamSignal::Reopen => {
+            let (rate, channels) = reopen().map_err(after_reopen_error)?;
+            tx.retune(rate, channels)
+        }
+    }
 }
 
 /// The capability row before anything has been tried. The microphone is opened only when the
@@ -171,8 +225,78 @@ mod tests {
             Some(AudioError::DeviceLost)
         );
         assert_eq!(
-            classify(Kind::StreamInvalidated, "", Streaming),
-            Some(AudioError::DeviceLost)
+            stream_signal(Kind::DeviceNotAvailable, ""),
+            StreamSignal::Fatal(AudioError::DeviceLost)
+        );
+    }
+
+    /// cpal 0.18.2 WASAPI reports a default-microphone switch as `StreamInvalidated`, not
+    /// `DeviceChanged`. That notification must reopen, not abort the session.
+    #[test]
+    fn stream_invalidated_asks_to_reopen_rather_than_losing_the_device() {
+        assert_eq!(classify(Kind::StreamInvalidated, "", Streaming), None);
+        assert_eq!(
+            stream_signal(Kind::StreamInvalidated, ""),
+            StreamSignal::Reopen
+        );
+        assert_ne!(
+            stream_signal(Kind::StreamInvalidated, ""),
+            StreamSignal::Fatal(AudioError::DeviceLost)
+        );
+        // DeviceChanged stays a no-op: it is not what the locked WASAPI backend sends.
+        assert_eq!(stream_signal(Kind::DeviceChanged, ""), StreamSignal::Ignore);
+    }
+
+    #[test]
+    fn stream_invalidated_reopens_and_retunes_without_resetting_the_timeline() {
+        use crate::os::pcm::{pipe, Converter};
+        use std::time::Duration;
+
+        let (mut tx, mut rx) = pipe(Converter::new(48_000, 2).unwrap(), 16);
+        tx.push(&vec![0.15; 9_600]);
+        let first = rx.next_frame(Duration::ZERO).unwrap().unwrap();
+        let mut cursor = first.first_sample + first.samples.len() as u64;
+        while let Ok(Some(frame)) = rx.next_frame(Duration::ZERO) {
+            cursor = frame.first_sample + frame.samples.len() as u64;
+        }
+        assert!(cursor > 0);
+
+        follow_default_device(stream_signal(Kind::StreamInvalidated, ""), &mut tx, || {
+            Ok((16_000, 1))
+        })
+        .unwrap();
+        tx.push(&[0.25; 320]);
+        let next = rx.next_frame(Duration::ZERO).unwrap().unwrap();
+        assert!(
+            next.first_sample >= cursor,
+            "first_sample restarted at {}",
+            next.first_sample
+        );
+        assert_ne!(next.first_sample, 0);
+    }
+
+    #[test]
+    fn reopen_without_a_replacement_default_is_device_lost() {
+        use crate::os::pcm::{pipe, Converter};
+
+        let (mut tx, _rx) = pipe(Converter::new(48_000, 1).unwrap(), 4);
+        assert_eq!(
+            follow_default_device(StreamSignal::Reopen, &mut tx, || Err(AudioError::NoDevice)),
+            Err(AudioError::DeviceLost)
+        );
+        assert_eq!(
+            after_reopen_error(AudioError::NoDevice),
+            AudioError::DeviceLost
+        );
+        assert_eq!(
+            after_reopen_error(AudioError::PermissionDenied),
+            AudioError::PermissionDenied
+        );
+        assert_eq!(
+            follow_default_device(stream_signal(Kind::DeviceNotAvailable, ""), &mut tx, || {
+                panic!("DeviceNotAvailable must not reopen")
+            }),
+            Err(AudioError::DeviceLost)
         );
     }
 
