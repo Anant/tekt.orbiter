@@ -40,6 +40,7 @@ fn hotkey_error(error: PttError) -> HotkeyError {
         PttError::Conflict { with, .. } => HotkeyError::Reserved { with },
         PttError::InvalidChord(reason) => HotkeyError::Invalid(reason),
         PttError::Storage(reason) => HotkeyError::Backend(reason),
+        PttError::Hotkey(error) => error,
     }
 }
 

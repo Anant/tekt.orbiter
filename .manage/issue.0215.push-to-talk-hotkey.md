@@ -39,6 +39,7 @@ release, listening would never stop.
 - Registering Escape as the push-to-talk key. That takes Esc from every other application; the
   kill switch observes Esc without consuming it.
 - Screen-capture permission or prompts. Phase 1A stays voice, search and dictation (principle 8).
+- Registering the default chord on first launch. The global hotkey stays off until the user turns it on.
 - Linux and macOS adapters. Those stay skeletons; this issue is Windows first. Shared settings,
   conflict checks and the talk-mode state machine are tested on every platform.
 

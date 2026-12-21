@@ -14,7 +14,7 @@ import type { Item, LaunchId, PillPlace, Settings } from './types';
 type Paired = { origin: string; label: string; kind?: string; paired_at: number; last_seen?: number };
 type ServiceInfo = { port: number; pairing_seconds: number; paired: Paired[] } | null;
 type Caps = { shortcut_label: string; shortcut: boolean; move_shortcut?: boolean; move_shortcut_label?: string } | null;
-type PushToTalkView = { chord: string; mode: 'hold' | 'toggle'; effective_mode: 'hold' | 'toggle'; supports_release: boolean; registered: boolean; available: boolean };
+type PushToTalkView = { enabled: boolean; chord: string; mode: 'hold' | 'toggle'; effective_mode: 'hold' | 'toggle'; supports_release: boolean; registered: boolean; available: boolean };
 const MOVE_SHORTCUT = { mac: 'Cmd + Option + Shift + M', other: 'Ctrl + Alt + Shift + M' };
 type IndexStatus = { chats: number; projects: number; last_import: number | null };
 type ClaudeReport = { status: string; changed: boolean; path: string; backup?: string | null; message: string };
@@ -67,6 +67,7 @@ export default function Preferences({
   const [ptt, setPtt] = useState<PushToTalkView | null>(null);
   const [pttChord, setPttChord] = useState('Ctrl + Alt + Space');
   const [pttMode, setPttMode] = useState<'hold' | 'toggle'>('hold');
+  const [pttEnabled, setPttEnabled] = useState(false);
   const [pttError, setPttError] = useState('');
   const [reading, setReading] = useState(false);
   const [assistant, setAssistant] = useState('unchecked');
@@ -125,6 +126,7 @@ export default function Preferences({
       setPtt(view);
       setPttChord(view.chord);
       setPttMode(view.mode);
+      setPttEnabled(view.enabled === true);
     }).catch(error => {
       if (!stop) setPttError(error instanceof Error ? error.message : String(error));
     });
@@ -323,12 +325,13 @@ export default function Preferences({
       <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
       <div className="shortcut-row"><span>{native ? 'Move the pill' : 'Move the pill in the desktop app'}</span><kbd>{native ? (caps?.move_shortcut === false ? 'Unavailable here' : caps?.move_shortcut_label || (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)) : (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)}</kbd></div>
       <label className="pill-place"><span>Where that shortcut puts it</span><select aria-label="Where the move shortcut puts the pill" value={pillPlace(settings.pillPlace)} disabled={!enabled('pill-place')} onChange={event => onPlace(pillPlace(event.target.value) as PillPlace)}>{PILL_PLACES.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}</select></label>
-      <label className="choice-row"><span>Push to talk</span><input aria-label="Push-to-talk chord" value={pttChord} disabled={!enabled('push-to-talk')} onChange={event => setPttChord(event.target.value)} /></label>
+      <div className="setting"><span><strong>Push to talk</strong><small>{pttEnabled ? 'On. The chord is reserved while Orbiter is open. Turn this off to release it.' : 'Off. Orbiter does not reserve a global chord until you turn this on.'}</small></span><button type="button" role="switch" aria-checked={pttEnabled} aria-label="Push to talk" disabled={!enabled('push-to-talk')} className={`toggle ${pttEnabled ? 'on' : ''}`} onClick={() => { const next = !pttEnabled; setPttError(''); void invoke<PushToTalkView>('set_push_to_talk_settings', { chord: pttChord, mode: pttMode, enabled: next }).then(view => { setPtt(view); setPttChord(view.chord); setPttMode(view.mode); setPttEnabled(view.enabled === true); onNotice(view.enabled ? 'Push to talk is on.' : 'Push to talk is off.'); }).catch(error => { const message = error instanceof Error ? error.message : String(error); setPttError(message); onNotice(message); }); }}><span /></button></div>
+      <label className="choice-row"><span>Push-to-talk chord</span><input aria-label="Push-to-talk chord" value={pttChord} disabled={!enabled('push-to-talk')} onChange={event => setPttChord(event.target.value)} /></label>
       <label className="choice-row"><span>Talk mode</span><select aria-label="Push-to-talk mode" value={pttMode} disabled={!enabled('push-to-talk')} onChange={event => setPttMode(event.target.value === 'toggle' ? 'toggle' : 'hold')}><option value="hold">Hold to talk, release to send</option><option value="toggle">Press to start, press to stop</option></select></label>
-      <div className="pref-actions"><button type="button" className="outline-button" disabled={!enabled('push-to-talk')} onClick={() => { setPttError(''); void invoke<PushToTalkView>('set_push_to_talk_settings', { chord: pttChord, mode: pttMode }).then(view => { setPtt(view); setPttChord(view.chord); setPttMode(view.mode); onNotice('Push-to-talk settings saved.'); }).catch(error => { const message = error instanceof Error ? error.message : String(error); setPttError(message); onNotice(message); }); }}>Save push to talk</button></div>
+      <div className="pref-actions"><button type="button" className="outline-button" disabled={!enabled('push-to-talk')} onClick={() => { setPttError(''); void invoke<PushToTalkView>('set_push_to_talk_settings', { chord: pttChord, mode: pttMode, enabled: pttEnabled }).then(view => { setPtt(view); setPttChord(view.chord); setPttMode(view.mode); setPttEnabled(view.enabled === true); onNotice('Push-to-talk settings saved.'); }).catch(error => { const message = error instanceof Error ? error.message : String(error); setPttError(message); onNotice(message); }); }}>Save push to talk</button></div>
       {pttError && <p className="pref-status" role="alert">{pttError}</p>}
       {ptt && !ptt.available && <p className="pref-status">The Windows push-to-talk adapter is the one built so far. This computer keeps the saved chord for when its adapter lands.</p>}
-      {ptt?.available && !ptt.registered && <p className="pref-status">The push-to-talk chord is saved, but it is not registered.</p>}
+      {ptt?.enabled && ptt.available && !ptt.registered && <p className="pref-status">The push-to-talk chord is saved, but it is not registered.</p>}
       {ptt?.mode === 'hold' && ptt.effective_mode === 'toggle' && <p className="pref-status">This shortcut cannot report release, so hold works as press to start and press to stop.</p>}
       <p className="pref-note" style={{ marginBottom: 'var(--space-4)' }}>The push-to-talk chord cannot be the summon chord, the move chord, or an in-window search chord. Escape is refused because a global Escape would be taken from every other application.</p>
       <label className="choice-row"><span>Default browser</span><select aria-label="Default browser" value={selectedDefaultBrowser(settings.defaultBrowser, browserOptions)} disabled={!enabled('default-browser')} onChange={event => onBrowser(event.target.value)}>{browserOptions.map(option => <option key={option.id || 'system'} value={option.id}>{option.label}</option>)}</select></label>

@@ -116,6 +116,7 @@ fn move_shortcut() -> Shortcut {
 
 #[derive(Serialize, Clone)]
 struct PushToTalkView {
+    enabled: bool,
     chord: String,
     mode: ptt::TalkMode,
     effective_mode: ptt::TalkMode,
@@ -124,42 +125,60 @@ struct PushToTalkView {
     available: bool,
 }
 
+fn talk_sink(
+    settings: &ptt::PushToTalkSettings,
+    supports_release: bool,
+) -> os::Sink<os::HotkeyEvent> {
+    let label = settings.chord.label();
+    let mode = settings.mode.effective(supports_release);
+    Arc::new(move |event| {
+        eprintln!("Push-to-talk ({label}, {mode:?}): {:?}", event.edge);
+    })
+}
+
 fn bind_push_to_talk(app: &tauri::AppHandle) -> Result<(), String> {
     let db = app.state::<Database>();
     let settings = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         ptt::load(&conn).map_err(|e| e.to_string())?
     };
-    ptt::validate(&settings).map_err(|e| e.to_string())?;
+    apply_push_to_talk(app, &ptt::PushToTalkSettings::default(), &settings, false)
+}
+
+fn apply_push_to_talk(
+    app: &tauri::AppHandle,
+    current: &ptt::PushToTalkSettings,
+    next: &ptt::PushToTalkSettings,
+    persist: bool,
+) -> Result<(), String> {
     let hotkey_state = app.state::<PushToTalkHotkey>();
     let mut slot = hotkey_state.0.lock().map_err(|e| e.to_string())?;
-    let Some(hotkey) = slot.as_mut() else {
-        return Ok(());
+    let id_state = app.state::<PushToTalkId>();
+    let mut live = ptt::LiveBinding {
+        id: *id_state.0.lock().map_err(|e| e.to_string())?,
+        chord: None,
     };
-    if let Some(id) = app
-        .state::<PushToTalkId>()
-        .0
-        .lock()
-        .map_err(|e| e.to_string())?
-        .take()
-    {
-        hotkey.unregister(id);
-    }
-    let label = settings.chord.label();
-    let mode = settings.mode.effective(hotkey.supports_release());
-    let id = hotkey
-        .register(
-            &settings.chord,
-            Arc::new(move |event| {
-                eprintln!("Push-to-talk ({label}, {mode:?}): {:?}", event.edge);
-            }),
-        )
-        .map_err(|e| format!("{e:?}"))?;
-    *app.state::<PushToTalkId>()
-        .0
-        .lock()
-        .map_err(|e| e.to_string())? = Some(id);
-    Ok(())
+    let supports_release = slot.as_ref().is_some_and(|h| h.supports_release());
+    let events = talk_sink(next, supports_release);
+    let db = app.state::<Database>();
+    let result = ptt::commit(
+        slot.as_mut().map(|h| h as &mut dyn Hotkey),
+        &mut live,
+        current,
+        next,
+        events,
+        |settings| {
+            if !persist {
+                return Ok(());
+            }
+            let conn =
+                db.0.lock()
+                    .map_err(|e| ptt::PttError::Storage(e.to_string()))?;
+            ptt::save(&conn, settings)
+        },
+    );
+    *id_state.0.lock().map_err(|e| e.to_string())? = live.id;
+    result.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -177,6 +196,7 @@ fn push_to_talk_settings(
     let available = slot.is_some();
     let registered = registered.0.lock().map_err(|e| e.to_string())?.is_some();
     Ok(PushToTalkView {
+        enabled: settings.enabled,
         chord: settings.chord.label(),
         mode: settings.mode,
         effective_mode: settings.mode.effective(supports_release),
@@ -192,6 +212,7 @@ fn set_push_to_talk_settings(
     db: State<Database>,
     chord: String,
     mode: String,
+    enabled: bool,
 ) -> Result<PushToTalkView, String> {
     let parsed = ptt::parse_chord(&chord).map_err(|e| e.to_string())?;
     let mode = match mode.as_str() {
@@ -203,15 +224,16 @@ fn set_push_to_talk_settings(
             ))
         }
     };
-    let settings = ptt::PushToTalkSettings {
+    let current = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        ptt::load(&conn).map_err(|e| e.to_string())?
+    };
+    let next = ptt::PushToTalkSettings {
+        enabled,
         chord: parsed,
         mode,
     };
-    {
-        let conn = db.0.lock().map_err(|e| e.to_string())?;
-        ptt::save(&conn, &settings).map_err(|e| e.to_string())?;
-    }
-    bind_push_to_talk(&app)?;
+    apply_push_to_talk(&app, &current, &next, true)?;
     push_to_talk_settings(app.state(), app.state(), app.state())
 }
 
