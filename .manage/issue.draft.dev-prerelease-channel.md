@@ -19,7 +19,8 @@ should update themselves in place. The stable feed, GitHub Latest, and the
 ## What
 
 A push to `dev` (and `workflow_dispatch`) builds Windows NSIS, Linux AppImage and
-deb, and both Mac architectures, stamped `0.3.0-dev.<run_number>`. The installers
+deb, and macOS Apple Silicon, stamped `0.3.0-dev.<run_number>`. macOS Intel stays
+on tagged releases. The installers
 land on a rolling GitHub prerelease tagged `dev-latest` (`prerelease: true`,
 `make_latest: false`). A separate signed feed lives at
 `https://github.com/Anant/tekt.orbiter/releases/download/updater-dev/latest.json`.
