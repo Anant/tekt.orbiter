@@ -2,4 +2,5 @@ export type Item = { id: string; type: 'chat' | 'project'; title: string; provid
 export type LaunchId = 'claude' | 'chatgpt' | 'grok' | 'gemini' | 'copilot';
 export type PillPlace = 'cursor' | 'center' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 export type ChatSort = 'recent' | 'alpha';
-export type Settings = { grok: boolean; compact: boolean; robot: boolean; insertDraft: boolean; windowX?: number; windowY?: number; windowPhysicalX?: number; windowPhysicalY?: number; pillPlace: PillPlace; chatSort: ChatSort; apps: Record<LaunchId, boolean>; defaultApp: '' | LaunchId; defaultBrowser: string; providerBrowsers: Record<string, string> };
+export type ReleaseChannel = 'stable' | 'dev';
+export type Settings = { grok: boolean; compact: boolean; robot: boolean; insertDraft: boolean; windowX?: number; windowY?: number; windowPhysicalX?: number; windowPhysicalY?: number; pillPlace: PillPlace; chatSort: ChatSort; apps: Record<LaunchId, boolean>; defaultApp: '' | LaunchId; defaultBrowser: string; providerBrowsers: Record<string, string>; updateChannel?: ReleaseChannel };
