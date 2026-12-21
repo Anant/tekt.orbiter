@@ -5,7 +5,7 @@ import { visibleImportLines, formatImportReport } from './background/import-repo
 import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannerOrigins, scannersFor } from './providers.js';
 import { splitFindPrompt } from './prime.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
-import { grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
+import { launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -47,7 +47,7 @@ function conversation(tab) {
 }
 
 function setStatus(text, state) {
-  statusText.textContent = text;
+  dot.title = statusText.textContent = text;
   dot.className = `dot ${state}`;
 }
 
@@ -160,6 +160,7 @@ function watchImport() {
 }
 
 function applyShell(partial) {
+  if (partial.trayOpen != null && !barePrompt) setTray(partial.trayOpen);
   if (partial.token !== undefined) token = partial.token;
   if ('port' in partial) port = partial.port || null;
   if (partial.queue) showQueue(partial.queue.length);
@@ -173,7 +174,7 @@ function applyShell(partial) {
     else if (grantProvidersButton) grantProvidersButton.hidden = true;
   }
   if (partial.importState) renderImport(partial.importState);
-  if (partial.matches) drawMatches(partial.matches);
+  if (partial.matches && (!partial.refreshing || !splitFindPrompt(findInput.value).query)) drawMatches(partial.matches);
   if (partial.hint != null) findHint.textContent = partial.hint;
   if (partial.message) message.textContent = partial.message;
   if (partial.appState !== undefined) {
@@ -186,7 +187,7 @@ function applyShell(partial) {
     );
     const dropped = next !== findProvider;
     findProvider = next;
-    if (!partial.probesPending) drawTools();
+    drawTools();
     if (dropped) void runFind();
   }
   const renamesHint = el('renames');
@@ -205,6 +206,8 @@ let opening = 0;
 /** Draws cached rows, then talks to Orbiter. Not awaited at top level: that await hid the popup. */
 function beginOpen() {
   const mine = ++opening;
+  appState = undefined;
+  drawTools();
   return openPopup({
     now: () => performance.now(),
     stored,
@@ -220,7 +223,7 @@ function beginOpen() {
         port = nextPort;
         token = nextToken;
         const next = await readApps(nextPort, nextToken);
-        appState = next;
+        if (mine !== opening) return {};
         // The button can show before the probes. Those only decide which off app stays in Find.
         ready?.({ appState: next, probesPending: true });
         return { appState: next, savedProviders: await providersWithSavedChats() };
@@ -228,7 +231,12 @@ function beginOpen() {
       renames: async (nextPort, nextToken) => ({ summary: renameSummary(await queuedRenameCount(nextPort, nextToken)) }),
       flush: () => flush(),
       remember: async patch => { if (mine === opening) await api.storage.local.set(patch); },
-    }, shell, partial => { if (mine === opening) paint(partial); }),
+    }, shell, partial => { if (mine === opening) paint(partial); }).finally(() => {
+      if (mine === opening && appState === undefined) {
+        appState = null;
+        drawTools();
+      }
+    }),
   });
 }
 
@@ -390,27 +398,56 @@ void (async () => {
     const [tab] = await api.tabs.query({ active: true, currentWindow: true });
     current = conversation(tab);
     title.value = tab.title || 'Saved conversation';
-    el('service').textContent = `${current.hostname} · Only the title and link are saved.`;
-  } catch (failure) {
-    saveButton.disabled = true;
-    title.disabled = true;
-    message.textContent = failure.message || 'This page cannot be saved.';
+    el('service').textContent = NEW_CHATS.find(app => app.id === current.provider)?.name || current.hostname;
+    el('current').hidden = false;
+  } catch {
+    // Ordinary tabs have no save action.
   }
 })();
 
 const findInput = el('find');
-el('full-search').addEventListener('click', () => {
-  const url = api.runtime.getURL('search.html') + '?' + new URLSearchParams({ q: findInput.value });
-  void api.tabs.create({ url });
-});
 const findTools = el('find-tools');
 const results = el('results');
 const findHint = el('find-hint');
 const launch = el('launch');
 let findProvider = 'all';
 let findTimer = null;
-let appState = null;
+let appState; // undefined while loading, null for offline defaults.
 let savedProviders = [];
+let selected = -1;
+let barePrompt = false;
+let query = '';
+
+function setTray(open) {
+  launch.hidden = !open;
+  el('toggle').setAttribute('aria-expanded', String(open));
+}
+
+el('toggle').addEventListener('click', () => {
+  setTray(launch.hidden);
+  void api.storage.local.set({ trayOpen: !launch.hidden });
+});
+el('settings').addEventListener('click', event => {
+  const options = el('options');
+  options.hidden = !options.hidden;
+  event.currentTarget.setAttribute('aria-expanded', String(!options.hidden));
+});
+
+el('full').addEventListener('click', async () => {
+  const url = new URL(api.runtime.getURL('search.html'));
+  try {
+    // Raw extension pages have no Vite environment.
+    const available = import.meta.env?.HAS_SEARCH_PAGE ?? (await fetch(url)).ok;
+    if (!available) {
+      findHint.textContent = 'Full search is unavailable in this version.';
+      return;
+    }
+    url.searchParams.set('q', splitFindPrompt(findInput.value).query);
+    await api.tabs.create({ url: url.href });
+  } catch {
+    findHint.textContent = 'Could not open full search.';
+  }
+});
 
 function primeSettings() {
   return {
@@ -453,10 +490,11 @@ async function openFound(item) {
   await openPrimed(url, item.provider);
 }
 
-function launchList() {
-  const apps = appState?.apps;
-  return NEW_CHATS.filter(provider => !apps || apps[provider.id] !== false);
-}
+el('new-chat').addEventListener('click', () => {
+  if (appState === undefined) return;
+  const provider = launchList(NEW_CHATS, appState)[0];
+  if (provider) void openPrimed(provider.url, provider.id);
+});
 
 function toolButton(label, selected, onClick, markId) {
   const button = document.createElement('button');
@@ -464,14 +502,14 @@ function toolButton(label, selected, onClick, markId) {
   button.className = 'secondary';
   if (markId) button.append(providerMark(markId));
   button.append(document.createTextNode(label));
-  button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+  if (selected != null) button.setAttribute('aria-pressed', selected ? 'true' : 'false');
   button.addEventListener('click', onClick);
   return button;
 }
 
 function drawTools() {
   const filters = findProviders(appState?.apps, savedProviders);
-  const list = launchList();
+  const list = appState === undefined ? [] : launchList(NEW_CHATS, appState);
   findTools.replaceChildren(
     toolButton('All', findProvider === 'all', () => { findProvider = 'all'; drawTools(); void runFind(); }),
     ...filters.map(provider => toolButton(provider.name, findProvider === provider.id, () => {
@@ -480,32 +518,44 @@ function drawTools() {
       void runFind();
     }, provider.id)),
   );
-  launch.replaceChildren(...list.map(provider => {
-    const label = appState?.defaultApp === provider.id ? `New ${provider.name} · default` : `New ${provider.name}`;
-    return toolButton(label, false, () => { void openPrimed(provider.url, provider.id); }, provider.id);
+  el('new-chat').disabled = el('toggle').disabled = !list.length;
+  el('new-chat').title = appState === undefined ? 'Loading providers…' : list.length ? `New ${list[0].name}` : 'No enabled providers';
+  launch.replaceChildren(...list.map((provider, index) => {
+    const label = index === 0 ? `New ${provider.name} · default` : `New ${provider.name}`;
+    return toolButton(label, null, () => { void openPrimed(provider.url, provider.id); }, provider.id);
   }));
 }
 
 function drawMatches(matches) {
-  results.replaceChildren(...matches.map(item => {
+  selected = -1;
+  findInput.removeAttribute('aria-activedescendant');
+  results.replaceChildren(...matches.map((item, index) => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'result';
+    button.id = 'result-' + index;
+    button.setAttribute('role', 'option');
+    button.setAttribute('aria-selected', 'false');
+    const project = item.type === 'project';
+    button.className = 'result ui-result-row' + (project ? '' : ' chat');
     const name = document.createElement('span');
-    name.textContent = item.title || 'Saved';
+    name.textContent = (project ? 'Project · ' : '') + (item.title || 'Saved');
     const meta = document.createElement('small');
-    const bot = Array.isArray(item.tags) && item.tags.includes('bot');
-    const kind = bot ? 'Bot' : item.type === 'project' ? 'Project' : 'Chat';
-    const who = NEW_CHATS.find(provider => provider.id === item.provider)?.name || item.provider || '';
-    meta.textContent = who ? `${who} · ${kind}` : kind;
-    if (bot && item.provider === 'grok') button.append(providerMark('grok-bot'));
-    button.append(name, meta);
+    const source = item.sourceBrowser?.name || item.sourceBrowser;
+    const date = new Date(item.updated);
+    const when = Number.isFinite(date.getTime()) ? date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+    meta.title = source || 'Unknown browser';
+    meta.textContent = [source?.[0] || '?', when].filter(Boolean).join(' · ');
+    const bot = item.provider === 'grok' && item.tags?.includes('bot');
+    button.title = `${item.provider} · ${name.textContent}`;
+    button.append(providerMark(bot ? 'grok-bot' : item.provider), name, meta);
     button.addEventListener('click', () => { void openFound(item); });
     return button;
   }));
 }
 
 async function runFind() {
+  drawMatches([]);
+  el('heading').textContent = query || findProvider !== 'all' ? 'Search results' : 'Recent chats';
   if (!port || !token) {
     findHint.textContent = 'Pair this browser to search what Orbiter has saved.';
     results.replaceChildren();
@@ -528,11 +578,63 @@ async function runFind() {
   }
 }
 
-findInput.addEventListener('input', () => {
+const mirror = el('mirror');
+findInput.addEventListener('scroll', () => { mirror.scrollTop = findInput.scrollTop; });
+
+function updateInput() {
+  const raw = findInput.value;
+  const next = splitFindPrompt(raw);
+  const primed = Boolean(next.prompt);
+  el('cue').hidden = !primed;
+  el('search').classList.toggle('primed', primed);
+  mirror.replaceChildren();
+  if (primed) {
+    const start = raw.indexOf('>') + 1;
+    const prompt = document.createElement('span');
+    prompt.textContent = raw.slice(start) + '\u200b';
+    mirror.append(raw.slice(0, start), prompt);
+    mirror.scrollTop = findInput.scrollTop;
+  }
+  if (primed && !next.query && !barePrompt) setTray(true);
+  barePrompt = primed && !next.query;
+  // Editing the prompt alone must preserve selection and never send prompt text to search.
+  if (query === next.query) return;
+  query = next.query;
+  drawMatches([]);
   clearTimeout(findTimer);
   findTimer = setTimeout(() => void runFind(), 200);
+}
+
+findInput.addEventListener('input', updateInput);
+document.addEventListener('keydown', event => {
+  if (event.isComposing) return;
+  const { key, ctrlKey, metaKey, shiftKey, target } = event;
+  if (key === 'Escape') {
+    event.preventDefault();
+    if (!findInput.value) return window.close();
+    findInput.value = findInput.value.includes('>') ? splitFindPrompt(findInput.value).query : '';
+    findInput.focus();
+    updateInput();
+  } else if (key === 'Enter' && (ctrlKey || metaKey)) {
+    event.preventDefault();
+    el('new-chat').click();
+  } else if (target === findInput && !shiftKey) {
+    const rows = results.children;
+    if (key === 'Enter') {
+      event.preventDefault();
+      rows[Math.max(0, selected)]?.click();
+    } else if (rows.length && (key === 'ArrowDown' || key === 'ArrowUp')) {
+      event.preventDefault();
+      rows[selected]?.setAttribute('aria-selected', 'false');
+      rows[selected]?.classList.remove('selected');
+      selected = key === 'ArrowDown' ? Math.min(selected + 1, rows.length - 1) : Math.max(selected - 1, 0);
+      rows[selected].classList.add('selected');
+      rows[selected].setAttribute('aria-selected', 'true');
+      findInput.setAttribute('aria-activedescendant', rows[selected].id);
+      rows[selected].scrollIntoView({ block: 'nearest' });
+    }
+  }
 });
-drawTools();
 
 // No top-level await. The popup window stays hidden until this module finishes, so the bridge
 // refresh has to run after the shell is allowed to paint.

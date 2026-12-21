@@ -91,6 +91,7 @@ export function shellFromCache(saved) {
   const matches = Array.isArray(cache.matches) ? cache.matches : [];
   const total = Number(cache.total) || 0;
   return {
+    trayOpen: saved?.trayOpen === true,
     token: saved?.token ?? null,
     // The stored port is only a hint for the probe. Something else may be listening there now,
     // and Save would send the pairing token to it.
@@ -115,7 +116,7 @@ export function shellFromCache(saved) {
  */
 export async function openPopup(env) {
   const started = env.now();
-  const saved = await env.stored(['token', 'queue', 'port', 'findCache', 'import']);
+  const saved = await env.stored(['token', 'queue', 'port', 'findCache', 'import', 'trayOpen']);
   const shell = shellFromCache(saved);
   env.paint(shell);
   const timings = { paintMs: Math.round((env.now() - started) * 10) / 10 };
@@ -269,6 +270,15 @@ export async function refreshBridge(env, shell, paint) {
     flushPromise.catch(() => null),
   ]);
   return timings;
+}
+
+/** Put the configured default first, falling back to the first enabled provider. */
+export function launchList(providers, appState) {
+  const apps = appState?.apps;
+  const list = providers.filter(provider => !apps || apps[provider.id] !== false);
+  const index = list.findIndex(app => app.id === appState?.defaultApp);
+  if (index > 0) list.unshift(...list.splice(index, 1));
+  return list;
 }
 
 // Only a confirmed insertion consumes the submitted draft. The user can keep

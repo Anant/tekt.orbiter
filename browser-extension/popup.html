@@ -5,22 +5,35 @@
 <header>
   <svg class="mark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
   <span class="name">Orbiter Link</span>
-  <span class="badge">Extension</span>
+  <span id="dot" class="dot"></span>
+  <button id="settings" aria-label="Settings" aria-controls="options" aria-expanded="false">⚙︎</button>
 </header>
-<p class="role">Pairs this browser and catalogs chats. The robot, preferences, and project spaces live in the Orbiter desktop app.</p>
-<p id="status" class="status"><span id="dot" class="dot"></span><span id="status-text">Looking for Orbiter…</span></p>
-<label>Find<textarea id="find" rows="2" placeholder="Search, then > and a prompt. Line breaks stay." maxlength="4200"></textarea></label>
-<div id="find-tools" class="tools"></div>
-<div id="results"></div>
-<p id="find-hint" class="hint">Loading saved chats…</p>
-<button id="full-search" class="secondary">Open full search ↗</button>
-<div id="launch" class="tools"></div>
-<button id="connect" class="secondary" hidden>Allow Orbiter access</button>
-<button id="pair" class="secondary" hidden>Pair with Orbiter</button>
-<label>Name<input id="title" maxlength="120"></label>
-<div id="service"></div>
-<button id="save">Save this chat</button>
+<div id="search">
+  <div id="mirror" aria-hidden="true"></div>
+  <textarea id="find" aria-controls="results" aria-autocomplete="list" rows="1" aria-label="Search your chats" placeholder="Search your chats…" maxlength="4200" spellcheck="false" autofocus></textarea>
+</div>
+<div class="actions">
+  <small id="cue" hidden>Prompt primed · paste only (never sends)</small>
+  <div class="split">
+    <button id="new-chat" disabled>New chat</button>
+    <button id="toggle" disabled aria-label="Choose provider" aria-expanded="false" aria-controls="launch">▾</button>
+  </div>
+</div>
+<div id="launch" hidden></div>
+<h2 id="heading">Recent chats</h2>
+<div id="results" role="listbox" aria-labelledby="heading"></div>
+<div id="find-hint" role="status">Loading saved chats…</div>
+<button id="full">Open full search ↗</button>
+<footer id="current" hidden>
+  <div><input id="title" aria-label="Current tab title" maxlength="120"><small id="service"></small></div>
+  <button id="save">Save current tab</button>
+</footer>
 <div id="message" role="status"></div>
+<button id="connect" hidden>Allow Orbiter access</button>
+<button id="pair" hidden>Pair with Orbiter</button>
+<section id="options" hidden>
+<div id="status-text">Looking for Orbiter…</div>
+<div id="find-tools"></div>
 <small id="queue" class="hint" hidden></small>
 <small id="renames" class="hint" hidden></small>
 <hr>
@@ -37,6 +50,7 @@
 <small class="hint">Inserting dictated text sends it to the provider page. The provider may retain it under its own terms, even if you never submit it.</small>
 <button id="voice-insert" class="secondary">Insert into focused chat without sending</button>
 <small id="voice-status" role="status"></small></details>
+</section>
 <script type="module" src="popup.js"></script>
 </body>
 </html>
