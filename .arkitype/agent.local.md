@@ -73,6 +73,10 @@ verification_status:
     - the pairing token surviving a browser restart: the extension was reinstalled as a temporary
       add-on and reported "Connected to Orbit" with no pairing step, because Firefox keeps the
       extension's UUID, its granted origins and its storage.local against the extension id
+    - model clients (#224): 24 unit tests in model_clients.rs, run on Linux. Counting fakes show a
+      failed path reads no key, sends no HTTP and starts no CLI; a fake `claude` script shows the
+      child gets the text on stdin, an empty working directory and no ANTHROPIC_API_KEY, and is
+      killed on timeout and on cancel before it finishes
   static_analysis_only:
     - the in-page scripting.executeScript fallback, which has never run in a browser here
     - the Firefox host-permission prompt
@@ -84,6 +88,9 @@ verification_status:
       adapter choice on a hybrid laptop, the all-zero-frame symptom it maps to GpuMismatch, and
       Windows 10's minimized-window behaviour. The gate, exclusion and error-mapping logic is
       unit-tested on Linux and runs in the windows-latest CI job.
+    - model clients against a real model: no CLI, local model or API key was called; the Claude
+      Code flags were read from `claude --help` 2.1.353, not exercised
+    - the OS keychain on macOS and Windows; only compiled on Linux
   not_implemented:
     - Grok has no import scanner
     - full conversation-history search, local coding-session enumeration

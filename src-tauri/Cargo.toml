@@ -26,6 +26,11 @@ tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.4.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["process", "time", "sync", "macros", "io-util", "rt"] }
+# Each answer-only CLI turn runs in an empty throwaway directory (#224).
+tempfile = "3"
+# The user's own model key lives only in the OS keychain (#224): Keychain, Credential Manager, keyutils.
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 
 # Windows Graphics Capture for Phase 1B assist (#225), in os/windows/wgc.rs only. Microsoft's
 # projection of the Windows API, pinned to the version tauri already locks, only the features used.
@@ -58,4 +63,3 @@ features = [
 
 [dev-dependencies]
 semver = "1"
-tempfile = "3"

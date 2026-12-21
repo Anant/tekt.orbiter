@@ -9,6 +9,7 @@ const deny = readFileSync(new URL('../deny.toml', import.meta.url), 'utf8');
 const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
 const licenses = readdirSync(new URL('../THIRD_PARTY_LICENSES', import.meta.url));
+const tauri = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
 
 test('Orbiter stays BSL 1.1 and NOTICE keeps the Anant attribution', () => {
   assert.match(license, /Business Source License 1.1/);
@@ -63,6 +64,26 @@ test('cargo-deny is configured and CI runs it', () => {
   assert.match(deny, /ignore = true/);
   assert.match(ci, /cargo deny --manifest-path src-tauri\/Cargo.toml check/);
   assert.match(ci, /cargo-deny/);
+});
+
+test('native desktop installers bundle LICENSE, NOTICE, and THIRD_PARTY_LICENSES', () => {
+  const resources = tauri.bundle?.resources;
+  assert.equal(resources && typeof resources === 'object' && !Array.isArray(resources), true);
+  assert.equal(resources['../LICENSE'], 'LICENSE');
+  assert.equal(resources['../NOTICE'], 'NOTICE');
+  const licenseDir = resources['../THIRD_PARTY_LICENSES/']
+    ?? resources['../THIRD_PARTY_LICENSES']
+    ?? resources['../THIRD_PARTY_LICENSES/*']
+    ?? resources['../THIRD_PARTY_LICENSES/**/*'];
+  assert.equal(typeof licenseDir, 'string');
+  assert.match(licenseDir, /^THIRD_PARTY_LICENSES\/?$/);
+  assert.equal(existsSync(new URL('../LICENSE', import.meta.url)), true);
+  assert.equal(existsSync(new URL('../NOTICE', import.meta.url)), true);
+  assert.equal(existsSync(new URL('../THIRD_PARTY_LICENSES', import.meta.url)), true);
+  for (const dest of Object.values(resources)) {
+    assert.equal(String(dest).includes('_up_'), false, dest);
+    assert.equal(String(dest).startsWith('../'), false, dest);
+  }
 });
 
 test('About shows third-party attribution', () => {

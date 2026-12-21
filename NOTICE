@@ -113,7 +113,8 @@ src-tauri/Cargo.lock. cargo-deny (deny.toml) checks the graph in CI.
 
 Notable crates:
 
-tauri, wry, tao, rusqlite, serde, serde_json, reqwest, rustls
+tauri, wry, tao, rusqlite, serde, serde_json, reqwest, rustls, tokio, keyring,
+linux-keyutils, tempfile
 Most of the graph is MIT OR Apache-2.0. THIRD_PARTY_LICENSES/tauri-MIT.txt
 and THIRD_PARTY_LICENSES/Apache-2.0.txt apply.
 
