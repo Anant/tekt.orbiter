@@ -667,6 +667,9 @@ fn voice_reply(
             };
             if stop {
                 voice.stop(crate::session::StopReason::Hotkey);
+                if let Some(models) = app.try_state::<crate::model_clients::InFlight>() {
+                    models.cancel_all();
+                }
             }
             json(
                 200,

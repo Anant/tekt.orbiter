@@ -87,6 +87,9 @@ impl VoiceHost {
             if let Some(state) = host.try_state::<VoiceHost>() {
                 // Stop first. Emitting UI is not allowed to delay the cancel.
                 state.stop(StopReason::KillSwitch);
+                if let Some(models) = host.try_state::<crate::model_clients::InFlight>() {
+                    models.cancel_all();
+                }
                 let status = state.status();
                 let emit_app = host.clone();
                 let _ = std::thread::Builder::new()
@@ -204,6 +207,9 @@ pub fn voice_status(host: tauri::State<VoiceHost>) -> VoiceStatus {
 #[tauri::command]
 pub fn voice_stop(host: tauri::State<VoiceHost>, app: AppHandle) -> VoiceStatus {
     host.stop(StopReason::Indicator);
+    if let Some(models) = app.try_state::<crate::model_clients::InFlight>() {
+        models.cancel_all();
+    }
     let status = host.status();
     let _ = app.emit("voice-status", status.clone());
     status
@@ -220,6 +226,11 @@ pub fn set_microphone_consent(
     } else {
         MicConsent::Denied
     });
+    if !granted {
+        if let Some(models) = app.try_state::<crate::model_clients::InFlight>() {
+            models.cancel_all();
+        }
+    }
     let status = host.status();
     let _ = app.emit("voice-status", status.clone());
     status

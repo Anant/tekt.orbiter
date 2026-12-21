@@ -8,6 +8,7 @@ mod index;
 mod install_page;
 mod link_browser;
 mod mcp;
+mod model_clients;
 mod os;
 mod paths;
 mod providers;
@@ -982,6 +983,7 @@ fn desktop() {
             }
             app.manage(CapabilityState(Mutex::new(caps)));
             app.manage(SummonState(AtomicBool::new(false)));
+            app.manage(model_clients::InFlight::default());
             app.state::<voice_host::VoiceHost>()
                 .arm_kill_switch(app.handle().clone());
             #[cfg(target_os = "linux")]
@@ -995,7 +997,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, update_manifest::fetch_update_manifest, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, update_manifest::fetch_update_manifest, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {
