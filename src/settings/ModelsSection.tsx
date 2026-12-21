@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { allowsGuide, choices, usePreview, vendors, type Choice, type Task } from './voice-preview';
 import type { KeyVendor } from './voice-contract';
 import './voice-models.css';
@@ -35,6 +35,7 @@ function Picker({ task }: { task: Task }) {
   const options = guide ? choices.filter(allowsGuide) : choices;
   const [pending, setPending] = useState<Choice | null>(null);
   const [result, setResult] = useState<{ revision: number; message: string }>();
+  const testSeq = useRef(0);
   const current = api.selected[task];
   const label = guide ? 'Guide' : 'Voice commands';
   return <div className="setting vm-picker">
@@ -60,9 +61,16 @@ function Picker({ task }: { task: Task }) {
       }}>Confirm {pending.recipient}</button>
     </div> : current && <div className="vm-line">
       <button type="button" className="outline-button" onClick={() => {
+        const revision = api.keyRevision;
+        const selection = current.label;
+        const started = ++testSeq.current;
+        const apply = (message: string) => {
+          if (testSeq.current !== started || api.keyRevision !== revision || api.selected[task]?.label !== selection) return;
+          setResult({ revision, message });
+        };
         const message = api.model_test(task);
-        if (typeof message === 'string') setResult({ revision: api.keyRevision, message });
-        else void message.then(text => setResult({ revision: api.keyRevision, message: text }));
+        if (typeof message === 'string') apply(message);
+        else void message.then(apply);
       }}>Test (sends one short request)</button>
       <span role="status">{result?.revision === api.keyRevision && result.message}</span>
     </div>}

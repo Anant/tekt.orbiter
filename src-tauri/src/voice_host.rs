@@ -74,6 +74,8 @@ pub struct VoiceHost {
     last_error: Arc<Mutex<Option<String>>>,
     /// The final text of the last finished capture, held in memory only for the ready flash.
     transcript: Arc<Mutex<Option<(SessionId, String)>>>,
+    /// Serializes store reads with applying them, so a slower refresh cannot restore an older row.
+    refresh: Mutex<()>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -136,6 +138,7 @@ impl VoiceHost {
             kill_armed: Mutex::new(false),
             last_error: Arc::new(Mutex::new(None)),
             transcript: Arc::new(Mutex::new(None)),
+            refresh: Mutex::new(()),
         }
     }
 
@@ -566,6 +569,24 @@ fn status_of(
     }
 }
 
+/// Paired callers may stop voice and read phase. Speech stays on this machine:
+/// the transcript, the failure text, and any stop reason that quoted what was said.
+pub fn without_speech(mut status: VoiceStatus) -> VoiceStatus {
+    status.transcript = None;
+    status.error = None;
+    let scrub = |reason: StopReason| match reason {
+        StopReason::Failed(_) => {
+            StopReason::Failed("Voice could not finish that utterance.".into())
+        }
+        other => other,
+    };
+    status.last_stop = status.last_stop.map(scrub);
+    if let Some((id, reason)) = status.snapshot.last_stop {
+        status.snapshot.last_stop = Some((id, scrub(reason)));
+    }
+    status
+}
+
 struct Silent;
 
 impl Link for Silent {
@@ -630,6 +651,9 @@ pub fn refresh_from_store(app: &AppHandle) {
     let Some(db) = app.try_state::<crate::Database>() else {
         return;
     };
+    // Hold this across the read and the apply. Releasing after the read lets a later
+    // disable land first, then this older enabled snapshot turns the microphone back on.
+    let _refresh = lock(&host.refresh);
     let voice =
         db.0.lock()
             .ok()
@@ -712,6 +736,9 @@ fn dispatch_transcript(
                 text,
                 &crate::voice::intent::CurrentIndex { conn: &conn },
             );
+            if session.token.is_cancelled() || !controller.is_live(session) {
+                return Err(STOPPED_DELIVERY.into());
+            }
             publish_outcome(app, outcome)
         }
     }
@@ -773,6 +800,9 @@ fn classify_unresolved(
     let index = crate::voice::intent::CurrentIndex { conn: &conn };
     let routed =
         crate::voice::route::route(text, &settings, &index, Some(&classifier), &session.token);
+    if session.token.is_cancelled() || !controller.is_live(session) {
+        return Err(STOPPED_DELIVERY.into());
+    }
     publish_routed(app, routed)
 }
 
@@ -1279,5 +1309,33 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         assert_eq!(host.controller.snapshot().active, None);
         assert_eq!(kill.forwarded().len(), 4);
+    }
+
+    #[test]
+    fn paired_status_drops_speech_and_keeps_the_stop() {
+        let host = granted(Arc::new(EchoStt));
+        host.controller
+            .begin(SessionKind::VoiceSearch)
+            .expect("session");
+        host.stop(StopReason::Failed(
+            "'my private diagnosis' is not a known service.".into(),
+        ));
+        host.set_error("'my private diagnosis' is not a known service.");
+        let shown = host.status();
+        assert!(shown
+            .error
+            .as_deref()
+            .is_some_and(|line| line.contains("private diagnosis")));
+        let paired = without_speech(shown);
+        assert_eq!(paired.transcript, None);
+        assert_eq!(paired.error, None);
+        assert_eq!(
+            paired.last_stop,
+            Some(StopReason::Failed(
+                "Voice could not finish that utterance.".into()
+            ))
+        );
+        let json = serde_json::to_string(&paired).unwrap();
+        assert!(!json.contains("private diagnosis"), "{json}");
     }
 }

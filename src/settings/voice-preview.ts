@@ -194,15 +194,17 @@ function createNativePreview() {
     await reloadLines();
     try {
       const catalog = await invoke<{ models?: { id?: string; installed?: boolean }[] }>('stt_models');
-      for (const model of catalog.models ?? []) {
-        if (model.installed && (model.id === 'moonshine-tiny-en' || model.id === 'parakeet-tdt-0.6b')) {
-          progress.set(model.id, 100);
-        }
+      const installed = new Set((catalog.models ?? []).filter(model => model.installed).map(model => model.id));
+      for (const id of ['moonshine-tiny-en', 'parakeet-tdt-0.6b'] as LocalSttModel[]) {
+        const current = progress.get(id);
+        if (installed.has(id)) progress.set(id, 100);
+        else if (current == null || current >= 100) progress.delete(id);
       }
     } catch { /* Downloads stay unmarked. */ }
     for (const vendor of Object.keys(vendors) as KeyVendor[]) {
       try {
         if (await invoke<boolean>('model_key_present', { vendor })) keys.add(vendor);
+        else keys.delete(vendor);
       } catch { /* A missing keychain read is not a saved key. */ }
     }
     try {
@@ -222,14 +224,22 @@ function createNativePreview() {
       return message ? `Failed · ${message}` : 'Failed';
     }
   }
+  let writes = Promise.resolve();
+  function enqueue<T>(work: () => Promise<T>) {
+    const run = writes.then(work, work);
+    writes = run.then(() => undefined, () => undefined);
+    return run;
+  }
   async function save(patch: Partial<Omit<VoiceSettings, 'consent'>>) {
-    const next = sanitizeVoiceSettings({ ...voice, ...patch, consent: voice.consent });
-    if (patch.enabled && !voice.consent) return;
-    if (patch.guide && !guideReady()) return;
-    const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: next }));
-    voice = saved;
-    await reloadLines();
-    commit();
+    return enqueue(async () => {
+      const next = sanitizeVoiceSettings({ ...voice, ...patch, consent: voice.consent });
+      if (patch.enabled && !voice.consent) return;
+      if (patch.guide && !guideReady()) return;
+      const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: next }));
+      voice = saved;
+      await reloadLines();
+      commit();
+    });
   }
   function guideReady() {
     const choice = selected.guide;
@@ -237,22 +247,26 @@ function createNativePreview() {
     return !!choice && allowsGuide(choice) && !!id && models.guide?.confirmed_recipient === id;
   }
   async function consent(granted: boolean) {
-    voice = sanitizeVoiceSettings(await invoke('voice_consent_set', { granted }));
-    if (!granted) input = { ...input, push: false };
+    await enqueue(async () => {
+      voice = sanitizeVoiceSettings(await invoke('voice_consent_set', { granted }));
+      if (!granted) input = { ...input, push: false };
+    });
     await save(granted ? { enabled: true } : { enabled: false, guide: false, dictation: false, stt: { ...voice.stt, engine: 'none', confirmed_recipient: null } });
   }
   async function select(task: Task, choice: Choice | null) {
     if (choice && (!choices.includes(choice) || (task === 'guide' && !allowsGuide(choice)))) return;
     const selection = choice ? confirmed(choice) : null;
     if (choice && !selection) return;
-    const next = sanitizeModelSettings({ ...models, [task]: selection });
-    await invoke('voice_settings_save', { settings: { ...voice, models: next } });
-    rememberModels(next);
+    await enqueue(async () => {
+      const next = sanitizeModelSettings({ ...models, [task]: selection });
+      await invoke('voice_settings_save', { settings: { ...voice, models: next } });
+      rememberModels(next);
+      if (task !== 'guide') {
+        await reloadLines();
+        commit();
+      }
+    });
     if (task === 'guide') await save({ guide: false });
-    else {
-      await reloadLines();
-      commit();
-    }
   }
   async function download(id: LocalSttModel) {
     if (progress.has(id) && progress.get(id)! < 100) return;
@@ -278,10 +292,17 @@ function createNativePreview() {
   async function discard(id: LocalSttModel) {
     const percent = progress.get(id);
     try {
-      if (percent != null && percent < 100) await invoke('stt_model_cancel', { id });
-      else await invoke('stt_model_remove', { id });
+      if (percent != null && percent < 100) {
+        await invoke('stt_model_cancel', { id });
+        const catalog = await invoke<{ models?: { id?: string; installed?: boolean }[] }>('stt_models');
+        const installed = (catalog.models ?? []).some(model => model.id === id && model.installed);
+        if (installed) progress.set(id, 100);
+        else progress.delete(id);
+      } else {
+        await invoke('stt_model_remove', { id });
+        progress.delete(id);
+      }
     } catch { /* The row stays until the next catalog read. */ }
-    progress.delete(id);
     publish();
   }
   async function setKey(vendor: KeyVendor, secret: string | null) {

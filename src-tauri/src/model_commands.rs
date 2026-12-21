@@ -15,7 +15,7 @@ use crate::voice_settings::{self, ModelSettings, SttEngine, VoiceSettings, STT_O
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::State;
+use tauri::{Manager, State};
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported {
@@ -77,6 +77,12 @@ pub fn voice_consent_set(
         voice_settings::set_consent(&conn, granted, voice_settings::now_ms())?
     };
     crate::voice_host::refresh_from_store(&app);
+    if !granted {
+        if let Some(host) = app.try_state::<crate::voice_host::VoiceHost>() {
+            host.set_consent(crate::voice::consent::MicConsent::Denied);
+            host.disarm_kill_switch();
+        }
+    }
     Ok(saved)
 }
 

@@ -852,7 +852,11 @@ export default function App() {
   };
   openVoiceUrl.current=(url)=>{
     const item=dataRef.current.items.find(row=>row.url===url);
-    void openLink(url,item?.provider||'');
+    void (async()=>{
+      if(await openLink(url,item?.provider||'') && item && item.type!=='project'){
+        updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
+      }
+    })();
   };
   const launchPrimed=async(provider:{id:string;url:string})=>{
     const decision=decidePrime({provider:provider.id,url:provider.url,prompt:launchPrompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
