@@ -2652,6 +2652,7 @@ name = "orbit"
 version = "0.3.0-alpha.6.dev"
 dependencies = [
  "dunce",
+ "libc",
  "open",
  "reqwest",
  "rfd",
@@ -2669,6 +2670,7 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "url",
+ "x11rb",
 ]
 
 [[package]]

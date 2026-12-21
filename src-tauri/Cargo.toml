@@ -27,6 +27,10 @@ tauri-plugin-process = "2.4.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+x11rb = { version = "0.13", default-features = false, features = ["xtest", "record"] }
+
 [dev-dependencies]
 semver = "1"
 tempfile = "3"
