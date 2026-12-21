@@ -214,7 +214,7 @@ fn normalize_code(token: &str) -> Result<String, PttError> {
     if trimmed.eq_ignore_ascii_case("space") {
         return Ok("Space".into());
     }
-    if trimmed.len() >= 4 && trimmed[..3].eq_ignore_ascii_case("key") {
+    if trimmed.len() >= 4 && trimmed.as_bytes()[..3].eq_ignore_ascii_case(b"key") {
         let letter = trimmed.chars().nth(3).unwrap_or(' ');
         if trimmed.len() == 4 && letter.is_ascii_alphabetic() {
             return Ok(format!("Key{}", letter.to_ascii_uppercase()));
