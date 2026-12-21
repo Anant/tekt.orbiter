@@ -1,12 +1,20 @@
-//! macOS adapters. Skeleton for #209: the capability table is real, the adapters are not built
-//! yet, so every row says which mechanism will back it and what to use meanwhile.
+//! macOS adapters for Phase 1A (`AudioIn`, `Hotkey`, `Focus`, `TextInput`, `KillSwitch`) and
+//! capability reporting.
 //!
-//! Planned: Core Audio (`AVAudioEngine` input node) behind the microphone TCC prompt and a usage
-//! string; a Carbon hot key for the chord; a listen-only `CGEventTap` for release and for the
-//! Esc-Esc kill switch, which needs Input Monitoring and is never an active tap that could swallow
-//! a key; Accessibility for insertion; ScreenCaptureKit in Phase 1B.
+//! Backends: CoreAudio AudioQueue (`AudioToolbox`) for 16 kHz mono capture (microphone TCC consent;
+//! persistent grants require Apple signing, #162); listen-only `CGEventTap` for global chords with
+//! key-up and for the Esc-Esc kill switch (Input Monitoring consent; never swallows keys);
+//! Accessibility (`AXUIElement`) + `proc_pidpath` for focus; `CGEventKeyboardSetUnicodeString` +
+//! `IsSecureEventInputEnabled` for insertion; ScreenCaptureKit in Phase 1B.
 
-use super::{Capabilities, CapabilityStatus as S};
+pub mod audio;
+pub mod focus;
+pub mod hotkey;
+pub mod keys;
+pub mod kill_switch;
+pub mod text_input;
+
+use super::{AudioIn, Capabilities, CapabilityStatus as S, Focus, Hotkey, KillSwitch, TextInput};
 
 pub fn report() -> Option<Capabilities> {
     cfg!(target_os = "macos").then(capabilities)
@@ -17,30 +25,59 @@ pub fn guide_overlay() -> Option<Box<dyn super::GuideOverlay>> {
     cfg!(target_os = "macos").then(|| Box::new(super::UnsupportedGuideOverlay) as _)
 }
 
+pub fn audio_in() -> Option<Box<dyn AudioIn>> {
+    cfg!(target_os = "macos").then(|| Box::new(audio::MacAudioIn::new()) as Box<dyn AudioIn>)
+}
+
+pub fn hotkey() -> Option<Box<dyn Hotkey>> {
+    cfg!(target_os = "macos").then(|| Box::new(hotkey::MacHotkey::new()) as Box<dyn Hotkey>)
+}
+
+pub fn focus() -> Option<Box<dyn Focus>> {
+    cfg!(target_os = "macos").then(|| Box::new(focus::MacFocus::new()) as Box<dyn Focus>)
+}
+
+pub fn text_input() -> Option<Box<dyn TextInput>> {
+    cfg!(target_os = "macos")
+        .then(|| Box::new(text_input::MacTextInput::new()) as Box<dyn TextInput>)
+}
+
+pub fn kill_switch() -> Option<Box<dyn KillSwitch>> {
+    cfg!(target_os = "macos")
+        .then(|| Box::new(kill_switch::MacKillSwitch::new()) as Box<dyn KillSwitch>)
+}
+
 pub fn capabilities() -> Capabilities {
-    const NOT_YET: &str = "the macOS adapter is not built yet";
     Capabilities {
         os: "macos",
         session: "native",
-        audio_in: S::unsupported(NOT_YET, "Core Audio, microphone consent", "typed Find"),
-        hotkey: S::unsupported(
-            NOT_YET,
-            "Carbon RegisterEventHotKey",
+        audio_in: S::unknown(
+            "checked when listening starts (persistent TCC consent requires Apple signing #162)",
+            "Core Audio, microphone consent",
+            "typed Find",
+        ),
+        hotkey: S::unknown(
+            "checked when a chord is registered",
+            "listen-only CGEventTap, Input Monitoring consent",
             "the Orbiter window's own shortcut",
         ),
-        hotkey_release: S::unsupported(
-            NOT_YET,
+        hotkey_release: S::unknown(
+            "checked when a chord is registered",
             "listen-only CGEventTap, Input Monitoring consent",
             "press once to start listening, again to stop",
         ),
-        text_input: S::unsupported(NOT_YET, "Accessibility (AXUIElement)", "copy to clipboard"),
-        focus: S::unsupported(
-            NOT_YET,
-            "NSWorkspace frontmostApplication",
+        text_input: S::unknown(
+            "checked when dictation inserts",
+            "Accessibility (AXUIElement) + CGEvent Unicode",
             "copy to clipboard",
         ),
-        kill_switch: S::unsupported(
-            NOT_YET,
+        focus: S::unknown(
+            "checked when dictation starts",
+            "Accessibility (AXUIElement) + proc_pidpath",
+            "copy to clipboard",
+        ),
+        kill_switch: S::unknown(
+            "checked when the kill switch is armed",
             "listen-only CGEventTap, Input Monitoring consent",
             "the stop hotkey or the indicator",
         ),
@@ -49,5 +86,25 @@ pub fn capabilities() -> Capabilities {
             "ScreenCaptureKit, screen-recording consent",
             "none needed in Phase 1A",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::os::CapabilityState;
+
+    #[test]
+    fn macos_capabilities_report_runtime_checked_phase_1a_and_unsupported_capture() {
+        let caps = capabilities();
+        assert_eq!(caps.os, "macos");
+        assert_eq!(caps.session, "native");
+        assert_eq!(caps.audio_in.state, CapabilityState::Unknown);
+        assert_eq!(caps.hotkey.state, CapabilityState::Unknown);
+        assert_eq!(caps.hotkey_release.state, CapabilityState::Unknown);
+        assert_eq!(caps.text_input.state, CapabilityState::Unknown);
+        assert_eq!(caps.focus.state, CapabilityState::Unknown);
+        assert_eq!(caps.kill_switch.state, CapabilityState::Unknown);
+        assert_eq!(caps.capture.state, CapabilityState::Unsupported);
     }
 }

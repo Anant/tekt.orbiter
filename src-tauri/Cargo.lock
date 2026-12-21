@@ -2819,6 +2819,7 @@ dependencies = [
  "cpal",
  "dunce",
  "keyring",
+ "libc",
  "open",
  "reqwest",
  "rfd",
@@ -2837,6 +2838,7 @@ dependencies = [
  "tiny_http",
  "tokio",
  "url",
+ "x11rb",
 ]
 
 [[package]]
