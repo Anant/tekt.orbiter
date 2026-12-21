@@ -122,6 +122,11 @@ preferences:
     title: Connection
     note: "Check and repair writes Claude Desktop only, after a timestamped backup. Other clients are copy-only."
     controls: [Check and repair, Copy connection JSON, Copy MCP URL]
+  - id: ai-models
+    tab: Setup
+    title: AI Models
+    note: "L0 placeholder. After Agents / MCP. Separate Voice commands (default Off / keywords only) and Guide (default Off; vision only; signed-in CLI refused). API keys for Anthropic, OpenAI and OpenRouter live in the OS keychain. Lane A2 fills the controls. #284 will move this section onto the Connect tab."
+    controls: []
   - id: providers
     tab: Work
     title: Providers
@@ -136,6 +141,11 @@ preferences:
     title: Appearance
     controls: [3D robot]
     note: "What Orbiter does, and the robot."
+  - id: voice
+    tab: More
+    title: Voice
+    note: "L0 placeholder, at most 6 rows once filled. Enable voice, consent, microphone, push to talk, dictation, Guide. Everything off by default. Lane A2 fills the controls. #284 will place this between Pill & Robot and Opening Chats on the Preferences tab."
+    controls: []
   - id: behavior
     tab: More
     title: Behavior

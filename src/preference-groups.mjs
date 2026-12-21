@@ -27,6 +27,11 @@ export const groups = [
     ],
   },
   {
+    id: 'ai-models',
+    title: 'AI Models',
+    controls: [],
+  },
+  {
     id: 'providers',
     title: 'Providers',
     controls: [
@@ -52,6 +57,11 @@ export const groups = [
     controls: [
       { id: 'robot', label: '3D robot' },
     ],
+  },
+  {
+    id: 'voice',
+    title: 'Voice',
+    controls: [],
   },
   {
     id: 'behavior',
@@ -82,9 +92,9 @@ export const groups = [
 
 /** Three tabs fit the open panel. The sections inside stay in setup order. */
 export const settingsTabs = [
-  { id: 'setup', title: 'Setup', sections: ['pairing', 'connection'] },
+  { id: 'setup', title: 'Setup', sections: ['pairing', 'connection', 'ai-models'] },
   { id: 'work', title: 'Work', sections: ['providers', 'sync'] },
-  { id: 'more', title: 'More', sections: ['appearance', 'behavior', 'advanced', 'about'] },
+  { id: 'more', title: 'More', sections: ['appearance', 'voice', 'behavior', 'advanced', 'about'] },
 ];
 
 export function settingsSectionOrder() {
