@@ -14,10 +14,12 @@ export function devReleaseAction(candidateVersion, currentVersion) {
 }
 
 function ghCli(args) {
-  if (args.includes('--json')) {
-    return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  }
-  execFileSync('gh', args, { stdio: 'inherit' });
+  // The workflow captures this process's stdout as the single word publish or skip.
+  // `gh release view` and `gh release download` both write to stdout, so inherit
+  // would make $action something other than those words and silently skip the matrix.
+  const output = execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  if (args.includes('--json')) return output;
+  if (output) process.stderr.write(output);
   return 0;
 }
 
