@@ -7,6 +7,7 @@ export const VOICE_COMMANDS = [
   'voice_settings_save',
   'voice_consent_set',
   'model_list',
+  'model_verify_key',
   'model_test',
   'disclosure_lines',
   'stt_models',
@@ -27,7 +28,9 @@ export const routerSttRecipient = (model: RouterSttModel) => 'stt:openrouter:ope
 export type LocalSttModel = 'moonshine-tiny-en' | 'parakeet-tdt-0.6b';
 export type Billing = 'subscription' | 'local' | 'own_api_key';
 export type LocalApi = 'ollama' | 'openai_compatible';
-export type KeyVendor = 'anthropic' | 'openai' | 'openrouter';
+const VENDORS = ['anthropic', 'openai', 'openai-responses', 'deepseek-chat', 'openrouter'] as const;
+export type KeyVendor = typeof VENDORS[number];
+export const isKeyVendor = (value: unknown): value is KeyVendor => VENDORS.some(vendor => vendor === value);
 
 export type ConsentRecord = { version: number; at: number };
 
@@ -78,7 +81,6 @@ export const DEFAULT_LANGUAGE = 'en';
 const LOCAL_MODELS: readonly LocalSttModel[] = ['moonshine-tiny-en', 'parakeet-tdt-0.6b'];
 const ENGINES: readonly SttEngine[] = ['none', 'local', 'openai', 'openrouter'];
 const BILLINGS: readonly Billing[] = ['subscription', 'local', 'own_api_key'];
-const VENDORS: readonly KeyVendor[] = ['anthropic', 'openai', 'openrouter'];
 const LOCAL_APIS: readonly LocalApi[] = ['ollama', 'openai_compatible'];
 
 export const defaultSttSettings = (): SttSettings => ({
@@ -185,8 +187,8 @@ function sanitizePath(raw: unknown): ModelPath | null {
     return { kind: 'local_model', endpoint: obj.endpoint, api: obj.api as LocalApi, model: obj.model };
   }
   if (obj.kind === 'own_key') {
-    if (!VENDORS.includes(obj.vendor as KeyVendor) || typeof obj.model !== 'string') return null;
-    return { kind: 'own_key', vendor: obj.vendor as KeyVendor, model: obj.model };
+    if (!isKeyVendor(obj.vendor) || typeof obj.model !== 'string') return null;
+    return { kind: 'own_key', vendor: obj.vendor, model: obj.model };
   }
   return null;
 }
@@ -224,6 +226,8 @@ export function sanitizeSelection(raw: unknown): Selection | null {
 const KEY_HOSTS: Record<KeyVendor, string> = {
   anthropic: 'api.anthropic.com',
   openai: 'api.openai.com',
+  'openai-responses': 'api.openai.com',
+  'deepseek-chat': 'api.deepseek.com',
   openrouter: 'openrouter.ai',
 };
 
@@ -286,6 +290,7 @@ export function createVoiceContractMock(initial?: { voice?: unknown; models?: un
         return state.voice;
       case 'model_list':
         return { intent: state.models.intent, guide: state.models.guide, keys: [] };
+      case 'model_verify_key':
       case 'model_test':
       case 'disclosure_lines':
       case 'stt_models':

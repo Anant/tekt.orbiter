@@ -7,11 +7,11 @@ import {
   type VoiceCommand, type VoiceContractMock, type VoiceSettings,
 } from './voice-contract';
 
-export const vendors = { anthropic: 'Anthropic', openai: 'OpenAI', openrouter: 'OpenRouter' };
+export const vendors = { anthropic: 'Anthropic', openai: 'OpenAI', 'openai-responses': 'OpenAI Responses', 'deepseek-chat': 'DeepSeek', openrouter: 'OpenRouter' };
 export const engines = { none: 'Off', local: 'This device', openai: 'OpenAI (with my key)', openrouter: 'OpenRouter (with my key)' };
 
 export type Choice = { label: string; recipient: string; vision: boolean; selection: Selection };
-const nonChat = /(?:^|[-_/:.])(?:whisper|tts|embeddings?|moderation|dall-e|gpt-image|transcribe|realtime|sora|babbage|davinci)(?=$|[-_/:.])|:batch(?:$|:)/i;
+const nonChat = /(?:^|[-_/:.])(?:audio|whisper|tts|embeddings?|moderation|dall-e|gpt-image|transcribe|realtime|sora|babbage|davinci)(?=$|[-_/:.])|:batch(?:$|:)/i;
 
 function supportsVision(model: string) {
   const name = model.split('/').pop() ?? '';
@@ -19,7 +19,7 @@ function supportsVision(model: string) {
 }
 
 const keyed = (vendor: KeyVendor, model: string): Choice => ({
-  label: vendors[vendor] + ' · ' + model + ' (my key)', recipient: vendors[vendor], vision: supportsVision(model),
+  label: vendors[vendor] + ' · ' + model + ' (my key)', recipient: vendors[vendor], vision: vendor !== 'deepseek-chat' && supportsVision(model),
   selection: { path: { kind: 'own_key', vendor, model }, billing: 'own_api_key' },
 });
 export const choices: Choice[] = [
@@ -32,7 +32,9 @@ export const choices: Choice[] = [
   ...['anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5',
     'openai/gpt-5.6-luna', 'google/gemini-3.8-flash', 'x-ai/grok-4.7',
     'deepseek/deepseek-v4.1-flash-1214'].map(model => keyed('openrouter', model)),
-  ...['gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini'].map(model => keyed('openai', model)),
+  ...(['openai', 'openai-responses'] as const).flatMap(vendor =>
+    ['gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini'].map(model => keyed(vendor, model))),
+  ...['deepseek-chat', 'deepseek-reasoner'].map(model => keyed('deepseek-chat', model)),
   ...['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5'].map(model => keyed('anthropic', model)),
 ];
 export const allowsGuide = (choice: Choice) => choice.vision && choice.selection.path.kind !== 'signed_in_cli';
@@ -120,6 +122,15 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
   }
 
   // Project only known fields. Never retain the provider reply text or arbitrary DTO properties.
+  async function model_verify_key(vendor: KeyVendor) {
+    try {
+      const result = await request<{ verified: boolean; model_count: number; message: string }>('model_verify_key', { vendor });
+      return result.verified ? '✓ Verified · ' + result.model_count + ' models' : safeText(result.message);
+    } catch {
+      return 'Could not verify the saved key.';
+    }
+  }
+
   async function model_list(vendor: KeyVendor) {
     const start = Date.now();
     try {
@@ -150,7 +161,7 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
       return 'Failed · ' + formatModelError(error);
     }
   }
-  return { options, calls, restore, restoreConfirmed, addCustom, model_list, model_test };
+  return { options, calls, restore, restoreConfirmed, addCustom, model_list, model_verify_key, model_test };
 }
 
 type WorkspaceListener = (voice: VoiceSettings, models: ModelSettings) => void;

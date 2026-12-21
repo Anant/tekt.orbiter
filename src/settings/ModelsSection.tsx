@@ -12,13 +12,18 @@ export function submitKey(input: HTMLInputElement, save: (value: string) => void
 function VendorModels({ vendor }: { vendor: KeyVendor }) {
   const api = usePreview();
   const [status, setStatus] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState<'verify' | 'list' | null>(null);
   return <div>
-    <button type="button" className="outline-button" disabled={loading || !api.native} onClick={async () => {
-      setLoading(true);
+    <button type="button" className="outline-button" disabled={loading !== null || !api.native} onClick={async () => {
+      setLoading('verify');
+      setStatus(await api.model_verify_key(vendor));
+      setLoading(null);
+    }}>{loading === 'verify' ? 'Verifying…' : 'Verify key'}</button>
+    <button type="button" className="outline-button" disabled={loading !== null || !api.native} onClick={async () => {
+      setLoading('list');
       setStatus(await api.model_list(vendor));
-      setLoading(false);
-    }}>{loading ? 'Loading…' : 'Load live models'}</button>
+      setLoading(null);
+    }}>{loading === 'list' ? 'Loading…' : 'Load live models'}</button>
     <form className="vm-line" onSubmit={event => {
       event.preventDefault();
       const input = event.currentTarget.elements.namedItem('model') as HTMLInputElement;
@@ -84,7 +89,7 @@ function KeyRow({ vendor }: { vendor: KeyVendor }) {
         }}>Remove</button>}
       </div>
     </form>
-    {saved && <VendorModels vendor={vendor} />}
+    {saved && <VendorModels key={api.keyRevision} vendor={vendor} />}
   </div>;
 }
 

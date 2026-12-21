@@ -7,7 +7,7 @@ import { keptDefaultBrowser, keptProviderBrowsers } from './default-browser.mjs'
 import { keptConsent } from './voice-ui.mjs';
 import { keptReleaseChannel } from './updates.mjs';
 import { PORTS, canonical, previewCaption, sourceCaption, stickBackend, watchChanges } from './workspace.mjs';
-import { defaultVoiceSettings as defaultVoice, sanitizeSttSettings, type ModelSettings, type Selection, type VoiceSettings } from './settings/voice-contract.ts';
+import { defaultVoiceSettings as defaultVoice, isKeyVendor, sanitizeSttSettings, type ModelSettings, type Selection, type VoiceSettings } from './settings/voice-contract.ts';
 export type Data = { items: Item[]; settings: Settings };
 const fresh = appSettings(undefined);
 const defaultModels = (): ModelSettings => ({ intent: null, guide: null });
@@ -44,7 +44,7 @@ function keptSelection(raw: unknown): Selection | null {
     }
     return { path: { kind: 'signed_in_cli', provider: path.provider }, billing, confirmed_recipient: keptText(value.confirmed_recipient, 200) };
   }
-  if (path.kind === 'own_key' && billing === 'own_api_key' && (path.vendor === 'anthropic' || path.vendor === 'openai' || path.vendor === 'openrouter') && typeof path.model === 'string') {
+  if (path.kind === 'own_key' && billing === 'own_api_key' && isKeyVendor(path.vendor) && typeof path.model === 'string') {
     return { path: { kind: 'own_key', vendor: path.vendor, model: path.model }, billing, confirmed_recipient: keptText(value.confirmed_recipient, 200) };
   }
   if (path.kind === 'local_model' && billing === 'local' && (path.api === 'ollama' || path.api === 'openai_compatible') && typeof path.endpoint === 'string' && typeof path.model === 'string') {

@@ -88,8 +88,8 @@ test('write-only keys clear synchronously, test fails closed without a key', asy
   await preview.select('intent', choice);
   assert.match(models(), /Test \(sends one short request\)/);
   assert.match(preview.model_test('intent'), /Failed/);
-  assert.equal(models().match(/type="password"/g).length, 3);
-  assert.equal(models().match(/Not set/g).length, 3);
+  assert.equal(models().match(/type="password"/g).length, 5);
+  assert.equal(models().match(/Not set/g).length, 5);
   for (const value of ['dummy-secret', 'another-secret']) {
     const input = { value };
     submitKey(input, secret => {
@@ -124,6 +124,7 @@ test('Freefall defaults stay first and explicit additions preserve saved models'
     'qwen3-vl:4b-instruct', 'qwen2.5vl', 'anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5',
     'anthropic/claude-opus-5.5', 'openai/gpt-5.6-luna', 'google/gemini-3.8-flash', 'x-ai/grok-4.7',
     'deepseek/deepseek-v4.1-flash-1214', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini',
+    'gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini', 'deepseek-chat', 'deepseek-reasoner',
     'claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5',
   ]);
   assert.doesNotMatch(JSON.stringify(choices), /gpt-4o|llava/i);
@@ -241,4 +242,30 @@ test('OpenRouter speech picker discloses the selected model and needs fresh conf
   }
   await preview.setKey('openrouter', null);
   assert.equal(preview.voice.stt.confirmed_recipient, null);
+});
+
+test('new key rows verify on demand and discover chat models per vendor', async () => {
+  const calls = [];
+  const tools = createModelTools(new Set(['openai-responses', 'deepseek-chat']), () => {}, async (command, args) => {
+    calls.push([command, args]);
+    if (command === 'model_verify_key') return { verified: true, model_count: 2 };
+    return { models: ['gpt-6-preview', 'text-embedding-3-large', 'gpt-audio'], key_present: true };
+  });
+  assert.match(models(), /OpenAI Responses API key.*DeepSeek API key/);
+  assert.deepEqual(calls, []);
+  for (const vendor of ['openai-responses', 'deepseek-chat']) {
+    preview.setKey(vendor, 'dummy');
+    assert.match(models(), /Verify key.*Load live models/);
+    preview.setKey(vendor, null);
+    assert.equal(await tools.model_verify_key(vendor), '✓ Verified · 2 models');
+    assert.deepEqual(calls.splice(0), [['model_verify_key', { vendor }]]);
+    await tools.model_list(vendor);
+    assert.deepEqual(calls.splice(0), [['model_list', { vendor }]]);
+    const options = tools.options.filter(c => c.selection.path.vendor === vendor);
+    assert.equal(options.at(-1).selection.path.model, 'gpt-6-preview');
+    assert.ok(options.every(c => allowsGuide(c) === (vendor === 'openai-responses')));
+    assert.ok(options.every(c => !/embedding|audio/.test(c.selection.path.model)));
+  }
+  const failed = createModelTools(new Set(), () => {}, async () => { throw Error('private-key'); });
+  assert.equal(await failed.model_verify_key('deepseek-chat'), 'Could not verify the saved key.');
 });

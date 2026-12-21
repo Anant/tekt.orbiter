@@ -2,7 +2,7 @@
 //!
 //! Three paths, each chosen explicitly with its billing named (principle 1):
 //! the user's signed-in CLI on their subscription (answer-only), a model on loopback,
-//! or the user's own API key read from the OS keychain (Anthropic, OpenAI or OpenRouter).
+//! or the user's own API key read from the OS keychain (Anthropic, OpenAI, DeepSeek or OpenRouter).
 //! A call goes to exactly the path selected; when that path is unavailable the call fails
 //! and says why. There is no second attempt anywhere in this module, on another path or
 //! another billing source.
@@ -30,6 +30,8 @@ pub const MAX_TIMEOUT_MS: u64 = 20_000;
 const MAX_UTTERANCE: usize = 2_000;
 const MAX_INTENTS: usize = 32;
 const MAX_REPLY_BYTES: usize = 256 * 1024;
+// Catalogs include metadata for hundreds of models, particularly on OpenRouter.
+const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
 const MAX_OUTPUT_TOKENS: u32 = 256;
 const KEYCHAIN_SERVICE: &str = "orbiter.model-key";
 /// Always allowed so a model can say nothing matched instead of guessing.
@@ -74,6 +76,10 @@ pub enum LocalApi {
 pub enum KeyVendor {
     Anthropic,
     Openai,
+    #[serde(rename = "openai-responses")]
+    OpenaiResponses,
+    #[serde(rename = "deepseek-chat")]
+    DeepseekChat,
     Openrouter,
 }
 
@@ -82,6 +88,8 @@ impl KeyVendor {
         match self {
             Self::Anthropic => "anthropic",
             Self::Openai => "openai",
+            Self::OpenaiResponses => "openai-responses",
+            Self::DeepseekChat => "deepseek-chat",
             Self::Openrouter => "openrouter",
         }
     }
@@ -89,6 +97,8 @@ impl KeyVendor {
         match self {
             Self::Anthropic => "Anthropic API",
             Self::Openai => "OpenAI API",
+            Self::OpenaiResponses => "OpenAI Responses API",
+            Self::DeepseekChat => "DeepSeek API",
             Self::Openrouter => "OpenRouter API",
         }
     }
@@ -97,13 +107,16 @@ impl KeyVendor {
         match self {
             Self::Anthropic => "https://api.anthropic.com/v1/messages",
             Self::Openai => "https://api.openai.com/v1/chat/completions",
+            Self::OpenaiResponses => "https://api.openai.com/v1/responses",
+            Self::DeepseekChat => "https://api.deepseek.com/v1/chat/completions",
             Self::Openrouter => "https://openrouter.ai/api/v1/chat/completions",
         }
     }
     pub fn host(self) -> &'static str {
         match self {
             Self::Anthropic => "api.anthropic.com",
-            Self::Openai => "api.openai.com",
+            Self::Openai | Self::OpenaiResponses => "api.openai.com",
+            Self::DeepseekChat => "api.deepseek.com",
             Self::Openrouter => "openrouter.ai",
         }
     }
@@ -112,7 +125,8 @@ impl KeyVendor {
         match self {
             // One page, the API maximum. A second page would be another request.
             Self::Anthropic => "https://api.anthropic.com/v1/models?limit=1000",
-            Self::Openai => "https://api.openai.com/v1/models",
+            Self::Openai | Self::OpenaiResponses => "https://api.openai.com/v1/models",
+            Self::DeepseekChat => "https://api.deepseek.com/v1/models",
             Self::Openrouter => "https://openrouter.ai/api/v1/models",
         }
     }
@@ -299,6 +313,17 @@ pub fn recipient(selection: &Selection) -> Result<Recipient, ModelError> {
 /// not fall through to a key or a local model.
 pub fn check_guide(selection: &Selection) -> Result<(), ModelError> {
     check_supported(selection)?;
+    if matches!(
+        selection.path,
+        ModelPath::OwnKey {
+            vendor: KeyVendor::DeepseekChat,
+            ..
+        }
+    ) {
+        return Err(ModelError::Unsupported(
+            "DeepSeek Chat does not support Guide images.".into(),
+        ));
+    }
     if matches!(selection.path, ModelPath::SignedInCli { .. }) {
         return Err(ModelError::Unsupported(
             "Guide does not use a signed-in CLI. Choose a local vision model or your own API key."
@@ -362,7 +387,9 @@ fn auth_headers(vendor: KeyVendor, key: String) -> Vec<(&'static str, String)> {
             ("x-api-key", key),
             ("anthropic-version", "2023-06-01".into()),
         ],
-        KeyVendor::Openai => vec![("authorization", format!("Bearer {key}"))],
+        KeyVendor::Openai | KeyVendor::OpenaiResponses | KeyVendor::DeepseekChat => {
+            vec![("authorization", format!("Bearer {key}"))]
+        }
         KeyVendor::Openrouter => vec![
             ("authorization", format!("Bearer {key}")),
             ("x-title", "Tekt Orbiter".into()),
@@ -385,7 +412,21 @@ pub async fn list_models(edges: &Edges<'_>, vendor: KeyVendor) -> Result<Vec<Str
         .map_err(|e| {
             ModelError::Unavailable(format!("{} could not be reached: {e}", vendor.host()))
         })?;
-    let value = json_reply(&reply, vendor.name())?;
+    // Never forward a models endpoint error body (it can echo credentials).
+    match reply.status {
+        401 | 403 => return Err(ModelError::InvalidKey),
+        200 => (),
+        status => {
+            return Err(ModelError::Provider(format!(
+                "Model listing failed (HTTP {status})"
+            )))
+        }
+    }
+    if reply.body.len() > MAX_CATALOG_BYTES {
+        return Err(ModelError::BadResponse("Model list too large.".into()));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&reply.body)
+        .map_err(|_| ModelError::BadResponse("Invalid model list JSON.".into()))?;
     let Some(data) = value.get("data").and_then(serde_json::Value::as_array) else {
         return Err(ModelError::BadResponse(format!(
             "The model list from {} did not include data.",
@@ -434,6 +475,7 @@ pub enum ModelError {
         expected: String,
         found: String,
     },
+    InvalidKey,
     NoKey(KeyVendor),
     Keychain(String),
     InvalidRequest(String),
@@ -453,6 +495,7 @@ impl ModelError {
             Self::Unsupported(_) => "unsupported",
             Self::Unavailable(_) => "unavailable",
             Self::BillingMismatch { .. } => "billing_mismatch",
+            Self::InvalidKey => "invalid_key",
             Self::NoKey(_) => "no_key",
             Self::Keychain(_) => "keychain",
             Self::InvalidRequest(_) => "invalid_request",
@@ -492,6 +535,7 @@ impl std::fmt::Display for ModelError {
                 "The model tried to use a tool ({m}). Orbiter's model calls are text only, so the reply was discarded."
             ),
             Self::BadResponse(m) => write!(f, "The model's reply could not be read: {m}"),
+            Self::InvalidKey => f.write_str("Invalid key or insufficient permissions."),
             Self::Provider(m) => f.write_str(m),
         }
     }
@@ -1090,7 +1134,7 @@ pub async fn complete_multimodal(
     cancel: &CancelToken,
 ) -> Result<TextResponse, ModelError> {
     let recipient = recipient(selection)?;
-    check_supported(selection)?;
+    check_guide(selection)?;
     if selection.confirmed_recipient.as_deref() != Some(recipient.id.as_str()) {
         return Err(ModelError::RecipientNotConfirmed(Box::new(recipient)));
     }
@@ -1193,26 +1237,13 @@ async fn call_path(
                 .map_err(ModelError::Keychain)?
                 .filter(|k| !k.trim().is_empty())
                 .ok_or(ModelError::NoKey(*vendor))?;
-            let (headers, body) = match vendor {
-                KeyVendor::Anthropic => (
-                    vec![
-                        ("x-api-key", key),
-                        ("anthropic-version", "2023-06-01".to_string()),
-                    ],
-                    anthropic_body_for(model, spec),
-                ),
-                KeyVendor::Openai => (
-                    vec![("authorization", format!("Bearer {key}"))],
-                    openai_body_for(model, spec, true),
-                ),
-                KeyVendor::Openrouter => (
-                    vec![
-                        ("authorization", format!("Bearer {key}")),
-                        // Attribution only. No Referer: that would register a public app page.
-                        ("x-title", "Tekt Orbiter".to_string()),
-                    ],
-                    openrouter_body_for(model, spec),
-                ),
+            let headers = auth_headers(*vendor, key);
+            let body = match vendor {
+                KeyVendor::Anthropic => anthropic_body_for(model, spec),
+                KeyVendor::Openai => openai_body_for(model, spec, true),
+                KeyVendor::OpenaiResponses => responses_body(model, spec),
+                KeyVendor::DeepseekChat => openai_body_for(model, spec, false),
+                KeyVendor::Openrouter => openrouter_body_for(model, spec),
             };
             ensure_tool_free(&body)?;
             let reply = edges
@@ -1225,7 +1256,8 @@ async fn call_path(
             let value = json_reply(&reply, vendor.name())?;
             match vendor {
                 KeyVendor::Anthropic => anthropic_text(&value),
-                KeyVendor::Openai => openai_text(&value),
+                KeyVendor::OpenaiResponses => responses_text(&value),
+                KeyVendor::Openai | KeyVendor::DeepseekChat => openai_text(&value),
                 KeyVendor::Openrouter => openrouter_text(&value),
             }
         }
@@ -1330,6 +1362,69 @@ fn openrouter_body_for(model: &str, spec: &CallSpec) -> serde_json::Value {
             "data_collection": "deny",
         },
     })
+}
+
+fn responses_body(model: &str, spec: &CallSpec) -> serde_json::Value {
+    let input = match &spec.image {
+        None => serde_json::json!(spec.user),
+        Some(image) => {
+            let url = format!(
+                "data:{};base64,{}",
+                image.media_type.as_mime(),
+                image.data_base64
+            );
+            serde_json::json!([{
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": spec.user},
+                    {"type": "input_image", "image_url": url}
+                ]
+            }])
+        }
+    };
+    let mut body = serde_json::json!({
+        "model": model, "input": input, "store": false, "max_output_tokens": spec.max_tokens
+    });
+    if !spec.system.is_empty() {
+        body["instructions"] = serde_json::json!(spec.system);
+    }
+    body
+}
+
+fn responses_text(value: &serde_json::Value) -> Result<String, ModelError> {
+    let mut text = String::new();
+    if let Some(output) = value["output"].as_array() {
+        for item in output {
+            match item["type"].as_str() {
+                Some("reasoning") => continue,
+                Some("message") | None => (),
+                _ => {
+                    return Err(ModelError::ToolUseRefused(
+                        "unexpected Responses output".into(),
+                    ))
+                }
+            }
+            if let Some(parts) = item["content"].as_array() {
+                for part in parts {
+                    if let Some(chunk) = part["text"].as_str() {
+                        text.push_str(chunk);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(direct) = value["output_text"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Ok(direct.to_owned());
+    }
+    if text.trim().is_empty() {
+        return Err(ModelError::BadResponse(
+            "Responses reply has no text".into(),
+        ));
+    }
+    Ok(text)
 }
 
 fn openai_body_for(model: &str, spec: &CallSpec, hosted: bool) -> serde_json::Value {
@@ -1818,6 +1913,7 @@ impl Http for ReqwestHttp {
                 let _ = rustls::crypto::ring::default_provider().install_default();
             }
             let client = reqwest::Client::builder()
+                .retry(reqwest::retry::never())
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_millis(MAX_TIMEOUT_MS + 1_000))
                 .user_agent(format!("Orbiter/{}", env!("CARGO_PKG_VERSION")))
@@ -1827,13 +1923,21 @@ impl Http for ReqwestHttp {
             for (name, value) in headers {
                 req = req.header(name, value);
             }
-            let resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+            let mut resp = req.send().await.map_err(|e| e.without_url().to_string())?;
             let status = resp.status().as_u16();
-            let body = resp
-                .bytes()
-                .await
-                .map_err(|e| e.without_url().to_string())?
-                .to_vec();
+            let mut body = Vec::new();
+            if status == 200 {
+                while let Some(chunk) = resp
+                    .chunk()
+                    .await
+                    .map_err(|e| e.without_url().to_string())?
+                {
+                    if body.len() + chunk.len() > MAX_CATALOG_BYTES {
+                        return Err("Model list too large.".into());
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+            }
             Ok(HttpReply { status, body })
         })
     }
@@ -2258,9 +2362,7 @@ mod tests {
             fn get(&self, vendor: KeyVendor) -> Result<Option<String>, String> {
                 Ok(match vendor {
                     KeyVendor::Openrouter => None,
-                    KeyVendor::Anthropic | KeyVendor::Openai => {
-                        Some(format!("sk-test-{}", vendor.id()))
-                    }
+                    _ => Some(format!("sk-test-{}", vendor.id())),
                 })
             }
         }
@@ -3082,6 +3184,81 @@ mod tests {
             !marker.exists(),
             "the killed child must not finish its work"
         );
+    }
+
+    #[tokio::test]
+    async fn new_providers_require_their_own_confirmation_and_key() {
+        for (vendor, endpoint, reply) in [
+            (
+                KeyVendor::OpenaiResponses,
+                "https://api.openai.com/v1/responses",
+                serde_json::json!({"output_text":"ok"}),
+            ),
+            (
+                KeyVendor::DeepseekChat,
+                "https://api.deepseek.com/v1/chat/completions",
+                serde_json::json!({"choices":[{"message":{"content":"ok","reasoning_content":"ignored"}}]}),
+            ),
+        ] {
+            let fake = Counting::with_everything();
+            let req = TextRequest::plan("find search");
+            let cancel = CancelToken::default();
+            let mut wrong = own_key(vendor);
+            wrong.confirmed_recipient = own_key(KeyVendor::Openai).confirmed_recipient;
+            assert!(matches!(
+                complete_text(&fake.edges(), &wrong, &req, &cancel).await,
+                Err(ModelError::RecipientNotConfirmed(_))
+            ));
+            assert_eq!(fake.touched(), (0, 0, 0, 0));
+            *fake.http_reply.lock().unwrap() = Some((200, reply));
+            let result = complete_text(&fake.edges(), &own_key(vendor), &req, &cancel)
+                .await
+                .unwrap();
+            assert_eq!(result.text, "ok");
+            assert_eq!(fake.touched(), (1, 1, 0, 0));
+            let (url, headers, body) = fake.posted.lock().unwrap()[0].clone();
+            assert_eq!(url, endpoint);
+            assert!(headers.contains(&("authorization", format!("Bearer sk-test-{}", vendor.id()))));
+            assert_eq!(body["model"], "small-model");
+            assert!(tool_free(&body));
+            if vendor == KeyVendor::OpenaiResponses {
+                assert_eq!(body["input"], req.user);
+                assert_eq!(body["instructions"], req.system);
+                assert_eq!(body["max_output_tokens"], req.max_tokens.unwrap());
+                assert_eq!(body["store"], false);
+            } else {
+                assert_eq!(body["messages"][1]["content"], req.user);
+                assert_eq!(body["max_tokens"], req.max_tokens.unwrap());
+                assert!(body.get("store").is_none());
+                assert!(check_guide(&own_key(vendor)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn responses_vision_and_nested_output() {
+        let req = MultimodalRequest::guide("Where is search?", permitted_screen());
+        let mut spec = req.spec();
+        spec.system.clear();
+        let body = responses_body("gpt-6-luna", &spec);
+        assert!(body.get("instructions").is_none());
+        let content = &body["input"][0]["content"];
+        assert_eq!(content[0]["type"], "input_text");
+        assert_eq!(content[0]["text"], spec.user);
+        assert_eq!(content[1]["type"], "input_image");
+        assert_eq!(
+            content[1]["image_url"],
+            "data:image/png;base64,iVBORw0KGgo="
+        );
+        let reply = serde_json::json!({"output":[{"type":"reasoning"},{"type":"message","content":[{"text":"one"},{"text":" two"}]}]});
+        assert_eq!(responses_text(&reply).unwrap(), "one two");
+        assert!(responses_text(&serde_json::json!({"output":[]})).is_err());
+        assert!(matches!(
+            responses_text(
+                &serde_json::json!({"output_text":"ok","output":[{"type":"function_call"}]})
+            ),
+            Err(ModelError::ToolUseRefused(_))
+        ));
     }
 
     #[tokio::test]
