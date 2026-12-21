@@ -12,6 +12,11 @@ pub fn report() -> Option<Capabilities> {
     cfg!(target_os = "macos").then(capabilities)
 }
 
+/// macOS has no Guide overlay yet (#237). The stub keeps this module answering on macOS CI.
+pub fn guide_overlay() -> Option<Box<dyn super::GuideOverlay>> {
+    cfg!(target_os = "macos").then(|| Box::new(super::UnsupportedGuideOverlay) as _)
+}
+
 pub fn capabilities() -> Capabilities {
     const NOT_YET: &str = "the macOS adapter is not built yet";
     Capabilities {
