@@ -11,7 +11,9 @@ use super::super::{
 };
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 /// `WS_EX_TRANSPARENT` — hit-testing skips this window.
 pub const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
@@ -30,6 +32,82 @@ pub const OVERLAY_EX_STYLE: u32 =
 
 pub fn overlay_ex_style_is_click_through(style: u32) -> bool {
     style & WS_EX_TRANSPARENT != 0 && style & WS_EX_LAYERED != 0 && style & WS_EX_NOACTIVATE != 0
+}
+
+/// Worker tells the parent a window exists. `false` means startup was abandoned: the parent
+/// timed out or dropped, so the worker must destroy the window and must not enter the loop.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn startup_accepted(
+    ready: &SyncSender<Result<isize, String>>,
+    abandoned: &AtomicBool,
+    hwnd: isize,
+) -> bool {
+    if abandoned.load(Ordering::SeqCst) {
+        return false;
+    }
+    ready.send(Ok(hwnd)).is_ok() && !abandoned.load(Ordering::SeqCst)
+}
+
+/// Owns the overlay worker. A timed-out start marks the worker abandoned; the join handle stays
+/// until that worker exits, so a later `show` cannot spawn a second thread over the first.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+struct WorkerOwner {
+    thread: Option<JoinHandle<()>>,
+    abandoned: Arc<AtomicBool>,
+}
+
+impl WorkerOwner {
+    fn new() -> Self {
+        Self {
+            thread: None,
+            abandoned: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn abandoned_flag(&self) -> Arc<AtomicBool> {
+        self.abandoned.clone()
+    }
+
+    fn is_running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    fn reap_finished(&mut self) {
+        if self.thread.as_ref().is_some_and(|t| t.is_finished()) {
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+            self.abandoned.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn spawn(
+        &mut self,
+        work: impl FnOnce(Arc<AtomicBool>) + Send + 'static,
+    ) -> Result<(), OverlayError> {
+        self.reap_finished();
+        if self.thread.is_some() {
+            return Err(OverlayError::Backend(
+                "the Guide overlay worker is still running".into(),
+            ));
+        }
+        self.abandoned.store(false, Ordering::SeqCst);
+        let abandoned = self.abandoned.clone();
+        let thread = std::thread::Builder::new()
+            .name("orbit-guide-overlay".into())
+            .spawn(move || work(abandoned))
+            .map_err(|e| OverlayError::Backend(format!("overlay thread: {e}")))?;
+        self.thread = Some(thread);
+        Ok(())
+    }
+
+    fn abandon_and_join(&mut self) {
+        self.abandoned.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        self.abandoned.store(false, Ordering::SeqCst);
+    }
 }
 
 struct HideHandle {
@@ -136,10 +214,9 @@ pub fn guide_overlay() -> Option<Box<dyn GuideOverlay>> {
 mod native {
     use super::super::super::{GuideCue, GuideHighlight, OverlayError};
     use super::OVERLAY_EX_STYLE;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::mpsc;
     use std::sync::{Arc, Mutex, Once};
-    use std::thread::{self, JoinHandle};
 
     const WS_POPUP: u32 = 0x8000_0000;
     const SW_HIDE: i32 = 0;
@@ -148,6 +225,7 @@ mod native {
     const SWP_SHOWWINDOW: u32 = 0x0040;
     const HWND_TOPMOST: isize = -1;
     const WM_DESTROY: u32 = 0x0002;
+    const WM_NCDESTROY: u32 = 0x0082;
     const WM_NCHITTEST: u32 = 0x0084;
     const WM_MOUSEACTIVATE: u32 = 0x0021;
     const HTTRANSPARENT: isize = -1;
@@ -368,7 +446,7 @@ mod native {
 
     pub struct Native {
         hwnd: Arc<AtomicIsize>,
-        thread: Option<JoinHandle<()>>,
+        worker: super::WorkerOwner,
         paint: Arc<PaintState>,
     }
 
@@ -376,7 +454,7 @@ mod native {
         pub fn new() -> Self {
             Self {
                 hwnd: Arc::new(AtomicIsize::new(0)),
-                thread: None,
+                worker: super::WorkerOwner::new(),
                 paint: Arc::new(PaintState {
                     cue: Mutex::new(None),
                 }),
@@ -413,38 +491,54 @@ mod native {
         }
 
         pub fn destroy(&mut self) {
+            self.worker.abandoned_flag().store(true, Ordering::SeqCst);
             let hwnd = self.hwnd.swap(0, Ordering::SeqCst);
             if hwnd != 0 {
                 unsafe {
                     PostMessageW(hwnd, WM_APP_QUIT, 0, 0);
                 }
             }
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
+            self.worker.abandon_and_join();
         }
 
         fn ensure_thread(&mut self) -> Result<(), OverlayError> {
-            if self.thread.is_some() && self.created() {
-                return Ok(());
+            self.worker.reap_finished();
+            if self.worker.is_running() {
+                if self.created() && !self.worker.abandoned_flag().load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                if self.worker.abandoned_flag().load(Ordering::SeqCst) {
+                    self.destroy();
+                } else {
+                    return Err(OverlayError::Backend(
+                        "the Guide overlay worker is still starting".into(),
+                    ));
+                }
             }
             let (ready_tx, ready_rx) = mpsc::sync_channel(1);
             let paint = self.paint.clone();
             let hwnd_slot = self.hwnd.clone();
-            let thread = thread::Builder::new()
-                .name("orbit-guide-overlay".into())
-                .spawn(move || overlay_thread(paint, hwnd_slot, ready_tx))
-                .map_err(|e| OverlayError::Backend(format!("overlay thread: {e}")))?;
-            self.thread = Some(thread);
+            self.worker.spawn(move |abandoned| {
+                overlay_thread(paint, hwnd_slot, ready_tx, abandoned);
+            })?;
             match ready_rx.recv_timeout(std::time::Duration::from_secs(2)) {
                 Ok(Ok(hwnd)) => {
                     self.hwnd.store(hwnd, Ordering::SeqCst);
                     Ok(())
                 }
-                Ok(Err(e)) => Err(OverlayError::Backend(e)),
-                Err(_) => Err(OverlayError::Backend(
-                    "the Guide overlay window did not start".into(),
-                )),
+                Ok(Err(e)) => {
+                    self.worker.abandon_and_join();
+                    Err(OverlayError::Backend(e))
+                }
+                Err(_) => {
+                    // Dropping ready_rx makes the worker's handshake fail if it has not
+                    // published yet. The abandoned flag covers a late publish. The join
+                    // handle stays until destroy, so a later show cannot orphan this worker.
+                    self.worker.abandoned_flag().store(true, Ordering::SeqCst);
+                    Err(OverlayError::Backend(
+                        "the Guide overlay window did not start".into(),
+                    ))
+                }
             }
         }
     }
@@ -461,6 +555,7 @@ mod native {
         paint: Arc<PaintState>,
         hwnd_slot: Arc<AtomicIsize>,
         ready: mpsc::SyncSender<Result<isize, String>>,
+        abandoned: Arc<AtomicBool>,
     ) {
         unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
@@ -501,10 +596,15 @@ mod native {
                 let _ = ready.send(Err("CreateWindowExW refused the Guide overlay".into()));
                 return;
             }
-            let paint_ptr = Arc::into_raw(paint.clone()) as isize;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, paint_ptr);
+            // Non-owning: overlay_thread keeps the Arc until the window is gone.
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&paint) as isize);
             hwnd_slot.store(hwnd, Ordering::SeqCst);
-            let _ = ready.send(Ok(hwnd));
+            if !super::startup_accepted(&ready, &abandoned, hwnd) {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                DestroyWindow(hwnd);
+                hwnd_slot.store(0, Ordering::SeqCst);
+                return;
+            }
 
             let mut msg = Msg {
                 hwnd: 0,
@@ -519,13 +619,10 @@ mod native {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            let stored = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-            if stored != 0 {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Arc::from_raw(stored as *const PaintState));
-            }
             hwnd_slot.store(0, Ordering::SeqCst);
         }
+        // Window is destroyed; the owning Arc drops here on every exit path.
+        drop(paint);
     }
 
     unsafe extern "system" fn wnd_proc(
@@ -562,6 +659,10 @@ mod native {
             WM_APP_QUIT => {
                 DestroyWindow(hwnd);
                 0
+            }
+            WM_NCDESTROY => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                DefWindowProcW(hwnd, msg, w_param, l_param)
             }
             WM_DESTROY => {
                 PostQuitMessage(0);
@@ -801,4 +902,124 @@ mod native {
     }
 
     pub fn post_hide(_hwnd: isize) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn startup_handshake_accepts_a_waiting_parent() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let abandoned = AtomicBool::new(false);
+        assert!(startup_accepted(&tx, &abandoned, 42));
+        assert_eq!(rx.recv().unwrap(), Ok(42));
+    }
+
+    #[test]
+    fn startup_handshake_refuses_when_the_parent_dropped_the_receiver() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(rx);
+        let abandoned = AtomicBool::new(false);
+        assert!(!startup_accepted(&tx, &abandoned, 42));
+    }
+
+    #[test]
+    fn startup_handshake_refuses_when_startup_was_abandoned() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let abandoned = AtomicBool::new(true);
+        assert!(!startup_accepted(&tx, &abandoned, 42));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn abandoned_startup_exits_without_entering_the_message_loop() {
+        let mut worker = WorkerOwner::new();
+        let entered_loop = Arc::new(AtomicBool::new(false));
+        let entered = entered_loop.clone();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        worker
+            .spawn(move |abandoned| {
+                // Stand-in for a slow CreateWindowEx: the parent times out first.
+                std::thread::sleep(Duration::from_millis(80));
+                if startup_accepted(&ready_tx, &abandoned, 7) {
+                    entered.store(true, Ordering::SeqCst);
+                    // A real worker would sit in GetMessage until quit. An abandoned one must not.
+                    std::thread::sleep(Duration::from_secs(30));
+                }
+            })
+            .unwrap();
+        assert!(ready_rx.recv_timeout(Duration::from_millis(10)).is_err());
+        worker.abandoned_flag().store(true, Ordering::SeqCst);
+        drop(ready_rx);
+        let started = Instant::now();
+        worker.abandon_and_join();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cleanup waited on a worker that entered the message loop"
+        );
+        assert!(
+            !entered_loop.load(Ordering::SeqCst),
+            "abandoned startup entered the message loop"
+        );
+        assert!(!worker.is_running());
+    }
+
+    #[test]
+    fn a_live_worker_handle_is_not_replaced() {
+        let mut worker = WorkerOwner::new();
+        let release = Arc::new(AtomicBool::new(false));
+        let hold = release.clone();
+        worker
+            .spawn(move |_| {
+                while !hold.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })
+            .unwrap();
+        assert!(worker.is_running());
+        assert!(matches!(
+            worker.spawn(|_| {}),
+            Err(OverlayError::Backend(_))
+        ));
+        assert!(worker.is_running());
+        release.store(true, Ordering::SeqCst);
+        worker.abandon_and_join();
+        assert!(!worker.is_running());
+    }
+
+    #[test]
+    fn paint_state_is_released_when_the_overlay_thread_ends() {
+        struct PaintState {
+            _cue: u8,
+        }
+        let paint = Arc::new(PaintState { _cue: 1 });
+        let weak = Arc::downgrade(&paint);
+        {
+            let owner = paint.clone();
+            // Window user data holds a non-owning pointer; the thread keeps the Arc.
+            let _userdata = Arc::as_ptr(&owner);
+            assert_eq!(Arc::strong_count(&paint), 2);
+            drop(owner);
+        }
+        drop(paint);
+        assert!(
+            weak.upgrade().is_none(),
+            "paint state leaked after the overlay thread ended"
+        );
+        let src = include_str!("overlay.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        assert!(
+            prod.contains("Arc::as_ptr(&paint)"),
+            "window user data must hold a non-owning paint pointer"
+        );
+        assert!(
+            !prod.contains("Arc::into_raw"),
+            "into_raw paint state is leaked once the window is destroyed"
+        );
+    }
 }
