@@ -103,9 +103,9 @@ html:has(.native),body:has(.native){overflow:hidden}
 .apps-section{margin-top:4px;padding-top:8px;border-top:1px solid var(--line)}
 .apps-section .section-label{margin:0 0 8px}
 .apps-section .filters{margin:0 0 12px}
-.native .panel-body:has(.panel-tail){display:flex;flex-direction:column;overflow:hidden}
+.native .panel-body:has(.panel-tail){display:flex;flex-direction:column;overflow-x:hidden;overflow-y:auto}
 .native .panel-body:has(.panel-tail)>:not(.results):not(.panel-tail){flex-shrink:0}
-.native .panel-body:has(.panel-tail) .results{flex:1 1 0;min-height:0;overflow:auto}
+.native .panel-body:has(.panel-tail) .results{flex:1 1 0;min-height:24px;overflow:auto}
 .native .panel-body:has(.panel-tail) .panel-tail{flex-shrink:0}
 /* The 330-wide floor leaves the Find body ~170px. Full chrome plus wrapping chips is taller than
    that, so the chips sat below the fold. Compact Find keeps one chip row and gives the rest to the list. */
