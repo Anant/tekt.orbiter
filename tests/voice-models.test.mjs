@@ -116,3 +116,80 @@ test('both sections render only disclosure_lines, including an empty response', 
   lines.mock.mockImplementation(() => []);
   assert.doesNotMatch(voice() + models(), /→/);
 });
+
+const { createModelTools, formatModelError } = await load('voice-preview.ts');
+
+test('Freefall defaults stay first and both pickers accept explicit live and custom additions', async () => {
+  assert.deepEqual(choices.slice(1).map(c => c.selection.path.model), [
+    'qwen3-vl:4b-instruct', 'qwen2.5vl', 'anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5',
+    'anthropic/claude-opus-5.5', 'openai/gpt-5.6-luna', 'google/gemini-3.8-flash', 'x-ai/grok-4.7',
+    'deepseek/deepseek-v4.1-flash-1214', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini',
+    'claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5',
+  ]);
+  assert.doesNotMatch(JSON.stringify(choices), /gpt-4o|llava/i);
+  const calls = [];
+  const tools = createModelTools(new Set(['openrouter']), () => {}, async (...args) => {
+    calls.push(args);
+    return { models: ['x-ai/grok-4.7', 'new/id', 'new/id', 'bad:ONLINE:free'], key_present: true, key: 'hidden' };
+  });
+  const saved = tools.restore({ path: { kind: 'own_key', vendor: 'openrouter', model: 'saved/id' } });
+  assert.equal(tools.addCustom('openai', 'missing-key'), false);
+  assert.equal(tools.addCustom('openrouter', 'bad:online'), false);
+  assert.equal(tools.addCustom('openrouter', '-bad'), false);
+  assert.equal(tools.addCustom('openrouter', 'custom/id'), true);
+  assert.deepEqual(calls, []);
+  await tools.model_list('openrouter');
+  assert.deepEqual(calls, [['model_list', { vendor: 'openrouter' }]]);
+  assert.deepEqual(tools.options.slice(0, choices.length), choices);
+  assert.equal(tools.options[choices.length], saved);
+  assert.deepEqual(tools.options.slice(choices.length).filter(allowsGuide).map(c => c.selection.path.model),
+    ['saved/id', 'custom/id', 'new/id']);
+  assert.doesNotMatch(JSON.stringify(tools.calls), /hidden/);
+});
+
+test('model errors and opt-in diagnostics omit credentials and provider output', async t => {
+  assert.equal(formatModelError({ code: 'no_key', message: 'Missing key' }), 'no_key · Missing key');
+  assert.equal(formatModelError(new Error('Offline')), 'Offline');
+  assert.equal(formatModelError('Offline'), 'Offline');
+  assert.doesNotMatch(formatModelError({}), /object Object/);
+  const tools = createModelTools(new Set(), () => {}, async command => {
+    if (command === 'model_test') throw { code: 'provider', message: 'Rejected sk-private', secret: 'hidden' };
+    throw { message: 'Offline', recipient: { key: 'hidden' } };
+  });
+  await tools.model_test('intent');
+  await tools.model_list('openai');
+  const previous = preview.calls;
+  preview.calls = tools.calls;
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  t.after(() => {
+    preview.calls = previous;
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+    else delete globalThis.localStorage;
+  });
+  let enabled = false;
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => String(enabled && key === 'orbiter.settings.debugMode'),
+  } });
+  assert.doesNotMatch(models(), /Sanitized JSON/);
+  enabled = true;
+  const html = models();
+  assert.match(html, /Debug mode.*checked/);
+  assert.match(html, /model_test · intent · error · \d+ ms.*provider.*redacted/);
+  assert.match(html, /model_list · openai · error.*Offline/);
+  assert.doesNotMatch(html + JSON.stringify(tools.calls), /sk-private|hidden|object Object/);
+});
+
+test('saved vendor exposes the load action and custom choices in both menus', async () => {
+  await preview.setKey('openrouter', 'dummy');
+  assert.match(models(), /Load live models.*OpenRouter custom model ID/);
+  assert.equal(preview.addCustom('openrouter', 'vendor/custom'), true);
+  assert.equal(models().match(/vendor\/custom/g).length, 2);
+  await preview.setKey('openrouter', null);
+  assert.doesNotMatch(models(), /Load live models/);
+  const tools = createModelTools(new Set(), () => {}, async () => ({
+    kind: 'guide', text: 'private provider reply', key: 'hidden',
+  }));
+  assert.equal(await tools.model_test('guide'), 'Passed');
+  assert.equal(tools.calls.model_test.status, 'ok');
+  assert.doesNotMatch(JSON.stringify(tools.calls), /private|hidden/);
+});
