@@ -77,6 +77,16 @@ commands:
   model_key_present: { args: { vendor }, returns: bool }
   model_key_delete: { args: { vendor } }
 
+voice_intent_routing:
+  default: grammar only; zero model calls
+  opt_in: >
+    Unresolved utterances go through model_clients on the path the user chose, after the
+    recipient is confirmed. Local model is the suggested path; CLI and own key stay explicit.
+    Invalid model output falls back to local search. A failed path is a clear error, never
+    retried on another billing source. Session cancel aborts inference (#234).
+  intents: [search, open, focus]
+  urls: copied from an index hit; never taken from the utterance or the model
+
 events_emitted:
   open-launcher: shortcut or tray asked for the finder
   move-pill:     the move shortcut asked the window to place the pill; the window saves the new position the same way a drag does

@@ -2,11 +2,16 @@
 //! and the dictation insert path are wired against the `os` traits and the session controller so
 //! they can be tested with fakes; the real STT engine and the UI arrive in W7-1.x.
 //!
+//! Intent routing lives in `route`: fixed phrases first, and optional AI classification only
+//! after the user opts in (#234). Default settings never call a model.
+//!
 //! This module names no desktop-shell type and no platform: it sees the microphone, the hotkey
 //! and the focused window only through `crate::os` traits.
 
 // The contracts land before their first caller (W7-1.x); until then only the tests use them.
 #![allow(dead_code)]
+
+pub mod route;
 
 use crate::os::{AudioError, AudioIn, Edge, Focus, FocusError, InsertError, InsertText, TextInput};
 use crate::session::{
