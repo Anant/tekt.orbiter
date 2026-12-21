@@ -236,7 +236,10 @@ fn parse_model_plan(reply: &str) -> Result<(String, Vec<String>), PlanError> {
         #[serde(default)]
         lines: Vec<String>,
     }
-    let raw: Raw = serde_json::from_str(&reply[start..=end])
+    let object = reply
+        .get(start..=end)
+        .ok_or_else(|| PlanError::BadResponse("The planner reply had no JSON object.".into()))?;
+    let raw: Raw = serde_json::from_str(object)
         .map_err(|e| PlanError::BadResponse(format!("The planner reply could not be read: {e}")))?;
     if raw.lines.is_empty() {
         return Err(PlanError::BadResponse(
@@ -281,12 +284,9 @@ fn review_command(
     if let Some(reason) = sensitive_hit(&cmd, request) {
         return refused(line, verb, acting, reason);
     }
-    if let Some(text) = typed_text(&cmd) {
-        if deny_text(&normalize_for_deny(text)) {
-            return refused(line, verb, acting, "dangerous shell text".into());
-        }
-    }
 
+    // `say` stores guidance in args.text too. Only type / el_type are typed input;
+    // Rules::rule_check already scopes deny_text to those verbs.
     let gate_cmd = to_gate(&cmd);
     if let Some(v) = rules.rule_check(&gate_cmd, &[]) {
         if v.action == Action::Deny {
@@ -579,6 +579,46 @@ mod tests {
         let plan = plan(&model, &req, &CancelToken::new()).unwrap();
         assert_eq!(plan.actions[0].disposition, Disposition::Refused);
         assert_eq!(plan.actions[0].reason, "dangerous shell text");
+    }
+
+    #[test]
+    fn reversed_braces_are_a_bad_response_not_a_panic() {
+        let model = FakeModel {
+            reply: Mutex::new("} not a plan {".into()),
+            hang: false,
+            calls: Mutex::new(0),
+        };
+        let err = plan(&model, &dry(), &CancelToken::new()).unwrap_err();
+        assert!(matches!(err, PlanError::BadResponse(_)), "{err:?}");
+    }
+
+    #[test]
+    fn guide_say_may_mention_sudo_but_typed_shell_text_is_denied() {
+        let model = FakeModel::json("warn, do not type", &["say \"Do not use sudo here\""]);
+        let mut req = dry();
+        req.mode = Mode::Guide;
+        let guide_plan = plan(&model, &req, &CancelToken::new()).unwrap();
+        assert_eq!(guide_plan.actions[0].verb, "say");
+        assert_eq!(guide_plan.actions[0].disposition, Disposition::Proposed);
+        assert_ne!(guide_plan.actions[0].reason, "dangerous shell text");
+
+        let typed = FakeModel::json("no", &["type \"sudo reboot\""]);
+        let mut drive = dry();
+        drive.mode = Mode::Drive;
+        drive.drive_consent = true;
+        let typed_plan = plan(&typed, &drive, &CancelToken::new()).unwrap();
+        assert_eq!(typed_plan.actions[0].verb, "type");
+        assert_eq!(typed_plan.actions[0].disposition, Disposition::Refused);
+        assert_eq!(typed_plan.actions[0].reason, "dangerous shell text");
+
+        let mut args = serde_json::Map::new();
+        args.insert("text".into(), Value::String("rm -rf /".into()));
+        let el = freefall_lines::Command::new("el_type", args, "type #1 \"rm -rf /\"", 0);
+        let mut rules = Rules::new(Platform::Linux);
+        let reviewed = review_command(el, &drive, &mut rules);
+        assert_eq!(reviewed.verb, "el_type");
+        assert_eq!(reviewed.disposition, Disposition::Refused);
+        assert_eq!(reviewed.reason, "dangerous shell text");
     }
 
     #[test]
