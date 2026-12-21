@@ -39,11 +39,9 @@ need those projects' licence texts.
 
 Reused third-party code
 -----------------------
-This tree does not yet contain Freefall sources. Phase 1B is expected to reuse
-MIT Rust primitives from walidboulanouar/freefall at commit 67d3757, including
-freefall-gate (safety gate) and freefall-lines (command parser) if GitHub
-issue 235 copies them. The MIT texts are already here so that copy can land
-with attribution:
+This tree vendors MIT Rust primitives from walidboulanouar/freefall at commit
+67d3757, copied for GitHub issue 235. Each vendored directory keeps a NOTICE
+with the MIT copyright and permission notice:
 
 freefall
 Copyright (c) 2026 Freefall contributors
@@ -52,15 +50,22 @@ Pinned commit 67d3757. MIT.
 THIRD_PARTY_LICENSES/freefall-MIT.txt
 
 freefall-gate
-clients/brain/gate in the same repository and commit. MIT.
+src-tauri/vendor/freefall/gate (upstream clients/brain/gate). MIT.
 THIRD_PARTY_LICENSES/freefall-gate-MIT.txt
+src-tauri/vendor/freefall/gate/NOTICE
 
 freefall-lines
-clients/brain/lines in the same repository and commit. MIT.
+src-tauri/vendor/freefall/lines (upstream clients/brain/lines). MIT.
 THIRD_PARTY_LICENSES/freefall-lines-MIT.txt
+src-tauri/vendor/freefall/lines/NOTICE
 
-When those crates are copied, the copied files keep the MIT copyright and
-this notice applies.
+freefall-pycompat
+src-tauri/vendor/freefall/pycompat (upstream clients/brain/pycompat). MIT.
+Required by the gate and the parser so Python character classes still match.
+THIRD_PARTY_LICENSES/freefall-pycompat-MIT.txt
+src-tauri/vendor/freefall/pycompat/NOTICE
+
+The copied files keep the MIT copyright and this notice applies.
 
 JavaScript libraries bundled in the UI
 -------------------------------------
@@ -169,6 +174,7 @@ License texts
 THIRD_PARTY_LICENSES/freefall-MIT.txt
 THIRD_PARTY_LICENSES/freefall-gate-MIT.txt
 THIRD_PARTY_LICENSES/freefall-lines-MIT.txt
+THIRD_PARTY_LICENSES/freefall-pycompat-MIT.txt
 THIRD_PARTY_LICENSES/react-MIT.txt
 THIRD_PARTY_LICENSES/three-MIT.txt
 THIRD_PARTY_LICENSES/lucide-ISC.txt
