@@ -295,9 +295,12 @@ mod pulse {
     struct RawHandle(*mut c_void);
     unsafe impl Send for RawHandle {}
 
+    const DROP_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
+
     struct LinuxAudioStream {
         pipe: FramePipe,
         stop: Arc<AtomicBool>,
+        done: Arc<(Mutex<bool>, Condvar)>,
         worker: Option<JoinHandle<()>>,
     }
 
@@ -312,7 +315,31 @@ mod pulse {
             self.stop.store(true, Ordering::SeqCst);
             self.pipe.close();
             if let Some(worker) = self.worker.take() {
-                let _ = worker.join();
+                let (lock, cv) = &*self.done;
+                let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let deadline = std::time::Instant::now() + DROP_JOIN_TIMEOUT;
+                while !*finished {
+                    let Some(rem) = deadline.checked_duration_since(std::time::Instant::now())
+                    else {
+                        break;
+                    };
+                    if rem.is_zero() {
+                        break;
+                    }
+                    let (guard, res) = cv
+                        .wait_timeout(finished, rem)
+                        .unwrap_or_else(|e| e.into_inner());
+                    finished = guard;
+                    if res.timed_out() {
+                        break;
+                    }
+                }
+                if *finished {
+                    let _ = worker.join();
+                }
+                // If pa_simple_read is stalled on a suspended source, detach
+                // rather than hanging Stop; the worker owns RawHandle and
+                // Arc<PulseLib> and frees both once pa_simple_read returns.
             }
         }
     }
@@ -351,8 +378,10 @@ mod pulse {
         let raw = RawHandle(raw_ptr);
         let pipe = FramePipe::new(MAX_QUEUED_FRAMES);
         let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
         let worker_pipe = pipe.clone();
         let worker_stop = stop.clone();
+        let worker_done = done.clone();
         let worker_lib = lib.clone();
 
         let worker = thread::Builder::new()
@@ -382,6 +411,9 @@ mod pulse {
                 }
                 unsafe { (worker_lib.pa_simple_free)(raw.0) };
                 worker_pipe.close();
+                let (lock, cv) = &*worker_done;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                cv.notify_all();
             })
             .map_err(|e| {
                 unsafe { (lib.pa_simple_free)(raw_ptr) };
@@ -391,6 +423,7 @@ mod pulse {
         Ok(Box::new(LinuxAudioStream {
             pipe,
             stop,
+            done,
             worker: Some(worker),
         }))
     }
