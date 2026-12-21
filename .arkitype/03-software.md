@@ -66,6 +66,24 @@ commands:
     behaviour: >
       Validates the chord, refuses a clash with the summon, move, or in-window search shortcuts
       by name, saves the settings, and re-registers the Windows hotkey when that adapter is present.
+  model_recipient:
+    args: { selection }
+    returns: "{ id, name, destination, billing, billing_note, model }"
+    behaviour: >
+      Validates a model selection (path and billing must agree; Codex is refused as having no
+      tool-free mode) and names who would receive the text. Starts nothing, sends nothing (#224).
+  model_route_intent:
+    args: { call_id, selection, request: "{ utterance, intents[], timeout_ms? }" }
+    returns: "{ intent, query, confidence, recipient }"
+    behaviour: >
+      One text-only call on exactly the selected path: signed-in Claude Code (answer-only, tools,
+      MCP, hooks off, text on stdin), a loopback local model, or the user's own key from the OS
+      keychain. Refuses an unconfirmed recipient, never falls back, refuses any tool call in the
+      reply, 0.25-20 s bound. Errors are "{ code, message, recipient? }".
+  model_cancel:     { args: { call_id }, returns: bool, behaviour: cancel an in-flight model call; the request is aborted or the CLI child killed }
+  model_key_set:    { args: { vendor, key }, behaviour: "store the user's own key in the OS keychain only; never returned" }
+  model_key_present: { args: { vendor }, returns: bool }
+  model_key_delete: { args: { vendor } }
 
 events_emitted:
   open-launcher: shortcut or tray asked for the finder
