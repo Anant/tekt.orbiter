@@ -1048,6 +1048,78 @@ test('an older or equal dev stamp cannot replace the live feed', () => {
   assert.equal(devReleaseAction('0.3.0-dev.11', '0.3.0-dev.12'), 'skip');
 });
 
+function installNoisyFakeGh(bin, { liveVersion = '0.3.0-dev.1', missing = false } = {}) {
+  mkdirSync(bin, { recursive: true });
+  const impl = join(bin, 'fake-gh.mjs');
+  writeFileSync(impl, `import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const args = process.argv.slice(2);
+if (args[0] === 'release' && args[1] === 'view' && !args.includes('--json')) {
+  if (process.env.FAKE_FEED_MISSING === '1') {
+    process.stderr.write('release not found\\n');
+    process.exit(1);
+  }
+  process.stdout.write('title:\\tOrbiter dev update manifest\\ntag:\\tupdater-dev\\n\\nStable address for Orbiter\\'s Dev-channel update check.\\n');
+  process.exit(0);
+}
+if (args.includes('--json')) {
+  process.stdout.write(JSON.stringify({ assets: [{ name: 'latest.json' }] }));
+  process.exit(0);
+}
+if (args[0] === 'release' && args[1] === 'download') {
+  const dir = args[args.indexOf('--dir') + 1];
+  writeFileSync(join(dir, 'latest.json'), JSON.stringify({ version: process.env.FAKE_FEED_VERSION }));
+  process.stdout.write('latest.json\\n');
+  process.exit(0);
+}
+process.stderr.write('unexpected gh ' + args.join(' ') + '\\n');
+process.exit(1);
+`);
+  return {
+    ...process.env,
+    ORBIT_DEV_RELEASE_GH: impl,
+    FAKE_FEED_VERSION: liveVersion,
+    FAKE_FEED_MISSING: missing ? '1' : '',
+  };
+}
+
+function runDevReleaseGate(candidate, env) {
+  const script = fileURLToPath(new URL('../scripts/dev-release-gate.mjs', import.meta.url));
+  return spawnSync(process.execPath, [script, candidate], { encoding: 'utf8', env });
+}
+
+test('dev-release-gate stdout stays publish or skip even when gh writes to stdout', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-dev-gate-'));
+  const env = installNoisyFakeGh(join(root, 'bin'), { liveVersion: '0.3.0-dev.1' });
+
+  const publish = runDevReleaseGate('0.3.0-dev.11', env);
+  assert.equal(publish.status, 0, publish.stderr);
+  assert.equal(publish.stdout, 'publish\n');
+  assert.match(publish.stderr, /Publishing 0\.3\.0-dev\.11 over 0\.3\.0-dev\.1/);
+  assert.match(publish.stderr, /updater-dev/);
+  assert.match(publish.stderr, /latest\.json/);
+
+  const skip = runDevReleaseGate('0.3.0-dev.1', env);
+  assert.equal(skip.status, 0, skip.stderr);
+  assert.equal(skip.stdout, 'skip\n');
+  assert.match(skip.stderr, /Leaving dev-latest as it is/);
+
+  const first = runDevReleaseGate('0.3.0-dev.11', installNoisyFakeGh(join(root, 'bin-missing'), { missing: true }));
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.stdout, 'publish\n');
+  assert.match(first.stderr, /Publishing 0\.3\.0-dev\.11 as the first dev feed/);
+});
+
+test('the Dev prerelease workflow fails when the gate writes neither publish nor skip', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/dev-release.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /\[ "\$action" = "publish" \]/);
+  assert.match(workflow, /\[ "\$action" = "skip" \]/);
+  assert.match(workflow, /The Dev release gate wrote an unexpected action/);
+  assert.match(workflow, /exit 1/);
+  assert.doesNotMatch(workflow, /stdio: "inherit"/);
+  assert.doesNotMatch(workflow, /stdio: 'inherit'/);
+});
+
 test('dev-latest Mac updater archives carry the version so a new upload cannot replace the live one', () => {
   const bytes = Buffer.from('untrusted comment: signature\nABC=\n');
   assert.equal(

@@ -43,9 +43,13 @@ jobs:
           action=$(node scripts/dev-release-gate.mjs "${{ steps.stamp.outputs.version }}")
           if [ "$action" = "publish" ]; then
             echo "proceed=true" >> "$GITHUB_OUTPUT"
-          else
+          elif [ "$action" = "skip" ]; then
             echo "proceed=false" >> "$GITHUB_OUTPUT"
             echo "Skipping publication. ${{ steps.stamp.outputs.version }} is not newer than the live Dev feed."
+          else
+            echo "The Dev release gate wrote an unexpected action:" >&2
+            printf '%s\n' "$action" >&2
+            exit 1
           fi
 
   publish:
@@ -339,7 +343,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           node scripts/stamp-release-version.mjs --dev-channel "$GITHUB_RUN_NUMBER"
-          previous=$(node --input-type=module -e 'import { readDevFeedVersion } from "./scripts/publish-dev-updater-feed.mjs"; import { execFileSync } from "node:child_process"; const gh = args => args.includes("--json") ? execFileSync("gh", args, { encoding: "utf8" }) : (execFileSync("gh", args, { stdio: "inherit" }), ""); process.stdout.write(readDevFeedVersion({ gh, missing: "empty" }) || "");')
+          previous=$(node --input-type=module -e 'import { readDevFeedVersion } from "./scripts/publish-dev-updater-feed.mjs"; import { execFileSync } from "node:child_process"; const gh = args => args.includes("--json") ? execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }) : (execFileSync("gh", args, { stdio: ["ignore", "ignore", "inherit"] }), ""); process.stdout.write(readDevFeedVersion({ gh, missing: "empty" }) || "");')
           # --dev: Intel is not built on this channel, so darwin-x86_64 may be absent.
           node scripts/assemble-update-manifest.mjs updater-fragments latest.json --dev
           node scripts/verify-update-signatures.mjs latest.json --dev
