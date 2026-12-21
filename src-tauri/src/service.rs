@@ -611,7 +611,7 @@ fn respond(
             .with_header(header("Access-Control-Allow-Methods", "GET, POST, OPTIONS"))
             .with_header(header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, Accept",
+                "Authorization, Content-Type, Accept, X-Orbiter-Nonce",
             ))
             .with_header(header("Access-Control-Max-Age", "600"))
             .with_header(header("Vary", "Origin"))
@@ -661,6 +661,7 @@ fn respond(
             Route::Pair if form_value(&query, "voice") == "1" => {
                 bridge::pair(app, service, request, &caller, agent.as_deref(), &query)
             }
+            Route::Pair if method == Method::Post => error(400, "Voice pairing required.", origin),
             Route::Pair => match caller {
                 Caller::Web => error(403, "A web page cannot pair with Orbiter.", None),
                 _ if pairing_seconds(service) == 0 => error(
@@ -801,9 +802,15 @@ mod bridge {
         launch: Mutex<()>,
     }
 
+    struct Grant {
+        origin: String,
+        bearer: String,
+        response_key: String,
+    }
+
     #[derive(Default)]
     struct StateData {
-        grant: Option<(String, String)>,
+        grant: Option<Grant>,
         generation: u64,
         command: Option<Command>,
         listening: Option<u64>,
@@ -815,7 +822,7 @@ mod bridge {
                 self.lock()
                     .grant
                     .as_ref()
-                    .is_some_and(|(paired, _)| paired == origin)
+                    .is_some_and(|grant| grant.origin == origin)
             })
         }
         pub(super) fn generation(&self) -> u64 {
@@ -871,7 +878,7 @@ mod bridge {
         .then_some(origin)
     }
 
-    // GET /pair?voice=1, only inside the native pairing window. The voice bearer is
+    // POST /pair?voice=1 (legacy GET), only inside the native pairing window. The voice bearer is
     // process-local, bound to one extension and independent of the shared index token.
     pub(super) fn pair(
         app: &AppHandle,
@@ -899,18 +906,25 @@ mod bridge {
         if let Err(fail) = remember_paired(app, caller, agent, query) {
             return error(fail.status, &fail.message, Some(origin));
         }
-        let Ok(secret) = Connection::open_in_memory().and_then(|db| {
-            db.query_row("SELECT lower(hex(randomblob(32)))", [], |r| {
-                r.get::<_, String>(0)
-            })
+        let Ok((secret, response_key)) = Connection::open_in_memory().and_then(|db| {
+            db.query_row(
+                "SELECT lower(hex(randomblob(32))), lower(hex(randomblob(32)))",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
         }) else {
             return error(503, "Voice pairing unavailable.", Some(origin));
         };
         service.voice.revoke(app);
-        service.voice.lock().grant = Some((origin.to_owned(), secret.clone()));
+        service.voice.lock().grant = Some(Grant {
+            origin: origin.to_owned(),
+            bearer: secret.clone(),
+            response_key: response_key.clone(),
+        });
         json(
             200,
-            json!({"token":*token,"voice_token":secret,"version":1}).to_string(),
+            json!({"token":*token,"voice_token":secret,"response_key":response_key,"version":1})
+                .to_string(),
             Some(origin),
         )
     }
@@ -1271,19 +1285,29 @@ mod bridge {
         matches!(host.controller.snapshot().active,Some((sid,_,Phase::Listening)) if sid.0==id)
     }
 
-    fn authenticate(bridge: &Bridge, request: &Request, port: u16) -> Result<u64, u16> {
+    fn authenticate(bridge: &Bridge, request: &Request, port: u16) -> Result<(u64, String), u16> {
         let origin = identity(request, port).ok_or(403u16)?;
         let bearer = presented_bearer(unique(request, "Authorization")).ok_or(401u16)?;
         let state = bridge.lock();
-        let (_, secret) = state
+        let grant = state
             .grant
             .as_ref()
-            .filter(|g| g.0 == origin)
+            .filter(|g| g.origin == origin)
             .ok_or(403u16)?;
-        if !token_matches(secret.as_bytes(), bearer.as_bytes()) {
+        if !token_matches(grant.bearer.as_bytes(), bearer.as_bytes()) {
             return Err(401);
         }
-        Ok(state.generation)
+        Ok((state.generation, grant.response_key.clone()))
+    }
+
+    // The bearer goes over loopback on every request. Only the pairing response
+    // shares this independent key. Bind the exact JSON to a fresh client challenge.
+    fn response_proof(key: &str, path: &str, nonce: &str, body: &str) -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use ring::hmac;
+        let key = hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes());
+        let message = format!("{path}\n{nonce}\n{body}");
+        STANDARD.encode(hmac::sign(&key, message.as_bytes()).as_ref())
     }
 
     fn stop(bridge: &Bridge, host: &VoiceHost, generation: u64) -> Result<(u16, Value), u16> {
@@ -1419,21 +1443,33 @@ mod bridge {
     ) -> Reply {
         let origin = identity(request, service.port).map(str::to_owned);
         let origin = origin.as_deref();
-        let result = authenticate(&service.voice, request, service.port).and_then(|generation| {
-            if queued != generation && !matches!(route, Route::VoiceStop) {
-                return Err(410);
-            }
-            dispatch(
-                app,
-                service,
-                route,
-                request,
-                origin.unwrap_or_default(),
-                generation,
-            )
-        });
+        let result =
+            authenticate(&service.voice, request, service.port).and_then(|(generation, key)| {
+                if queued != generation && !matches!(route, Route::VoiceStop) {
+                    return Err(410);
+                }
+                dispatch(
+                    app,
+                    service,
+                    route,
+                    request,
+                    origin.unwrap_or_default(),
+                    generation,
+                )
+                .map(|(status, value)| (status, value, key))
+            });
         match result {
-            Ok((status, value)) => json(status, value.to_string(), origin),
+            Ok((status, value, key)) => {
+                let body = value.to_string();
+                let Some(nonce) = unique(request, "X-Orbiter-Nonce") else {
+                    return json(status, body, origin);
+                };
+                let path = request.url().split('?').next().unwrap_or_default();
+                let proof = response_proof(&key, path, nonce, &body);
+                json(status, body, origin)
+                    .with_header(header("X-Orbiter-Proof", &proof))
+                    .with_header(header("Access-Control-Expose-Headers", "X-Orbiter-Proof"))
+            }
             Err(status) => error(
                 status,
                 match status {
@@ -1473,7 +1509,7 @@ fn route_for(method: &Method, path: &str) -> Route {
     match (method, path) {
         (Method::Get, "/") | (Method::Get, "") => Route::Page,
         (Method::Get, "/health") => Route::Health,
-        (Method::Get, "/pair") => Route::Pair,
+        (Method::Get | Method::Post, "/pair") => Route::Pair,
         (Method::Post, "/chats") => Route::Chats,
         (Method::Get, "/search") => Route::Search,
         (Method::Get, "/apps") => Route::Apps,
@@ -1487,7 +1523,7 @@ fn route_for(method: &Method, path: &str) -> Route {
         (Method::Post, "/voice/intent") => Route::Voice(bridge::Action::Intent),
         (Method::Post, "/voice/listen") => Route::Voice(bridge::Action::Listen),
         (Method::Get, "/voice/events") => Route::Voice(bridge::Action::Events),
-        (Method::Get, "/voice/commands") => Route::Voice(bridge::Action::Commands),
+        (Method::Get | Method::Post, "/voice/commands") => Route::Voice(bridge::Action::Commands),
         (Method::Post, "/voice/commands/claim") => Route::Voice(bridge::Action::Claim),
         (Method::Post, "/voice/commands/result") => Route::Voice(bridge::Action::Result),
         _ => Route::Missing,
