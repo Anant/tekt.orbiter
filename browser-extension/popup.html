@@ -29,6 +29,12 @@
 <button id="report" class="secondary" hidden>Copy import report</button>
 <textarea id="diagnostics" hidden readonly rows="6" aria-label="Import report"></textarea>
 <small class="hint">Imports titles and links for the apps that are on, including a ChatGPT custom bot the project list already names. Message content is never read.</small>
+<details><summary>Voice commands</summary>
+<p>Choose Pair a browser in Orbiter, then approve voice access on desktop. Pair again after restarting Orbiter or your browser.</p>
+<button id="voice-pair" class="secondary">Pair voice commands</button>
+<label>Dictated text<textarea id="voice-text" maxlength="4000"></textarea></label>
+<button id="voice-insert" class="secondary">Insert into focused chat without sending</button>
+<small id="voice-status" role="status"></small></details>
 <script type="module" src="popup.js"></script>
 </body>
 </html>

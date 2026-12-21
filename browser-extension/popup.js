@@ -537,3 +537,18 @@ void beginOpen().then(opened => {
 }).catch(failure => {
   findHint.textContent = failure?.message || 'Orbiter Link could not open.';
 });
+
+for (const type of ['voice-pair', 'voice-insert']) {
+  const button = el(type);
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    const insert = type === 'voice-insert';
+    const text = insert ? el('voice-text').value : undefined;
+    const ok = await api.runtime.sendMessage({ type, port, text }).catch(() => false);
+    el('voice-status').textContent = ok
+      ? (insert ? 'Insertion requested. Check the chat before sending.' : 'Voice paired.')
+      : 'Check desktop pairing, site access and the focused chat field.';
+    if (ok && insert) el('voice-text').value = '';
+    button.disabled = false;
+  });
+}
