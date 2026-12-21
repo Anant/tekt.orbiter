@@ -101,6 +101,11 @@ commands:
       `apply_guide_plan` renders non-acting point/draw/explain lines via `GuideOverlay` (#236)
       while refusing every acting command at the client boundary (`bad_command: guide mode never
       acts`) with no input-posting trait imported. Phase 1A stays free of screen-capture prompts.
+      Phase 1B Drive (#227) starts only through an explicit Drive::begin with a native window
+      prompt and a live takeover monitor. Drive::run_turn rechecks planner gates, asks once per
+      action and compares live target identity and parameters before each tagged event. The
+      Windows adapter requires a pinned foreground window and live application parameters.
+      Consent, approvals and input state stay in memory and end with the session.
   model_cancel:     { args: { call_id }, returns: bool, behaviour: cancel an in-flight model call; the request is aborted or the CLI child killed }
   model_key_set:    { args: { vendor, key }, behaviour: "store the user's own key in the OS keychain only; never returned" }
   model_key_present: { args: { vendor }, returns: bool }

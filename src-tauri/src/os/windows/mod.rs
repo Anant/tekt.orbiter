@@ -22,6 +22,8 @@
 
 pub mod audio;
 pub mod capture;
+#[cfg(target_os = "windows")]
+pub mod drive;
 mod hotkey;
 mod identity;
 mod insert;

@@ -239,6 +239,9 @@ mod hook {
     unsafe extern "system" fn callback(code: i32, wparam: usize, lparam: isize) -> isize {
         if code == HC_ACTION {
             let info = &*(lparam as *const KbLlHook);
+            if info.extra == crate::assist::drive::input::EVENT_TAG as usize {
+                return CallNextHookEx(ptr::null_mut(), code, wparam, lparam);
+            }
             let edge = match wparam as u32 {
                 WM_KEYDOWN | WM_SYSKEYDOWN => Some(Edge::Pressed),
                 WM_KEYUP | WM_SYSKEYUP => Some(Edge::Released),
