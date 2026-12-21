@@ -19,6 +19,9 @@ pub const HIT_LIMIT: usize = 30;
 /// L0 search the grammar talks to. #211's FTS5 index implements this; tests use a fake.
 pub trait SearchIndex {
     fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String>;
+    /// Exact saved-link lookup. `open` of a URL uses this, not substring search, so a note
+    /// that mentions someone else's link cannot win.
+    fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +89,15 @@ impl SearchIndex for CurrentIndex<'_> {
             query.limit,
         )?;
         Ok(rows.iter().filter_map(Hit::from_public_item).collect())
+    }
+
+    fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String> {
+        let rows = crate::index::list(self.conn, None, None, usize::MAX)?;
+        Ok(rows
+            .iter()
+            .filter_map(Hit::from_public_item)
+            .filter(|hit| hit.url == url)
+            .collect())
     }
 }
 
@@ -264,7 +276,39 @@ fn zero_hits_message(query: &str, provider: Option<&str>) -> String {
     }
 }
 
+fn looks_like_url(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+fn open_hit(hit: Hit) -> Outcome {
+    if hit.url.trim().is_empty() {
+        Outcome::MissingUrl {
+            message: format!("'{}' has no saved link.", hit.title),
+            hit,
+        }
+    } else {
+        Outcome::Open { hit }
+    }
+}
+
 fn execute(intent: Intent, index: &dyn SearchIndex) -> Outcome {
+    if let Intent::Open { target } = &intent {
+        if looks_like_url(target) {
+            let hits = match index.lookup_url(target) {
+                Ok(hits) => hits,
+                Err(message) => return Outcome::IndexError { message },
+            };
+            return match hits.into_iter().next() {
+                Some(hit) => open_hit(hit),
+                None => Outcome::ZeroHits {
+                    message: zero_hits_message(target, None),
+                    query: target.clone(),
+                    provider: None,
+                },
+            };
+        }
+    }
     let search = query_for(&intent);
     let hits = match index.search(&search) {
         Ok(hits) => hits,
@@ -288,17 +332,7 @@ fn execute(intent: Intent, index: &dyn SearchIndex) -> Outcome {
             provider: Some(provider),
             hits,
         },
-        Intent::Open { .. } => {
-            let hit = hits.into_iter().next().expect("non-empty");
-            if hit.url.trim().is_empty() {
-                Outcome::MissingUrl {
-                    message: format!("'{}' has no saved link.", hit.title),
-                    hit,
-                }
-            } else {
-                Outcome::Open { hit }
-            }
-        }
+        Intent::Open { .. } => open_hit(hits.into_iter().next().expect("non-empty")),
     }
 }
 
@@ -332,6 +366,7 @@ mod tests {
     struct MemoryIndex {
         items: Vec<Hit>,
         queries: std::cell::RefCell<Vec<SearchQuery>>,
+        url_lookups: std::cell::RefCell<Vec<String>>,
     }
 
     impl MemoryIndex {
@@ -339,6 +374,7 @@ mod tests {
             Self {
                 items,
                 queries: std::cell::RefCell::new(Vec::new()),
+                url_lookups: std::cell::RefCell::new(Vec::new()),
             }
         }
     }
@@ -370,6 +406,16 @@ mod tests {
                 .collect();
             hits.truncate(query.limit);
             Ok(hits)
+        }
+
+        fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String> {
+            self.url_lookups.borrow_mut().push(url.to_string());
+            Ok(self
+                .items
+                .iter()
+                .filter(|hit| hit.url == url)
+                .cloned()
+                .collect())
         }
     }
 
@@ -559,11 +605,66 @@ mod tests {
             Outcome::Open { hit } => panic!("invented a url for a hit with none: {}", hit.url),
             other => panic!("unexpected {other:?}"),
         }
-        let asked = index.queries.borrow();
         assert!(
-            asked.iter().any(|q| q.text == spoken),
-            "open of a spoken url must look it up, not treat it as a link"
+            index.url_lookups.borrow().iter().any(|url| url == spoken),
+            "open of a spoken url must look up the saved link, not treat the utterance as one"
         );
+        assert!(
+            index.queries.borrow().iter().all(|q| q.text != spoken),
+            "open of a url must not fall through to substring search"
+        );
+    }
+
+    #[test]
+    fn open_of_a_url_requires_an_exact_saved_link() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        store::save_window(
+            &conn,
+            &json!({
+                "items": [
+                    {"id":"a","type":"chat","title":"Notes","provider":"claude","url":"https://claude.ai/chat/a","note":"see https://claude.ai/chat/b","pinned":true,"updated":9},
+                    {"id":"b","type":"chat","title":"Exact","provider":"claude","url":"https://claude.ai/chat/b","note":"","pinned":false,"updated":1}
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+        let index = CurrentIndex { conn: &conn };
+
+        match resolve("open https://claude.ai/chat/b", &index) {
+            Outcome::Open { hit } => {
+                assert_eq!(hit.id, "b");
+                assert_eq!(hit.url, "https://claude.ai/chat/b");
+            }
+            other => panic!("exact saved link lost to a note match: {other:?}"),
+        }
+        match resolve("open https://claude.ai/chat/missing", &index) {
+            Outcome::ZeroHits { query, .. } => {
+                assert_eq!(query, "https://claude.ai/chat/missing");
+            }
+            Outcome::Open { hit } => panic!("opened {} for a url no item saved", hit.url),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        store::save_window(
+            &conn,
+            &json!({
+                "items": [
+                    {"id":"a","type":"chat","title":"Notes","provider":"claude","url":"https://claude.ai/chat/a","note":"see https://claude.ai/chat/b","pinned":true,"updated":9}
+                ]
+            }),
+            &["b".into()],
+        )
+        .unwrap();
+        match resolve("open https://claude.ai/chat/b", &index) {
+            Outcome::ZeroHits { .. } => {}
+            Outcome::Open { hit } => {
+                panic!("note mention opened {} instead of zero hits", hit.id)
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]
