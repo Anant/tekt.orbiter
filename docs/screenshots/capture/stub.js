@@ -35,7 +35,7 @@
   const nativeFetch = window.fetch.bind(window);
   window.fetch = (input, init) => {
     const url = typeof input === 'string' ? input : (input && input.url) || '';
-    if (url.includes('/releases/download/updater/latest.json')) {
+    if (url.includes('/releases/download/updater/latest.json') || url.includes('/releases/download/updater-dev/latest.json')) {
       return Promise.resolve(new Response(JSON.stringify({ version: '0.0.0', extensionVersion: '0.3.2' }), {
         status: 200, headers: { 'Content-Type': 'application/json' },
       }));

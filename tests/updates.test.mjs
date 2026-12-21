@@ -12,6 +12,7 @@ import {
   BUNDLED_EXTENSION_VERSION,
   LATEST_RELEASE_PAGE,
   MANIFEST_CHECK_MS,
+  DEV_UPDATE_ENDPOINT,
   UPDATE_ENDPOINT,
   UPDATE_INTERVAL_MS,
   UpdateFeedError,
@@ -23,12 +24,17 @@ import {
   extensionOffer,
   fetchUpdateManifest,
   isDevVersion,
+  isPublishedDevVersion,
   isVersion,
+  releaseChannel,
   updateChannel,
+  updateEndpoint,
   updateFailure,
   validateUpdateManifest,
   withTimeout,
 } from '../src/updates.mjs';
+import { DEV_FEED_TAG, DEV_RELEASE_TAG, publishDevUpdaterFeed } from '../scripts/publish-dev-updater-feed.mjs';
+import { publishedDevVersion } from '../scripts/stamp-release-version.mjs';
 import { UpdateSignatureError, signedVersion, verifyUpdateManifest } from '../scripts/verify-update-signatures.mjs';
 import { assembleFromDirectory, readFragments } from '../scripts/assemble-update-manifest.mjs';
 import { publishUpdaterFeed, UPDATER_TITLE } from '../scripts/publish-updater-feed.mjs';
@@ -77,8 +83,11 @@ test('the app asks again every six hours and reads the prerelease manifest', () 
   assert.equal(UPDATE_INTERVAL_MS, 6 * 60 * 60 * 1000);
   assert.equal(tauri.plugins.updater.endpoints[0], UPDATE_ENDPOINT);
   assert.equal(tauri.plugins.updater.endpoints.some(url => url.includes('/releases/latest/')), false);
+  assert.equal(tauri.plugins.updater.endpoints.some(url => url.includes('updater-dev')), false);
   assert.equal(tauri.plugins.updater.requireSignedVersion, true);
+  assert.equal(tauri.plugins.updater.windows.installMode, 'quiet');
   assert.equal(tauri.bundle.createUpdaterArtifacts, true);
+  assert.equal(tauri.bundle.windows.nsis.installMode, 'currentUser');
   assert.equal(
     tauri.plugins.updater.pubkey,
     'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI0NTM2QUIyRjMzQjU2Q0QKUldUTlZqdnpzbXBUSkp4ZmxWZHN5OXdxR2djZEVYb2o3NzM3UHpzdVlDZ25aTFNyRUdGWjA5b2QK',
@@ -90,6 +99,7 @@ test('MSI gets a numeric build and the app version keeps the prerelease', () => 
   assert.equal(wixVersion('0.3.0-alpha.10'), '0.3.0.10');
   assert.equal(wixVersion('0.3.0-alpha.6.dev'), '0.3.0.6');
   assert.equal(wixVersion('0.3.0-dev'), '0.3.0.0');
+  assert.equal(wixVersion('0.3.0-dev.12'), '0.3.0.12');
   assert.equal(wixVersion('0.3.0'), '0.3.0.0');
   assert.throws(() => wixVersion('0.3.0-alpha'), /MSI/);
 });
@@ -453,7 +463,10 @@ test('the manifest check gives up at exactly eight seconds, and a slow answer un
   assert.match(explicitUpdateFailure(timeout), /Check now to try again/);
   assert.match(timeout.message, new RegExp(UPDATE_ENDPOINT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  assert.match(app, /check\(\{timeout:APP_CHECK_MS\}\)/);
+  assert.match(app, /check_channel_update/);
+  assert.match(app, /downloadAndInstall/);
+  assert.match(app, /relaunch/);
+  assert.doesNotMatch(app, /plugin-opener|openUrl\(|LATEST_RELEASE_PAGE/);
   assert.match(app, /fetchUpdateManifest/);
   assert.match(app, />Retry</);
   assert.equal(APP_CHECK_MS, 15000);
@@ -526,7 +539,7 @@ test('fetchUpdateManifest reads through Rust invoke when invokeImpl is provided'
       return { status: 200, url: UPDATE_ENDPOINT, body: JSON.stringify({ version: '0.3.0-alpha.7', extensionVersion: '0.3.6' }) };
     },
   });
-  assert.deepEqual(calls, [['fetch_update_manifest', { timeoutMs: 12000 }]]);
+  assert.deepEqual(calls, [['fetch_update_manifest', { timeoutMs: 12000, url: UPDATE_ENDPOINT }]]);
   assert.equal(manifest.version, '0.3.0-alpha.7');
   assert.equal(extensionOffer(manifest), '0.3.6');
 
@@ -555,7 +568,9 @@ test('fetchUpdateManifest reads through Rust invoke when invokeImpl is provided'
   );
 
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  assert.match(app, /fetchUpdateManifest\(UPDATE_ENDPOINT,\{invokeImpl:invoke,timeoutMs:APP_CHECK_MS\}\)/);
+  assert.match(app, /fetchUpdateManifest\(endpoint,\{invokeImpl:invoke,timeoutMs:APP_CHECK_MS\}\)/);
+  assert.match(app, /check_channel_update/);
+  assert.match(app, /new Update\(metadata\)/);
   assert.match(app, />Retry<\/button>\s*<button type="button" className="text-button" onClick=\{\(\)=>setUpdateError\(''\)\}>Dismiss<\/button>/);
 });
 
@@ -870,4 +885,81 @@ test('download pages point at the latest release', () => {
   assert.doesNotMatch(feed, /--latest(?!=false)/);
   assert.equal(LATEST_RELEASE_PAGE, 'https://github.com/Anant/tekt.orbiter/releases/latest');
   assert.equal(UPDATE_ENDPOINT.includes('/releases/latest/'), false);
+});
+
+test('a published 0.3.0-dev.N build is monotonic and defaults to the Dev feed', () => {
+  assert.equal(isPublishedDevVersion('0.3.0-dev.12'), true);
+  assert.equal(isPublishedDevVersion('0.3.0-alpha.6.dev'), false);
+  assert.equal(isDevVersion('0.3.0-dev.12'), true);
+  assert.equal(updateChannel('0.3.0-dev.12'), 'dev');
+  assert.ok(compareSemver('0.3.0-dev.10', '0.3.0-dev.9') > 0);
+  assert.ok(compareSemver('0.3.0-dev.1', '0.3.0-alpha.6') > 0);
+  assert.equal(publishedDevVersion('0.3.0-alpha.6.dev', 12), '0.3.0-dev.12');
+  assert.equal(releaseChannel('', '0.3.0-dev.12'), 'dev');
+  assert.equal(releaseChannel('', '0.3.0-alpha.6.dev'), 'stable');
+  assert.equal(releaseChannel('', '0.3.0-alpha.6'), 'stable');
+  assert.equal(releaseChannel('dev', '0.3.0-alpha.6'), 'dev');
+  assert.equal(releaseChannel('stable', '0.3.0-dev.12'), 'stable');
+  assert.equal(updateEndpoint('dev'), DEV_UPDATE_ENDPOINT);
+  assert.equal(updateEndpoint('stable'), UPDATE_ENDPOINT);
+  assert.equal(updaterFeedAction('0.3.0-dev.12', '0.3.0-alpha.6'), 'keep');
+});
+
+test('the rolling dev stamp writes 0.3.0-dev.N without touching a tag', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-dev-stamp-'));
+  mkdirSync(join(root, 'src-tauri'));
+  copyFileSync(new URL('../package.json', import.meta.url), join(root, 'package.json'));
+  copyFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), join(root, 'src-tauri', 'tauri.conf.json'));
+  copyFileSync(new URL('../src-tauri/Cargo.toml', import.meta.url), join(root, 'src-tauri', 'Cargo.toml'));
+  const script = fileURLToPath(new URL('../scripts/stamp-release-version.mjs', import.meta.url));
+  execFileSync(process.execPath, [script, '--dev-channel', '42'], { cwd: root, stdio: 'pipe' });
+  const stampedPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const stampedTauri = JSON.parse(readFileSync(join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  assert.equal(stampedPkg.version, '0.3.0-dev.42');
+  assert.equal(stampedTauri.version, '0.3.0-dev.42');
+  assert.equal(stampedTauri.bundle.windows.wix.version, '0.3.0.42');
+  assert.equal(stampedTauri.plugins.updater.windows.installMode, 'quiet');
+});
+
+test('the dev updater feed never writes the stable updater release or Latest', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-dev-feed-'));
+  const manifest = join(root, 'latest.json');
+  writeFileSync(manifest, `${JSON.stringify({ version: '0.3.0-dev.8' })}\n`);
+  const calls = [];
+  const action = publishDevUpdaterFeed({
+    tag: DEV_RELEASE_TAG,
+    manifestPath: manifest,
+    gh(args) {
+      calls.push(args);
+      if (args[1] === 'view') {
+        const error = new Error('not found');
+        error.status = 1;
+        throw error;
+      }
+    },
+  });
+  assert.equal(action, 'create');
+  assert.equal(calls.some(args => args.includes('updater') && !args.includes(DEV_FEED_TAG)), false);
+  const create = calls.find(args => args[1] === 'create');
+  assert.equal(create[2], DEV_FEED_TAG);
+  assert.ok(create.includes('--prerelease'));
+  assert.ok(create.includes('--latest=false'));
+  assert.throws(() => publishDevUpdaterFeed({ tag: 'v0.3.0-alpha.6', manifestPath: manifest, gh() {} }), /dev-latest/);
+
+  const workflow = readFileSync(new URL('../.github/workflows/dev-release.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /branches: \[dev\]/);
+  assert.match(workflow, /cancel-in-progress: true/);
+  assert.match(workflow, /--prerelease/);
+  assert.match(workflow, /--latest=false/);
+  assert.match(workflow, /tagName: dev-latest/);
+  assert.match(workflow, /publish-dev-updater-feed\.mjs/);
+  assert.match(workflow, /--bundles nsis/);
+  assert.doesNotMatch(workflow, /--bundles nsis,msi/);
+  assert.match(workflow, /--bundles app,dmg/);
+  assert.doesNotMatch(workflow, /publish-updater-feed\.mjs/);
+  assert.doesNotMatch(workflow, /promote-latest-release/);
+  assert.doesNotMatch(workflow, /gh release upload updater /);
+  assert.match(workflow, /updater-dev\/latest\.json/);
+  const fragment = readFileSync(new URL('../scripts/updater-fragment.mjs', import.meta.url), 'utf8');
+  assert.match(fragment, /dev-latest/);
 });

@@ -13,7 +13,7 @@ export function wixVersion(version) {
   const [core, pre] = bare.split('-');
   if (!/^\d+\.\d+\.\d+$/.test(core)) throw Error(`Not a major.minor.patch version: ${version}`);
   if (!pre) return `${core}.0`;
-  const match = /^(?:alpha|beta|rc)\.(\d+)$/.exec(pre);
+  const match = /^(?:alpha|beta|rc|dev)\.(\d+)$/.exec(pre);
   if (!match) throw Error(`No MSI build number for ${version}. Use a numeric prerelease such as alpha.3.`);
   return `${core}.${match[1]}`;
 }

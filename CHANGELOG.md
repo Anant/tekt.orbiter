@@ -31,6 +31,13 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Dev-channel prereleases and quiet in-app updates.** A merge to `dev` publishes a rolling
+  GitHub prerelease tagged `dev-latest` and a signed feed at
+  `updater-dev/latest.json`. Preferences → Advanced → Release channel chooses Stable or Dev.
+  **Install and restart** still asks first, then installs in place. Windows NSIS updates run
+  quietly. MSI is not the updater payload. Latest and `updater/latest.json` stay with tagged
+  releases.
+
 - **Third-party licence scaffolding** ([#208](https://github.com/Anant/tekt.orbiter/issues/208)).
   `NOTICE` lists reused code, native libraries, and model-weight rules.
   `THIRD_PARTY_LICENSES/` carries the texts, including Freefall MIT for

@@ -10,8 +10,15 @@ import packageJson from '../package.json' with { type: 'json' };
 export const UPDATE_ENDPOINT =
   'https://github.com/Anant/tekt.orbiter/releases/download/updater/latest.json';
 
+/** Rolling feed for `dev` merges. Never the Latest download, and never the stable updater release. */
+export const DEV_UPDATE_ENDPOINT =
+  'https://github.com/Anant/tekt.orbiter/releases/download/updater-dev/latest.json';
+
 /** Where a person downloads an installer. Version tags are published as this Latest release. */
 export const LATEST_RELEASE_PAGE = 'https://github.com/Anant/tekt.orbiter/releases/latest';
+
+/** Where a tester downloads the rolling `dev` prerelease. */
+export const DEV_RELEASE_PAGE = 'https://github.com/Anant/tekt.orbiter/releases/tag/dev-latest';
 
 /** Launch checks once. A running app checks again on this interval. */
 export const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -80,13 +87,21 @@ export function isVersion(value) {
   return typeof value === 'string' && SEMVER.test(value.trim());
 }
 
-/** A dev build follows a tag: `0.3.0-alpha.6.dev`, or `0.3.0-dev` after a stable tag. */
+/** A published rolling build: `0.3.0-dev.12`. Distinct from a checkout that follows a tag. */
+export function isPublishedDevVersion(version) {
+  const body = String(version ?? '').trim().replace(/^v/, '').split('+')[0];
+  const dash = body.indexOf('-');
+  if (dash < 0) return false;
+  return /^dev\.(0|[1-9]\d*)$/.test(body.slice(dash + 1));
+}
+
+/** A dev build follows a tag: `0.3.0-alpha.6.dev`, `0.3.0-dev` after a stable tag, or `0.3.0-dev.12`. */
 export function isDevVersion(version) {
   const body = String(version ?? '').trim().replace(/^v/, '').split('+')[0];
   const dash = body.indexOf('-');
   if (dash < 0) return false;
   const pre = body.slice(dash + 1);
-  return pre === 'dev' || pre.endsWith('.dev');
+  return pre === 'dev' || pre.endsWith('.dev') || isPublishedDevVersion(body);
 }
 
 /**
@@ -114,6 +129,30 @@ export function updateChannel(version) {
 export function channelLabel(channel) {
   if (!channel || channel === 'release') return 'Release';
   return channel.charAt(0).toUpperCase() + channel.slice(1);
+}
+
+/** The feed a person picked, or '' when the version should decide. */
+export function keptReleaseChannel(value) {
+  return value === 'stable' || value === 'dev' ? value : '';
+}
+
+/**
+ * Which feed this install polls. A stored Stable / Dev choice wins. A published
+ * `0.3.0-dev.N` build defaults to Dev so the next merge is offered. Everything
+ * else, including a checkout stamped `{tag}.dev`, stays on the stable feed.
+ */
+export function releaseChannel(stored, version = APP_VERSION) {
+  const kept = keptReleaseChannel(stored);
+  if (kept) return kept;
+  return isPublishedDevVersion(version) ? 'dev' : 'stable';
+}
+
+export function updateEndpoint(channel) {
+  return channel === 'dev' ? DEV_UPDATE_ENDPOINT : UPDATE_ENDPOINT;
+}
+
+export function releaseChannelLabel(channel) {
+  return channel === 'dev' ? 'Dev' : 'Stable';
 }
 
 function parts(version) {
@@ -246,7 +285,7 @@ export async function fetchUpdateManifest(url = UPDATE_ENDPOINT, { fetchImpl = g
   if (invokeImpl) {
     let reply;
     try {
-      reply = await invokeImpl('fetch_update_manifest', { timeoutMs });
+      reply = await invokeImpl('fetch_update_manifest', { timeoutMs, url });
     } catch (error) {
       if (isUpdateTimeout(error)) throw new UpdateTimeoutError(timeoutMs, url);
       throw error;

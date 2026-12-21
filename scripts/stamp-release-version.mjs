@@ -8,7 +8,16 @@ import { pathToFileURL } from 'node:url';
 import { devVersionFollowing } from '../src/updates.mjs';
 import { wixVersion } from './updater-manifest.mjs';
 
-export function versionFromArgv(argv) {
+export function publishedDevVersion(core, runNumber) {
+  const version = String(core ?? '').trim().replace(/^v/, '').split('+')[0].split('-')[0];
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error(`Not a major.minor.patch version: ${core}`);
+  const run = String(runNumber ?? '').trim();
+  if (!/^[1-9]\d*$/.test(run)) throw Error(`Pass a positive run number, not ${JSON.stringify(runNumber)}.`);
+  return `${version}-dev.${run}`;
+}
+
+export function versionFromArgv(argv, coreVersion = '') {
+  if (argv[0] === '--dev-channel') return publishedDevVersion(coreVersion, argv[1]);
   const dev = argv[0] === '--dev';
   const tag = dev ? argv[1] : argv[0];
   if (!tag?.startsWith('v')) throw Error('Pass the release tag, for example v0.3.0-alpha.6.');
@@ -42,6 +51,7 @@ export function stampTree(root, version) {
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
-  const stamped = stampTree(process.cwd(), versionFromArgv(process.argv.slice(2)));
+  const core = JSON.parse(readFileSync('package.json', 'utf8')).version;
+  const stamped = stampTree(process.cwd(), versionFromArgv(process.argv.slice(2), core));
   console.log(`Stamped ${stamped.version}. MSI version ${stamped.wix}.`);
 }

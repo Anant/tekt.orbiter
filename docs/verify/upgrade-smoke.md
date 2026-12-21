@@ -81,8 +81,8 @@ nothing about the others.
 2. Expected for each platform:
    - **macOS:** the app quits and reopens by itself. Unsigned builds may show Gatekeeper again;
      write down whether that happened.
-   - **Windows:** the NSIS installer runs in passive mode and then the app reopens. SmartScreen may
-     appear on unsigned builds; write it down.
+   - **Windows:** the NSIS installer runs quietly, with no wizard, and then the app reopens.
+     SmartScreen may appear on unsigned builds; write it down. MSI is not the updater payload.
    - **Linux AppImage:** the AppImage file is replaced where it is and relaunched.
      `.deb` and `.tar.gz` installs do not update themselves. Upgrade those with the package or
      with `install.sh`, and check the rest of this list the same way.

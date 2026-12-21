@@ -1,0 +1,319 @@
+name: Dev prerelease
+
+# Every merge to dev rebuilds the rolling prerelease. Rapid merges cancel the run
+# still in flight. This workflow never marks Latest and never writes updater/latest.json.
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: orbiter-dev-release
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Open the rolling prerelease
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.stamp.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Stamp a monotonic dev version
+        id: stamp
+        run: |
+          node scripts/stamp-release-version.mjs --dev-channel "$GITHUB_RUN_NUMBER"
+          version=$(node -p 'require("./package.json").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Dev prerelease version $version"
+      - name: Point dev-latest at this commit and open a prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git tag -f dev-latest "$GITHUB_SHA"
+          git push -f origin refs/tags/dev-latest
+          if ! gh release view dev-latest >/dev/null 2>&1; then
+            gh release create dev-latest \
+              --verify-tag \
+              --title "Orbiter dev-latest" \
+              --notes "Building the rolling dev prerelease." \
+              --prerelease \
+              --latest=false
+          else
+            gh release edit dev-latest --prerelease --latest=false --title "Orbiter dev-latest"
+          fi
+
+  publish:
+    needs: prepare
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-22.04
+            args: --bundles deb,appimage
+          - name: Windows x64
+            os: windows-latest
+            args: --bundles nsis
+          - name: macOS Apple Silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin --bundles app,dmg
+          - name: macOS Intel
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin --bundles app,dmg
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Stamp the same version the prepare job chose
+        shell: bash
+        run: node scripts/stamp-release-version.mjs --dev-channel "$GITHUB_RUN_NUMBER"
+
+      - name: Configure Windows Artifact Signing
+        id: windows_signing
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT || secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT || secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE: ${{ vars.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE || secrets.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE }}
+        run: node scripts/windows-artifact-signing.mjs configure
+
+      - name: Azure login for Artifact Signing
+        if: runner.os == 'Windows' && steps.windows_signing.outputs.mode == 'sign'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install the Artifact Signing PowerShell module
+        if: runner.os == 'Windows' && steps.windows_signing.outputs.mode == 'sign'
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name ArtifactSigning -RequiredVersion 0.1.24 -Force -Scope CurrentUser
+
+      - name: Enable macOS signing when configured
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            for key in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              echo "$key=${!key}" >> "$GITHUB_ENV"
+            done
+          else
+            echo "No Apple signing secrets; building an unsigned app."
+          fi
+
+      - name: Decide whether updater artifacts can be signed
+        id: updater_sign
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "config_arg=" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_REPOSITORY" = "Anant/tekt.orbiter" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY is required on Anant/tekt.orbiter so the updater artifacts can be signed." >&2
+            exit 1
+          else
+            echo "No updater signing key on this fork; building installers without updater artifacts."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "config_arg= --config src-tauri/tauri.unsigned-updater.conf.json" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT || secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT || secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE: ${{ vars.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE || secrets.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE }}
+        with:
+          includeUpdaterJson: false
+          tagName: dev-latest
+          releaseName: Orbiter dev-latest
+          releaseBody: |
+            ## Rolling dev prerelease
+
+            This release is replaced on every merge to `dev`. It is a GitHub prerelease and is
+            never marked Latest. Tagged downloads stay at
+            https://github.com/Anant/tekt.orbiter/releases/latest.
+
+            | Your computer | Download |
+            | --- | --- |
+            | Windows 10 or 11 | `Orbiter_*_x64-setup.exe` (NSIS). MSI is not published here: Tauri's in-place updater installs NSIS. |
+            | Mac with Apple chip (M1 or newer) | `Orbiter_*_aarch64.dmg` |
+            | Mac with Intel chip | `Orbiter_*_x64.dmg` |
+            | Linux (any distro) | `Orbiter_*_amd64.AppImage` |
+            | Ubuntu / Debian | `Orbiter_*_amd64.deb` |
+            | Browser extension you load yourself | `Orbiter-Link-*.zip` and `Orbiter-Link-*.xpi` |
+
+            Version `${{ needs.prepare.outputs.version }}`. Preferences → Advanced → Release channel → **Dev**
+            so the app reads `updater-dev/latest.json`. Install and restart updates in place.
+            Windows NSIS updates run quietly after that click.
+          releaseDraft: false
+          prerelease: true
+          args: ${{ matrix.args }}${{ steps.windows_signing.outputs.config_arg }}${{ steps.updater_sign.outputs.config_arg }}
+
+      - name: Verify Windows Authenticode
+        if: runner.os == 'Windows' && steps.windows_signing.outputs.mode == 'sign'
+        shell: pwsh
+        run: ./scripts/verify-windows-authenticode.ps1
+
+      - name: Attach the Linux tarball
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          stage=$(mktemp -d)
+          bin=$(find src-tauri/target/release -maxdepth 1 -type f -name orbit | head -n 1)
+          test -n "$bin"
+          cp "$bin" "$stage/orbit"
+          cp scripts/orbiter.sh "$stage/orbiter"
+          cp LICENSE NOTICE "$stage/"
+          cp -R THIRD_PARTY_LICENSES "$stage/"
+          chmod +x "$stage/orbit" "$stage/orbiter"
+          tar -C "$stage" -czf "Orbiter_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE THIRD_PARTY_LICENSES
+          gh release upload dev-latest "Orbiter_${version}_amd64.tar.gz" --clobber
+
+      - name: Save this platform's updater signature
+        if: steps.updater_sign.outputs.ready == 'true'
+        shell: bash
+        run: node scripts/updater-fragment.mjs dev-latest updater-fragment.json
+
+      - uses: actions/upload-artifact@v4
+        if: steps.updater_sign.outputs.ready == 'true'
+        with:
+          name: updater-${{ matrix.name }}
+          path: updater-fragment.json
+          if-no-files-found: error
+
+  extension:
+    name: Orbiter Link extension
+    needs: [prepare, publish]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Attach the extension to the rolling prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p 'require("./browser-extension/manifest.json").version')
+          out=dist-extension
+          node scripts/package-extension.mjs "$out"
+          gh release upload dev-latest \
+            "$out/Orbiter-Link-$version.zip" \
+            "$out/Orbiter-Link-$version.xpi" \
+            "$out/orbiter-link-chrome-v$version.zip" \
+            "$out/orbiter-link-edge-v$version.zip" \
+            --clobber
+
+  manifest:
+    name: Dev update manifest
+    needs: [prepare, publish]
+    if: ${{ always() && !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        id: fragments
+        continue-on-error: true
+        with:
+          pattern: updater-*
+          path: updater-fragments
+      - name: Skip the feed when this run could not sign
+        id: signed
+        run: |
+          if [ ! -d updater-fragments ] || [ -z "$(find updater-fragments -name 'updater-fragment.json' -print -quit)" ]; then
+            echo "No signed updater fragments. Leaving updater-dev as it is."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Drop installers left from an earlier rolling version
+        if: steps.signed.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${{ needs.prepare.outputs.version }}"
+          gh release view dev-latest --json assets --jq '.assets[].name' | while read -r name; do
+            case "$name" in
+              latest.json|Orbiter-Link-*|orbiter-link-*|Orbiter_aarch64.app.tar.gz|Orbiter_aarch64.app.tar.gz.sig|Orbiter_x64.app.tar.gz|Orbiter_x64.app.tar.gz.sig) ;;
+              Orbiter_* )
+                case "$name" in
+                  *"$version"*) ;;
+                  *) gh release delete-asset dev-latest "$name" --yes ;;
+                esac
+                ;;
+            esac
+          done
+      - name: Install minisign
+        if: steps.signed.outputs.ready == 'true'
+        run: |
+          curl -fsSL -o /tmp/minisign.tar.gz -L https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
+          tar -C /tmp -xzf /tmp/minisign.tar.gz
+          sudo install -m 755 /tmp/minisign-linux/x86_64/minisign /usr/local/bin/minisign
+      - name: Publish the signed dev manifest
+        if: steps.signed.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/stamp-release-version.mjs --dev-channel "$GITHUB_RUN_NUMBER"
+          node scripts/assemble-update-manifest.mjs updater-fragments latest.json
+          node scripts/verify-update-signatures.mjs latest.json
+          node scripts/publish-dev-updater-feed.mjs dev-latest latest.json
+          gh release edit dev-latest --prerelease --latest=false
