@@ -142,7 +142,7 @@ fn focused_control(tid: u32) -> Option<u64> {
     }
 }
 
-fn process_image_name(pid: u32) -> Result<String, InsertError> {
+pub(super) fn process_image_name(pid: u32) -> Result<String, InsertError> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
             .map_err(|e| InsertError::Backend(format!("OpenProcess({pid}) failed: {e}")))?;
@@ -214,7 +214,7 @@ fn uia_runtime_id() -> Option<Vec<i32>> {
     }
 }
 
-unsafe fn read_runtime_id(psa: *mut SAFEARRAY) -> Option<Vec<i32>> {
+pub(super) unsafe fn read_runtime_id(psa: *mut SAFEARRAY) -> Option<Vec<i32>> {
     let lb = SafeArrayGetLBound(psa, 1).ok()?;
     let ub = SafeArrayGetUBound(psa, 1).ok()?;
     if ub < lb {

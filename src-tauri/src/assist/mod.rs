@@ -1,6 +1,6 @@
 //! Gated assist: the in-process planner for Guide and Drive (Phase 1B, #235).
 //!
-//! A user request plus permitted context becomes a **proposal**. This module never
+//! A user request plus permitted context becomes a **proposal**. The planner never
 //! posts input, never captures the screen, and never opens a listener. Model calls
 //! go only through `crate::model_clients`. Every proposed line is parsed with the
 //! vendored MIT `freefall-lines` crate and checked with `freefall-gate`. Dry-run
@@ -13,6 +13,7 @@
 
 #![allow(dead_code)]
 
+pub mod drive;
 pub mod frame_encode;
 pub mod guide;
 
