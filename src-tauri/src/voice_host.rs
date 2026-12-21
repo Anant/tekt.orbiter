@@ -74,7 +74,25 @@ impl VoiceHost {
         *self.consent.lock().unwrap_or_else(|e| e.into_inner()) = consent;
         if !consent.allows_mic() {
             self.stop(StopReason::Indicator);
+            self.disarm_kill_switch();
         }
+    }
+
+    /// Apply consent saved by the desktop window or the browser preview, without a restart.
+    pub fn apply_saved_consent(&self, app: &AppHandle, raw: Option<&str>) {
+        let next = raw.map(MicConsent::parse).unwrap_or(MicConsent::Unset);
+        if next == self.consent() {
+            if next.allows_mic() {
+                self.arm_kill_switch(app.clone());
+            }
+            return;
+        }
+        self.set_consent(next);
+        if next.allows_mic() {
+            self.arm_kill_switch(app.clone());
+        }
+        let status = self.status();
+        let _ = app.emit("voice-status", status);
     }
 
     pub fn consent(&self) -> MicConsent {
@@ -99,6 +117,9 @@ impl VoiceHost {
                     });
             }
         });
+        if *self.kill_armed.lock().unwrap_or_else(|e| e.into_inner()) {
+            return;
+        }
         let mut kill = self.kill.lock().unwrap_or_else(|e| e.into_inner());
         match kill.arm(trip) {
             Ok(()) => *self.kill_armed.lock().unwrap_or_else(|e| e.into_inner()) = true,
@@ -109,8 +130,14 @@ impl VoiceHost {
         }
     }
 
+    pub fn disarm_kill_switch(&self) {
+        self.kill.lock().unwrap_or_else(|e| e.into_inner()).disarm();
+        *self.kill_armed.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    }
+
     /// Cancels every worker of the live session and returns at once.
     pub fn stop(&self, reason: StopReason) -> Option<crate::session::SessionId> {
+        self.clear_error();
         self.controller.stop(reason)
     }
 
@@ -199,6 +226,22 @@ pub fn consent_from_settings(settings: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Re-read microphone consent from the workspace after any save, including one from the preview.
+pub fn sync_consent_from_store(app: &AppHandle) {
+    let Some(host) = app.try_state::<VoiceHost>() else {
+        return;
+    };
+    let Some(db) = app.try_state::<crate::Database>() else {
+        return;
+    };
+    let raw = db.0.lock().ok().and_then(|conn| {
+        crate::store::load_settings(&conn)
+            .ok()
+            .and_then(|settings| consent_from_settings(&settings))
+    });
+    host.apply_saved_consent(app, raw.as_deref());
+}
+
 #[tauri::command]
 pub fn voice_status(host: tauri::State<VoiceHost>) -> VoiceStatus {
     host.status()
@@ -226,6 +269,9 @@ pub fn set_microphone_consent(
     } else {
         MicConsent::Denied
     });
+    if granted {
+        host.arm_kill_switch(app.clone());
+    }
     if !granted {
         if let Some(models) = app.try_state::<crate::model_clients::InFlight>() {
             models.cancel_all();
@@ -281,6 +327,29 @@ mod tests {
         );
         host.stop(StopReason::Indicator);
         assert_eq!(host.controller.snapshot().active, None);
+        assert_eq!(host.status().error, None);
+    }
+
+    #[test]
+    fn stop_clears_a_microphone_error() {
+        let host = VoiceHost::new();
+        host.set_consent(MicConsent::Granted);
+        assert!(host.ptt(true).is_err());
+        assert!(host.status().error.is_some());
+        host.stop(StopReason::Indicator);
+        assert_eq!(host.status().error, None);
+        assert!(!host.status().listening);
+    }
+
+    #[test]
+    fn saved_consent_updates_the_running_controller() {
+        let host = VoiceHost::new();
+        host.load_consent(Some("granted"));
+        assert!(host.consent().allows_mic());
+        host.load_consent(Some("denied"));
+        host.set_consent(MicConsent::Denied);
+        assert!(!host.consent().allows_mic());
+        assert!(!host.status().kill_switch);
     }
 
     #[test]

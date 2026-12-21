@@ -68,6 +68,7 @@ fn respond_app(app: &AppHandle, request: Request) {
         &state.0,
         &|document, write| {
             let _ = app.emit("workspace-changed", &Changed { write, document });
+            crate::voice_host::sync_consent_from_store(app);
         },
         request,
     );

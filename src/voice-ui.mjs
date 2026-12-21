@@ -13,6 +13,8 @@ export const CONSENT_ALLOW = 'Allow microphone';
 export const CONSENT_DENY = 'Not now';
 
 export const ESC_ESC_WINDOW_MS = 400;
+export const PREVIEW_MIC =
+  'Voice runs in the desktop app. This preview does not open the microphone.';
 
 /** @param {unknown} value */
 export function keptConsent(value) {
@@ -26,28 +28,42 @@ export function microphoneOn(settings) {
 }
 
 /**
- * @param {{ consent?: unknown, listening?: boolean, phase?: string | null, error?: string | null }} status
+ * @param {{ consent?: unknown, listening?: boolean, phase?: string | null, error?: string | null, native?: boolean }} status
  */
 export function overlayModel(status = {}) {
   const consent = keptConsent(status.consent);
+  const native = status.native !== false;
   const phase = status.phase || null;
-  const listening = status.listening === true || phase === 'listening';
-  const working = phase === 'working' || phase === 'inserting';
+  // A Listening indicator is only honest when a real stream can be open.
+  const listening = native && (status.listening === true || phase === 'listening');
+  const working = native && (phase === 'working' || phase === 'inserting');
   let line = '';
   if (listening) line = 'Listening';
   else if (phase === 'inserting') line = 'Inserting';
   else if (working) line = 'Working';
+  if (!native && consent === CONSENT_GRANTED) line = PREVIEW_MIC;
   if (status.error) line = status.error;
   return {
     consent,
     showConsent: consent === CONSENT_UNSET,
     microphone: consent === CONSENT_GRANTED,
     listening,
-    showOverlay: listening || working || !!status.error,
+    showOverlay: listening || working || !!status.error || (!native && consent === CONSENT_GRANTED),
     showIndicator: listening,
     line,
-    canTalk: consent === CONSENT_GRANTED,
+    canTalk: native && consent === CONSENT_GRANTED,
+    preview: !native,
   };
+}
+
+/** Space or Enter on the focused hold-to-talk button. Auto-repeat is not a new press. */
+export function talkKey(event) {
+  if (!event || event.repeat || event.isComposing) return null;
+  const key = event.key;
+  if (key !== ' ' && key !== 'Enter' && event.code !== 'Space') return null;
+  if (event.type === 'keydown') return 'press';
+  if (event.type === 'keyup') return 'release';
+  return null;
 }
 
 /**

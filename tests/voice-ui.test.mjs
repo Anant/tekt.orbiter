@@ -11,6 +11,8 @@ import {
   microphoneOn,
   observeEscape,
   overlayModel,
+  PREVIEW_MIC,
+  talkKey,
 } from '../src/voice-ui.mjs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -38,6 +40,18 @@ test('the overlay shows consent first, then a live indicator only while listenin
   assert.equal(working.showIndicator, false);
   assert.equal(working.showOverlay, true);
   assert.equal(working.line, 'Working');
+  const preview = overlayModel({ consent: 'granted', listening: true, phase: 'listening', native: false });
+  assert.equal(preview.listening, false);
+  assert.equal(preview.showIndicator, false);
+  assert.equal(preview.canTalk, false);
+  assert.equal(preview.line, PREVIEW_MIC);
+});
+
+test('Space and Enter hold the talk button, and a repeat is ignored', () => {
+  assert.equal(talkKey({ key: ' ', type: 'keydown' }), 'press');
+  assert.equal(talkKey({ key: 'Enter', type: 'keyup' }), 'release');
+  assert.equal(talkKey({ key: ' ', type: 'keydown', repeat: true }), null);
+  assert.equal(talkKey({ key: 'a', type: 'keydown' }), null);
 });
 
 test('Esc Esc trips once and a single Esc does not', () => {
@@ -73,11 +87,18 @@ test('the consent screen names both answers and does not ask for the screen', ()
   assert.equal(plist.includes('NSScreenCapture'), false);
   assert.equal(tauri.includes('screen-capture'), false);
   assert.equal(chrome.includes('Microphone is open'), true);
+  assert.equal(chrome.includes('onKeyDown={onTalkKey}'), true);
+  assert.equal(chrome.includes('onKeyUp={onTalkKey}'), true);
+  assert.equal(chrome.includes('listening: pressed'), false);
+  const main = read('../src-tauri/src/main.rs');
+  assert.equal(main.includes('consent()'), true);
+  assert.match(main, /allows_mic\(\)[\s\S]*arm_kill_switch/);
 });
 
 test('Phase 1A native code does not request screen capture', () => {
   const files = [
     '../src-tauri/src/main.rs',
+    '../src-tauri/src/workspace_api.rs',
     '../src-tauri/src/voice_host.rs',
     '../src-tauri/src/voice/mod.rs',
     '../src-tauri/src/os/windows/kill.rs',

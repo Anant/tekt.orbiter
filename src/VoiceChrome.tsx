@@ -10,6 +10,7 @@ import {
   keptConsent,
   observeEscape,
   overlayModel,
+  talkKey,
 } from './voice-ui.mjs';
 import './voice-ui.css';
 
@@ -47,8 +48,14 @@ export default function VoiceChrome({
 
   useEffect(() => {
     if (!native) return;
-    void invoke<VoiceStatus>('voice_status').then(setStatus).catch(() => {});
-    const subscription = listen<VoiceStatus>('voice-status', event => setStatus(event.payload));
+    void invoke<VoiceStatus>('voice_status').then(next => {
+      setStatus(next);
+      if (next.consent !== consent) onConsent(next.consent);
+    }).catch(() => {});
+    const subscription = listen<VoiceStatus>('voice-status', event => {
+      setStatus(event.payload);
+      onConsent(event.payload.consent);
+    });
     return () => {
       void subscription.then(unlisten => unlisten());
     };
@@ -64,8 +71,7 @@ export default function VoiceChrome({
       });
       escape.current = result.state;
       if (!result.trip) return;
-      if (native) void invoke<VoiceStatus>('voice_stop').then(setStatus).catch(() => {});
-      else setStatus(current => ({ ...current, listening: false, phase: null }));
+      stop();
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onKey);
@@ -75,7 +81,7 @@ export default function VoiceChrome({
     };
   }, []);
 
-  const model = overlayModel({ ...status, consent });
+  const model = overlayModel({ ...status, consent: native ? status.consent : consent, native });
 
   const decide = (granted: boolean) => {
     const next = granted ? 'granted' : 'denied';
@@ -89,25 +95,29 @@ export default function VoiceChrome({
 
   const stop = () => {
     talking.current = false;
-    if (native) void invoke<VoiceStatus>('voice_stop').then(setStatus).catch(() => {});
-    else setStatus(current => ({ ...current, listening: false, phase: null }));
+    if (native) {
+      void invoke<VoiceStatus>('voice_stop')
+        .then(next => setStatus({ ...next, error: null, listening: false, phase: null }))
+        .catch(() => setStatus(current => ({ ...current, error: null, listening: false, phase: null })));
+    } else {
+      setStatus(current => ({ ...current, listening: false, phase: null, error: null }));
+    }
   };
 
   const talk = (pressed: boolean) => {
     if (!model.canTalk) return;
     talking.current = pressed;
-    if (!native) {
-      setStatus(current => ({
-        ...current,
-        listening: pressed,
-        phase: pressed ? 'listening' : null,
-        error: pressed ? null : current.error,
-      }));
-      return;
-    }
+    if (!native) return;
     void invoke<VoiceStatus>('voice_ptt', { pressed })
       .then(setStatus)
       .catch(error => setStatus(current => ({ ...current, listening: false, phase: null, error: String(error) })));
+  };
+
+  const onTalkKey = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const step = talkKey(event);
+    if (!step) return;
+    event.preventDefault();
+    talk(step === 'press');
   };
 
   return <>
@@ -122,7 +132,7 @@ export default function VoiceChrome({
     {(model.showOverlay || model.canTalk) && !model.showConsent && <div className="voice-overlay" role="status" aria-live="polite">
       {model.showIndicator && <span className="voice-indicator" aria-label="Microphone is open" />}
       {model.line && <strong>{model.line}</strong>}
-      {model.canTalk && <button type="button" className="voice-talk" aria-pressed={talking.current || model.listening} onPointerDown={event => { event.preventDefault(); talk(true); }} onPointerUp={() => talk(false)} onPointerLeave={() => { if (talking.current) talk(false); }}>Hold to talk</button>}
+      {model.canTalk && <button type="button" className="voice-talk" aria-pressed={talking.current || model.listening} onPointerDown={event => { event.preventDefault(); talk(true); }} onPointerUp={() => talk(false)} onPointerLeave={() => { if (talking.current) talk(false); }} onPointerCancel={() => { if (talking.current) talk(false); }} onKeyDown={onTalkKey} onKeyUp={onTalkKey} onBlur={() => { if (talking.current) talk(false); }}>Hold to talk</button>}
       {(model.listening || model.showOverlay) && <button type="button" className="voice-stop" onClick={stop}>Stop</button>}
     </div>}
   </>;
