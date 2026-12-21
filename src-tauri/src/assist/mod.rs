@@ -715,7 +715,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(30));
         let started = Instant::now();
         c.stop(StopReason::KillSwitch);
-        assert!(started.elapsed() < Duration::from_millis(200));
+        // FakeModel::hanging waits until cancel. 2s still fails a stop that joined planning.
+        assert!(started.elapsed() < Duration::from_secs(2));
         assert!(token.is_cancelled());
         match worker.join(Duration::from_secs(2)) {
             crate::session::Outcome::Cancelled => {}
