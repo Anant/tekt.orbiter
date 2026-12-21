@@ -120,6 +120,7 @@ mod tap {
             return_after_source_handled: u8,
         ) -> i32;
         fn CFRunLoopStop(rl: CFRunLoopRef);
+        fn CFRetain(cf: *const c_void) -> *const c_void;
         fn CFRelease(cf: *const c_void);
     }
 
@@ -215,8 +216,17 @@ mod tap {
                     unsafe {
                         CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
                         CGEventTapEnable(port, true);
+                        CFRetain(rl);
                     }
-                    let _ = ready_tx.send(Ok(RunLoopHandle(rl)));
+                    if ready_tx.send(Ok(RunLoopHandle(rl))).is_err() {
+                        unsafe {
+                            CGEventTapEnable(port, false);
+                            CFRelease(source);
+                            CFRelease(port);
+                            CFRelease(rl);
+                        }
+                        return;
+                    }
                     while !worker_stop.load(std::sync::atomic::Ordering::Acquire) {
                         unsafe {
                             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0);
@@ -260,6 +270,7 @@ mod tap {
             if let Some(worker) = self.worker.take() {
                 let _ = worker.join();
             }
+            unsafe { CFRelease(self.run_loop.0) };
         }
     }
 }
