@@ -44,6 +44,7 @@ import { publishUpdaterFeed, UPDATER_TITLE } from '../scripts/publish-updater-fe
 import { latestReleaseAction, promoteLatestRelease } from '../scripts/promote-latest-release.mjs';
 import { updaterFeedAction } from '../scripts/updater-feed.mjs';
 import {
+  DEV_UPDATE_PLATFORMS,
   UPDATE_PLATFORMS,
   assembleManifest,
   fragmentFromSignatures,
@@ -399,6 +400,38 @@ test('the manifest is refused until every platform has signed', () => {
   assert.deepEqual(Object.keys(manifest.platforms).sort(), [...UPDATE_PLATFORMS].sort());
 });
 
+test('a Dev feed may omit darwin-x86_64; a tagged release may not', () => {
+  const fragment = platform => ({
+    version: '0.3.0-dev.12',
+    platforms: { [platform]: { signature: 'c2ln', url: `https://github.com/Anant/tekt.orbiter/releases/download/dev-latest/${{
+      'linux-x86_64': 'Orbiter_0.3.0-dev.12_amd64.AppImage',
+      'windows-x86_64': 'Orbiter_0.3.0-dev.12_x64-setup.exe',
+      'darwin-aarch64': 'Orbiter_0.3.0-dev.12_aarch64.app.tar.gz',
+      'darwin-x86_64': 'Orbiter_0.3.0-dev.12_x64.app.tar.gz',
+    }[platform]}` } },
+  });
+  const withoutIntel = DEV_UPDATE_PLATFORMS.map(fragment);
+  assert.throws(
+    () => assembleManifest(withoutIntel, { extensionVersion: '0.3.5', pubDate: '2026-12-21T00:00:00Z' }),
+    /missing darwin-x86_64/,
+  );
+  const manifest = assembleManifest(withoutIntel, {
+    extensionVersion: '0.3.5',
+    pubDate: '2026-12-21T00:00:00Z',
+    platforms: DEV_UPDATE_PLATFORMS,
+  });
+  assert.equal(manifest.platforms['darwin-x86_64'], undefined);
+  assert.deepEqual(Object.keys(manifest.platforms).sort(), [...DEV_UPDATE_PLATFORMS].sort());
+  assert.throws(
+    () => assembleManifest(withoutIntel.filter(item => !item.platforms['darwin-aarch64']), {
+      extensionVersion: '0.3.5',
+      pubDate: '2026-12-21T00:00:00Z',
+      platforms: DEV_UPDATE_PLATFORMS,
+    }),
+    /missing darwin-aarch64/,
+  );
+});
+
 // ── #45: the update path every local install depends on ──────────────────────────────────────
 // The app's own "is this newer" is the updater plugin's semver comparison in Rust. compareSemver
 // decides the extension notice and whether a tag may replace the feed, so it must agree with it.
@@ -715,6 +748,10 @@ test('signature verification names the platform and what failed', () => {
   const missing = withSig(signed);
   delete missing.platforms['darwin-x86_64'];
   assert.throws(() => verifyUpdateManifest(missing, ok), error => error instanceof UpdateManifestError && /missing darwin-x86_64/.test(error.message));
+  assert.deepEqual(
+    verifyUpdateManifest(missing, { ...ok, platforms: DEV_UPDATE_PLATFORMS }),
+    DEV_UPDATE_PLATFORMS,
+  );
 });
 
 const MINISIGN = process.env.MINISIGN || 'minisign';
@@ -753,6 +790,32 @@ test('assembly names a fragment that does not parse and checks the result before
   writeFileSync(broken, '{"version": "0.3.0-alpha.4", ');
   assert.throws(() => readFragments(root),
     error => error instanceof UpdateManifestError && error.message.includes(broken) && /is not JSON/.test(error.message));
+});
+
+test('assembling a Dev feed succeeds without a darwin-x86_64 fragment', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-dev-fragments-'));
+  const base = 'https://github.com/Anant/tekt.orbiter/releases/download/dev-latest/';
+  const urls = {
+    'linux-x86_64': `${base}Orbiter_0.3.0-dev.12_amd64.AppImage`,
+    'windows-x86_64': `${base}Orbiter_0.3.0-dev.12_x64-setup.exe`,
+    'darwin-aarch64': `${base}Orbiter_0.3.0-dev.12_aarch64.app.tar.gz`,
+  };
+  for (const platform of DEV_UPDATE_PLATFORMS) {
+    mkdirSync(join(root, `updater-${platform}`));
+    writeFileSync(join(root, `updater-${platform}`, 'updater-fragment.json'), JSON.stringify({
+      version: '0.3.0-dev.12',
+      platforms: { [platform]: { signature: 'c2ln', url: urls[platform] } },
+    }));
+  }
+  assert.throws(() => assembleFromDirectory(root, { extensionVersion: '0.3.5' }), /missing darwin-x86_64/);
+  const manifest = assembleFromDirectory(root, {
+    extensionVersion: '0.3.5',
+    pubDate: '2026-12-21T00:00:00Z',
+    platforms: DEV_UPDATE_PLATFORMS,
+  });
+  assert.equal(manifest.version, '0.3.0-dev.12');
+  assert.equal(manifest.platforms['darwin-x86_64'], undefined);
+  assert.deepEqual(Object.keys(manifest.platforms).sort(), [...DEV_UPDATE_PLATFORMS].sort());
 });
 
 test('a dev build follows the latest tag and is offered the next one, without replacing the feed', () => {

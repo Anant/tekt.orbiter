@@ -1,12 +1,13 @@
-// Merges the per-platform fragments into latest.json. Fails if any platform is missing,
+// Merges the per-platform fragments into latest.json. Fails if a required platform is missing,
 // and if a Mac url is still the shared Orbiter.app.tar.gz instead of the per-arch upload.
 // A fragment that does not parse is named by path, and the result is checked with the same
 // rules the app's manifest reader uses before anything is written.
+// --dev omits darwin-x86_64 from the required set: Dev prereleases do not build Intel.
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { UpdateManifestError, validateUpdateManifest } from '../src/updates.mjs';
-import { UPDATE_PLATFORMS, assembleManifest } from './updater-manifest.mjs';
+import { DEV_UPDATE_PLATFORMS, UPDATE_PLATFORMS, assembleManifest } from './updater-manifest.mjs';
 
 export function readFragments(path, found = []) {
   for (const name of readdirSync(path).sort()) {
@@ -23,19 +24,25 @@ export function readFragments(path, found = []) {
   return found;
 }
 
-export function assembleFromDirectory(dir, { extensionVersion, pubDate = new Date().toISOString() }) {
+export function assembleFromDirectory(dir, { extensionVersion, pubDate = new Date().toISOString(), platforms = UPDATE_PLATFORMS }) {
   const fragments = readFragments(dir);
   if (!fragments.length) throw new UpdateManifestError(`No updater fragments under ${dir}.`);
-  return validateUpdateManifest(assembleManifest(fragments, { extensionVersion, pubDate }), { platforms: UPDATE_PLATFORMS });
+  return validateUpdateManifest(assembleManifest(fragments, { extensionVersion, pubDate, platforms }), { platforms });
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
-  const dir = process.argv[2];
-  const out = process.argv[3] ?? 'latest.json';
+  const args = process.argv.slice(2);
+  const dev = args.includes('--dev');
+  const positional = args.filter(arg => arg !== '--dev');
+  const dir = positional[0];
+  const out = positional[1] ?? 'latest.json';
   if (!dir) throw Error('Pass the directory that holds the updater fragments.');
   const extensionVersion = JSON.parse(readFileSync('browser-extension/manifest.json', 'utf8')).version;
-  const manifest = assembleFromDirectory(dir, { extensionVersion });
+  const manifest = assembleFromDirectory(dir, {
+    extensionVersion,
+    platforms: dev ? DEV_UPDATE_PLATFORMS : UPDATE_PLATFORMS,
+  });
   writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`);
   console.log(`Wrote ${out} for ${manifest.version}, Orbiter Link ${manifest.extensionVersion}.`);
 }

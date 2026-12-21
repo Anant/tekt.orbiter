@@ -66,10 +66,7 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin --bundles app,dmg
-          - name: macOS Intel
-            os: macos-15-intel
-            target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin --bundles app,dmg
+          # Dev prereleases skip macOS Intel. Tagged releases still build x86_64-apple-darwin.
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -334,8 +331,9 @@ jobs:
         run: |
           node scripts/stamp-release-version.mjs --dev-channel "$GITHUB_RUN_NUMBER"
           previous=$(node --input-type=module -e 'import { readDevFeedVersion } from "./scripts/publish-dev-updater-feed.mjs"; import { execFileSync } from "node:child_process"; const gh = args => args.includes("--json") ? execFileSync("gh", args, { encoding: "utf8" }) : (execFileSync("gh", args, { stdio: "inherit" }), ""); process.stdout.write(readDevFeedVersion({ gh, missing: "empty" }) || "");')
-          node scripts/assemble-update-manifest.mjs updater-fragments latest.json
-          node scripts/verify-update-signatures.mjs latest.json
+          # --dev: Intel is not built on this channel, so darwin-x86_64 may be absent.
+          node scripts/assemble-update-manifest.mjs updater-fragments latest.json --dev
+          node scripts/verify-update-signatures.mjs latest.json --dev
           node scripts/publish-dev-updater-feed.mjs dev-latest latest.json
           git tag -f dev-latest "$GITHUB_SHA"
           git push -f origin refs/tags/dev-latest
