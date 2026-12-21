@@ -119,7 +119,10 @@ pub fn ensure_search(conn: &Connection) -> Result<(), String> {
     if fts_ready(conn)? {
         return Ok(());
     }
-    rebuild_fts(conn)
+    rebuild_fts(conn)?;
+    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS fts_checked (ok INTEGER NOT NULL);")
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Writes one item into `items_fts` from the current `items` and `item_tags` rows.
@@ -189,7 +192,26 @@ fn fts_ready(conn: &Connection) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    fts_matches_items(conn)
+    // Compare indexed text once per connection. A later popup open must not rescan the
+    // whole history; a new process starts with an empty temp table and checks again.
+    let checked: bool = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_temp_master WHERE type = 'table' AND name = 'fts_checked'",
+            [],
+            |_| Ok(true),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .unwrap_or(false);
+    if checked {
+        return Ok(true);
+    }
+    if !fts_matches_items(conn)? {
+        return Ok(false);
+    }
+    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS fts_checked (ok INTEGER NOT NULL);")
+        .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 fn fts_matches_items(conn: &Connection) -> Result<bool, String> {
@@ -1327,6 +1349,10 @@ mod tests {
             [],
         )
         .unwrap();
+        // A rename that never reached items_fts is invisible to a row count. Dropping the
+        // per-connection check forces the next search to compare indexed text and rebuild.
+        conn.execute_batch("DROP TABLE IF EXISTS fts_checked")
+            .unwrap();
         assert_eq!(
             ids(&search(&conn, &query("Drifted")).unwrap()),
             ["restored"]
