@@ -12,6 +12,7 @@
 // The contracts land before their first caller (W7-1.x); until then only the tests use them.
 #![allow(dead_code)]
 
+pub mod capture;
 pub mod fake;
 pub mod linux;
 pub mod macos;
@@ -442,30 +443,68 @@ pub trait TextInput: Send {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureTarget {
     Window(u64),
-    /// Index into the platform's monitor list.
+    /// Index into the platform's monitor list, from 0, the primary monitor first.
     Display(u32),
 }
 
 /// Tightly packed 8-bit BGRA, top row first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Lives in memory only: no `Serialize`, and `Debug` prints the size, never the pixels, so a frame
+/// that reaches a log line leaves nothing of the screen in it. Nothing writes one to disk, the
+/// workspace or sync; `os::tests::capture_frames_never_reach_disk_or_logs` holds that.
+#[derive(Clone, PartialEq, Eq)]
 pub struct CaptureFrame {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
 }
 
+impl fmt::Debug for CaptureFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "CaptureFrame {{ {}x{}, {} bytes }}",
+            self.width,
+            self.height,
+            self.bgra.len()
+        )
+    }
+}
+
+/// Every way a capture can fail. A failure is always one of these and never a frame: not an older
+/// frame, not a blank one, not the whole display in place of a window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureError {
+    /// Assist is off. Nothing reached the OS capture API, so nothing asked for permission
+    /// (principle 8: no screen-capture prompt outside Phase 1B assist).
+    AssistOff,
+    /// The target was not granted to this assist session.
+    NotPermitted,
     PermissionDenied,
+    /// The frame would show this excluded application.
     Excluded(String),
+    /// Whether the frame would show an excluded application could not be decided, so nothing was
+    /// captured.
+    ExclusionUnknown(String),
     TargetGone,
+    /// The OS capture API is not available here: Windows Graphics Capture before Windows 10 1903,
+    /// in session 0, without a display driver, or off by policy.
+    ApiUnavailable(String),
+    /// Windows 10 composes no frames for a minimized window or while the desktop is locked.
+    Background(String),
+    /// The capture ran on a GPU other than the one driving the display (hybrid, dual-GPU laptops),
+    /// or the GPU was switched or reset during it.
+    GpuMismatch(String),
+    /// No frame arrived in time, or it came back malformed.
+    NoFrame(String),
     Unsupported,
     Backend(String),
 }
 
-/// Defined now so Phase 1B has a shape to fill; no platform implements it in Phase 1A, and nothing
-/// in Phase 1A may request screen-capture permission. `screen.rs` already covers pointer
-/// placement and is unrelated.
+/// Implemented on Windows (#225) behind `capture::AssistCapture`, which is the only way to reach
+/// a platform backend: it refuses everything until the user turns assist on, captures only the
+/// targets that session was granted, and fails closed on per-app exclusions. Nothing in Phase 1A
+/// may request screen-capture permission. `screen.rs` covers pointer placement and is unrelated.
 pub trait Capture: Send {
     fn capture(&mut self, target: &CaptureTarget) -> Result<CaptureFrame, CaptureError>;
 }
@@ -1021,10 +1060,13 @@ mod tests {
                     caps.os
                 );
             }
-            assert_eq!(
-                caps.capture.state,
-                CapabilityState::Unsupported,
-                "{}: capture is 1B",
+            // Phase 1A reports capture without probing it, so nothing can claim it works.
+            assert!(
+                matches!(
+                    caps.capture.state,
+                    CapabilityState::Unsupported | CapabilityState::Unknown
+                ),
+                "{}: capture is 1B and never probed by the report",
                 caps.os
             );
         }
@@ -1057,7 +1099,53 @@ mod tests {
         let caps = report();
         assert_eq!(caps.os, std::env::consts::OS);
         let json = serde_json::to_value(&caps).unwrap();
-        assert_eq!(json["capture"]["state"], "unsupported");
+        assert_ne!(json["capture"]["state"], "available");
+    }
+
+    /// Frames stay in memory (#225): outside `os/`, no file that names a frame may also touch the
+    /// filesystem, serialize, or print; inside `os/`, the files that make frames do none of it.
+    #[test]
+    fn capture_frames_never_reach_disk_or_logs() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src.clone()];
+        let mut checked = 0;
+        while let Some(p) = stack.pop() {
+            if p.is_dir() {
+                stack.extend(std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            if p.extension().is_none_or(|e| e != "rs") || p.ends_with("os/mod.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap();
+            let code = text.split("#[cfg(test)]").next().unwrap();
+            if !code.contains("CaptureFrame") {
+                continue;
+            }
+            checked += 1;
+            for bad in [
+                "std::fs",
+                "File::",
+                "OpenOptions",
+                "Serialize",
+                "serde_json",
+                "println!",
+                "eprintln!",
+                "dbg!",
+                "log::",
+                "tauri",
+            ] {
+                assert!(
+                    !code.contains(bad),
+                    "{} names CaptureFrame and {bad}",
+                    p.display()
+                );
+            }
+        }
+        assert!(
+            checked >= 3,
+            "expected the capture files to be scanned, saw {checked}"
+        );
     }
 
     fn assert_audio_in_contract(audio: &mut dyn AudioIn) {
@@ -1228,7 +1316,7 @@ mod tests {
                 assert!(!text.contains(bad), "{} has {bad}", path.display());
             }
         }
-        let shared = ["mod.rs", "fake.rs", "pcm.rs"].map(|f| src.join("os").join(f));
+        let shared = ["mod.rs", "fake.rs", "capture.rs", "pcm.rs"].map(|f| src.join("os").join(f));
         for path in shared
             .iter()
             .chain(std::iter::once(&src.join("session.rs")))

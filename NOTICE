@@ -41,13 +41,30 @@ Reused third-party code
 -----------------------
 This tree vendors MIT Rust primitives from walidboulanouar/freefall at commit
 67d3757, copied for GitHub issue 235. Each vendored directory keeps a NOTICE
-with the MIT copyright and permission notice:
+with the MIT copyright and permission notice. Windows screen capture for
+Phase 1B assist (GitHub issue 225) adapts MIT Rust code from the same commit:
 
 freefall
 Copyright (c) 2026 Freefall contributors
 https://github.com/walidboulanouar/freefall
 Pinned commit 67d3757. MIT.
 THIRD_PARTY_LICENSES/freefall-MIT.txt
+
+  src-tauri/src/os/windows/wgc.rs
+    from clients/windows/src/win/capture.rs (D3D11 device, frame pool and
+    staging readback, monitor enumeration) and clients/windows/src/win/probe.rs
+    (window and process reads)
+  src-tauri/src/os/windows/capture.rs
+    from clients/windows/src/frame.rs (capture_unavailable, Bgra::from_rows)
+    and clients/windows/src/winlist.rs (RawWindow, on_screen)
+
+Each of those files carries the Freefall copyright line and names its MIT
+licence in its header. Orbiter's changes: errors are named CaptureError
+variants instead of strings, the D3D11 device is made on the GPU that drives
+the captured display, frames stay BGRA in memory (no JPEG), one capture
+session per frame, and no Private-mode compositing. Nothing else from
+clients/windows (ax.rs, input.rs, monitor.rs, uia.rs, keys.rs, winlist.rs
+beyond the parts named) has been copied yet.
 
 freefall-gate
 src-tauri/vendor/freefall/gate (upstream clients/brain/gate). MIT.
@@ -65,7 +82,7 @@ Required by the gate and the parser so Python character classes still match.
 THIRD_PARTY_LICENSES/freefall-pycompat-MIT.txt
 src-tauri/vendor/freefall/pycompat/NOTICE
 
-The copied files keep the MIT copyright and this notice applies.
+Copied files keep the MIT copyright, and this notice applies to them.
 
 JavaScript libraries bundled in the UI
 -------------------------------------

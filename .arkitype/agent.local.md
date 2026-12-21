@@ -86,6 +86,12 @@ verification_status:
     - the Firefox host-permission prompt
     - Pair a browser as clicked from the UI — the logic is unit-tested, the button is not
     - the project detail view, its Open project button, and the 3D robot toggle as rendered
+    - Windows screen capture (#225, 2026-12-21, cloud Linux container, no Windows machine):
+      os/windows/wgc.rs was type-checked and clippy-clean for x86_64-pc-windows-msvc only; it has
+      never taken a frame. Unobserved: a real WGC frame, the yellow capture border, the dual-GPU
+      adapter choice on a hybrid laptop, the all-zero-frame symptom it maps to GpuMismatch, and
+      Windows 10's minimized-window behaviour. The gate, exclusion and error-mapping logic is
+      unit-tested on Linux and runs in the windows-latest CI job.
     - model clients against a real model: no CLI, local model, Anthropic, OpenAI or OpenRouter
       key was called; the Claude Code flags were read from `claude --help` 2.1.353, not exercised
     - the OS keychain on macOS and Windows; only compiled on Linux

@@ -2876,6 +2876,7 @@ dependencies = [
  "tiny_http",
  "tokio",
  "url",
+ "windows",
  "x11rb",
 ]
 
