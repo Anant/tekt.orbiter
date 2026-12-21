@@ -37,9 +37,10 @@ asserts the missing-id lookup uses `items_fts_map` and does not scan `items_fts`
 checks the FTS and map row counts, and keeps a 2000ms ceiling so a slow shared Intel
 runner can pass while an O(n²) scan still fails.
 
-CI also skips `pull_request` and `push` when every changed path is Markdown or under
-`.arkitype/`. `workflow_dispatch` stays available so a docs-only tree can still be
-built by hand.
+CI always starts, then a `changes` job decides whether Rust/Tauri work is needed.
+A `CI Gate` check succeeds on docs, planning, and landing-site-only diffs so a
+required status on `dev` or `main` cannot stick waiting for a skipped workflow.
+`workflow_dispatch` still runs the full build.
 
 ## Why it matters
 
@@ -62,6 +63,8 @@ pushes should not occupy four platform installers.
   twice while the map lookup itself stayed a primary-key search.
 - Dropping the wall-clock entirely. A regression that scanned FTS for every missing id
   would still be slow enough to miss 2000ms.
+- Top-level `paths-ignore`. With a required status check, a docs-only PR never
+  starts CI and waits forever for that check.
 - Ignoring Markdown under `workflow_dispatch`. A manual run still builds whatever is
   on the branch.
 - Targeting `main`. The failure is on `dev`.
@@ -69,4 +72,5 @@ pushes should not occupy four platform installers.
 ## Done when
 
 `cargo test --manifest-path src-tauri/Cargo.toml` compiles and passes on all four CI
-platforms, docs-only `pull_request`/`push` events skip CI, and the PR targets `dev`.
+platforms, docs-only changes pass `CI Gate` without Rust/Tauri builds, and the PR
+targets `dev`.
