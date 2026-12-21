@@ -106,3 +106,197 @@ export function observeEscape(state, event, windowMs = ESC_ESC_WINDOW_MS) {
 export function freshEscapeState() {
   return { escDown: false, lastRelease: null, tripped: false };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Push-to-talk states across the pill, the robot and the circle (#276, locked v3 spec).
+// Cyan-to-mint means listening; red is reserved for errors. The old coral open-mic dot is retired.
+
+export const VOICE_COLORS = Object.freeze({
+  arming: '#22D3EE',
+  listening: '#22D3EE',
+  listeningTo: '#9be6d5',
+  transcribing: '#A78BFA',
+  ready: '#34D399',
+  error: '#F87171',
+  denied: '#FBBF24',
+  stopped: '#6B7280',
+});
+
+export const VOICE_PHASES = Object.freeze(['idle', 'arming', 'listening', 'transcribing', 'ready', 'error', 'denied', 'stopped']);
+
+export const TAP_LOCK_MS = 250;
+export const READY_RIPPLE_MS = 450;
+export const READY_HOLD_MS = 900;
+export const ERROR_SHAKE_MS = 320;
+export const ERROR_HOLD_MS = 2400;
+export const STOPPED_HOLD_MS = 600;
+/** Below this level the halo breathes instead of following the voice. */
+export const BREATHE_BELOW = 0.12;
+export const LEVEL_FLOOR_DBFS = -50;
+export const LEVEL_CEIL_DBFS = -10;
+export const DEFAULT_TALK_HINT = 'Hold Ctrl Alt Space to talk · tap to lock';
+export const DENIED_LINE = 'Microphone is off. Click to allow it.';
+export const ERROR_LINE = "Didn't catch that. Hold the key and try again.";
+
+/** -50..-10 dBFS onto 0..1. Anything quieter is 0, anything louder is 1. */
+export function levelOf(dbfs) {
+  if (!Number.isFinite(dbfs)) return 0;
+  const t = (dbfs - LEVEL_FLOOR_DBFS) / (LEVEL_CEIL_DBFS - LEVEL_FLOOR_DBFS);
+  return Math.min(1, Math.max(0, t));
+}
+
+/** Fast rise, slow fall: a syllable lights the glow at once and it settles over ~half a second. */
+export function smoothLevel(previous, target, dt) {
+  const from = Number.isFinite(previous) ? previous : 0;
+  const to = Math.min(1, Math.max(0, Number.isFinite(target) ? target : 0));
+  const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
+  const tau = to > from ? 0.04 : 0.35;
+  return from + (to - from) * (1 - Math.exp(-step / tau));
+}
+
+/** The tooltip, from the chord label the native side reports ("Ctrl + Alt + Space"). */
+export function talkHint(chord) {
+  if (typeof chord !== 'string' || !chord.trim()) return DEFAULT_TALK_HINT;
+  const keys = chord.split('+').map(part => part.trim()).filter(Boolean)
+    .map((part, i, all) => i === all.length - 1 ? part.replace(/^Key(?=[A-Z]$)/, '').replace(/^Digit(?=\d$)/, '') : part);
+  return `Hold ${keys.join(' ')} to talk · tap to lock`;
+}
+
+/** One plain sentence for the line under the pill; the raw reason stays in the tooltip. */
+export function plainError(raw) {
+  const text = String(raw || '').toLowerCase();
+  if (!text) return ERROR_LINE;
+  if (text.includes('consent') || text.includes('microphone is off')) return DENIED_LINE;
+  if (text.includes('speech recognition') && (text.includes('not installed') || text.includes('missing'))) return 'Speech recognition is not installed yet.';
+  if (text.includes('microphone') || text.includes('audio') || text.includes('nodevice') || text.includes('no device')) return 'The microphone did not open. Check that one is connected.';
+  if (text.includes('timed out') || text.includes('longer than')) return 'That took too long. Hold the key and try again.';
+  if (text.includes('another voice session') || text.includes('busy')) return 'Orbiter is already listening.';
+  return ERROR_LINE;
+}
+
+/** The stop reason as the window sees it: "finished", or { failed: "..." }. */
+function stopKind(reason) {
+  if (reason == null) return null;
+  if (typeof reason === 'string') return reason;
+  if (typeof reason === 'object' && 'failed' in reason) return 'failed';
+  return 'other';
+}
+
+function sessionOf(status) {
+  if (Number.isFinite(status?.session)) return status.session;
+  const active = status?.snapshot?.active;
+  if (Array.isArray(active) && Number.isFinite(active[0])) return active[0];
+  const last = status?.snapshot?.last_stop;
+  if (Array.isArray(last) && Number.isFinite(last[0])) return last[0];
+  return null;
+}
+
+export function freshVoice() {
+  return { phase: 'idle', session: null, ended: -1, locked: false, until: null, since: 0, error: null, transcript: '' };
+}
+
+const LIVE = new Set(['arming', 'listening', 'transcribing']);
+const HELD = new Set(['ready', 'error', 'stopped']);
+
+/**
+ * The shared voice state, numbered by session so a late event cannot repaint a finished capture.
+ * Events: `arm` (chord or mic down, before the stream opens), `status` (from the native side),
+ * `stop` (Esc-Esc or the window's stop), `tick` (time passing for the held states).
+ */
+export function reduceVoice(state, event) {
+  const s = state || freshVoice();
+  const at = Number.isFinite(event?.at) ? event.at : 0;
+  const to = (phase, extra = {}) => ({ ...s, phase, since: at, ...extra });
+  switch (event?.type) {
+    case 'arm':
+      if (s.phase === 'denied' || s.phase === 'listening' || s.phase === 'transcribing') return s;
+      return to('arming', { until: null, error: null, transcript: '', locked: false });
+    case 'stop':
+      if (!LIVE.has(s.phase)) return s;
+      return to('stopped', { until: at + STOPPED_HOLD_MS, ended: Math.max(s.ended, s.session ?? -1), locked: false });
+    case 'tick':
+      if (s.until != null && at >= s.until) return to('idle', { until: null, error: null, transcript: '', locked: false });
+      return s;
+    case 'status': {
+      const status = event.status || {};
+      if (keptConsent(status.consent) === CONSENT_DENIED) return s.phase === 'denied' ? s : to('denied', { until: null, locked: false });
+      const session = sessionOf(status);
+      const phase = status.phase || null;
+      if (s.phase === 'denied') {
+        if (!phase) return to('idle', { until: null });
+      }
+      if (phase) {
+        // A reading from a session this window already saw end is late, not new.
+        if (session != null && session <= s.ended) return s;
+        const next = phase === 'listening' ? 'listening' : 'transcribing';
+        const locked = next === 'listening' && status.locked === true;
+        if (s.phase === next && s.session === session && s.locked === locked) return s;
+        return to(next, { session, locked, until: null, error: null, transcript: '' });
+      }
+      const kind = stopKind(status.last_stop);
+      const unseen = session != null && session > s.ended;
+      if (LIVE.has(s.phase) && unseen && (s.session == null || s.session === session)) {
+        const ended = session;
+        if (status.error || kind === 'failed') return to('error', { session, ended, until: at + ERROR_HOLD_MS, error: status.error || 'failed', locked: false });
+        if (kind === 'finished') return to('ready', { session, ended, until: at + READY_HOLD_MS, transcript: status.transcript || '', locked: false });
+        return to('stopped', { session, ended, until: at + STOPPED_HOLD_MS, locked: false });
+      }
+      if (status.error && !HELD.has(s.phase)) return to('error', { until: at + ERROR_HOLD_MS, error: status.error, locked: false });
+      if (s.phase === 'arming' && event.settled) return to('idle', { until: null });
+      return s;
+    }
+    default:
+      return s;
+  }
+}
+
+/**
+ * What the surfaces paint. `level` is 0..1 and only means something while listening.
+ * @param {{ phase: string, locked?: boolean, error?: string | null, transcript?: string }} state
+ */
+export function voiceView(state, { native = true, consent = CONSENT_GRANTED, hint = DEFAULT_TALK_HINT, level = 0 } = {}) {
+  const kept = keptConsent(consent);
+  let phase = state?.phase || 'idle';
+  if (kept === CONSENT_DENIED) phase = 'denied';
+  const locked = phase === 'listening' && !!state?.locked;
+  let line = '';
+  if (phase === 'arming') line = 'Opening the microphone…';
+  else if (phase === 'listening') line = state?.transcript || (locked ? 'Listening · tap or press Enter to send' : 'Listening · release to send');
+  else if (phase === 'transcribing') line = 'Transcribing…';
+  else if (phase === 'ready') line = state?.transcript ? `✓ ${state.transcript}` : '✓ Got it.';
+  else if (phase === 'error') line = plainError(state?.error);
+  else if (phase === 'denied') line = DENIED_LINE;
+  else if (phase === 'stopped') line = 'Stopped.';
+  const capture = phase === 'arming' || phase === 'listening';
+  const color = phase === 'idle' ? null : VOICE_COLORS[phase];
+  return {
+    phase,
+    locked,
+    line,
+    hint,
+    title: phase === 'error' && state?.error ? `${line} (${state.error})` : phase === 'denied' ? DENIED_LINE : hint,
+    // The outlined capsule is the mic's alone, and only while it captures.
+    micOutlined: capture,
+    // Denied is amber and still: no ring on the pill.
+    pillRing: phase !== 'idle' && phase !== 'denied',
+    reverb: phase === 'listening',
+    breathe: phase === 'listening' && level < BREATHE_BELOW,
+    color,
+    colorTo: phase === 'listening' || phase === 'arming' ? VOICE_COLORS.listeningTo : color,
+    ringOpacity: phase === 'arming' ? 0.6 : phase === 'idle' ? 0 : 1,
+    canTalk: native && kept === CONSENT_GRANTED,
+    asksConsent: kept !== CONSENT_GRANTED,
+    preview: !native,
+  };
+}
+
+/** The attributes one surface carries. CSS reads only these, so every surface agrees. */
+export function voiceAttrs(view, surface) {
+  return {
+    'data-surface': surface,
+    'data-voice': view.phase,
+    'data-locked': view.locked ? 'true' : 'false',
+    'data-breathe': view.breathe ? 'true' : 'false',
+    style: view.color ? { '--voice': view.color, '--voice-to': view.colorTo, '--voice-ring': String(view.ringOpacity) } : undefined,
+  };
+}

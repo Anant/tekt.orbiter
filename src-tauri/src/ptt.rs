@@ -4,7 +4,7 @@
 //! Settings live under the SQLite key `pushToTalk`. The window's save writes only the keys it
 //! sends, so a native write here is not dropped by the next workspace save.
 
-use crate::os::{Chord, Hotkey, HotkeyError, HotkeyEvent, HotkeyId, Sink};
+use crate::os::{Chord, Edge, Hotkey, HotkeyError, HotkeyEvent, HotkeyId, Sink};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -29,6 +29,122 @@ impl TalkMode {
             other => other,
         }
     }
+}
+
+/// A press shorter than this locks listening on instead of sending (#276).
+pub const TAP_LOCK_MS: u64 = 250;
+
+/// What one edge of the chord or the mic button means, after hold and tap-to-lock are told apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GestureStep {
+    /// Open the microphone.
+    Start,
+    /// Close the microphone and transcribe what was heard.
+    Send,
+    /// A short tap: keep listening until the next tap, Enter, or a stop.
+    Lock,
+    Ignore,
+}
+
+/// Hold to talk (release sends) and tap to lock (a press under [`TAP_LOCK_MS`] keeps listening;
+/// the next press sends). Toggle, and Hold on a hotkey without key-up, is press to start and
+/// press again to send. The caller resets it whenever the session ends somewhere else, so a stale
+/// lock never turns the next press into a send.
+#[derive(Clone, Debug)]
+pub struct Gesture {
+    mode: TalkMode,
+    down_at: Option<u64>,
+    held: bool,
+    active: bool,
+    locked: bool,
+    /// The press that sent a locked capture; its release is not a second gesture.
+    swallow_release: bool,
+}
+
+impl Gesture {
+    pub fn new(mode: TalkMode) -> Self {
+        Self {
+            mode,
+            down_at: None,
+            held: false,
+            active: false,
+            locked: false,
+            swallow_release: false,
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: TalkMode) {
+        if self.mode != mode {
+            *self = Self::new(mode);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new(self.mode);
+    }
+
+    pub fn locked(&self) -> bool {
+        self.active && (self.locked || self.mode == TalkMode::Toggle)
+    }
+
+    pub fn on_edge(&mut self, edge: Edge, at_ms: u64) -> GestureStep {
+        match edge {
+            Edge::Pressed if self.held => GestureStep::Ignore,
+            Edge::Pressed => {
+                self.held = true;
+                if self.active {
+                    self.swallow_release = true;
+                    self.active = false;
+                    self.locked = false;
+                    return GestureStep::Send;
+                }
+                self.active = true;
+                self.down_at = Some(at_ms);
+                GestureStep::Start
+            }
+            Edge::Released if !self.held => GestureStep::Ignore,
+            Edge::Released => {
+                self.held = false;
+                if std::mem::take(&mut self.swallow_release)
+                    || !self.active
+                    || self.mode == TalkMode::Toggle
+                {
+                    return GestureStep::Ignore;
+                }
+                let held_for = at_ms.saturating_sub(self.down_at.take().unwrap_or(at_ms));
+                if held_for < TAP_LOCK_MS {
+                    self.locked = true;
+                    return GestureStep::Lock;
+                }
+                self.active = false;
+                GestureStep::Send
+            }
+        }
+    }
+
+    /// Enter, or the window's send, while a locked capture is open.
+    pub fn send(&mut self) -> GestureStep {
+        if !self.active {
+            return GestureStep::Ignore;
+        }
+        self.active = false;
+        self.locked = false;
+        self.swallow_release = self.held;
+        GestureStep::Send
+    }
+}
+
+/// The mic button's tooltip, from the saved chord: "Hold Ctrl Alt Space to talk · tap to lock".
+pub fn talk_hint(chord: &Chord) -> String {
+    let mut keys: Vec<&str> = chord.label_parts();
+    if let Some(last) = keys.last_mut() {
+        *last = last
+            .strip_prefix("Key")
+            .or_else(|| last.strip_prefix("Digit"))
+            .unwrap_or(last);
+    }
+    let keys = keys.join(" ");
+    format!("Hold {keys} to talk · tap to lock")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,6 +622,73 @@ mod tests {
             meta,
             code: code.into(),
         }
+    }
+
+    #[test]
+    fn a_long_hold_sends_on_release() {
+        let mut g = Gesture::new(TalkMode::Hold);
+        assert_eq!(g.on_edge(Edge::Pressed, 0), GestureStep::Start);
+        assert_eq!(g.on_edge(Edge::Pressed, 40), GestureStep::Ignore);
+        assert!(!g.locked());
+        assert_eq!(g.on_edge(Edge::Released, TAP_LOCK_MS), GestureStep::Send);
+        assert!(!g.locked());
+    }
+
+    #[test]
+    fn a_short_tap_locks_and_the_next_tap_sends() {
+        let mut g = Gesture::new(TalkMode::Hold);
+        assert_eq!(g.on_edge(Edge::Pressed, 1_000), GestureStep::Start);
+        assert_eq!(
+            g.on_edge(Edge::Released, 1_000 + TAP_LOCK_MS - 1),
+            GestureStep::Lock
+        );
+        assert!(g.locked());
+        assert_eq!(g.on_edge(Edge::Pressed, 3_000), GestureStep::Send);
+        assert_eq!(g.on_edge(Edge::Released, 3_050), GestureStep::Ignore);
+        assert!(!g.locked());
+        assert_eq!(g.on_edge(Edge::Pressed, 4_000), GestureStep::Start);
+    }
+
+    #[test]
+    fn enter_sends_a_locked_capture_once() {
+        let mut g = Gesture::new(TalkMode::Hold);
+        g.on_edge(Edge::Pressed, 0);
+        g.on_edge(Edge::Released, 100);
+        assert_eq!(g.send(), GestureStep::Send);
+        assert_eq!(g.send(), GestureStep::Ignore);
+        assert_eq!(g.on_edge(Edge::Released, 200), GestureStep::Ignore);
+    }
+
+    #[test]
+    fn toggle_is_press_to_start_and_press_to_send() {
+        let mut g = Gesture::new(TalkMode::Toggle);
+        assert_eq!(g.on_edge(Edge::Pressed, 0), GestureStep::Start);
+        assert!(g.locked());
+        assert_eq!(g.on_edge(Edge::Released, 900), GestureStep::Ignore);
+        assert_eq!(g.on_edge(Edge::Pressed, 2_000), GestureStep::Send);
+        assert_eq!(g.on_edge(Edge::Released, 2_100), GestureStep::Ignore);
+    }
+
+    #[test]
+    fn a_reset_forgets_a_lock_left_by_a_stop_elsewhere() {
+        let mut g = Gesture::new(TalkMode::Hold);
+        g.on_edge(Edge::Pressed, 0);
+        g.on_edge(Edge::Released, 50);
+        g.reset();
+        assert!(!g.locked());
+        assert_eq!(g.on_edge(Edge::Pressed, 500), GestureStep::Start);
+    }
+
+    #[test]
+    fn the_hint_reads_the_saved_chord() {
+        assert_eq!(
+            talk_hint(&PushToTalkSettings::default().chord),
+            "Hold Ctrl Alt Space to talk · tap to lock"
+        );
+        assert_eq!(
+            talk_hint(&chord(true, false, true, false, "KeyV")),
+            "Hold Ctrl Shift V to talk · tap to lock"
+        );
     }
 
     #[test]

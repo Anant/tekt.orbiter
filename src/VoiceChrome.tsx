@@ -1,16 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { Check, Mic, MicOff } from 'lucide-react';
 import {
+  BREATHE_BELOW,
   CONSENT_ALLOW,
   CONSENT_BODY,
   CONSENT_DENY,
   CONSENT_TITLE,
+  DEFAULT_TALK_HINT,
+  ERROR_HOLD_MS,
   freshEscapeState,
+  freshVoice,
   keptConsent,
+  levelOf,
   observeEscape,
-  overlayModel,
+  PREVIEW_MIC,
+  reduceVoice,
+  smoothLevel,
+  talkHint,
   talkKey,
+  voiceAttrs,
+  voiceView,
 } from './voice-ui.mjs';
 import './voice-ui.css';
 
@@ -21,121 +32,214 @@ type VoiceStatus = {
   listening: boolean;
   phase: string | null;
   error: string | null;
+  session?: number | null;
+  locked?: boolean;
+  transcript?: string | null;
+  last_stop?: unknown;
+  snapshot?: unknown;
 };
+export type VoiceView = ReturnType<typeof voiceView>;
+export type LevelRef = { current: number };
 
 const native = isTauri();
+const now = () => performance.now();
 
-export default function VoiceChrome({
-  consent,
-  onConsent,
-}: {
-  consent: Consent;
-  onConsent: (next: Consent) => void;
-}) {
-  const [status, setStatus] = useState<VoiceStatus>({
-    consent,
-    microphone: consent === 'granted',
-    listening: false,
-    phase: null,
-    error: null,
-  });
+/** The one voice state the pill, the robot and the circle all paint (#276). Native owns capture,
+ *  the chord and the session; this only renders what `voice-status` and `voice-level` say. */
+export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: (next: Consent) => void }) {
+  const [state, dispatch] = useReducer(reduceVoice, undefined, freshVoice);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const [hint, setHint] = useState(DEFAULT_TALK_HINT);
+  const [askAgain, setAskAgain] = useState(false);
+  const [previewNote, setPreviewNote] = useState(false);
+  const [breathe, setBreathe] = useState(true);
+  const level = useRef(0);
+  const target = useRef(0);
+  const pressed = useRef(false);
   const escape = useRef<{ escDown: boolean; lastRelease: number | null; tripped: boolean }>(freshEscapeState());
-  const talking = useRef(false);
+  const onConsentRef = useRef(onConsent);
+  onConsentRef.current = onConsent;
+  const kept = keptConsent(consent) as Consent;
+  const keptRef = useRef(kept);
+  keptRef.current = kept;
+  const view = voiceView(state, { native, consent: kept, hint, level: breathe ? 0 : 1 });
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
-  useEffect(() => {
-    setStatus(current => ({ ...current, consent, microphone: consent === 'granted' }));
-  }, [consent]);
+  const status = (next: VoiceStatus, settled = false) => {
+    dispatch({ type: 'status', status: next, at: now(), settled });
+    if (next.consent) onConsentRef.current(next.consent);
+  };
+  const failed = (error: unknown) => dispatch({ type: 'status', status: { consent: keptRef.current, phase: null, error: String(error) }, at: now(), settled: true });
 
   useEffect(() => {
     if (!native) return;
-    void invoke<VoiceStatus>('voice_status').then(next => {
-      setStatus(next);
-      if (next.consent !== consent) onConsent(next.consent);
-    }).catch(() => {});
-    const subscription = listen<VoiceStatus>('voice-status', event => {
-      setStatus(event.payload);
-      onConsent(event.payload.consent);
+    const readHint = () => void invoke<{ hint?: string; chord?: string }>('push_to_talk_settings')
+      .then(view => setHint(view.hint || talkHint(view.chord)))
+      .catch(() => {});
+    readHint();
+    void invoke<VoiceStatus>('voice_status').then(next => status(next)).catch(() => {});
+    const statuses = listen<VoiceStatus>('voice-status', event => status(event.payload));
+    const levels = listen<{ session: number; dbfs: number }>('voice-level', event => {
+      const live = stateRef.current;
+      // A reading for any other session is late and must not light this one.
+      if (live.phase !== 'listening' || live.session !== event.payload.session) return;
+      target.current = levelOf(event.payload.dbfs);
     });
+    window.addEventListener('focus', readHint);
     return () => {
-      void subscription.then(unlisten => unlisten());
+      window.removeEventListener('focus', readHint);
+      void statuses.then(unlisten => unlisten());
+      void levels.then(unlisten => unlisten());
     };
   }, []);
 
+  // Held states (ready, error, stopped) go back to idle on their own.
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const result = observeEscape(escape.current, {
-        key: event.key,
-        type: event.type,
-        repeat: event.repeat,
-        at: event.timeStamp,
-      });
-      escape.current = result.state;
-      if (!result.trip) return;
-      stop();
-    };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('keyup', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('keyup', onKey);
-    };
-  }, []);
+    if (state.until == null) return;
+    const timer = window.setTimeout(() => dispatch({ type: 'tick', at: now() }), Math.max(0, state.until - now()) + 5);
+    return () => window.clearTimeout(timer);
+  }, [state.until]);
 
-  const model = overlayModel({ ...status, consent: native ? status.consent : consent, native });
-
-  const decide = (granted: boolean) => {
-    const next = granted ? 'granted' : 'denied';
-    onConsent(next);
-    if (native) {
-      void invoke<VoiceStatus>('set_microphone_consent', { granted })
-        .then(setStatus)
-        .catch(error => setStatus(current => ({ ...current, error: String(error) })));
+  // The level is smoothed per frame and painted as a CSS variable, so 30 Hz readings never re-render React.
+  useEffect(() => {
+    if (state.phase !== 'listening') {
+      target.current = 0;
+      level.current = 0;
+      document.documentElement.style.setProperty('--voice-level', '0');
+      setBreathe(true);
+      return;
     }
-  };
+    let frame = 0;
+    let last = now();
+    let quiet = true;
+    const step = () => {
+      frame = requestAnimationFrame(step);
+      const at = now();
+      level.current = smoothLevel(level.current, target.current, (at - last) / 1000);
+      last = at;
+      document.documentElement.style.setProperty('--voice-level', level.current.toFixed(3));
+      const below = level.current < BREATHE_BELOW;
+      if (below !== quiet) { quiet = below; setBreathe(below); }
+    };
+    step();
+    return () => cancelAnimationFrame(frame);
+  }, [state.phase, state.session]);
 
   const stop = () => {
-    talking.current = false;
-    if (native) {
-      void invoke<VoiceStatus>('voice_stop')
-        .then(next => setStatus({ ...next, error: null, listening: false, phase: null }))
-        .catch(() => setStatus(current => ({ ...current, error: null, listening: false, phase: null })));
-    } else {
-      setStatus(current => ({ ...current, listening: false, phase: null, error: null }));
+    pressed.current = false;
+    dispatch({ type: 'stop', at: now() });
+    if (native) void invoke<VoiceStatus>('voice_stop').then(next => status(next)).catch(() => {});
+  };
+
+  const send = () => {
+    if (native) void invoke<VoiceStatus>('voice_send').then(next => status(next, true)).catch(failed);
+  };
+
+  // Esc-Esc is observed in the focused window only (#219); a single Esc keeps closing the panel.
+  // Enter sends a locked capture.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.type === 'keydown' && event.key === 'Enter' && !event.repeat && viewRef.current.locked) {
+        event.preventDefault();
+        event.stopPropagation();
+        send();
+        return;
+      }
+      const result = observeEscape(escape.current, { key: event.key, type: event.type, repeat: event.repeat, at: event.timeStamp });
+      escape.current = result.state;
+      if (result.trip) stop();
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKey, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!previewNote) return;
+    const timer = window.setTimeout(() => setPreviewNote(false), ERROR_HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [previewNote]);
+
+  const decide = (granted: boolean) => {
+    const next: Consent = granted ? 'granted' : 'denied';
+    setAskAgain(false);
+    onConsentRef.current(next);
+    if (native) void invoke<VoiceStatus>('set_microphone_consent', { granted }).then(next => status(next)).catch(failed);
+  };
+
+  const press = (down: boolean) => {
+    const live = viewRef.current;
+    if (down) {
+      if (live.preview) { setPreviewNote(true); return; }
+      if (live.asksConsent) { setAskAgain(true); return; }
+      if (!live.canTalk) return;
+      // A click while a capture is open ends it, whether the chord or a tap opened it.
+      if (live.phase === 'listening') { pressed.current = false; send(); return; }
+      if (live.phase === 'transcribing') return;
+      pressed.current = true;
+      dispatch({ type: 'arm', at: now() });
+      void invoke<VoiceStatus>('voice_ptt', { pressed: true }).then(next => status(next, true)).catch(failed);
+      return;
     }
+    if (!pressed.current) return;
+    pressed.current = false;
+    void invoke<VoiceStatus>('voice_ptt', { pressed: false }).then(next => status(next, true)).catch(failed);
   };
 
-  const talk = (pressed: boolean) => {
-    if (!model.canTalk) return;
-    talking.current = pressed;
-    if (!native) return;
-    void invoke<VoiceStatus>('voice_ptt', { pressed })
-      .then(setStatus)
-      .catch(error => setStatus(current => ({ ...current, listening: false, phase: null, error: String(error) })));
-  };
-
-  const onTalkKey = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+  const micKey = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     const step = talkKey(event);
     if (!step) return;
     event.preventDefault();
-    talk(step === 'press');
+    event.stopPropagation();
+    press(step === 'press');
   };
 
-  return <>
-    {model.showConsent && <section className="voice-consent" role="dialog" aria-modal="false" aria-labelledby="voice-consent-title">
-      <h2 id="voice-consent-title">{CONSENT_TITLE}</h2>
-      <p>{CONSENT_BODY}</p>
-      <div className="voice-consent-actions">
-        <button type="button" className="outline-button" onClick={() => decide(false)}>{CONSENT_DENY}</button>
-        <button type="button" className="primary-button" onClick={() => decide(true)}>{CONSENT_ALLOW}</button>
-      </div>
-    </section>}
-    {(model.showOverlay || model.canTalk) && !model.showConsent && <div className="voice-overlay" role="status" aria-live="polite">
-      {model.showIndicator && <span className="voice-indicator" aria-label="Microphone is open" />}
-      {model.line && <strong>{model.line}</strong>}
-      {model.canTalk && <button type="button" className="voice-talk" aria-pressed={talking.current || model.listening} onPointerDown={event => { event.preventDefault(); talk(true); }} onPointerUp={() => talk(false)} onPointerLeave={() => { if (talking.current) talk(false); }} onPointerCancel={() => { if (talking.current) talk(false); }} onKeyDown={onTalkKey} onKeyUp={onTalkKey} onBlur={() => { if (talking.current) talk(false); }}>Hold to talk</button>}
-      {(model.listening || model.showOverlay) && <button type="button" className="voice-stop" onClick={stop}>Stop</button>}
-    </div>}
-  </>;
+  const line = previewNote ? PREVIEW_MIC : view.line;
+  const Icon = view.phase === 'denied' ? MicOff : view.phase === 'ready' ? Check : Mic;
+  const mic = <button
+    type="button"
+    className={`pill-mic${view.micOutlined ? ' capture' : ''}`}
+    aria-label={view.phase === 'listening' ? 'Send what you said' : view.phase === 'denied' ? 'Allow the microphone' : 'Talk'}
+    aria-pressed={view.micOutlined}
+    title={view.title}
+    data-voice={view.phase}
+    onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); press(true); }}
+    onPointerUp={() => press(false)}
+    onPointerCancel={() => press(false)}
+    onPointerLeave={() => press(false)}
+    onBlur={() => press(false)}
+    onKeyDown={micKey}
+    onKeyUp={micKey}
+  ><Icon size={17} aria-hidden="true"/><span>{view.phase === 'listening' ? 'Send' : 'Talk'}</span></button>;
+
+  const voiceLine = <span className={`voice-line${line && view.phase !== 'idle' || previewNote ? ' shown' : ''}`} role="status" aria-live="polite" title={view.title}>{line || view.hint}</span>;
+
+  const consentDialog = (kept === 'unset' || askAgain) ? <section className="voice-consent" role="dialog" aria-modal="false" aria-labelledby="voice-consent-title">
+    <h2 id="voice-consent-title">{CONSENT_TITLE}</h2>
+    <p>{CONSENT_BODY}</p>
+    <div className="voice-consent-actions">
+      <button type="button" className="outline-button" onClick={() => decide(false)}>{CONSENT_DENY}</button>
+      <button type="button" className="primary-button" onClick={() => decide(true)}>{CONSENT_ALLOW}</button>
+    </div>
+  </section> : null;
+
+  const attrs = voiceAttrs(view, 'companion');
+  return { view, level: level as LevelRef, mic, voiceLine, consentDialog, attrs: { ...attrs, style: attrs.style as CSSProperties | undefined } };
+}
+
+/** Rings, halo, comet and check drawn around the robot or the circle; CSS picks by `data-voice`. */
+export function VoiceRig({ view }: { view: VoiceView }) {
+  return <span className="voice-rig" aria-hidden="true" data-voice={view.phase}>
+    <span className="voice-halo"/>
+    {view.reverb && <span className="voice-rings"><span/><span/><span/></span>}
+    {view.phase === 'transcribing' && <span className="voice-comet"/>}
+    {view.phase === 'ready' && <span className="voice-check"><Check size={18}/></span>}
+  </span>;
 }
 
 export function consentOf(settings: { microphoneConsent?: unknown } | undefined): Consent {
