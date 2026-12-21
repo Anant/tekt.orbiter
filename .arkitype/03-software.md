@@ -58,6 +58,16 @@ commands:
       The loopback MCP URL (`http://127.0.0.1:<port>/mcp`, no token) and the Streamable HTTP
       connection JSON. The token is only in `connection`, and only because Preferences copies it.
       The command does not write a file.
+  push_to_talk_settings:
+    returns: "{ enabled, chord, mode, effective_mode, supports_release, registered, available }"
+    purpose: the saved push-to-talk chord, hold/toggle mode, and whether the user opted in
+  set_push_to_talk_settings:
+    args: { chord: string, mode: "hold | toggle", enabled: bool }
+    behaviour: >
+      Validates the chord against known key names, refuses a clash with the summon, move, or
+      in-window search shortcuts by name, and writes settings only after a replacement chord
+      registers. The hotkey is registered only while enabled is true. A refused registration
+      leaves the previous chord and the saved settings in place.
   model_recipient:
     args: { selection }
     returns: "{ id, name, destination, billing, billing_note, model }"
