@@ -748,6 +748,7 @@ mod tests {
                 HotkeyError::Unsupported
                 | HotkeyError::PermissionDenied
                 | HotkeyError::Conflict
+                | HotkeyError::Reserved { .. }
                 | HotkeyError::Invalid(_)
                 | HotkeyError::Backend(_),
             ) => {}
