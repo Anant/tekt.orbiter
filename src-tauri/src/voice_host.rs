@@ -270,6 +270,13 @@ impl VoiceHost {
                         match utterance.wait(TRANSCRIBE_TIMEOUT) {
                             Ok(Some(text)) => {
                                 *lock(&transcript) = Some((utterance.session.id, text));
+                                // A press refused while this utterance was still transcribing
+                                // must not outlive the text. A consent refusal is a different
+                                // string and stays; a capture-worker failure is not Busy.
+                                let mut error = lock(&errors);
+                                if error.as_deref() == Some(BUSY_REFUSAL) {
+                                    *error = None;
+                                }
                             }
                             Ok(None) => {
                                 controller.end(
@@ -377,10 +384,15 @@ fn error_line(error: &VoiceError) -> String {
         VoiceError::Stt(SttError::Missing(why)) => format!("speech recognition: {why}"),
         VoiceError::Stt(SttError::Engine(why)) => format!("speech recognition failed: {why}"),
         VoiceError::Audio(why) => format!("microphone: {why:?}"),
-        VoiceError::Busy => "another voice session is running".into(),
+        VoiceError::Busy => BUSY_REFUSAL.into(),
+        VoiceError::Spawn(why) => format!("capture worker: {why}"),
         other => format!("{other:?}"),
     }
 }
+
+/// A press while another utterance still holds the controller. Cleared when that
+/// utterance's transcript arrives. A capture-worker failure does not use this string.
+const BUSY_REFUSAL: &str = "another voice session is running";
 
 fn status_of(
     controller: &Controller,
@@ -408,6 +420,12 @@ fn status_of(
     let transcript = transcript
         .filter(|(id, _)| Some(*id) == session && phase.is_none())
         .map(|(_, text)| text);
+    // The refusal was about the press, not about this finished dictation. Drop it
+    // here too, in case it landed after the wait thread already cleared the slot.
+    let error = match (&transcript, error) {
+        (Some(_), Some(message)) if message == BUSY_REFUSAL => None,
+        (_, kept) => kept,
+    };
     VoiceStatus {
         consent,
         microphone: consent.allows_mic(),
@@ -554,7 +572,29 @@ mod tests {
     use crate::os::fake::{FakeAudioIn, FakeKillSwitch};
     use crate::os::{Edge, KillSwitch, ObservedKey};
     use crate::session::{Phase, SessionKind};
+    use std::sync::mpsc;
     use std::time::Instant;
+
+    /// Blocks in `transcribe` until the test sends, so a press can land while the
+    /// previous utterance is still transcribing.
+    struct HoldStt {
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Transcriber for HoldStt {
+        fn transcribe(&self, _: &[i16], cancel: &CancelToken) -> Result<String, SttError> {
+            let rx = self.release.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                cancel.check().map_err(|_| SttError::Cancelled)?;
+                match rx.recv_timeout(Duration::from_millis(20)) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Ok("the dictated line".into());
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        }
+    }
 
     struct SlowStt;
     impl Transcriber for SlowStt {
@@ -654,6 +694,31 @@ mod tests {
         assert!(done.error.unwrap().contains("speech recognition"));
         assert!(matches!(done.last_stop, Some(StopReason::Failed(_))));
         assert_eq!(done.transcript, None);
+    }
+
+    #[test]
+    fn a_press_during_transcription_keeps_the_finished_transcript() {
+        let (release, rx) = mpsc::channel();
+        let host = granted(Arc::new(HoldStt {
+            release: Mutex::new(rx),
+        }));
+        let recorder = Arc::new(Recorder::default());
+        let link: Arc<dyn Link> = recorder.clone();
+        host.edge_at(Edge::Pressed, 0, &link).unwrap();
+        let sent = host.edge_at(Edge::Released, 400, &link).unwrap();
+        assert_eq!(sent.phase, Some(Phase::Working));
+        let refused = host.edge_at(Edge::Pressed, 800, &link).unwrap_err();
+        assert!(
+            refused.contains(BUSY_REFUSAL),
+            "the press during transcription was not the busy refusal: {refused}"
+        );
+        assert_eq!(host.status().error.as_deref(), Some(BUSY_REFUSAL));
+        release.send(()).unwrap();
+        let done = wait_for(&recorder, |s| s.phase.is_none() && s.transcript.is_some());
+        assert_eq!(done.last_stop, Some(StopReason::Finished));
+        assert_eq!(done.transcript.as_deref(), Some("the dictated line"));
+        assert_eq!(done.error, None);
+        assert_eq!(host.status().error, None);
     }
 
     #[test]

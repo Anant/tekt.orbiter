@@ -129,7 +129,7 @@ struct PushToTalkView {
     supports_release: bool,
     registered: bool,
     available: bool,
-    /// The mic button's tooltip: "Hold Ctrl Alt Space to talk · tap to lock".
+    /// The mic button's tooltip, for the mode the gesture actually uses.
     hint: String,
 }
 
@@ -216,15 +216,16 @@ fn push_to_talk_settings(
     let supports_release = slot.as_ref().is_some_and(|h| h.supports_release());
     let available = slot.is_some();
     let registered = registered.0.lock().map_err(|e| e.to_string())?.is_some();
+    let effective_mode = settings.mode.effective(supports_release);
     Ok(PushToTalkView {
         enabled: settings.enabled,
         chord: settings.chord.label(),
         mode: settings.mode,
-        effective_mode: settings.mode.effective(supports_release),
+        effective_mode,
         supports_release,
         registered,
         available,
-        hint: ptt::talk_hint(&settings.chord),
+        hint: ptt::talk_hint(&settings.chord, effective_mode),
     })
 }
 

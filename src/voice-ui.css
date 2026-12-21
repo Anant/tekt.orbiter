@@ -45,6 +45,20 @@
   box-shadow: inset 0 0 0 1.5px var(--voice, #22D3EE), 0 0 0 2px #202a2d, 0 0 0 3.5px var(--voice-to, #9be6d5);
 }
 
+/* A collapsed native pill is opacity 0 until hover or focus (styles.css). The chord can
+   fire while the companion is neither, so the ring and the line have to stay up for every
+   phase that is not idle. Idle drops `.voice-live` and the collapsed rule returns. */
+.companion.voice-live .pill,
+.native .companion.collapsed.voice-live .pill,
+.companion.collapsed.voice-live.pill-hidden .pill,
+.companion.collapsed.voice-live.pill-hidden:hover .pill,
+.native .companion.collapsed.voice-live.pill-hidden .pill,
+.native .companion.collapsed.voice-live.pill-hidden:hover .pill {
+  opacity: 1;
+  pointer-events: auto;
+}
+.companion.voice-live .pill .voice-line { opacity: 1; }
+
 /* The ring around the whole pill: a gradient border, then a halo that follows the voice. */
 .companion.voice-live .pill::before,
 .companion.voice-live .pill::after {
@@ -201,4 +215,11 @@
   .voice-rings, .voice-comet { display: none; }
   .companion[data-voice='listening'] .pill::after,
   .companion[data-voice='listening'] .voice-halo { transform: none; scale: none; }
+  /* `*` in styles.css does not match ::before or ::after, and these state rules are more
+     specific than a plain `animation: none`, so the shimmer, ripple and breathe keep running. */
+  .companion .pill::before,
+  .companion .pill::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

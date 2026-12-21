@@ -55,8 +55,11 @@ pub enum VoiceError {
     Stt(SttError),
     Insert(InsertError),
     Focus(FocusCheck),
-    /// Another session holds the controller.
+    /// Another session holds the controller. A press during transcription is only this.
     Busy,
+    /// The capture worker did not start. The session is already stopped with the cause.
+    /// Not [`Busy`]: the controller was free, and this failure must stay visible.
+    Spawn(String),
     /// Stopped by the user before a result; nothing is applied.
     Stopped,
     /// The microphone did not close when asked; the session has been stopped regardless.
@@ -253,7 +256,10 @@ impl PushToTalk {
                     &session,
                     StopReason::Failed(format!("capture worker: {e:?}")),
                 );
-                return Err(VoiceError::Busy);
+                // A failed spawn is this session's own failure. Busy is only "another
+                // session still holds the controller", so a later transcript can drop a
+                // press that was refused while it was still running.
+                return Err(VoiceError::Spawn(format!("{e:?}")));
             }
         };
         self.recording = Some(Recording {

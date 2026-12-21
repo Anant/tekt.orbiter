@@ -134,8 +134,10 @@ impl Gesture {
     }
 }
 
-/// The mic button's tooltip, from the saved chord: "Hold Ctrl Alt Space to talk · tap to lock".
-pub fn talk_hint(chord: &Chord) -> String {
+/// The mic button's tooltip, from the saved chord and the mode the gesture actually uses.
+/// Hold: "Hold Ctrl Alt Space to talk · tap to lock". Toggle, including Hold on a hotkey
+/// that cannot report key-up: "Press Ctrl Alt Space to talk · press again to send".
+pub fn talk_hint(chord: &Chord, mode: TalkMode) -> String {
     let mut keys: Vec<&str> = chord.label_parts();
     if let Some(last) = keys.last_mut() {
         *last = last
@@ -144,7 +146,10 @@ pub fn talk_hint(chord: &Chord) -> String {
             .unwrap_or(last);
     }
     let keys = keys.join(" ");
-    format!("Hold {keys} to talk · tap to lock")
+    match mode {
+        TalkMode::Hold => format!("Hold {keys} to talk · tap to lock"),
+        TalkMode::Toggle => format!("Press {keys} to talk · press again to send"),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -680,13 +685,23 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_reads_the_saved_chord() {
+    fn the_hint_reads_the_saved_chord_and_the_effective_mode() {
+        let saved = PushToTalkSettings::default().chord;
         assert_eq!(
-            talk_hint(&PushToTalkSettings::default().chord),
+            talk_hint(&saved, TalkMode::Hold),
             "Hold Ctrl Alt Space to talk · tap to lock"
         );
         assert_eq!(
-            talk_hint(&chord(true, false, true, false, "KeyV")),
+            talk_hint(&saved, TalkMode::Toggle),
+            "Press Ctrl Alt Space to talk · press again to send"
+        );
+        // Hold with no key-up is Toggle for the person holding the key.
+        assert_eq!(
+            talk_hint(&saved, TalkMode::Hold.effective(false)),
+            "Press Ctrl Alt Space to talk · press again to send"
+        );
+        assert_eq!(
+            talk_hint(&chord(true, false, true, false, "KeyV"), TalkMode::Hold),
             "Hold Ctrl Shift V to talk · tap to lock"
         );
     }

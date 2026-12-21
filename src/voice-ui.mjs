@@ -135,6 +135,7 @@ export const BREATHE_BELOW = 0.12;
 export const LEVEL_FLOOR_DBFS = -50;
 export const LEVEL_CEIL_DBFS = -10;
 export const DEFAULT_TALK_HINT = 'Hold Ctrl Alt Space to talk · tap to lock';
+export const DEFAULT_TOGGLE_HINT = 'Press Ctrl Alt Space to talk · press again to send';
 export const DENIED_LINE = 'Microphone is off. Click to allow it.';
 export const ERROR_LINE = "Didn't catch that. Hold the key and try again.";
 
@@ -154,12 +155,16 @@ export function smoothLevel(previous, target, dt) {
   return from + (to - from) * (1 - Math.exp(-step / tau));
 }
 
-/** The tooltip, from the chord label the native side reports ("Ctrl + Alt + Space"). */
-export function talkHint(chord) {
-  if (typeof chord !== 'string' || !chord.trim()) return DEFAULT_TALK_HINT;
+/** The tooltip, from the chord label and the mode the gesture actually uses.
+ *  Hold: "Hold Ctrl Alt Space to talk · tap to lock".
+ *  Toggle: "Press Ctrl Alt Space to talk · press again to send". */
+export function talkHint(chord, mode) {
+  const toggle = mode === 'toggle';
+  if (typeof chord !== 'string' || !chord.trim()) return toggle ? DEFAULT_TOGGLE_HINT : DEFAULT_TALK_HINT;
   const keys = chord.split('+').map(part => part.trim()).filter(Boolean)
     .map((part, i, all) => i === all.length - 1 ? part.replace(/^Key(?=[A-Z]$)/, '').replace(/^Digit(?=\d$)/, '') : part);
-  return `Hold ${keys.join(' ')} to talk · tap to lock`;
+  const named = keys.join(' ');
+  return toggle ? `Press ${named} to talk · press again to send` : `Hold ${named} to talk · tap to lock`;
 }
 
 /** One plain sentence for the line under the pill; the raw reason stays in the tooltip. */

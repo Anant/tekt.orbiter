@@ -5,6 +5,7 @@ import { blendHex, chestLamp, LAMP_OPEN, LAMP_REST, ROBOT_CYAN, voiceLamp, voice
 import {
   BREATHE_BELOW,
   DEFAULT_TALK_HINT,
+  DEFAULT_TOGGLE_HINT,
   DENIED_LINE,
   ERROR_HOLD_MS,
   ERROR_LINE,
@@ -201,11 +202,31 @@ test('the level maps -50..-10 dBFS, rises fast and falls slowly', () => {
   assert.equal(smoothLevel(0.4, 0.9, 0), 0.4);
 });
 
-test('the tooltip reads the saved chord', () => {
+test('the tooltip reads the saved chord and the effective mode', () => {
   assert.equal(talkHint('Ctrl + Alt + Space'), 'Hold Ctrl Alt Space to talk · tap to lock');
+  assert.equal(talkHint('Ctrl + Alt + Space', 'hold'), 'Hold Ctrl Alt Space to talk · tap to lock');
+  assert.equal(talkHint('Ctrl + Alt + Space', 'toggle'), 'Press Ctrl Alt Space to talk · press again to send');
   assert.equal(talkHint('Ctrl + Shift + KeyV'), 'Hold Ctrl Shift V to talk · tap to lock');
+  assert.equal(talkHint('Ctrl + Shift + KeyV', 'toggle'), 'Press Ctrl Shift V to talk · press again to send');
   assert.equal(talkHint(undefined), DEFAULT_TALK_HINT);
+  assert.equal(talkHint(undefined, 'toggle'), DEFAULT_TOGGLE_HINT);
   assert.equal(DEFAULT_TALK_HINT, 'Hold Ctrl Alt Space to talk · tap to lock');
+  assert.equal(DEFAULT_TOGGLE_HINT, 'Press Ctrl Alt Space to talk · press again to send');
+});
+
+test('voice feedback stays visible on a collapsed pill, and reduced motion stops pill pseudos', () => {
+  const css = read('../src/voice-ui.css');
+  const live = css.slice(css.indexOf('.companion.voice-live .pill,'), css.indexOf('/* The ring around the whole pill'));
+  assert.match(live, /\.native \.companion\.collapsed\.voice-live \.pill/);
+  assert.match(live, /\.native \.companion\.collapsed\.voice-live\.pill-hidden:hover \.pill/);
+  assert.match(live, /opacity:\s*1/);
+  assert.match(live, /pointer-events:\s*auto/);
+  assert.match(live, /\.companion\.voice-live \.pill \.voice-line \{ opacity: 1; \}/);
+  const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(reduced, /\.companion \.pill::before/);
+  assert.match(reduced, /\.companion \.pill::after/);
+  assert.match(reduced, /animation:\s*none\s*!important/);
+  assert.match(reduced, /transition:\s*none\s*!important/);
 });
 
 test('the chest lamp rides the level inside its shipped range and takes the state colour', () => {

@@ -75,8 +75,8 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
 
   useEffect(() => {
     if (!native) return;
-    const readHint = () => void invoke<{ hint?: string; chord?: string }>('push_to_talk_settings')
-      .then(view => setHint(view.hint || talkHint(view.chord)))
+    const readHint = () => void invoke<{ hint?: string; chord?: string; effective_mode?: string }>('push_to_talk_settings')
+      .then(view => setHint(view.hint || talkHint(view.chord, view.effective_mode)))
       .catch(() => {});
     readHint();
     void invoke<VoiceStatus>('voice_status').then(next => status(next)).catch(() => {});
