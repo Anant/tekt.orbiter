@@ -111,8 +111,8 @@ export function sanitizeConsent(raw: unknown): ConsentRecord | null {
   if (!obj) return null;
   const version = obj.version;
   const at = obj.at;
-  if (!Number.isInteger(version) || (version as number) <= 0) return null;
-  if (!Number.isFinite(at) || (at as number) <= 0) return null;
+  if (!Number.isInteger(version) || (version as number) <= 0 || (version as number) > 0xffff_ffff) return null;
+  if (!Number.isInteger(at) || (at as number) <= 0) return null;
   return { version: version as number, at: at as number };
 }
 
@@ -151,13 +151,18 @@ export function sanitizeVoiceSettings(raw: unknown): VoiceSettings {
   };
 }
 
+function validModel(model: string): boolean {
+  return model.length > 0 && model.length <= 100 && !model.startsWith('-') && /^[A-Za-z0-9._:/@-]+$/.test(model);
+}
+
 function sanitizePath(raw: unknown): ModelPath | null {
   const obj = asRecord(raw);
   if (!obj || typeof obj.kind !== 'string') return null;
   if (obj.kind === 'signed_in_cli') {
     if (typeof obj.provider !== 'string' || !obj.provider) return null;
-    const model = obj.model == null || obj.model === '' ? undefined : keptText(obj.model, 100) ?? undefined;
-    return { kind: 'signed_in_cli', provider: obj.provider, ...(model ? { model } : {}) };
+    if (obj.model == null || obj.model === '') return { kind: 'signed_in_cli', provider: obj.provider };
+    if (typeof obj.model !== 'string' || !validModel(obj.model)) return null;
+    return { kind: 'signed_in_cli', provider: obj.provider, model: obj.model };
   }
   if (obj.kind === 'local_model') {
     if (typeof obj.endpoint !== 'string' || !LOCAL_APIS.includes(obj.api as LocalApi) || typeof obj.model !== 'string') return null;

@@ -28,7 +28,7 @@ function keptVoice(raw: unknown): VoiceSettings {
   next.dictation = value.dictation === true;
   next.guide = value.guide === true;
   const consent = value.consent && typeof value.consent === 'object' ? value.consent as Record<string, unknown> : null;
-  if (consent && Number.isInteger(consent.version) && (consent.version as number) > 0 && Number.isFinite(consent.at) && (consent.at as number) > 0) next.consent = { version: consent.version as number, at: consent.at as number };
+  if (consent && Number.isInteger(consent.version) && (consent.version as number) > 0 && (consent.version as number) <= 0xffff_ffff && Number.isInteger(consent.at) && (consent.at as number) > 0) next.consent = { version: consent.version as number, at: consent.at as number };
   const stt = value.stt && typeof value.stt === 'object' ? value.stt as Record<string, unknown> : null;
   if (stt) {
     next.stt.engine = (['none', 'local', 'openai'] as SttEngine[]).includes(stt.engine as SttEngine) ? stt.engine as SttEngine : 'none';
@@ -46,7 +46,11 @@ function keptSelection(raw: unknown): Selection | null {
   const billing = value.billing;
   if (!path || (billing !== 'subscription' && billing !== 'local' && billing !== 'own_api_key')) return null;
   if (path.kind === 'signed_in_cli' && billing === 'subscription' && typeof path.provider === 'string' && path.provider) {
-    return { path: { kind: 'signed_in_cli', provider: path.provider, ...(typeof path.model === 'string' && path.model ? { model: path.model } : {}) }, billing, confirmed_recipient: keptText(value.confirmed_recipient, 200) };
+    if (path.model != null && path.model !== '') {
+      if (typeof path.model !== 'string' || !path.model.length || path.model.length > 100 || path.model.startsWith('-') || !/^[A-Za-z0-9._:/@-]+$/.test(path.model)) return null;
+      return { path: { kind: 'signed_in_cli', provider: path.provider, model: path.model }, billing, confirmed_recipient: keptText(value.confirmed_recipient, 200) };
+    }
+    return { path: { kind: 'signed_in_cli', provider: path.provider }, billing, confirmed_recipient: keptText(value.confirmed_recipient, 200) };
   }
   if (path.kind === 'own_key' && billing === 'own_api_key' && (path.vendor === 'anthropic' || path.vendor === 'openai' || path.vendor === 'openrouter') && typeof path.model === 'string') {
     return { path: { kind: 'own_key', vendor: path.vendor, model: path.model }, billing, confirmed_recipient: keptText(value.confirmed_recipient, 200) };
