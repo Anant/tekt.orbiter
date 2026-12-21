@@ -74,21 +74,26 @@ impl Hit {
     }
 }
 
-/// Today's `index::find`. Swap for #211's FTS5 search without changing the grammar.
+/// Ranked L0 search. The grammar stays the same; hits come from `index::search`.
 pub struct CurrentIndex<'a> {
     pub conn: &'a Connection,
 }
 
 impl SearchIndex for CurrentIndex<'_> {
     fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String> {
-        let rows = crate::index::find(
+        let hits = crate::index::search(
             self.conn,
-            &query.text,
-            query.provider.as_deref(),
-            None,
-            query.limit,
+            &crate::index::SearchQuery {
+                text: query.text.clone(),
+                provider: query.provider.clone(),
+                limit: Some(query.limit),
+                ..crate::index::SearchQuery::default()
+            },
         )?;
-        Ok(rows.iter().filter_map(Hit::from_public_item).collect())
+        Ok(hits
+            .iter()
+            .filter_map(|hit| Hit::from_public_item(&hit.item))
+            .collect())
     }
 
     fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String> {

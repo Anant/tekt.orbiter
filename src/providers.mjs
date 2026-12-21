@@ -39,7 +39,7 @@ export function searchItems(items, query, provider = 'all', type = 'all', sort =
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   // Pins stay first in either order. Alphabetical does not bury a chat someone pinned.
   const order = chatSort(sort) === 'alpha' ? byTitle : (a, b) => b.updated - a.updated;
-  return items.filter(item => (provider === 'all' || item.provider === provider) && matchesScope(item, type) && words.every(word => `${item.title} ${item.note || ''} ${item.provider} ${item.folder || ''} ${tagsOf(item)}`.toLowerCase().includes(word)))
+  return items.filter(item => (provider === 'all' || item.provider === provider) && matchesScope(item, type) && words.every(word => `${item.title} ${item.note || ''} ${item.provider} ${item.url || ''} ${item.folder || ''} ${tagsOf(item)}`.toLowerCase().includes(word)))
     .sort((a, b) => (b.pinned - a.pinned) || order(a, b));
 }
 
