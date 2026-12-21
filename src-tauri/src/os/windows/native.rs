@@ -3,20 +3,20 @@
 
 #![cfg(target_os = "windows")]
 
-use super::insert::{ClipboardSnapshot, FieldKind, InsertHost, PACE};
-use crate::os::{Focus, FocusError, FocusTarget, InsertError, InsertText, TextInput};
+use super::identity::element_identity;
+use super::insert::{FieldKind, InsertHost, PACE};
+use crate::os::{CancelFlag, Focus, FocusError, FocusTarget, InsertError, InsertText, TextInput};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::thread;
-use windows::Win32::Foundation::{CloseHandle, HGLOBAL, HWND, MAX_PATH};
+use windows::Win32::Foundation::{CloseHandle, HWND, MAX_PATH};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, SAFEARRAY,
 };
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
+use windows::Win32::System::Ole::{
+    SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
 };
-use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -30,7 +30,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GWL_STYLE,
 };
 
-const CF_UNICODETEXT: u32 = 13;
 const ES_PASSWORD: i32 = 0x0020;
 const EM_GETPASSWORDCHAR: u32 = 0x00D2;
 
@@ -41,6 +40,7 @@ impl Focus for WindowsFocus {
         current_target().map_err(|e| match e {
             InsertError::FocusMoved => FocusError::NoTarget,
             InsertError::Backend(s) => FocusError::Backend(s),
+            InsertError::Refused(s) => FocusError::Backend(s),
             other => FocusError::Backend(format!("{other:?}")),
         })
     }
@@ -63,8 +63,13 @@ impl Default for WindowsTextInput {
 }
 
 impl TextInput for WindowsTextInput {
-    fn insert(&mut self, target: &FocusTarget, text: &InsertText) -> Result<(), InsertError> {
-        super::insert::insert_paced(&mut self.host, target, text)
+    fn insert(
+        &mut self,
+        target: &FocusTarget,
+        text: &InsertText,
+        cancel: &dyn CancelFlag,
+    ) -> Result<(), InsertError> {
+        super::insert::insert_paced(&mut self.host, target, text, cancel)
     }
 }
 
@@ -77,14 +82,6 @@ impl InsertHost for Win32Host {
 
     fn field_kind(&self) -> Result<FieldKind, InsertError> {
         Ok(focused_field_kind())
-    }
-
-    fn save_clipboard(&mut self) -> Result<ClipboardSnapshot, InsertError> {
-        clipboard_snapshot()
-    }
-
-    fn restore_clipboard(&mut self, snapshot: &ClipboardSnapshot) -> Result<(), InsertError> {
-        restore_clipboard(snapshot)
     }
 
     fn type_unicode(&mut self, unit: u16) -> Result<(), InsertError> {
@@ -114,11 +111,15 @@ fn current_target() -> Result<FocusTarget, InsertError> {
         }
         let app_id = process_image_name(pid)?;
         let control = focused_control(tid).unwrap_or(0);
+        let classic_edit = focused_hwnd().is_some_and(is_edit_class);
+        let runtime = uia_runtime_id();
+        let element = element_identity(runtime.as_deref(), control, classic_edit)?;
         Ok(FocusTarget {
             app_id,
             pid,
             window: hwnd.0 as u64,
             control,
+            element,
         })
     }
 }
@@ -186,13 +187,49 @@ fn focused_field_kind() -> FieldKind {
     }
 }
 
-fn uia_is_password() -> Option<bool> {
+fn uia_focused() -> Option<windows::Win32::UI::Accessibility::IUIAutomationElement> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let uia: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        let element = uia.GetFocusedElement().ok()?;
-        element.CurrentIsPassword().ok().map(|b| b.as_bool())
+        uia.GetFocusedElement().ok()
+    }
+}
+
+fn uia_is_password() -> Option<bool> {
+    uia_focused()
+        .and_then(|element| unsafe { element.CurrentIsPassword().ok().map(|b| b.as_bool()) })
+}
+
+fn uia_runtime_id() -> Option<Vec<i32>> {
+    let element = uia_focused()?;
+    unsafe {
+        let psa = element.GetRuntimeId().ok()?;
+        if psa.is_null() {
+            return None;
+        }
+        let ids = read_runtime_id(psa);
+        let _ = SafeArrayDestroy(psa);
+        ids
+    }
+}
+
+unsafe fn read_runtime_id(psa: *mut SAFEARRAY) -> Option<Vec<i32>> {
+    let lb = SafeArrayGetLBound(psa, 1).ok()?;
+    let ub = SafeArrayGetUBound(psa, 1).ok()?;
+    if ub < lb {
+        return None;
+    }
+    let mut ids = Vec::with_capacity((ub - lb + 1) as usize);
+    for i in lb..=ub {
+        let mut value = 0i32;
+        SafeArrayGetElement(psa, &i, &mut value as *mut i32 as *mut _).ok()?;
+        ids.push(value);
+    }
+    if ids.is_empty() {
+        None
+    } else {
+        Some(ids)
     }
 }
 
@@ -246,90 +283,6 @@ fn is_edit_class(hwnd: HWND) -> bool {
         }
         let name = String::from_utf16_lossy(&buf[..n as usize]);
         name.eq_ignore_ascii_case("Edit")
-    }
-}
-
-fn clipboard_snapshot() -> Result<ClipboardSnapshot, InsertError> {
-    unsafe {
-        let sequence = GetClipboardSequenceNumber();
-        OpenClipboard(None)
-            .map_err(|e| InsertError::Backend(format!("OpenClipboard failed while saving: {e}")))?;
-        let text = read_clipboard_unicode();
-        let _ = CloseClipboard();
-        Ok(ClipboardSnapshot { text, sequence })
-    }
-}
-
-fn read_clipboard_unicode() -> Option<String> {
-    unsafe {
-        let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
-        if handle.0.is_null() {
-            return None;
-        }
-        let mem = HGLOBAL(handle.0);
-        let ptr = GlobalLock(mem) as *const u16;
-        if ptr.is_null() {
-            return None;
-        }
-        let mut len = 0usize;
-        while *ptr.add(len) != 0 {
-            len += 1;
-            if len > 1_000_000 {
-                break;
-            }
-        }
-        let slice = std::slice::from_raw_parts(ptr, len);
-        let text = String::from_utf16_lossy(slice);
-        let _ = GlobalUnlock(mem);
-        Some(text)
-    }
-}
-
-fn restore_clipboard(snapshot: &ClipboardSnapshot) -> Result<(), InsertError> {
-    unsafe {
-        // Nothing on the clipboard moved, so putting the snapshot back would only fight a
-        // listener that already saw the original generation.
-        if GetClipboardSequenceNumber() == snapshot.sequence {
-            return Ok(());
-        }
-        OpenClipboard(None).map_err(|e| {
-            InsertError::Backend(format!("OpenClipboard failed while restoring: {e}"))
-        })?;
-        let result = write_clipboard_unicode(snapshot.text.as_deref().unwrap_or(""));
-        let _ = CloseClipboard();
-        result
-    }
-}
-
-fn write_clipboard_unicode(text: &str) -> Result<(), InsertError> {
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
-    use windows::Win32::System::Memory::{GlobalAlloc, GMEM_MOVEABLE};
-
-    unsafe {
-        EmptyClipboard().map_err(|e| {
-            InsertError::Backend(format!("EmptyClipboard failed while restoring: {e}"))
-        })?;
-        let mut wide: Vec<u16> = text.encode_utf16().collect();
-        wide.push(0);
-        let bytes = wide.len() * 2;
-        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes).map_err(|e| {
-            InsertError::Backend(format!("GlobalAlloc failed while restoring clipboard: {e}"))
-        })?;
-        let ptr = GlobalLock(mem) as *mut u16;
-        if ptr.is_null() {
-            return Err(InsertError::Backend(
-                "GlobalLock failed while restoring clipboard".into(),
-            ));
-        }
-        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
-        let _ = GlobalUnlock(mem);
-        if SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).is_err() {
-            return Err(InsertError::Backend(
-                "SetClipboardData failed while restoring the clipboard".into(),
-            ));
-        }
-        Ok(())
     }
 }
 

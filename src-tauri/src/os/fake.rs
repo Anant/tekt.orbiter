@@ -197,7 +197,15 @@ impl FakeTextInput {
 }
 
 impl TextInput for FakeTextInput {
-    fn insert(&mut self, target: &FocusTarget, text: &InsertText) -> Result<(), InsertError> {
+    fn insert(
+        &mut self,
+        target: &FocusTarget,
+        text: &InsertText,
+        cancel: &dyn crate::os::CancelFlag,
+    ) -> Result<(), InsertError> {
+        if cancel.is_cancelled() {
+            return Err(InsertError::Cancelled);
+        }
         if *self.password.lock().unwrap() {
             return Err(InsertError::Refused(
                 "the focused field is a password or secure field".into(),

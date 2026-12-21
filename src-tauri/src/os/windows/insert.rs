@@ -1,9 +1,9 @@
-//! Insert-only dictation: paced Unicode, clipboard saved and restored, never Enter.
+//! Insert-only dictation: paced Unicode, never Enter, clipboard left alone.
 //!
 //! The host traits keep this file compilable on every CI target. The real Win32 host is in
 //! `native.rs` and is built only on Windows. Tests drive `FakeHost`.
 
-use super::super::{FocusTarget, InsertError, InsertText};
+use super::super::{CancelFlag, FocusTarget, InsertError, InsertText};
 use std::time::Duration;
 
 /// Pause between UTF-16 units so a composer that drops a burst of keys still receives every one.
@@ -18,14 +18,6 @@ pub enum FieldKind {
     Unknown,
 }
 
-/// A saved clipboard. `text` is Unicode when the clipboard held some; `sequence` is the OS
-/// generation so a restore can tell whether we (or anyone) changed it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClipboardSnapshot {
-    pub text: Option<String>,
-    pub sequence: u32,
-}
-
 /// One synthetic key the host was asked to emit. Dictation only ever produces `Unicode`.
 /// `Enter` exists so a test can prove the insert path never asks for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,8 +29,6 @@ pub enum Typed {
 pub trait InsertHost {
     fn current_focus(&self) -> Result<FocusTarget, InsertError>;
     fn field_kind(&self) -> Result<FieldKind, InsertError>;
-    fn save_clipboard(&mut self) -> Result<ClipboardSnapshot, InsertError>;
-    fn restore_clipboard(&mut self, snapshot: &ClipboardSnapshot) -> Result<(), InsertError>;
     fn type_unicode(&mut self, unit: u16) -> Result<(), InsertError>;
     fn pace(&mut self);
     /// Recorded by fakes; the real host returns an empty list.
@@ -47,35 +37,34 @@ pub trait InsertHost {
     }
 }
 
-/// Inserts `text` into `target`. Revalidates focus and the focused field before the first unit
-/// and again before every later one, so a tab into another control or a password field stops
-/// the rest of the string. Clipboard is restored even when insertion fails.
+/// Inserts `text` into `target`. Revalidates focus, the focused field, and cancellation before
+/// the first unit and again before every later one. The Unicode path never touches the clipboard.
 pub fn insert_paced(
     host: &mut dyn InsertHost,
     target: &FocusTarget,
     text: &InsertText,
+    cancel: &dyn CancelFlag,
 ) -> Result<(), InsertError> {
+    check_cancel(cancel)?;
     revalidate(host, target)?;
     refuse_unless_text(host)?;
-
-    let snapshot = host.save_clipboard()?;
-    let typed = type_paced(host, target, text);
-    let restored = host.restore_clipboard(&snapshot);
-    typed?;
-    restored
+    type_paced(host, target, text, cancel)
 }
 
 fn type_paced(
     host: &mut dyn InsertHost,
     target: &FocusTarget,
     text: &InsertText,
+    cancel: &dyn CancelFlag,
 ) -> Result<(), InsertError> {
     for (i, unit) in text.as_str().encode_utf16().enumerate() {
         if i > 0 {
             host.pace();
         }
+        check_cancel(cancel)?;
         revalidate(host, target)?;
         refuse_unless_text(host)?;
+        check_cancel(cancel)?;
         // InsertText already rejects line breaks; this is the last gate before a key is posted.
         if unit == b'\r' as u16 || unit == b'\n' as u16 {
             return Err(InsertError::WouldSubmit);
@@ -83,6 +72,14 @@ fn type_paced(
         host.type_unicode(unit)?;
     }
     Ok(())
+}
+
+fn check_cancel(cancel: &dyn CancelFlag) -> Result<(), InsertError> {
+    if cancel.is_cancelled() {
+        Err(InsertError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 fn revalidate(host: &dyn InsertHost, target: &FocusTarget) -> Result<(), InsertError> {
@@ -105,8 +102,8 @@ fn refuse_unless_text(host: &dyn InsertHost) -> Result<(), InsertError> {
     }
 }
 
-/// Stand-in for the Win32 host. Tests move focus, flip the field to password, and read back
-/// every unit that would have been typed and whether the clipboard came back.
+/// Stand-in for the Win32 host. Tests move focus, flip the field to password, change the
+/// clipboard, and trip stop after a unit.
 #[cfg(test)]
 pub struct FakeHost {
     pub focus: FocusTarget,
@@ -115,12 +112,14 @@ pub struct FakeHost {
     pub sequence: u32,
     typed: Vec<Typed>,
     paced: usize,
-    saved: Option<ClipboardSnapshot>,
-    restored: Option<ClipboardSnapshot>,
     /// After this many successful units, focus jumps to `moved_to`.
     pub move_after: Option<(usize, FocusTarget)>,
     /// After this many successful units, the field becomes a password.
     pub password_after: Option<usize>,
+    /// After this many successful units, the clipboard is replaced as if the user copied.
+    pub clipboard_after: Option<(usize, String)>,
+    /// After this many successful units, `cancel_flag` is set.
+    pub cancel_after: Option<(usize, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
 }
 
 #[cfg(test)]
@@ -133,23 +132,15 @@ impl FakeHost {
             sequence: 1,
             typed: Vec::new(),
             paced: 0,
-            saved: None,
-            restored: None,
             move_after: None,
             password_after: None,
+            clipboard_after: None,
+            cancel_after: None,
         }
     }
 
     pub fn paced(&self) -> usize {
         self.paced
-    }
-
-    pub fn saved(&self) -> Option<&ClipboardSnapshot> {
-        self.saved.as_ref()
-    }
-
-    pub fn restored(&self) -> Option<&ClipboardSnapshot> {
-        self.restored.as_ref()
     }
 
     fn typed_count(&self) -> usize {
@@ -170,22 +161,6 @@ impl InsertHost for FakeHost {
         Ok(self.field)
     }
 
-    fn save_clipboard(&mut self) -> Result<ClipboardSnapshot, InsertError> {
-        let snapshot = ClipboardSnapshot {
-            text: self.clipboard.clone(),
-            sequence: self.sequence,
-        };
-        self.saved = Some(snapshot.clone());
-        Ok(snapshot)
-    }
-
-    fn restore_clipboard(&mut self, snapshot: &ClipboardSnapshot) -> Result<(), InsertError> {
-        self.clipboard = snapshot.text.clone();
-        self.sequence = snapshot.sequence;
-        self.restored = Some(snapshot.clone());
-        Ok(())
-    }
-
     fn type_unicode(&mut self, unit: u16) -> Result<(), InsertError> {
         if unit == b'\r' as u16 || unit == b'\n' as u16 {
             self.typed.push(Typed::Enter);
@@ -200,6 +175,17 @@ impl InsertHost for FakeHost {
         }
         if self.password_after.is_some_and(|after| n >= after) {
             self.field = FieldKind::Password;
+        }
+        if let Some((after, ref text)) = self.clipboard_after {
+            if n == after {
+                self.clipboard = Some(text.clone());
+                self.sequence = self.sequence.wrapping_add(1);
+            }
+        }
+        if let Some((after, ref flag)) = self.cancel_after {
+            if n >= after {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
         }
         Ok(())
     }
@@ -216,6 +202,19 @@ impl InsertHost for FakeHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    struct NeverCancel;
+    impl CancelFlag for NeverCancel {
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    fn go(host: &mut FakeHost, target: &FocusTarget, text: &InsertText) -> Result<(), InsertError> {
+        insert_paced(host, target, text, &NeverCancel)
+    }
 
     fn target() -> FocusTarget {
         FocusTarget {
@@ -223,6 +222,7 @@ mod tests {
             pid: 42,
             window: 100,
             control: 200,
+            element: 300,
         }
     }
 
@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn paced_insert_types_each_unit_with_a_pause_between() {
         let mut host = FakeHost::ready(target());
-        insert_paced(&mut host, &target(), &text("Hi!")).unwrap();
+        go(&mut host, &target(), &text("Hi!")).unwrap();
         assert_eq!(
             host.typed(),
             vec![
@@ -247,34 +247,33 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_is_saved_and_restored_after_insert() {
+    fn sendinput_leaves_the_clipboard_untouched() {
         let mut host = FakeHost::ready(target());
         host.clipboard = Some("keep me".into());
-        insert_paced(&mut host, &target(), &text("dictated")).unwrap();
-        assert_eq!(
-            host.saved().map(|s| s.text.clone()),
-            Some(Some("keep me".into()))
-        );
-        assert_eq!(
-            host.restored().map(|s| s.text.clone()),
-            Some(Some("keep me".into()))
-        );
+        go(&mut host, &target(), &text("dictated")).unwrap();
         assert_eq!(host.clipboard.as_deref(), Some("keep me"));
+        assert_eq!(host.sequence, 1);
     }
 
     #[test]
-    fn clipboard_is_restored_even_when_insert_aborts() {
+    fn a_copy_during_insert_survives_on_the_clipboard() {
         let mut host = FakeHost::ready(target());
-        host.clipboard = Some("keep me".into());
-        host.field = FieldKind::Password;
-        let err = insert_paced(&mut host, &target(), &text("secret")).unwrap_err();
-        assert!(matches!(err, InsertError::Refused(_)));
-        // Password is refused before the clipboard is touched.
-        assert!(host.saved().is_none());
-        assert_eq!(host.clipboard.as_deref(), Some("keep me"));
+        host.clipboard = Some("old url".into());
+        host.clipboard_after = Some((1, "user copied this".into()));
+        go(&mut host, &target(), &text("ab")).unwrap();
+        assert_eq!(host.clipboard.as_deref(), Some("user copied this"));
+        assert_eq!(host.sequence, 2);
+        assert_eq!(
+            host.typed(),
+            vec![Typed::Unicode(b'a' as u16), Typed::Unicode(b'b' as u16)]
+        );
+    }
 
+    #[test]
+    fn a_copy_during_an_aborted_insert_still_survives() {
         let mut host = FakeHost::ready(target());
-        host.clipboard = Some("keep me".into());
+        host.clipboard = Some("old url".into());
+        host.clipboard_after = Some((1, "user copied this".into()));
         host.move_after = Some((
             1,
             FocusTarget {
@@ -283,11 +282,11 @@ mod tests {
             },
         ));
         assert_eq!(
-            insert_paced(&mut host, &target(), &text("ab")),
+            go(&mut host, &target(), &text("ab")),
             Err(InsertError::FocusMoved)
         );
-        assert_eq!(host.clipboard.as_deref(), Some("keep me"));
-        assert!(host.restored().is_some());
+        assert_eq!(host.clipboard.as_deref(), Some("user copied this"));
+        assert_eq!(host.sequence, 2);
     }
 
     #[test]
@@ -295,7 +294,7 @@ mod tests {
         assert_eq!(InsertText::new("send\n"), Err(InsertError::WouldSubmit));
         assert_eq!(InsertText::new("send\r"), Err(InsertError::WouldSubmit));
         let mut host = FakeHost::ready(target());
-        insert_paced(&mut host, &target(), &text("no submit")).unwrap();
+        go(&mut host, &target(), &text("no submit")).unwrap();
         assert!(
             host.typed().iter().all(|t| matches!(t, Typed::Unicode(_))),
             "a non-unicode key was posted: {:?}",
@@ -313,7 +312,7 @@ mod tests {
         let mut host = FakeHost::ready(target());
         host.field = FieldKind::Password;
         assert!(matches!(
-            insert_paced(&mut host, &target(), &text("hunter2")),
+            go(&mut host, &target(), &text("hunter2")),
             Err(InsertError::Refused(_))
         ));
         assert!(host.typed().is_empty());
@@ -321,7 +320,7 @@ mod tests {
         let mut host = FakeHost::ready(target());
         host.field = FieldKind::Unknown;
         assert!(matches!(
-            insert_paced(&mut host, &target(), &text("maybe")),
+            go(&mut host, &target(), &text("maybe")),
             Err(InsertError::Refused(_))
         ));
         assert!(host.typed().is_empty());
@@ -332,7 +331,7 @@ mod tests {
         let mut host = FakeHost::ready(target());
         host.password_after = Some(1);
         assert!(matches!(
-            insert_paced(&mut host, &target(), &text("ab")),
+            go(&mut host, &target(), &text("ab")),
             Err(InsertError::Refused(_))
         ));
         assert_eq!(host.typed(), vec![Typed::Unicode(b'a' as u16)]);
@@ -346,11 +345,10 @@ mod tests {
             ..target()
         };
         assert_eq!(
-            insert_paced(&mut host, &target(), &text("hello")),
+            go(&mut host, &target(), &text("hello")),
             Err(InsertError::FocusMoved)
         );
         assert!(host.typed().is_empty());
-        assert!(host.saved().is_none());
     }
 
     #[test]
@@ -361,9 +359,38 @@ mod tests {
             ..target()
         };
         assert_eq!(
-            insert_paced(&mut host, &target(), &text("hello")),
+            go(&mut host, &target(), &text("hello")),
             Err(InsertError::FocusMoved)
         );
         assert!(host.typed().is_empty());
+    }
+
+    #[test]
+    fn two_browser_fields_under_one_hwnd_are_a_focus_move() {
+        let mut host = FakeHost::ready(target());
+        host.focus = FocusTarget {
+            element: 301,
+            ..target()
+        };
+        assert_eq!(
+            go(&mut host, &target(), &text("hello")),
+            Err(InsertError::FocusMoved)
+        );
+        assert!(host.typed().is_empty());
+        assert_eq!(host.focus.window, target().window);
+        assert_eq!(host.focus.control, target().control);
+    }
+
+    #[test]
+    fn stop_after_the_first_unit_emits_nothing_further() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut host = FakeHost::ready(target());
+        host.cancel_after = Some((1, cancel.clone()));
+        assert_eq!(
+            insert_paced(&mut host, &target(), &text("abcd"), cancel.as_ref()),
+            Err(InsertError::Cancelled)
+        );
+        assert_eq!(host.typed(), vec![Typed::Unicode(b'a' as u16)]);
+        assert_eq!(host.focus, target(), "focus did not move");
     }
 }

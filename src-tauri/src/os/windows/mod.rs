@@ -2,17 +2,19 @@
 //! adapter and the `Focus` reader are built here for #218; other rows still name the Win32
 //! mechanism that will back them.
 //!
-//! Insertion is paced `SendInput` with `KEYEVENTF_UNICODE`. It never posts Enter. The clipboard
-//! is snapshotted before the first unit and restored afterwards if anything changed it. Password
-//! and secure fields are refused (UI Automation `IsPassword`, then Win32 `ES_PASSWORD`). Focus
-//! is the foreground window plus the focused control, rebound at the start of dictation and
-//! checked again before every unit.
+//! Insertion is paced `SendInput` with `KEYEVENTF_UNICODE`. It never posts Enter and never
+//! touches the clipboard: a Unicode type does not own a clipboard change, so restoring one
+//! would erase whatever the user copied while dictation ran. Password and secure fields are
+//! refused (UI Automation `IsPassword`, then Win32 `ES_PASSWORD`). Focus is the foreground
+//! window, the focused control, and the UI Automation element, rebound at the start of
+//! dictation and checked again before every unit. Stop is checked before every unit too.
 //!
 //! Planned still: WASAPI shared-mode capture resampled to 16 kHz mono; `RegisterHotKey` for the
 //! chord (key-down only) or a `WH_KEYBOARD_LL` hook when release is needed; the same hook,
 //! returning `CallNextHookEx` for every key, for the Esc-Esc kill switch; Windows Graphics
 //! Capture in Phase 1B.
 
+mod identity;
 mod insert;
 #[cfg(target_os = "windows")]
 mod native;

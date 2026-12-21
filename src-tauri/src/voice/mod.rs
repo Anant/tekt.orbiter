@@ -459,6 +459,7 @@ mod tests {
             pid: 1,
             window: 10,
             control: 20,
+            element: 30,
         };
         focus.set(Some(editor.clone()));
 

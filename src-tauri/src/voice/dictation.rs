@@ -235,8 +235,14 @@ pub fn insert_dictation(
     let target = controller
         .revalidate_focus(session, &now)
         .map_err(VoiceError::Focus)?;
+    if session.token.is_cancelled() {
+        return Err(VoiceError::Stopped);
+    }
     controller.set_phase(session, Phase::Inserting);
-    input.insert(&target, &text).map_err(VoiceError::Insert)
+    match input.insert(&target, &text, &session.token) {
+        Err(InsertError::Cancelled) => Err(VoiceError::Stopped),
+        other => other.map_err(VoiceError::Insert),
+    }
 }
 
 #[cfg(test)]
@@ -261,6 +267,7 @@ mod tests {
             pid: 1,
             window: 10,
             control: 20,
+            element: 30,
         }
     }
 
@@ -359,6 +366,41 @@ mod tests {
         assert_eq!(
             d.on_hotkey(Edge::Released).err(),
             Some(VoiceError::Focus(FocusCheck::Moved))
+        );
+        assert!(input.inserted().is_empty());
+    }
+
+    #[test]
+    fn two_browser_fields_under_one_hwnd_abort_insertion() {
+        let focus = FakeFocus::default();
+        let input = FakeTextInput::watching(focus.clone());
+        focus.set(Some(editor()));
+        let mut d = ready(focus.clone(), input.clone(), "hello");
+        d.on_hotkey(Edge::Pressed).unwrap();
+        focus.set(Some(FocusTarget {
+            element: 31,
+            ..editor()
+        }));
+        assert_eq!(
+            d.on_hotkey(Edge::Released).err(),
+            Some(VoiceError::Focus(FocusCheck::Moved))
+        );
+        assert!(input.inserted().is_empty());
+    }
+
+    #[test]
+    fn stop_during_insert_does_not_type_the_rest() {
+        let controller = Controller::default();
+        let focus = FakeFocus::default();
+        let input = FakeTextInput::watching(focus.clone());
+        focus.set(Some(editor()));
+        let s = controller.begin(SessionKind::Dictation).unwrap();
+        controller.bind_focus(&s, editor()).unwrap();
+        controller.stop(StopReason::KillSwitch);
+        let mut input = input;
+        assert_eq!(
+            insert_dictation(&controller, &s, &focus, &mut input, "hello"),
+            Err(VoiceError::Focus(FocusCheck::Stale))
         );
         assert!(input.inserted().is_empty());
     }

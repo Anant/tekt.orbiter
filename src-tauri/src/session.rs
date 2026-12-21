@@ -407,6 +407,12 @@ impl<R> Worker<R> {
     }
 }
 
+impl crate::os::CancelFlag for CancelToken {
+    fn is_cancelled(&self) -> bool {
+        CancelToken::is_cancelled(self)
+    }
+}
+
 /// A poisoned lock here means a worker panicked mid-bookkeeping; the state is still a plain value,
 /// and refusing to stop because of it would break principle 9.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -424,6 +430,7 @@ mod tests {
             pid: 7,
             window,
             control: 0,
+            element: 0,
         }
     }
 
