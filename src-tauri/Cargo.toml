@@ -32,6 +32,11 @@ tempfile = "3"
 # The user's own model key lives only in the OS keychain (#224): Keychain, Credential Manager, keyutils.
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 
+# WASAPI microphone capture (#214). Windows only: on Linux cpal would pull in ALSA headers the
+# other adapters do not need yet.
+[target.'cfg(target_os = "windows")'.dependencies]
+cpal = "0.18"
+
 # Windows Graphics Capture for Phase 1B assist (#225), in os/windows/wgc.rs only. Microsoft's
 # projection of the Windows API, pinned to the version tauri already locks, only the features used.
 [target.'cfg(target_os = "windows")'.dependencies.windows]
