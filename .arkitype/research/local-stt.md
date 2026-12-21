@@ -1,0 +1,86 @@
+# W7-0.6 · Local speech recognition (#210)
+
+**Choose whisper-rs with CPU-only whisper.cpp and tiny.en for the first English trial in
+[#216](https://github.com/Anant/tekt.orbiter/issues/216).** Push-to-talk supplies a complete
+utterance on release. A single model file, an existing greedy decoder and an abort callback
+fit that job. Accept a native build to avoid maintaining a decoder in Orbiter. Revisit sherpa
+if partial results become a requirement, or Candle if shipping native code proves untenable.
+English accuracy on names and provider commands still needs validation.
+
+## Comparable configurations
+
+Use the same Whisper tiny.en family to separate runtime choices from model quality.
+Build costs and installed size rankings are engineering estimates. The archive sizes below
+are published inputs. No timed Orbiter builds or inference runs were made for this decision.
+The spike adds **zero** runtime bytes and no Cargo dependencies.
+
+| CPU path | Linux x64 | Windows x64 | macOS arm64 | macOS x64 | Expected installed delta, weights excluded |
+| --- | --- | --- | --- | --- | --- |
+| [whisper-rs](https://docs.rs/whisper-rs/latest/whisper_rs/) | High cold cost, CMake + C++ + Clang bindings | High, MSVC + CMake, provision libclang for bindgen | High, Xcode + CMake, NEON | High, separate Intel build, portable CPU baseline | Moderate, static ggml + Whisper kernels in executable |
+| [sherpa-onnx static](https://github.com/k2-fsa/sherpa-onnx/blob/master/sherpa-onnx/rust/sherpa-onnx-sys/build.rs) | Fetch 25.4 MB + link | Fetch 130.4 MB + link, check MT CRT compatibility | Fetch 23.0 MB + link | Fetch 22.7 MB + link | Likely largest, recognizer plus ONNX Runtime even with unused objects stripped |
+| [Candle Whisper](https://github.com/huggingface/candle/tree/main/candle-examples/examples/whisper) | High Rust compile, tensor kernels + tokenizer | High Rust compile + MSVC link | High Rust compile, no Metal | High Rust compile, no Accelerate | Moderate to high, specialized tensor code, tokenizer and decoder linked into app |
+
+Sherpa figures are compressed [v2.0.4 static SDKs](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4)
+in decimal MB. Cache verified archives per target and version. Building ONNX Runtime from
+source would lose that cold-build advantage. Cache Cargo and native outputs by toolchain,
+target, lockfile and features. Avoid host-specific CPU flags and optional GPU/OpenMP runtimes.
+
+| Engine | First-use download | Five seconds of speech, warm CPU, after release |
+| --- | --- | --- |
+| whisper-rs | [GGML tiny.en](https://github.com/ggml-org/whisper.cpp/blob/master/models/README.md), 75 MiB including vocabulary | One encoder window plus greedy decoding. Published tiny encoder alone took 194 ms on M1 (4 threads) and 422 ms on Ryzen 3900X (8 threads). Budget additional time for features and output tokens. |
+| sherpa-onnx | [tiny.en archive](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2), 118,071,777 bytes compressed. Extract encoder, decoder and matching tokens. | Offline Whisper still runs after release. INT8 kernels may reduce CPU time, with graph execution per token. No streaming head start in this comparison. |
+| Candle | [tiny.en](https://huggingface.co/openai/whisper-tiny.en/tree/main), roughly 151 MB for 37.8M FP32 parameters plus tokenizer and config | Padded encoder plus an application-managed token loop. Highest tuning risk on generic CPU. Check cache reuse and avoid recomputing the full prefix. |
+
+[Encoder timings](https://github.com/ggml-org/whisper.cpp/issues/89) are historical, commit
+fcf515d, multilingual tiny. They exclude decode and are **not five-second measurements**.
+Whisper can pad short speech to a 30-second window. Dividing a long-file runtime by six
+would understate that fixed cost. No comparable end-to-end figures were verified for these
+three paths. Use a provisional **1 s warm p95** target for each (real-time factor 0.2).
+The pick depends on integration risk, not a claim of speed superiority.
+
+## Phase 1A handoff
+
+1. In [voice_host.rs](../../src-tauri/src/voice_host.rs), replace UnavailableAudio and
+   MissingStt through VoiceHost::with_devices. Use WasapiAudioIn first, then LinuxAudioIn
+   (PulseAudio/PipeWire) and MacAudioIn (AudioQueue). Keep capability errors, mic consent,
+   hotkey mode and the armed kill switch. No screen permissions.
+2. Offer a separate explicit model install showing language, source, license, bytes and
+   progress. Pin URL, length and SHA-256 in the app. Download to a temporary sibling in
+   per-user app data, verify, then atomically publish. Allow cancel, retry and removal.
+   Keep the last valid version on failure. Missing, corrupt or offline without weights
+   means SttError::Missing and typed Find remains available. Never fetch on press.
+3. Implement [voice::Transcriber](../../src-tauri/src/voice/mod.rs) fresh in voice/.
+   PushToTalk already closes AudioIn and schedules a bounded session worker. Convert
+   mono 16 kHz i16 to f32 by dividing by 32768, without another resampler. Reuse one
+   loaded context with per-utterance state. Reject concurrent work while busy. Check
+   CancelToken before and after loading and decoding, and wire it to the
+   [abort callback](https://docs.rs/whisper-rs/latest/whisper_rs/struct.FullParams.html).
+   Stop must never join inference or wait for a context lock. Discard late output.
+4. The host currently drops the wait result and wait ends the session on success.
+   Move completion after dispatch so cancellation and focus checks still apply.
+   Handle Pending at timeout by cancelling. Map silence to NoSpeech and use sanitized
+   Engine errors because failures reach session status. Route fixed phrases to search,
+   or use the existing guarded dictation insert path. Never submit. Keep optional LLM
+   routing off by default with no silent fallback. Keep PCM and text in memory only,
+   including diagnostics. No reference-project code was used.
+
+## Release checks for #216
+
+- Compare clean and cached release builds against the same baseline on all four
+  [CI runners](../../.github/workflows/ci.yml). Record elapsed seconds, stripped app
+  plus runtime library bytes and compressed installer deltas separately. Run cargo deny
+  with the chosen features and review native and weight licenses for THIRD_PARTY_LICENSES.
+- On Windows inspect recursive imports with dumpbin. Static Whisper and CPU Candle
+  should need no engine DLL. Sherpa shared builds require staging the C API and ONNX
+  Runtime DLLs in both bundles. Verify provenance and signatures for each PE before
+  packaging. Test [Azure Artifact Signing](../../.github/workflows/windows-signed-installer.yml)
+  on the app, NSIS and MSI, and verify Tauri updater signatures separately. Smoke-test
+  install, offline recognition and upgrade on clean x64 Windows without developer tools.
+  Keep weights out of signed installers and updater payloads.
+- Feed each adapter the same synthetic five-second spoken command (80,000 samples,
+  no microphone or file logging). Fix four threads, English, greedy decoding and CPU
+  features. Record hardware, revisions, precision and model hashes. Time release to
+  final text including conversion, once after restart and 30 times warm. Report cold,
+  median, p95 and command match. Test silence, cancellation during decode, immediate
+  restart and absence of stale insertion. Reopen the choice if cancellation fails
+  or another engine meets the latency target at comparable accuracy where Whisper misses.
