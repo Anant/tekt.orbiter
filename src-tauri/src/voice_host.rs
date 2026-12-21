@@ -112,10 +112,7 @@ impl VoiceHost {
     pub fn new() -> Self {
         Self::with_devices(
             crate::voice::default_audio(),
-            crate::stt::select_transcriber(
-                &crate::voice_settings::SttSettings::default(),
-                std::path::Path::new(""),
-            ),
+            Arc::new(crate::stt::UnconfiguredStt),
         )
     }
 
@@ -171,7 +168,11 @@ impl VoiceHost {
                 ..voice.stt.clone()
             }
         };
-        self.set_transcriber(crate::stt::select_transcriber(&settings, root));
+        self.set_transcriber(crate::stt::select_transcriber(
+            &settings,
+            root,
+            crate::stt::upload_guard(&app.state::<crate::Database>(), voice),
+        ));
         if ready {
             if self.consent() != MicConsent::Granted {
                 self.set_consent(MicConsent::Granted);

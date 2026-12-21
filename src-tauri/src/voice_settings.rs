@@ -46,20 +46,42 @@ pub enum SttEngine {
     Local,
     #[serde(rename = "openai")]
     OpenAi,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SttSettings {
     pub engine: SttEngine,
+    #[serde(default = "default_router_model")]
+    pub openrouter_model: String,
     pub local_model: String,
     pub language: String,
     pub confirmed_recipient: Option<String>,
+}
+
+pub const ROUTER_MODELS: &[&str] = &[
+    "openai/gpt-transcribe",
+    "elevenlabs/scribe-v3",
+    "x-ai/grok-stt-2.0",
+    "google/gemini-3.5-transcribe",
+    "deepgram/nova-3",
+];
+fn default_router_model() -> String {
+    ROUTER_MODELS[0].into()
+}
+
+impl SttSettings {
+    pub fn router_recipient(&self) -> String {
+        format!("stt:openrouter:openrouter.ai:{}", self.openrouter_model)
+    }
 }
 
 impl Default for SttSettings {
     fn default() -> Self {
         Self {
             engine: SttEngine::None,
+            openrouter_model: default_router_model(),
             local_model: DEFAULT_LOCAL_MODEL.into(),
             language: DEFAULT_LANGUAGE.into(),
             confirmed_recipient: None,
@@ -130,6 +152,7 @@ pub fn sanitize_engine(raw: Option<&Value>) -> SttEngine {
     match raw.and_then(Value::as_str) {
         Some("local") => SttEngine::Local,
         Some("openai") => SttEngine::OpenAi,
+        Some("openrouter") => SttEngine::OpenRouter,
         _ => SttEngine::None,
     }
 }
@@ -156,12 +179,25 @@ pub fn sanitize_language(raw: Option<&Value>) -> String {
 
 pub fn sanitize_stt(raw: Option<&Value>) -> SttSettings {
     let obj = as_object(raw);
-    SttSettings {
+    let model = obj.and_then(|o| o.get("openrouter_model"));
+    let valid = model.is_none_or(|v| v.as_str().is_some_and(|id| ROUTER_MODELS.contains(&id)));
+    let mut stt = SttSettings {
+        openrouter_model: model
+            .and_then(Value::as_str)
+            .filter(|_| valid)
+            .unwrap_or(ROUTER_MODELS[0])
+            .into(),
         engine: sanitize_engine(obj.and_then(|o| o.get("engine"))),
         local_model: sanitize_local_model(obj.and_then(|o| o.get("local_model"))),
         language: sanitize_language(obj.and_then(|o| o.get("language"))),
         confirmed_recipient: kept_text(obj.and_then(|o| o.get("confirmed_recipient")), 200),
+    };
+    if stt.engine == SttEngine::OpenRouter
+        && (!valid || stt.confirmed_recipient.as_ref() != Some(&stt.router_recipient()))
+    {
+        stt.confirmed_recipient = None;
     }
+    stt
 }
 
 pub fn sanitize_voice(raw: Option<&Value>) -> VoiceSettings {
@@ -310,6 +346,11 @@ pub fn load_models(conn: &Connection) -> Result<ModelSettings, String> {
 /// cannot grant it by writing a consent object. API keys are refused, never stored.
 pub fn save_voice(conn: &Connection, raw: &Value) -> Result<VoiceSettings, String> {
     reject_secrets(raw)?;
+    if let Some(model) = raw.pointer("/stt/openrouter_model") {
+        if !model.as_str().is_some_and(|id| ROUTER_MODELS.contains(&id)) {
+            return Err("Unsupported OpenRouter speech recognition model.".into());
+        }
+    }
     let current = load_voice(conn)?;
     let mut next = sanitize_voice(Some(raw));
     next.consent = current.consent.clone();
@@ -389,6 +430,7 @@ pub fn set_consent(conn: &Connection, granted: bool, at: u64) -> Result<VoiceSet
         voice.dictation = false;
         voice.guide = false;
         voice.stt.engine = SttEngine::None;
+        voice.stt.confirmed_recipient = None;
     }
     let value = serde_json::to_value(&voice).map_err(|e| e.to_string())?;
     write_setting(conn, VOICE_SETTINGS_KEY, &value)?;
@@ -418,18 +460,18 @@ pub fn clear_confirmed_recipients(conn: &Connection, vendor: KeyVendor) -> Resul
         }
     }
     let mut voice_changed = false;
-    if vendor == KeyVendor::Openai {
-        let names_openai = voice
-            .stt
-            .confirmed_recipient
-            .as_deref()
-            .is_some_and(|id| id.to_ascii_lowercase().contains("openai"));
-        if names_openai || voice.stt.engine == SttEngine::OpenAi {
-            if voice.stt.confirmed_recipient.is_some() {
-                voice.stt.confirmed_recipient = None;
-                voice_changed = true;
-            }
-        }
+    if (vendor == KeyVendor::Openrouter
+        && (voice.stt.engine == SttEngine::OpenRouter
+            || voice
+                .stt
+                .confirmed_recipient
+                .as_deref()
+                .is_some_and(|id| id.starts_with("stt:openrouter:"))))
+        || (vendor == KeyVendor::Openai
+            && (voice.stt.engine == SttEngine::OpenAi
+                || voice.stt.confirmed_recipient.as_deref() == Some(STT_OPENAI_RECIPIENT)))
+    {
+        voice_changed = voice.stt.confirmed_recipient.take().is_some();
     }
     if models_changed {
         let value = serde_json::to_value(&models).map_err(|e| e.to_string())?;
@@ -811,5 +853,29 @@ mod tests {
         assert!(!voice.enabled);
         assert!(voice.consent.is_none());
         assert_eq!(voice.stt.engine, SttEngine::None);
+    }
+
+    #[test]
+    fn router_speech_requires_consent_valid_model_and_vendor_specific_confirmation() {
+        let conn = memory();
+        let mut raw = json!({"stt":{"engine":"openrouter","confirmed_recipient":"stt:openrouter:openrouter.ai:openai/gpt-transcribe"}});
+        assert!(save_voice(&conn, &raw).is_err());
+        set_consent(&conn, true, 1).unwrap();
+        let saved = save_voice(&conn, &raw).unwrap();
+        assert_eq!(saved.stt.openrouter_model, "openai/gpt-transcribe");
+        clear_confirmed_recipients(&conn, KeyVendor::Openai).unwrap();
+        assert!(load_voice(&conn).unwrap().stt.confirmed_recipient.is_some());
+        clear_confirmed_recipients(&conn, KeyVendor::Openrouter).unwrap();
+        assert!(load_voice(&conn).unwrap().stt.confirmed_recipient.is_none());
+        raw["stt"]["openrouter_model"] = json!("elevenlabs/scribe-v3");
+        assert!(save_voice(&conn, &raw)
+            .unwrap()
+            .stt
+            .confirmed_recipient
+            .is_none());
+        for id in ["openai/gpt-transcribe:online", "bad id", "openai/whisper-1"] {
+            raw["stt"]["openrouter_model"] = json!(id);
+            assert!(save_voice(&conn, &raw).is_err());
+        }
     }
 }

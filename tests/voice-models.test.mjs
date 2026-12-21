@@ -222,3 +222,23 @@ test('live discovery excludes non-chat IDs and Guide requires a known vision fam
   }
   assert.ok(guideIds.includes('gpt-5-preview'));
 });
+
+test('OpenRouter speech picker discloses the selected model and needs fresh confirmation', async () => {
+  const { routerSttRecipient } = await load('voice-contract.ts');
+  await preview.consent(true);
+  await preview.save({ stt: { ...preview.voice.stt, engine: 'openrouter', confirmed_recipient: null } });
+  assert.ok(voice().includes('OpenRouter (with my key)'));
+  assert.equal(preview.voice.stt.openrouter_model, 'openai/gpt-transcribe');
+  for (const id of ['openai/gpt-transcribe', 'elevenlabs/scribe-v3', 'x-ai/grok-stt-2.0',
+    'google/gemini-3.5-transcribe', 'deepgram/nova-3']) {
+    assert.ok(voice().includes('value="' + id + '"'));
+    await preview.save({ stt: { ...preview.voice.stt, openrouter_model: id } });
+    assert.equal(preview.voice.stt.confirmed_recipient, null);
+    assert.ok(voice().includes('Allow audio to be sent to OpenRouter (openrouter.ai -&gt; ' + id + ')'));
+    assert.ok(preview.disclosure_lines().includes('Audio → OpenRouter (openrouter.ai -> ' + id + ')'));
+    await preview.save({ stt: { ...preview.voice.stt, confirmed_recipient: routerSttRecipient(id) } });
+    assert.match(voice(), /type="checkbox" checked=""/);
+  }
+  await preview.setKey('openrouter', null);
+  assert.equal(preview.voice.stt.confirmed_recipient, null);
+});

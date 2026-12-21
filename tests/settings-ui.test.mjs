@@ -100,3 +100,38 @@ test('mousedown on a disclosure summary does not start a window drag', () => {
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
   assert.match(panel, /<details><summary>Other clients<\/summary>/);
 });
+
+test('workspace preserves OpenRouter speech confirmation only for its exact model', () => {
+  const confirmed_recipient = 'stt:openrouter:openrouter.ai:deepgram/nova-3';
+  const restore = openrouter_model => sanitizeData({ settings: { voice: {
+    stt: { engine: 'openrouter', openrouter_model, confirmed_recipient },
+  } } }).settings.voice.stt;
+  assert.equal(restore('deepgram/nova-3').engine, 'openrouter');
+  assert.equal(restore('deepgram/nova-3').confirmed_recipient, confirmed_recipient);
+  assert.equal(restore('deepgram/nova-3:online').confirmed_recipient, null);
+  assert.equal(restore('elevenlabs/scribe-v3').confirmed_recipient, null);
+  assert.equal(restore(undefined).openrouter_model, 'openai/gpt-transcribe');
+});
+
+test('audio sharing confirmation displays the retention notice for both hosted engines', async t => {
+  const { createServer } = await import('vite');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const server = await createServer({
+    configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true }, esbuild: { jsx: 'automatic' },
+  });
+  t.after(() => server.close());
+  const { default: Voice } = await server.ssrLoadModule('/src/settings/VoiceSection.tsx');
+  const { preview } = await server.ssrLoadModule('/src/settings/voice-preview.ts');
+  await preview.consent(true);
+  for (const engine of ['openrouter', 'openai', 'local', 'none']) {
+    await preview.save({ stt: { ...preview.voice.stt, engine } });
+    const html = renderToStaticMarkup(createElement(Voice));
+    if (engine === 'local' || engine === 'none') {
+      assert.doesNotMatch(html, /retention policy/);
+    } else {
+      assert.match(html, /Allow audio to be sent to [^<]+<small>The selected provider may process or retain your audio according to its retention policy\.<\/small><\/span><\/label>/);
+    }
+  }
+});
