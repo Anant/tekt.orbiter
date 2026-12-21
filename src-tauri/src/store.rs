@@ -77,7 +77,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         .optional()
         .map_err(|e| e.to_string())?;
     if version.as_deref() == Some("2") {
-        return Ok(());
+        return crate::index::ensure_fts_schema(conn);
     }
     // Take the write lock before reading the old document. Otherwise the desktop and the stdio
     // process can both copy it, and the slower one writes the old titles back over the first.
@@ -141,6 +141,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
             [],
         )
         .map_err(|e| e.to_string())?;
+        crate::index::ensure_fts_schema(conn)?;
         Ok(())
     })();
     if let Err(error) = locked {
@@ -151,7 +152,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         let _ = conn.execute_batch("ROLLBACK");
         return Err(error.to_string());
     }
-    Ok(())
+    crate::index::ensure_fts_schema(conn)
 }
 
 fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Result<(), String> {
@@ -197,9 +198,10 @@ fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Resul
     // A backup of a new row carries its tags. An ordinary save of a row that already exists
     // does not: the window's copy can still list a tag that item_tag has since removed.
     if existed {
-        return Ok(());
+        return crate::index::sync_item(conn, id);
     }
-    sync_tags(conn, id, item)
+    sync_tags(conn, id, item)?;
+    crate::index::sync_item(conn, id)
 }
 
 const TAGS: &str = "
@@ -289,6 +291,7 @@ fn bury(conn: &Connection, id: &str, reason: &str, at: i64) -> Result<(), String
     ensure_tags(conn)?;
     conn.execute("DELETE FROM item_tags WHERE item_id = ?1", [id])
         .map_err(|e| e.to_string())?;
+    crate::index::drop_item(conn, id)?;
     conn.execute(
         "UPDATE items SET project_id = '' WHERE project_id = ?1",
         [id],
@@ -429,6 +432,7 @@ fn write_import_item(conn: &Connection, item: &Value) -> Result<bool, String> {
         params![title, project_id, updated, id],
     )
     .map_err(|e| e.to_string())?;
+    crate::index::sync_item(conn, id)?;
     Ok(true)
 }
 
@@ -652,6 +656,7 @@ pub fn set_provider_title(conn: &Connection, id: &str, title: &str) -> Result<Va
             "No saved chat has id '{id}', so Orbiter did not change a title."
         ));
     }
+    crate::index::sync_item(conn, id)?;
     conn.query_row(
         "SELECT id, type, title, provider, url, folder, note, pinned, updated, project_id,
                 title_edited_by_user, missing_since, origin

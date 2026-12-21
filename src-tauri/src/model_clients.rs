@@ -38,6 +38,10 @@ pub const NO_INTENT: &str = "none";
 /// Fixed, single-line and free of quotes and `%`: it is passed on the command line, and on Windows
 /// that may be through a `.cmd` shim. User text never goes on the command line; it goes to stdin.
 const SYSTEM_PROMPT: &str = "You classify one voice command for a desktop launcher. You have no tools and must not ask for any. Reply with only a JSON object with the keys intent, query and confidence. intent is exactly one of the allowed intents listed by the user, or none. query is the search text or argument taken from the command, or an empty string. confidence is a number from 0 to 1.";
+/// Planning prompt: single-line, no quotes and no `%`, same CLI constraint as `SYSTEM_PROMPT`.
+pub const PLAN_SYSTEM_PROMPT: &str = "You propose a plan for a desktop assistant. You have no tools and must not ask for any. Reply with only a JSON object with the keys summary and lines. summary is a short sentence. lines is an array of command strings, one command per item. Never claim that an action already ran.";
+const MAX_PLAN_CHARS: usize = 8_000;
+const MAX_PLAN_OUTPUT_TOKENS: u32 = 1_024;
 
 // ---------------------------------------------------------------------------------------------
 // Selection, billing and recipient
@@ -600,6 +604,91 @@ pub struct Edges<'a> {
 // ---------------------------------------------------------------------------------------------
 // The call
 
+/// One answer-only turn: a system prompt, a user message, and a token cap.
+struct CallSpec {
+    system: String,
+    user: String,
+    max_tokens: u32,
+}
+
+impl CallSpec {
+    fn intent(request: &IntentRequest) -> Self {
+        Self {
+            system: SYSTEM_PROMPT.into(),
+            user: request.user_message(),
+            max_tokens: MAX_OUTPUT_TOKENS,
+        }
+    }
+}
+
+/// A planning (or other) text completion. Same three paths, same recipient check, no tools.
+#[derive(Clone, Debug)]
+pub struct TextRequest {
+    pub system: String,
+    pub user: String,
+    pub timeout_ms: Option<u64>,
+    pub max_tokens: Option<u32>,
+}
+
+impl TextRequest {
+    pub fn plan(user: impl Into<String>) -> Self {
+        Self {
+            system: PLAN_SYSTEM_PROMPT.into(),
+            user: user.into(),
+            timeout_ms: None,
+            max_tokens: Some(MAX_PLAN_OUTPUT_TOKENS),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ModelError> {
+        let text = self.user.trim();
+        if text.is_empty() {
+            return Err(ModelError::InvalidRequest("Nothing to send.".into()));
+        }
+        if text.chars().count() > MAX_PLAN_CHARS {
+            return Err(ModelError::InvalidRequest(format!(
+                "The request is longer than {MAX_PLAN_CHARS} characters."
+            )));
+        }
+        if self.system.trim().is_empty() {
+            return Err(ModelError::InvalidRequest(
+                "A system prompt is required.".into(),
+            ));
+        }
+        if self.system.contains('"') || self.system.contains('%') || self.system.contains('\n') {
+            return Err(ModelError::InvalidRequest(
+                "The system prompt must be one line without quotes or %.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn timeout(&self) -> Duration {
+        Duration::from_millis(
+            self.timeout_ms
+                .unwrap_or(DEFAULT_TIMEOUT_MS)
+                .clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+        )
+    }
+
+    fn spec(&self) -> CallSpec {
+        CallSpec {
+            system: self.system.clone(),
+            user: self.user.trim().to_string(),
+            max_tokens: self
+                .max_tokens
+                .unwrap_or(MAX_PLAN_OUTPUT_TOKENS)
+                .clamp(16, MAX_PLAN_OUTPUT_TOKENS),
+        }
+    }
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct TextResponse {
+    pub text: String,
+    pub recipient: String,
+}
+
 /// Classifies one utterance through exactly the selected path. Every failure returns; none retries.
 pub async fn route_intent(
     edges: &Edges<'_>,
@@ -614,14 +703,45 @@ pub async fn route_intent(
     }
     request.validate()?;
     let timeout = request.timeout();
-    let text = bounded(call_path(edges, selection, request), timeout, cancel).await?;
+    let text = bounded(
+        call_path(edges, selection, &CallSpec::intent(request)),
+        timeout,
+        cancel,
+    )
+    .await?;
     parse_intent(&text, request, &recipient.id)
+}
+
+/// Completes one text request through exactly the selected path. Used by the assist planner.
+pub async fn complete_text(
+    edges: &Edges<'_>,
+    selection: &Selection,
+    request: &TextRequest,
+    cancel: &CancelToken,
+) -> Result<TextResponse, ModelError> {
+    let recipient = recipient(selection)?;
+    check_supported(selection)?;
+    if selection.confirmed_recipient.as_deref() != Some(recipient.id.as_str()) {
+        return Err(ModelError::RecipientNotConfirmed(Box::new(recipient)));
+    }
+    request.validate()?;
+    let timeout = request.timeout();
+    let text = bounded(
+        call_path(edges, selection, &request.spec()),
+        timeout,
+        cancel,
+    )
+    .await?;
+    Ok(TextResponse {
+        text,
+        recipient: recipient.id,
+    })
 }
 
 async fn call_path(
     edges: &Edges<'_>,
     selection: &Selection,
-    request: &IntentRequest,
+    spec: &CallSpec,
 ) -> Result<String, ModelError> {
     match &selection.path {
         ModelPath::SignedInCli { provider, model } => {
@@ -657,11 +777,8 @@ async fn call_path(
                     )))
                 }
             }
-            let args = claude_answer_args(model.as_deref());
-            let out = edges
-                .cli
-                .answer(&path, args, request.user_message())
-                .await?;
+            let args = claude_answer_args_for(model.as_deref(), &spec.system);
+            let out = edges.cli.answer(&path, args, spec.user.clone()).await?;
             claude_result_text(&out)
         }
         ModelPath::LocalModel {
@@ -671,10 +788,10 @@ async fn call_path(
         } => {
             let base = loopback_base(endpoint)?;
             let (url, body) = match api {
-                LocalApi::Ollama => (join(&base, "api/chat"), ollama_body(model, request)),
+                LocalApi::Ollama => (join(&base, "api/chat"), ollama_body_for(model, spec)),
                 LocalApi::OpenaiCompatible => (
                     join(&base, "v1/chat/completions"),
-                    openai_body(model, request, false),
+                    openai_body_for(model, spec, false),
                 ),
             };
             ensure_tool_free(&body)?;
@@ -707,11 +824,11 @@ async fn call_path(
                         ("x-api-key", key),
                         ("anthropic-version", "2023-06-01".to_string()),
                     ],
-                    anthropic_body(model, request),
+                    anthropic_body_for(model, spec),
                 ),
                 KeyVendor::Openai => (
                     vec![("authorization", format!("Bearer {key}"))],
-                    openai_body(model, request, true),
+                    openai_body_for(model, spec, true),
                 ),
                 KeyVendor::Openrouter => (
                     vec![
@@ -719,7 +836,7 @@ async fn call_path(
                         // Attribution only. No Referer: that would register a public app page.
                         ("x-title", "Tekt Orbiter".to_string()),
                     ],
-                    openrouter_body(model, request),
+                    openrouter_body_for(model, spec),
                 ),
             };
             ensure_tool_free(&body)?;
@@ -777,37 +894,37 @@ fn json_reply(reply: &HttpReply, who: &str) -> Result<serde_json::Value, ModelEr
 // ---------------------------------------------------------------------------------------------
 // Request bodies. None of them names a tool, function or MCP server; `tool_free` checks that.
 
-fn messages(request: &IntentRequest) -> serde_json::Value {
+fn messages(spec: &CallSpec) -> serde_json::Value {
     serde_json::json!([
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": request.user_message()},
+        {"role": "system", "content": spec.system},
+        {"role": "user", "content": spec.user},
     ])
 }
 
-pub fn anthropic_body(model: &str, request: &IntentRequest) -> serde_json::Value {
+fn anthropic_body_for(model: &str, spec: &CallSpec) -> serde_json::Value {
     serde_json::json!({
         "model": model,
-        "max_tokens": MAX_OUTPUT_TOKENS,
-        "system": SYSTEM_PROMPT,
-        "messages": [{"role": "user", "content": request.user_message()}],
+        "max_tokens": spec.max_tokens,
+        "system": spec.system,
+        "messages": [{"role": "user", "content": spec.user}],
     })
 }
 
 /// OpenAI-compatible, without OpenAI's `store` flag or `max_completion_tokens` rename.
-pub fn openrouter_body(model: &str, request: &IntentRequest) -> serde_json::Value {
+fn openrouter_body_for(model: &str, spec: &CallSpec) -> serde_json::Value {
     serde_json::json!({
         "model": model,
-        "messages": messages(request),
+        "messages": messages(spec),
         "response_format": {"type": "json_object"},
         "stream": false,
-        "max_tokens": MAX_OUTPUT_TOKENS,
+        "max_tokens": spec.max_tokens,
     })
 }
 
-pub fn openai_body(model: &str, request: &IntentRequest, hosted: bool) -> serde_json::Value {
+fn openai_body_for(model: &str, spec: &CallSpec, hosted: bool) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": model,
-        "messages": messages(request),
+        "messages": messages(spec),
         "response_format": {"type": "json_object"},
         "stream": false,
     });
@@ -816,21 +933,37 @@ pub fn openai_body(model: &str, request: &IntentRequest, hosted: bool) -> serde_
         "max_completion_tokens"
     } else {
         "max_tokens"
-    }] = MAX_OUTPUT_TOKENS.into();
+    }] = spec.max_tokens.into();
     if hosted {
         body["store"] = false.into();
     }
     body
 }
 
-pub fn ollama_body(model: &str, request: &IntentRequest) -> serde_json::Value {
+fn ollama_body_for(model: &str, spec: &CallSpec) -> serde_json::Value {
     serde_json::json!({
         "model": model,
-        "messages": messages(request),
+        "messages": messages(spec),
         "format": "json",
         "stream": false,
-        "options": {"num_predict": MAX_OUTPUT_TOKENS},
+        "options": {"num_predict": spec.max_tokens},
     })
+}
+
+pub fn anthropic_body(model: &str, request: &IntentRequest) -> serde_json::Value {
+    anthropic_body_for(model, &CallSpec::intent(request))
+}
+
+pub fn openai_body(model: &str, request: &IntentRequest, hosted: bool) -> serde_json::Value {
+    openai_body_for(model, &CallSpec::intent(request), hosted)
+}
+
+pub fn openrouter_body(model: &str, request: &IntentRequest) -> serde_json::Value {
+    openrouter_body_for(model, &CallSpec::intent(request))
+}
+
+pub fn ollama_body(model: &str, request: &IntentRequest) -> serde_json::Value {
+    ollama_body_for(model, &CallSpec::intent(request))
 }
 
 const TOOL_KEYS: &[&str] = &[
@@ -972,6 +1105,10 @@ fn reject_tool_calls(message: &serde_json::Value) -> Result<(), ModelError> {
 /// Every flag that keeps the CLI to one text answer. Older CLIs that do not know one of these
 /// fail on the unknown option, which is the outcome we want: no call rather than an unsafe one.
 pub fn claude_answer_args(model: Option<&str>) -> Vec<String> {
+    claude_answer_args_for(model, SYSTEM_PROMPT)
+}
+
+pub fn claude_answer_args_for(model: Option<&str>, system: &str) -> Vec<String> {
     let mut args: Vec<String> = [
         "--print",
         "--output-format",
@@ -989,11 +1126,11 @@ pub fn claude_answer_args(model: Option<&str>) -> Vec<String> {
         "dontAsk",
         "--no-session-persistence",
         "--system-prompt",
-        SYSTEM_PROMPT,
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
+    args.push(system.to_string());
     if let Some(m) = model {
         args.push("--model".into());
         args.push(m.into());
@@ -2426,5 +2563,42 @@ mod tests {
             !marker.exists(),
             "the killed child must not finish its work"
         );
+    }
+
+    #[tokio::test]
+    async fn complete_text_uses_the_selected_path_and_never_falls_back() {
+        let fake = Counting::with_everything();
+        *fake.cli_auth.lock().unwrap() = Some(AuthState::ApiBilling {
+            method: "api_key".into(),
+        });
+        let err = complete_text(
+            &fake.edges(),
+            &cli(),
+            &TextRequest::plan("Mode: dry-run\nRequest: find search"),
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ModelError::BillingMismatch { .. }), "{err:?}");
+        assert_eq!(fake.touched(), (0, 0, 1, 0));
+
+        let fake = Counting::with_everything();
+        *fake.cli_reply.lock().unwrap() = Some(claude_json(
+            r#"{"summary":"look","lines":["say \"hi\""]}"#,
+            1,
+        ));
+        let out = complete_text(
+            &fake.edges(),
+            &cli(),
+            &TextRequest::plan("Mode: dry-run\nRequest: find search"),
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+        assert!(out.text.contains("summary"));
+        let (args, stdin) = fake.cli_args.lock().unwrap().clone().unwrap();
+        assert!(args.iter().any(|a| a == PLAN_SYSTEM_PROMPT));
+        assert!(stdin.contains("find search"));
+        assert!(!args.iter().any(|a| a.contains("find search")));
     }
 }
