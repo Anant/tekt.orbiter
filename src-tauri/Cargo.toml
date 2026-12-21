@@ -31,6 +31,9 @@ tokio = { version = "1", features = ["process", "time", "sync", "macros", "io-ut
 tempfile = "3"
 # The user's own model key lives only in the OS keychain (#224): Keychain, Credential Manager, keyutils.
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
+# MIT Freefall safety gate and command parser (#235), pinned to 67d3757.
+freefall-gate = { path = "vendor/freefall/gate" }
+freefall-lines = { path = "vendor/freefall/lines" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

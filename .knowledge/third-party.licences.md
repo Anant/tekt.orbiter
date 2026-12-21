@@ -13,10 +13,10 @@ are ideas only.
 
 ## Expected reuse
 
-Phase 1B may copy MIT Freefall primitives from `walidboulanouar/freefall` at
-`67d3757`, including `freefall-gate` and `freefall-lines` if issue 235 reuses them.
-The MIT texts are already in `THIRD_PARTY_LICENSES/` so that copy can land with
-attribution.
+Phase 1B copies MIT Freefall primitives from `walidboulanouar/freefall` at
+`67d3757`: `freefall-gate`, `freefall-lines` and `freefall-pycompat` (#235).
+The crates live under `src-tauri/vendor/freefall/`. The MIT texts are in
+`THIRD_PARTY_LICENSES/`.
 
 ## Model weights
 
