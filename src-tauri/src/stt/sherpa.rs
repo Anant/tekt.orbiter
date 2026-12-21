@@ -198,18 +198,14 @@ fn validate_tokens(path: &Path) -> Result<(), SttError> {
     })?;
     let mut rows = 0usize;
     for (index, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
             continue;
         }
-        let mut fields = line.split_whitespace();
-        let token = fields.next();
-        let id = fields.next();
-        let extra = fields.next();
-        if token.is_some_and(|token| !token.is_empty())
-            && id.is_some_and(|id| id.parse::<i64>().is_ok())
-            && extra.is_none()
-        {
+        // Moonshine encodes an empty token as a leading separator before the ID.
+        if line.rsplit_once(' ').is_some_and(|(token, id)| {
+            !token.contains(char::is_whitespace) && id.parse::<i64>().is_ok()
+        }) {
             rows += 1;
             continue;
         }
@@ -325,16 +321,45 @@ mod tests {
 
     #[cfg(feature = "stt-local")]
     #[test]
-    fn a_token_row_with_an_extra_field_is_refused() {
-        let path = std::env::temp_dir().join(format!("orbit-tokens-{}.txt", std::process::id()));
-        std::fs::write(&path, "hello 0\nx 0 extra\n").unwrap();
-        let err = validate_tokens(&path).unwrap_err();
-        assert!(
-            matches!(err, SttError::Engine(ref message) if message.contains("line 2")),
-            "{err:?}"
-        );
-        std::fs::write(&path, "\n<blank> 0\n▁the 1\n").unwrap();
-        assert!(validate_tokens(&path).is_ok());
-        let _ = std::fs::remove_file(&path);
+    fn accepts_empty_moonshine_token_with_crlf() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "\r\n<blank> 0\r\n 31353\r\n▁the 1\r\n").unwrap();
+        validate_tokens(file.path()).unwrap();
+    }
+
+    #[cfg(feature = "stt-local")]
+    #[test]
+    fn rejects_malformed_token_rows() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for row in [
+            "31353",
+            "foo",
+            "foo ",
+            "foo bar",
+            "a b 1",
+            "x 0 extra",
+            "foo 1 ",
+        ] {
+            std::fs::write(file.path(), format!("hello 0\n{row}\n")).unwrap();
+            let err = validate_tokens(file.path()).unwrap_err();
+            assert!(
+                matches!(err, SttError::Engine(ref message) if message.contains("line 2")),
+                "{row:?}: {err:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "stt-local")]
+    #[test]
+    fn rejects_files_without_token_rows() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for contents in ["", " \t\r\n  \n"] {
+            std::fs::write(file.path(), contents).unwrap();
+            let err = validate_tokens(file.path()).unwrap_err();
+            assert!(
+                matches!(err, SttError::Engine(ref message) if message.contains("has no token rows")),
+                "{err:?}"
+            );
+        }
     }
 }
