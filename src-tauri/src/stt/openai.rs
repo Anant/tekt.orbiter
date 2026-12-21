@@ -21,7 +21,7 @@ pub const MODEL: &str = "gpt-transcribe";
 pub const RECIPIENT_ID: &str = "key:openai:api.openai.com:gpt-transcribe";
 
 const SAMPLE_RATE: u32 = 16_000;
-const MAX_SECONDS: u32 = 60;
+const MAX_SECONDS: u64 = crate::voice_host::LOCK_MAX.as_secs();
 const MAX_SAMPLES: usize = SAMPLE_RATE as usize * MAX_SECONDS as usize;
 pub(super) const MAX_REPLY_BYTES: usize = 256 * 1024;
 const HEADER_BYTES: usize = 44;
@@ -29,6 +29,7 @@ const HEADER_BYTES: usize = 44;
 /// Hosted OpenAI speech recognition. `language` is an optional ISO-639-1 hint.
 /// `confirmed_recipient` must be [`RECIPIENT_ID`] or nothing is sent.
 pub struct OpenAiStt {
+    guard: super::UploadGuard,
     http: Arc<dyn Http>,
     keys: Arc<dyn KeyStore>,
     language: Option<String>,
@@ -37,12 +38,17 @@ pub struct OpenAiStt {
 
 impl OpenAiStt {
     /// Production edges: reqwest, and the `openai` entry in the OS keychain.
-    pub fn new(language: Option<String>, confirmed_recipient: Option<String>) -> Self {
+    pub fn new(
+        language: Option<String>,
+        confirmed_recipient: Option<String>,
+        guard: super::UploadGuard,
+    ) -> Self {
         Self::with_edges(
             Arc::new(model_clients::ReqwestHttp),
             Arc::new(model_clients::OsKeychain),
             language,
             confirmed_recipient,
+            guard,
         )
     }
 
@@ -51,12 +57,14 @@ impl OpenAiStt {
         keys: Arc<dyn KeyStore>,
         language: Option<String>,
         confirmed_recipient: Option<String>,
+        guard: super::UploadGuard,
     ) -> Self {
         Self {
             http,
             keys,
             language,
             confirmed_recipient,
+            guard,
         }
     }
 
@@ -108,11 +116,15 @@ impl Transcriber for OpenAiStt {
         let reply = {
             let http = self.http.clone();
             post_cancellable(
+                self.guard.clone(),
                 async move { http.post_multipart(ENDPOINT, headers, parts).await },
                 cancel,
             )
         }
         .map_err(|err| match err {
+            PostFail::PermissionChanged => {
+                SttError::Engine("Audio sharing permission changed. Nothing was sent.".into())
+            }
             PostFail::Cancelled => SttError::Cancelled,
             PostFail::Transport(message) => {
                 SttError::Engine(transport_message(&message, Some(&key)))
@@ -140,7 +152,7 @@ impl HostedStt for OpenAiStt {
 
 /// Unconfirmed, so a test call stops before the keychain and before the network.
 pub fn hosted() -> OpenAiStt {
-    OpenAiStt::new(None, None)
+    OpenAiStt::new(None, None, Arc::new(|| false))
 }
 
 pub fn test_call() -> Result<(), String> {
@@ -169,9 +181,9 @@ pub(super) fn encode_wav(samples: &[i16]) -> Result<Vec<u8>, SttError> {
         return Err(SttError::NoSpeech);
     }
     if samples.len() > MAX_SAMPLES {
-        return Err(SttError::Engine(
-            "Hosted speech recognition accepts at most 60 seconds of audio.".into(),
-        ));
+        return Err(SttError::Engine(format!(
+            "Hosted speech recognition accepts at most {MAX_SECONDS} seconds of audio."
+        )));
     }
     let data_len = samples.len() * 2;
     let mut wav = Vec::with_capacity(HEADER_BYTES + data_len);
@@ -228,12 +240,14 @@ fn transcription_parts(wav: Vec<u8>, language: Option<&str>) -> Vec<MultipartPar
 }
 
 pub(super) enum PostFail {
+    PermissionChanged,
     Cancelled,
     Transport(String),
     Runtime(String),
 }
 
 pub(super) fn post_cancellable(
+    guard: super::UploadGuard,
     request: impl std::future::Future<Output = Result<HttpReply, String>> + Send + 'static,
     cancel: &CancelToken,
 ) -> Result<HttpReply, PostFail> {
@@ -253,6 +267,9 @@ pub(super) fn post_cancellable(
                     "Hosted speech recognition could not start: {err}"
                 ))),
                 Ok(runtime) => runtime.block_on(async move {
+                    if !guard() {
+                        return Err(PostFail::PermissionChanged);
+                    }
                     tokio::select! {
                         biased;
                         _ = until_cancelled(&cancel_bg) => Err(PostFail::Cancelled),
@@ -562,6 +579,7 @@ mod tests {
             keys,
             language.map(str::to_string),
             confirmed.then(|| RECIPIENT_ID.to_string()),
+            Arc::new(|| true),
         )
     }
 
@@ -674,23 +692,34 @@ mod tests {
     }
 
     #[test]
-    fn sixty_second_cap_rejects_before_any_send() {
+    fn withdrawn_sharing_prevents_openai_multipart_upload() {
+        let http = MockHttp::new(json_ok("unused"));
+        let keys = MockKeys::new(Ok(Some(SECRET.into())));
+        let mut stt = ready(http.clone(), keys, None, true);
+        stt.guard = Arc::new(|| false);
+        let error = stt.transcribe(&[1, 2], &CancelToken::new()).unwrap_err();
+        assert!(engine(error).contains("permission changed"));
+        assert!(http.sent().is_empty());
+    }
+
+    #[test]
+    fn locked_capture_limit_rejects_only_over_120_seconds() {
         let http = MockHttp::new(json_ok("too long"));
         let keys = MockKeys::new(Ok(Some(SECRET.into())));
         let stt = ready(http.clone(), keys.clone(), Some("en"), true);
-        let exactly = vec![0i16; SAMPLE_RATE as usize * 60];
+        let exactly = vec![0i16; SAMPLE_RATE as usize * 120];
         assert_eq!(
             stt.transcribe(&exactly, &CancelToken::new())
-                .expect("60 seconds is allowed"),
+                .expect("120 seconds is allowed"),
             "too long"
         );
         assert_eq!(http.sent().len(), 1);
 
-        let over = vec![0i16; SAMPLE_RATE as usize * 60 + 1];
+        let over = vec![0i16; SAMPLE_RATE as usize * 120 + 1];
         let err = stt.transcribe(&over, &CancelToken::new()).unwrap_err();
         assert_eq!(
             engine(err),
-            "Hosted speech recognition accepts at most 60 seconds of audio."
+            "Hosted speech recognition accepts at most 120 seconds of audio."
         );
         assert!(http.sent().is_empty());
         assert_eq!(keys.reads.load(Ordering::SeqCst), 1);
@@ -712,6 +741,7 @@ mod tests {
                 keys.clone(),
                 Some("en".into()),
                 confirmed.map(str::to_string),
+                Arc::new(|| true),
             );
             let err = stt.transcribe(&[1, 2, 3], &CancelToken::new()).unwrap_err();
             let message = engine(err);
@@ -892,6 +922,7 @@ mod tests {
             MockKeys::new(Ok(Some(SECRET.into()))),
             None,
             None,
+            Arc::new(|| true),
         );
         let message = unconfirmed.test_call().unwrap_err();
         assert!(message.contains("Confirm"));

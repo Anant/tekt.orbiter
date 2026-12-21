@@ -17,15 +17,17 @@ use std::sync::Arc;
 const ENDPOINT: &str = "https://openrouter.ai/api/v1/audio/transcriptions";
 
 pub struct OpenRouterStt {
+    pub(crate) guard: super::UploadGuard,
     pub(crate) settings: SttSettings,
     pub(crate) http: Arc<dyn Http>,
     pub(crate) keys: Arc<dyn KeyStore>,
 }
 
 impl OpenRouterStt {
-    pub fn new(settings: &SttSettings) -> Self {
+    pub fn new(settings: &SttSettings, guard: super::UploadGuard) -> Self {
         Self {
             settings: settings.clone(),
+            guard,
             http: Arc::new(model_clients::ReqwestHttp),
             keys: Arc::new(model_clients::OsKeychain),
         }
@@ -67,10 +69,14 @@ impl Transcriber for OpenRouterStt {
         let http = self.http.clone();
         let headers = vec![("authorization", format!("Bearer {key}"))];
         let reply = post_cancellable(
+            self.guard.clone(),
             async move { http.post_json(ENDPOINT, headers, body).await },
             cancel,
         )
         .map_err(|err| match err {
+            PostFail::PermissionChanged => {
+                SttError::Engine("Audio sharing permission changed. Nothing was sent.".into())
+            }
             PostFail::Cancelled => SttError::Cancelled,
             PostFail::Transport(_) => {
                 SttError::Engine("Could not reach OpenRouter or the request timed out.".into())

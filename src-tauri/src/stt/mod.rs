@@ -16,6 +16,34 @@ use crate::voice_settings::{SttEngine, SttSettings, STT_OPENAI_RECIPIENT};
 use std::path::Path;
 use std::sync::Arc;
 
+/// A locked recording can outlive the transcriber selected in Settings.
+/// Read the current row on the upload worker, after any keychain prompt.
+pub type UploadGuard = Arc<dyn Fn() -> bool + Send + Sync>;
+
+pub fn upload_guard(
+    db: &crate::Database,
+    expected: &crate::voice_settings::VoiceSettings,
+) -> UploadGuard {
+    let conn = db.0.clone();
+    let expected = expected.clone();
+    Arc::new(move || {
+        let current = conn
+            .lock()
+            .ok()
+            .and_then(|c| crate::voice_settings::load_voice(&c).ok());
+        current.is_some_and(|voice| {
+            crate::voice_settings::consent_is_current(&voice.consent)
+                && voice.consent == expected.consent
+                && voice.enabled == expected.enabled
+                && voice.stt.engine == expected.stt.engine
+                && voice.stt.confirmed_recipient.is_some()
+                && voice.stt.confirmed_recipient == expected.stt.confirmed_recipient
+                && (voice.stt.engine != SttEngine::OpenRouter
+                    || voice.stt.openrouter_model == expected.stt.openrouter_model)
+        })
+    })
+}
+
 /// Same failure the voice host already uses when no engine is installed.
 pub struct UnconfiguredStt;
 
@@ -48,12 +76,16 @@ fn missing(message: impl Into<String>) -> Arc<dyn Transcriber> {
 
 /// Pick exactly the engine named in settings. `models_root` is `<app data>/models/stt`.
 /// Local never becomes OpenAI, and OpenAI never becomes local.
-pub fn select_transcriber(settings: &SttSettings, models_root: &Path) -> Arc<dyn Transcriber> {
+pub fn select_transcriber(
+    settings: &SttSettings,
+    models_root: &Path,
+    guard: UploadGuard,
+) -> Arc<dyn Transcriber> {
     match settings.engine {
         SttEngine::None => Arc::new(UnconfiguredStt),
         SttEngine::Local => select_local(settings, models_root),
-        SttEngine::OpenAi => Arc::new(select_openai(settings)),
-        SttEngine::OpenRouter => Arc::new(openrouter::OpenRouterStt::new(settings)),
+        SttEngine::OpenAi => Arc::new(select_openai(settings, guard)),
+        SttEngine::OpenRouter => Arc::new(openrouter::OpenRouterStt::new(settings, guard)),
     }
 }
 
@@ -77,7 +109,7 @@ fn select_local(settings: &SttSettings, models_root: &Path) -> Arc<dyn Transcrib
 /// Hosted OpenAI. The key is read later, only from the OS keychain, and only when
 /// the saved confirmation is the speech-to-text recipient. Anything else refuses
 /// before the keychain and before the network.
-fn select_openai(settings: &SttSettings) -> openai::OpenAiStt {
+fn select_openai(settings: &SttSettings, guard: UploadGuard) -> openai::OpenAiStt {
     let confirmed = if settings.confirmed_recipient.as_deref() == Some(STT_OPENAI_RECIPIENT) {
         Some(openai::RECIPIENT_ID.to_string())
     } else {
@@ -91,13 +123,13 @@ fn select_openai(settings: &SttSettings) -> openai::OpenAiStt {
             Some(text.to_string())
         }
     };
-    openai::OpenAiStt::new(language, confirmed)
+    openai::OpenAiStt::new(language, confirmed, guard)
 }
 
-pub fn select_hosted(settings: &SttSettings) -> Box<dyn HostedStt> {
+pub fn select_hosted(settings: &SttSettings, guard: UploadGuard) -> Box<dyn HostedStt> {
     match settings.engine {
-        SttEngine::OpenAi => Box::new(select_openai(settings)),
-        SttEngine::OpenRouter => Box::new(openrouter::OpenRouterStt::new(settings)),
+        SttEngine::OpenAi => Box::new(select_openai(settings, guard)),
+        SttEngine::OpenRouter => Box::new(openrouter::OpenRouterStt::new(settings, guard)),
         SttEngine::Local | SttEngine::None => Box::new(UnconfiguredHostedStt),
     }
 }
@@ -126,7 +158,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
 
-        let missing = select_transcriber(&SttSettings::default(), &root);
+        let missing = select_transcriber(&SttSettings::default(), &root, Arc::new(|| false));
         let err = missing
             .transcribe(&[0; 16], &CancelToken::default())
             .unwrap_err();
@@ -138,6 +170,7 @@ mod tests {
                 ..SttSettings::default()
             },
             &root,
+            Arc::new(|| false),
         );
         let err = local
             .transcribe(&[1; 16], &CancelToken::default())
@@ -156,6 +189,7 @@ mod tests {
                 ..SttSettings::default()
             },
             &root,
+            Arc::new(|| false),
         );
         let err = hosted
             .transcribe(&[1; 16], &CancelToken::default())
@@ -185,6 +219,7 @@ mod tests {
                 ..SttSettings::default()
             },
             &root,
+            Arc::new(|| false),
         );
         let err = ready
             .transcribe(&[0; 8], &CancelToken::default())

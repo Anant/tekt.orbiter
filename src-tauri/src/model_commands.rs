@@ -313,7 +313,7 @@ pub async fn model_test(
         load_pair(&db).map_err(|e| ModelErrorDto::from(ModelError::Unavailable(e)))?;
     let token = CancelToken::default();
     let _tracked = track_test(&inflight, token.clone());
-    let hosted = select_hosted(&voice.stt);
+    let hosted = select_hosted(&voice.stt, crate::stt::upload_guard(&db, &voice));
     run_model_test(
         kind,
         &voice,
@@ -887,6 +887,77 @@ mod tests {
         assert_eq!(hosted.calls.load(Ordering::SeqCst), 0);
     }
 
+    #[test]
+    fn locked_openrouter_recording_rechecks_persisted_sharing_before_upload() {
+        use crate::voice::Transcriber;
+        use std::sync::Arc;
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        crate::store::migrate(&conn).unwrap();
+        let mut voice = voice_settings::set_consent(&conn, true, 1).unwrap();
+        voice.enabled = true;
+        voice.stt.engine = SttEngine::OpenRouter;
+        voice.stt.confirmed_recipient = Some(voice.stt.router_recipient());
+        let voice =
+            voice_settings::save_voice(&conn, &serde_json::to_value(voice).unwrap()).unwrap();
+        let db = crate::Database(Arc::new(Mutex::new(conn)));
+        let fake = Arc::new(Fake::with_key(KeyVendor::Openrouter, "stored"));
+        *fake.http_reply.lock().unwrap() = Some((200, serde_json::json!({"text":"accepted"})));
+        let hosted = crate::stt::openrouter::OpenRouterStt {
+            settings: voice.stt.clone(),
+            guard: crate::stt::upload_guard(&db, &voice),
+            keys: fake.clone(),
+            http: fake.clone(),
+        };
+        assert!(
+            (hosted.guard)(),
+            "the initial confirmation should allow upload"
+        );
+        let mut withdrawn = voice.clone();
+        withdrawn.stt.confirmed_recipient = None;
+        voice_settings::save_voice(
+            &db.0.lock().unwrap(),
+            &serde_json::to_value(withdrawn).unwrap(),
+        )
+        .unwrap();
+        let cancel = crate::session::CancelToken::new();
+        let err = hosted.transcribe(&[1, 2], &cancel).unwrap_err();
+        assert!(
+            matches!(err, crate::voice::SttError::Engine(message) if message.contains("permission changed"))
+        );
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+        voice_settings::set_consent(&db.0.lock().unwrap(), false, 2).unwrap();
+        assert!(hosted.transcribe(&[1, 2], &cancel).is_err());
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn openrouter_accepts_seventy_second_locked_recording() {
+        use crate::voice::Transcriber;
+        use std::sync::Arc;
+        let fake = Arc::new(Fake::with_key(KeyVendor::Openrouter, "stored"));
+        *fake.http_reply.lock().unwrap() = Some((200, serde_json::json!({"text":"accepted"})));
+        let mut settings = SttSettings {
+            engine: SttEngine::OpenRouter,
+            ..Default::default()
+        };
+        settings.confirmed_recipient = Some(settings.router_recipient());
+        let hosted = crate::stt::openrouter::OpenRouterStt {
+            settings,
+            guard: Arc::new(|| true),
+            keys: fake.clone(),
+            http: fake.clone(),
+        };
+        assert_eq!(
+            hosted
+                .transcribe(&vec![1; 70 * 16000], &crate::session::CancelToken::new())
+                .unwrap(),
+            "accepted"
+        );
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn openrouter_stt_test_posts_only_confirmed_wav_with_keychain_key() {
         use base64::{engine::general_purpose::STANDARD, Engine};
@@ -897,6 +968,7 @@ mod tests {
         voice.stt.openrouter_model = "deepgram/nova-3".into();
         let mut hosted = crate::stt::openrouter::OpenRouterStt {
             settings: voice.stt.clone(),
+            guard: Arc::new(|| true),
             keys: fake.clone(),
             http: fake.clone(),
         };

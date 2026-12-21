@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-struct Database(Mutex<Connection>);
+struct Database(Arc<Mutex<Connection>>);
 
 #[derive(Serialize, Clone, Default)]
 struct Capabilities {
@@ -1104,7 +1104,7 @@ fn desktop() {
             std::fs::create_dir_all(&data_path)?;
             let db = Connection::open(data_path.join("orbit.sqlite"))?;
             db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")?;
-            app.manage(Database(Mutex::new(db)));
+            app.manage(Database(Arc::new(Mutex::new(db))));
 
             let voice = voice_host::VoiceHost::new();
             voice.set_store_paths(

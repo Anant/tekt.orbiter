@@ -42,8 +42,10 @@ function Recognition() {
     {recipient && <label className="vm-line">
       <input type="checkbox" checked={stt.confirmed_recipient === recipient}
         onChange={event => api.save({ stt: { ...stt, confirmed_recipient: event.target.checked ? recipient : null } })} />
-      Allow audio to be sent to {stt.engine === 'openrouter'
+      <span>Allow audio to be sent to {stt.engine === 'openrouter'
         ? 'OpenRouter (openrouter.ai -> ' + stt.openrouter_model + ')' : 'OpenAI (api.openai.com, gpt-transcribe)'}
+        <small>The selected provider may process or retain your audio according to its retention policy.</small>
+      </span>
     </label>}
     {stt.engine === 'openai' && !api.keys.has('openai') && <small>Add an OpenAI key under AI Models to use speech recognition.</small>}
     {stt.engine === 'local' && (Object.keys(catalog) as LocalSttModel[]).map(id => {
