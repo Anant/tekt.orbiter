@@ -362,8 +362,9 @@ pub trait Hotkey: Send {
 // ---------------------------------------------------------------------------------------------
 // Focus
 
-/// The window text will go into, captured when dictation starts and checked again before every
-/// insertion. Deliberately carries no window title: titles hold message and document text.
+/// The window and focused control text will go into, captured when dictation starts and checked
+/// again before every insertion. Deliberately carries no window title: titles hold message and
+/// document text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FocusTarget {
     /// Bundle id on macOS, executable file name on Windows, `WM_CLASS` or app id on Linux.
@@ -371,6 +372,14 @@ pub struct FocusTarget {
     pub pid: u32,
     /// The platform's window handle, opaque outside the adapter.
     pub window: u64,
+    /// The focused control inside `window`. `0` when the platform cannot name one; a later
+    /// non-zero value that differs is still a focus move, so tabbing into a password field
+    /// cannot keep the original binding.
+    pub control: u64,
+    /// UI Automation runtime-id hash for the focused element. Browser DOM fields share one
+    /// native HWND, so this is what moves when the caret tabs to another box on the same page.
+    /// `0` only for a classic Win32 `Edit`, whose `control` HWND is identity enough.
+    pub element: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -429,12 +438,30 @@ pub enum InsertError {
     PermissionDenied,
     Unsupported,
     Backend(String),
+    /// Stop won. Insertion must not continue, and must not report success.
+    Cancelled,
+}
+
+/// Checked before every inserted unit so a stop can interrupt a long dictation (principle 9).
+pub trait CancelFlag: Send {
+    fn is_cancelled(&self) -> bool;
+}
+
+impl CancelFlag for std::sync::atomic::AtomicBool {
+    fn is_cancelled(&self) -> bool {
+        self.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// Inserts text into the focused application. Phase 1 is insertion only: there is deliberately no
 /// method for key presses, shortcuts or a send action, so none can be added without a new trait.
 pub trait TextInput: Send {
-    fn insert(&mut self, target: &FocusTarget, text: &InsertText) -> Result<(), InsertError>;
+    fn insert(
+        &mut self,
+        target: &FocusTarget,
+        text: &InsertText,
+        cancel: &dyn CancelFlag,
+    ) -> Result<(), InsertError>;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1197,16 +1224,20 @@ mod tests {
             app_id: "orbiter-test".into(),
             pid: 0,
             window: 0,
+            control: 0,
+            element: 0,
         };
         let text = InsertText::new("hello").unwrap();
-        match ti.insert(&target, &text) {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        match ti.insert(&target, &text, &cancel) {
             Ok(())
             | Err(
                 InsertError::Unsupported
                 | InsertError::PermissionDenied
                 | InsertError::FocusMoved
                 | InsertError::Refused(_)
-                | InsertError::Backend(_),
+                | InsertError::Backend(_)
+                | InsertError::Cancelled,
             ) => {}
             Err(other) => panic!("unexpected insert error for valid InsertText: {other:?}"),
         }
