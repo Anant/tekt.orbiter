@@ -56,18 +56,28 @@ pub fn voice_settings_get(db: State<crate::Database>) -> Result<VoiceSettings, S
 pub fn voice_settings_save(
     settings: Value,
     db: State<crate::Database>,
+    app: tauri::AppHandle,
 ) -> Result<VoiceSettings, String> {
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
-    voice_settings::save_voice(&conn, &settings)
+    let saved = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        voice_settings::save_voice(&conn, &settings)?
+    };
+    crate::voice_host::refresh_from_store(&app);
+    Ok(saved)
 }
 
 #[tauri::command]
 pub fn voice_consent_set(
     granted: bool,
     db: State<crate::Database>,
+    app: tauri::AppHandle,
 ) -> Result<VoiceSettings, String> {
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
-    voice_settings::set_consent(&conn, granted, voice_settings::now_ms())
+    let saved = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        voice_settings::set_consent(&conn, granted, voice_settings::now_ms())?
+    };
+    crate::voice_host::refresh_from_store(&app);
+    Ok(saved)
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]

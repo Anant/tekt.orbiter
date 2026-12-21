@@ -19,7 +19,7 @@ function KeyRow({ vendor }: { vendor: KeyVendor }) {
     <div className="vm-line"><strong>{vendors[vendor]}</strong><small>{saved ? 'Saved in keychain' : 'Not set'}</small></div>
     <div className="vm-line">
       <input type="password" name="secret" required autoComplete="new-password" spellCheck={false}
-        aria-label={vendors[vendor] + ' API key'} placeholder="Paste a test key" />
+        aria-label={vendors[vendor] + ' API key'} placeholder={api.native ? 'Paste your API key' : 'Paste a test key'} />
       <button className="outline-button" type="submit">{saved ? 'Replace' : 'Add'}</button>
       {saved && <button className="outline-button" type="button" onClick={event => {
         event.currentTarget.form?.reset();
@@ -59,7 +59,11 @@ function Picker({ task }: { task: Task }) {
         setPending(null);
       }}>Confirm {pending.recipient}</button>
     </div> : current && <div className="vm-line">
-      <button type="button" className="outline-button" onClick={() => setResult({ revision: api.keyRevision, message: api.model_test(task) })}>Test (sends one short request)</button>
+      <button type="button" className="outline-button" onClick={() => {
+        const message = api.model_test(task);
+        if (typeof message === 'string') setResult({ revision: api.keyRevision, message });
+        else void message.then(text => setResult({ revision: api.keyRevision, message: text }));
+      }}>Test (sends one short request)</button>
       <span role="status">{result?.revision === api.keyRevision && result.message}</span>
     </div>}
   </div>;
@@ -68,7 +72,7 @@ function Picker({ task }: { task: Task }) {
 export default function ModelsSection() {
   const api = usePreview();
   return <div className="vm">
-    <p className="muted">Preview only. Tests and keychain saves are simulated. Use dummy keys.</p>
+    <p className="muted">{api.native ? 'Keys stay in this computer\'s keychain. Orbiter does not store them, and a missing key is not replaced with another provider.' : 'Preview only. Tests and keychain saves are simulated. Use dummy keys.'}</p>
     <Picker task="intent" />
     <Picker task="guide" />
     <details className="setting">

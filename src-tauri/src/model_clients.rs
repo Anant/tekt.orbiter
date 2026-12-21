@@ -1960,12 +1960,17 @@ pub fn model_key_present(vendor: KeyVendor) -> Result<bool, String> {
 pub fn model_key_delete(
     vendor: KeyVendor,
     db: tauri::State<'_, crate::Database>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
     // The keychain can block on an unlock prompt. The workspace lock is taken only after
     // the delete succeeds, so a prompt does not stall every other settings command.
     OsKeychain::delete(vendor).map_err(|e| format!("The OS keychain refused the delete: {e}"))?;
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
-    crate::voice_settings::clear_confirmed_recipients(&conn, vendor)
+    {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        crate::voice_settings::clear_confirmed_recipients(&conn, vendor)?;
+    }
+    crate::voice_host::refresh_from_store(&app);
+    Ok(())
 }
 
 #[cfg(test)]

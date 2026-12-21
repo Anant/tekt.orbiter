@@ -54,6 +54,7 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
   const [askAgain, setAskAgain] = useState(false);
   const [previewNote, setPreviewNote] = useState(false);
   const [breathe, setBreathe] = useState(true);
+  const [disclosure, setDisclosure] = useState('');
   const level = useRef(0);
   const target = useRef(0);
   const pressed = useRef(false);
@@ -87,11 +88,19 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
       if (live.phase !== 'listening' || live.session !== event.payload.session) return;
       target.current = levelOf(event.payload.dbfs);
     });
+    const readDisclosure = () => void invoke<Array<{ line?: string }>>('disclosure_lines')
+      .then(rows => setDisclosure(rows.map(row => row.line || '').filter(Boolean).join(' · ')))
+      .catch(() => setDisclosure(''));
+    readDisclosure();
+    const settingsChanged = listen('voice-settings', () => readDisclosure());
     window.addEventListener('focus', readHint);
+    window.addEventListener('focus', readDisclosure);
     return () => {
       window.removeEventListener('focus', readHint);
+      window.removeEventListener('focus', readDisclosure);
       void statuses.then(unlisten => unlisten());
       void levels.then(unlisten => unlisten());
+      void settingsChanged.then(unlisten => unlisten());
     };
   }, []);
 
@@ -199,7 +208,7 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
     press(step === 'press');
   };
 
-  const line = previewNote ? PREVIEW_MIC : view.line;
+  const line = previewNote ? PREVIEW_MIC : view.line || (view.phase === 'idle' ? disclosure : '');
   const Icon = view.phase === 'denied' ? MicOff : view.phase === 'ready' ? Check : Mic;
   const mic = <button
     type="button"

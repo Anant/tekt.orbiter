@@ -4,11 +4,12 @@
 use crate::os::{self, AudioIn, Edge, KillSwitch, KillTrip};
 use crate::ptt::{Gesture, GestureStep, TalkMode};
 use crate::session::{
-    CancelToken, Controller, Phase, SessionId, SessionKind, Snapshot, StopReason,
+    CancelToken, Controller, Phase, Session, SessionId, SessionKind, Snapshot, StopReason,
 };
 use crate::voice::consent::{refuse_reason, MicConsent};
 use crate::voice::{Meter, PushToTalk, Step, SttError, Transcriber, VoiceError};
 use serde::Serialize;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -31,7 +32,22 @@ pub trait Link: Send + Sync {
     fn level(&self, level: Level);
     /// A locked capture went quiet or ran out of time: send it as if tapped again.
     fn auto_send(&self);
+    /// Route `text` while `session` is still live. The default does nothing, so a test
+    /// that only checks the transcript never calls a model.
+    fn deliver(
+        &self,
+        _session: &Session,
+        _text: &str,
+        _controller: &Controller,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
+
+/// Voice is saved as off. The microphone stays closed and nothing is sent for recognition.
+const VOICE_OFF: &str = "Voice is turned off. Turn it on in Preferences to use the microphone.";
+/// Dispatch noticed a stop. The stop already painted itself; this is not an error toast.
+const STOPPED_DELIVERY: &str = "stopped";
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
 pub struct Level {
@@ -43,6 +59,12 @@ pub struct Level {
 pub struct VoiceHost {
     pub controller: Controller,
     consent: Mutex<MicConsent>,
+    /// `None` until saved voice settings have been applied. `Some(false)` is voice turned off:
+    /// the microphone stays closed. Tests leave this `None` and gate on microphone consent only.
+    voice_gate: Mutex<Option<bool>>,
+    dictation: Mutex<bool>,
+    db_path: Mutex<PathBuf>,
+    models_root: Mutex<PathBuf>,
     kill: Mutex<Box<dyn KillSwitch>>,
     kill_armed: Mutex<bool>,
     ptt: Mutex<PushToTalk>,
@@ -87,10 +109,11 @@ impl Transcriber for MissingStt {
 impl VoiceHost {
     pub fn new() -> Self {
         Self::with_devices(
-            Box::new(os::UnavailableAudio {
-                reason: os::AudioError::Backend("the microphone adapter is not built yet".into()),
-            }),
-            Arc::new(MissingStt),
+            crate::voice::default_audio(),
+            crate::stt::select_transcriber(
+                &crate::voice_settings::SttSettings::default(),
+                std::path::Path::new(""),
+            ),
         )
     }
 
@@ -105,11 +128,60 @@ impl VoiceHost {
             epoch: Instant::now(),
             controller,
             consent: Mutex::new(MicConsent::Unset),
+            voice_gate: Mutex::new(None),
+            dictation: Mutex::new(false),
+            db_path: Mutex::new(PathBuf::new()),
+            models_root: Mutex::new(PathBuf::new()),
             kill: Mutex::new(os::kill_switch()),
             kill_armed: Mutex::new(false),
             last_error: Arc::new(Mutex::new(None)),
             transcript: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_store_paths(&self, db_path: PathBuf, models_root: PathBuf) {
+        *lock(&self.db_path) = db_path;
+        *lock(&self.models_root) = models_root;
+    }
+
+    pub fn set_transcriber(&self, stt: Arc<dyn Transcriber>) {
+        lock(&self.ptt).set_transcriber(stt);
+    }
+
+    /// Apply the saved voice row. A fresh install, or voice turned off, closes the microphone
+    /// and installs no engine that can call a provider. Switching engines does not restart the app.
+    pub fn apply_saved(
+        &self,
+        app: &AppHandle,
+        voice: &crate::voice_settings::VoiceSettings,
+        root: &std::path::Path,
+    ) {
+        let ready = voice.enabled && crate::voice_settings::consent_is_current(&voice.consent);
+        *lock(&self.voice_gate) = Some(ready);
+        *lock(&self.dictation) = ready && voice.dictation;
+        let settings = if ready {
+            voice.stt.clone()
+        } else {
+            crate::voice_settings::SttSettings {
+                engine: crate::voice_settings::SttEngine::None,
+                confirmed_recipient: None,
+                ..voice.stt.clone()
+            }
+        };
+        self.set_transcriber(crate::stt::select_transcriber(&settings, root));
+        if ready {
+            if self.consent() != MicConsent::Granted {
+                self.set_consent(MicConsent::Granted);
+            }
+            self.arm_kill_switch(app.clone());
+        } else {
+            self.stop(StopReason::Indicator);
+            if self.consent() != MicConsent::Unset {
+                self.set_consent(MicConsent::Unset);
+            }
+            self.disarm_kill_switch();
+        }
+        let _ = app.emit(STATUS_EVENT, self.status());
     }
 
     /// The saved mode, after a hotkey without key-up has turned Hold into Toggle.
@@ -128,23 +200,6 @@ impl VoiceHost {
             self.stop(StopReason::Indicator);
             self.disarm_kill_switch();
         }
-    }
-
-    /// Apply consent saved by the desktop window or the browser preview, without a restart.
-    pub fn apply_saved_consent(&self, app: &AppHandle, raw: Option<&str>) {
-        let next = raw.map(MicConsent::parse).unwrap_or(MicConsent::Unset);
-        if next == self.consent() {
-            if next.allows_mic() {
-                self.arm_kill_switch(app.clone());
-            }
-            return;
-        }
-        self.set_consent(next);
-        if next.allows_mic() {
-            self.arm_kill_switch(app.clone());
-        }
-        let status = self.status();
-        let _ = app.emit(STATUS_EVENT, status);
     }
 
     pub fn consent(&self) -> MicConsent {
@@ -242,6 +297,11 @@ impl VoiceHost {
                     self.set_error(reason);
                     return Err(reason.into());
                 }
+                if lock(&self.voice_gate).as_ref() == Some(&false) {
+                    lock(&self.gesture).reset();
+                    self.set_error(VOICE_OFF);
+                    return Err(VOICE_OFF.into());
+                }
                 os::Edge::Pressed
             }
             GestureStep::Send => os::Edge::Released,
@@ -252,6 +312,13 @@ impl VoiceHost {
             Ok(Step::Listening(session)) => {
                 self.clear_error();
                 *lock(&self.transcript) = None;
+                if *lock(&self.dictation) {
+                    if let Some(focus) = os::focus() {
+                        if let Ok(target) = focus.current() {
+                            let _ = self.controller.bind_focus(&session, target);
+                        }
+                    }
+                }
                 self.watch_level(session.id, link.clone());
                 Ok(self.status())
             }
@@ -267,15 +334,39 @@ impl VoiceHost {
                 let _ = std::thread::Builder::new()
                     .name("orbit-stt-wait".into())
                     .spawn(move || {
-                        match utterance.wait(TRANSCRIBE_TIMEOUT) {
+                        match utterance.take(TRANSCRIBE_TIMEOUT) {
+                            Ok(Some(text)) if text.trim().is_empty() => {
+                                if controller.is_live(&utterance.session) {
+                                    controller.end(&utterance.session, StopReason::Spoken);
+                                }
+                            }
                             Ok(Some(text)) => {
-                                *lock(&transcript) = Some((utterance.session.id, text));
-                                // A press refused while this utterance was still transcribing
-                                // must not outlive the text. A consent refusal is a different
-                                // string and stays; a capture-worker failure is not Busy.
-                                let mut error = lock(&errors);
-                                if error.as_deref() == Some(BUSY_REFUSAL) {
-                                    *error = None;
+                                // Dispatch while the session is still live, so cancel and focus
+                                // checks can still refuse it. The finished status is emitted after.
+                                match link.deliver(&utterance.session, &text, &controller) {
+                                    Ok(()) => {
+                                        if controller.is_live(&utterance.session) {
+                                            controller
+                                                .end(&utterance.session, StopReason::Finished);
+                                        }
+                                        if finished_cleanly(&controller, utterance.session.id) {
+                                            *lock(&transcript) = Some((utterance.session.id, text));
+                                            let mut error = lock(&errors);
+                                            if error.as_deref() == Some(BUSY_REFUSAL) {
+                                                *error = None;
+                                            }
+                                        }
+                                    }
+                                    Err(message) if message == STOPPED_DELIVERY => return,
+                                    Err(message) => {
+                                        if controller.is_live(&utterance.session) {
+                                            controller.end(
+                                                &utterance.session,
+                                                StopReason::Failed(message.clone()),
+                                            );
+                                        }
+                                        *lock(&errors) = Some(message);
+                                    }
                                 }
                             }
                             Ok(None) => {
@@ -290,7 +381,20 @@ impl VoiceHost {
                             }
                             // A stop is not an error; it already painted itself.
                             Err(VoiceError::Stopped) => return,
-                            Err(error) => *lock(&errors) = Some(error_line(&error)),
+                            Err(VoiceError::Stt(SttError::NoSpeech)) => {
+                                if controller.is_live(&utterance.session) {
+                                    controller.end(&utterance.session, StopReason::Spoken);
+                                }
+                            }
+                            Err(error) => {
+                                if controller.is_live(&utterance.session) {
+                                    controller.end(
+                                        &utterance.session,
+                                        StopReason::Failed(format!("{error:?}")),
+                                    );
+                                }
+                                *lock(&errors) = Some(error_line(&error));
+                            }
                         }
                         link.status(status_of(
                             &controller,
@@ -394,6 +498,14 @@ fn error_line(error: &VoiceError) -> String {
 /// utterance's transcript arrives. A capture-worker failure does not use this string.
 const BUSY_REFUSAL: &str = "another voice session is running";
 
+fn finished_cleanly(controller: &Controller, session: SessionId) -> bool {
+    controller
+        .snapshot()
+        .last_stop
+        .as_ref()
+        .is_some_and(|(id, reason)| *id == session && *reason == StopReason::Finished)
+}
+
 fn status_of(
     controller: &Controller,
     consent: MicConsent,
@@ -470,6 +582,15 @@ impl Link for WindowLink {
             link.status(host.status());
         }
     }
+
+    fn deliver(
+        &self,
+        session: &Session,
+        text: &str,
+        controller: &Controller,
+    ) -> Result<(), String> {
+        dispatch_transcript(&self.0, session, text, controller)
+    }
 }
 
 pub fn window_link(app: &AppHandle) -> Arc<dyn Link> {
@@ -483,20 +604,221 @@ pub fn consent_from_settings(settings: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Re-read microphone consent from the workspace after any save, including one from the preview.
+/// Re-read voice settings after any save. The saved voice row, not the workspace mirror,
+/// decides whether the microphone may open and which engine the next utterance uses.
 pub fn sync_consent_from_store(app: &AppHandle) {
+    refresh_from_store(app);
+}
+
+/// Rebuild the transcriber and the voice gate from the rows the voice commands wrote.
+pub fn refresh_from_store(app: &AppHandle) {
     let Some(host) = app.try_state::<VoiceHost>() else {
         return;
     };
     let Some(db) = app.try_state::<crate::Database>() else {
         return;
     };
-    let raw = db.0.lock().ok().and_then(|conn| {
-        crate::store::load_settings(&conn)
+    let voice =
+        db.0.lock()
             .ok()
-            .and_then(|settings| consent_from_settings(&settings))
-    });
-    host.apply_saved_consent(app, raw.as_deref());
+            .and_then(|conn| crate::voice_settings::load_voice(&conn).ok());
+    let Some(voice) = voice else {
+        return;
+    };
+    let root = host
+        .models_root
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    host.apply_saved(app, &voice, &root);
+    let _ = app.emit("voice-settings", ());
+}
+
+#[derive(Serialize, Clone)]
+struct VoiceFind {
+    query: String,
+    provider: Option<String>,
+}
+
+fn live_edges() -> crate::model_clients::Edges<'static> {
+    crate::model_clients::Edges {
+        keys: &crate::model_clients::OsKeychain,
+        http: &crate::model_clients::ReqwestHttp,
+        cli: &crate::model_clients::SystemCli,
+    }
+}
+
+/// Fixed phrases search the local index and never call a model. Dictation, when it is on,
+/// inserts anything the grammar did not take. An unresolved command calls the saved intent
+/// model only when one is configured and confirmed; otherwise nothing is sent.
+fn dispatch_transcript(
+    app: &AppHandle,
+    session: &Session,
+    text: &str,
+    controller: &Controller,
+) -> Result<(), String> {
+    if session.token.is_cancelled() || !controller.is_live(session) {
+        return Err(STOPPED_DELIVERY.into());
+    }
+    let Some(host) = app.try_state::<VoiceHost>() else {
+        return Ok(());
+    };
+    if lock(&host.voice_gate).as_ref() == Some(&false) {
+        return Ok(());
+    }
+    let db_path = lock(&host.db_path).clone();
+    drop(host);
+    let Some(db) = app.try_state::<crate::Database>() else {
+        return Ok(());
+    };
+    let (voice, models) = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        (
+            crate::voice_settings::load_voice(&conn)?,
+            crate::voice_settings::load_models(&conn)?,
+        )
+    };
+    if !voice.enabled || !crate::voice_settings::consent_is_current(&voice.consent) {
+        return Ok(());
+    }
+    if session.token.is_cancelled() || !controller.is_live(session) {
+        return Err(STOPPED_DELIVERY.into());
+    }
+    match crate::voice::intent::parse(text) {
+        crate::voice::intent::Parse::Unresolved => {
+            if voice.dictation {
+                return insert_transcript(controller, session, text);
+            }
+            if models.intent.is_none() {
+                return Ok(());
+            }
+            classify_unresolved(app, session, text, controller, &db_path, models.intent)
+        }
+        _ => {
+            let conn = open_index(&db_path)?;
+            let outcome = crate::voice::intent::resolve(
+                text,
+                &crate::voice::intent::CurrentIndex { conn: &conn },
+            );
+            publish_outcome(app, outcome)
+        }
+    }
+}
+
+fn open_index(db_path: &std::path::Path) -> Result<rusqlite::Connection, String> {
+    if db_path.as_os_str().is_empty() {
+        return Err("Orbiter could not open its index, so this utterance was not searched.".into());
+    }
+    rusqlite::Connection::open(db_path)
+        .map_err(|e| format!("Orbiter could not open its index: {e}"))
+}
+
+fn insert_transcript(controller: &Controller, session: &Session, text: &str) -> Result<(), String> {
+    if session.token.is_cancelled() || !controller.is_live(session) {
+        return Err(STOPPED_DELIVERY.into());
+    }
+    let focus = os::focus().ok_or_else(|| {
+        "Text insertion is not available on this system, so the dictated text was not typed."
+            .to_string()
+    })?;
+    let mut input = os::text_input().ok_or_else(|| {
+        "Text insertion is not available on this system, so the dictated text was not typed."
+            .to_string()
+    })?;
+    match crate::voice::insert_dictation(controller, session, focus.as_ref(), input.as_mut(), text)
+    {
+        Ok(()) => Ok(()),
+        Err(VoiceError::Stopped) => Err(STOPPED_DELIVERY.into()),
+        Err(error) => Err(error_line(&error)),
+    }
+}
+
+fn classify_unresolved(
+    app: &AppHandle,
+    session: &Session,
+    text: &str,
+    controller: &Controller,
+    db_path: &std::path::Path,
+    intent: Option<crate::model_clients::Selection>,
+) -> Result<(), String> {
+    if session.token.is_cancelled() || !controller.is_live(session) {
+        return Err(STOPPED_DELIVERY.into());
+    }
+    let Some(selection) = intent else {
+        return Ok(());
+    };
+    let settings = crate::voice::route::RoutingSettings {
+        ai_intent: true,
+        selection: Some(selection.clone()),
+    };
+    let edges = live_edges();
+    let classifier = crate::voice::route::ClientsClassifier {
+        edges,
+        selection,
+        timeout_ms: Some(8_000),
+    };
+    let conn = open_index(db_path)?;
+    let index = crate::voice::intent::CurrentIndex { conn: &conn };
+    let routed =
+        crate::voice::route::route(text, &settings, &index, Some(&classifier), &session.token);
+    publish_routed(app, routed)
+}
+
+fn publish_outcome(app: &AppHandle, outcome: crate::voice::intent::Outcome) -> Result<(), String> {
+    use crate::voice::intent::Outcome;
+    match outcome {
+        Outcome::Search {
+            query, provider, ..
+        }
+        | Outcome::ZeroHits {
+            query, provider, ..
+        } => {
+            emit_find(app, query, provider);
+            Ok(())
+        }
+        Outcome::Open { hit } => emit_open(app, &hit.url),
+        Outcome::EmptyQuery { message }
+        | Outcome::UnknownProvider { message, .. }
+        | Outcome::MissingUrl { message, .. }
+        | Outcome::IndexError { message } => Err(message),
+        Outcome::Unresolved { .. } => Ok(()),
+    }
+}
+
+fn publish_routed(app: &AppHandle, routed: crate::voice::route::Routed) -> Result<(), String> {
+    use crate::voice::route::Routed;
+    match routed {
+        Routed::Search {
+            query, provider, ..
+        }
+        | Routed::ZeroHits {
+            query, provider, ..
+        } => {
+            emit_find(app, query, provider);
+            Ok(())
+        }
+        Routed::Open { hit, .. } | Routed::Focus { hit, .. } => emit_open(app, &hit.url),
+        Routed::EmptyQuery { message }
+        | Routed::UnknownProvider { message, .. }
+        | Routed::MissingUrl { message, .. }
+        | Routed::IndexError { message }
+        | Routed::ModelUnavailable { message }
+        | Routed::RecipientNotConfirmed { message, .. } => Err(message),
+        Routed::Unresolved { .. } => Ok(()),
+        Routed::Cancelled => Err(STOPPED_DELIVERY.into()),
+    }
+}
+
+fn emit_find(app: &AppHandle, query: String, provider: Option<String>) {
+    let _ = app.emit("voice-find", VoiceFind { query, provider });
+}
+
+fn emit_open(app: &AppHandle, url: &str) -> Result<(), String> {
+    if url.is_empty() {
+        return Err("That saved item has no link, so it was not opened.".into());
+    }
+    let _ = app.emit("voice-open", serde_json::json!({ "url": url }));
+    Ok(())
 }
 
 #[tauri::command]
@@ -521,15 +843,17 @@ pub fn set_microphone_consent(
     host: tauri::State<VoiceHost>,
     app: AppHandle,
 ) -> VoiceStatus {
-    host.set_consent(if granted {
-        MicConsent::Granted
-    } else {
-        MicConsent::Denied
-    });
-    if granted {
-        host.arm_kill_switch(app.clone());
+    if let Some(db) = app.try_state::<crate::Database>() {
+        if let Ok(conn) = db.0.lock() {
+            if let Err(message) = crate::voice_settings::persist_microphone_choice(&conn, granted) {
+                host.set_error(&message);
+            }
+        }
     }
+    refresh_from_store(&app);
     if !granted {
+        host.set_consent(MicConsent::Denied);
+        host.disarm_kill_switch();
         if let Some(models) = app.try_state::<crate::model_clients::InFlight>() {
             models.cancel_all();
         }
@@ -571,7 +895,7 @@ mod tests {
     use super::*;
     use crate::os::fake::{FakeAudioIn, FakeKillSwitch};
     use crate::os::{Edge, KillSwitch, ObservedKey};
-    use crate::session::{Phase, SessionKind};
+    use crate::session::{Phase, Session, SessionKind};
     use std::sync::mpsc;
     use std::time::Instant;
 
@@ -767,7 +1091,12 @@ mod tests {
 
     #[test]
     fn stop_clears_a_microphone_error() {
-        let host = VoiceHost::new();
+        let host = VoiceHost::with_devices(
+            Box::new(crate::os::UnavailableAudio {
+                reason: crate::os::AudioError::Backend("no microphone".into()),
+            }),
+            Arc::new(MissingStt),
+        );
         host.set_consent(MicConsent::Granted);
         assert!(host.ptt(true).is_err());
         assert!(host.status().error.is_some());
@@ -817,6 +1146,88 @@ mod tests {
                 crate::session::Outcome::Cancelled
             );
         }
+        assert_eq!(host.controller.snapshot().active, None);
+    }
+
+    struct QuietStt;
+    impl Transcriber for QuietStt {
+        fn transcribe(&self, _: &[i16], _: &CancelToken) -> Result<String, SttError> {
+            Err(SttError::NoSpeech)
+        }
+    }
+
+    struct OrderLink {
+        live: Mutex<Option<bool>>,
+    }
+
+    impl Link for OrderLink {
+        fn status(&self, _: VoiceStatus) {}
+        fn level(&self, _: Level) {}
+        fn auto_send(&self) {}
+        fn deliver(
+            &self,
+            session: &Session,
+            text: &str,
+            controller: &Controller,
+        ) -> Result<(), String> {
+            assert!(!text.is_empty());
+            *self.live.lock().unwrap() = Some(controller.is_live(session));
+            assert!(
+                controller.is_live(session),
+                "dispatch ran after the session ended"
+            );
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn silence_is_not_an_error_toast() {
+        let host = granted(Arc::new(QuietStt));
+        let recorder = Arc::new(Recorder::default());
+        let link: Arc<dyn Link> = recorder.clone();
+        host.edge_at(Edge::Pressed, 0, &link).unwrap();
+        host.edge_at(Edge::Released, 400, &link).unwrap();
+        let done = wait_for(&recorder, |s| s.phase.is_none());
+        assert_eq!(done.error, None);
+        assert_eq!(done.transcript, None);
+        assert_eq!(done.last_stop, Some(StopReason::Spoken));
+    }
+
+    #[test]
+    fn dispatch_runs_before_the_session_is_finished() {
+        let host = granted(Arc::new(EchoStt));
+        let order = Arc::new(OrderLink {
+            live: Mutex::new(None),
+        });
+        let link: Arc<dyn Link> = order.clone();
+        host.edge_at(Edge::Pressed, 0, &link).unwrap();
+        host.edge_at(Edge::Released, 400, &link).unwrap();
+        let started = Instant::now();
+        while order.live.lock().unwrap().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*order.live.lock().unwrap(), Some(true));
+        let started = Instant::now();
+        while host.controller.snapshot().active.is_some() {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            host.controller
+                .snapshot()
+                .last_stop
+                .map(|(_, reason)| reason),
+            Some(StopReason::Finished)
+        );
+    }
+
+    #[test]
+    fn voice_turned_off_does_not_open_the_microphone() {
+        let host = granted(Arc::new(EchoStt));
+        *lock(&host.voice_gate) = Some(false);
+        let err = host.ptt(true).unwrap_err();
+        assert!(err.contains("turned off"), "{err}");
         assert_eq!(host.controller.snapshot().active, None);
     }
 
