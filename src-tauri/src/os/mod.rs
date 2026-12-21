@@ -15,6 +15,7 @@
 pub mod fake;
 pub mod linux;
 pub mod macos;
+pub mod pcm;
 pub mod windows;
 
 use serde::Serialize;
@@ -671,7 +672,7 @@ mod tests {
                 assert!(!text.contains(bad), "{} has {bad}", path.display());
             }
         }
-        let shared = ["mod.rs", "fake.rs"].map(|f| src.join("os").join(f));
+        let shared = ["mod.rs", "fake.rs", "pcm.rs"].map(|f| src.join("os").join(f));
         for path in shared
             .iter()
             .chain(std::iter::once(&src.join("session.rs")))

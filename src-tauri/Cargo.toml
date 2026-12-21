@@ -27,6 +27,11 @@ tauri-plugin-process = "2.4.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
+# WASAPI microphone capture (#214). Windows only: on Linux cpal would pull in ALSA headers the
+# other adapters do not need yet.
+[target.'cfg(target_os = "windows")'.dependencies]
+cpal = "0.18"
+
 [dev-dependencies]
 semver = "1"
 tempfile = "3"
