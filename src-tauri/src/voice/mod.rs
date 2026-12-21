@@ -13,20 +13,24 @@
 #![allow(dead_code)]
 
 pub mod consent;
+pub mod cpal_audio;
 mod dictation;
 pub mod intent;
+pub mod os;
 pub mod route;
 
 pub use dictation::insert_dictation;
 #[allow(unused_imports)]
 pub use dictation::{Dictation, DictationStep};
+#[allow(unused_imports)]
+pub use os::{default_audio, Audio};
 
 use crate::os::{AudioError, AudioIn, Edge, InsertError};
 use crate::ptt::TalkMode;
 use crate::session::{
     CancelToken, Controller, FocusCheck, Outcome, Phase, Session, SessionKind, StopReason, Worker,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,8 +55,11 @@ pub enum VoiceError {
     Stt(SttError),
     Insert(InsertError),
     Focus(FocusCheck),
-    /// Another session holds the controller.
+    /// Another session holds the controller. A press during transcription is only this.
     Busy,
+    /// The capture worker did not start. The session is already stopped with the cause.
+    /// Not [`Busy`]: the controller was free, and this failure must stay visible.
+    Spawn(String),
     /// Stopped by the user before a result; nothing is applied.
     Stopped,
     /// The microphone did not close when asked; the session has been stopped regardless.
@@ -75,6 +82,43 @@ pub enum Step {
     Listening(Session),
     Transcribing(Utterance),
     Ignored,
+}
+
+/// Quietest level the meter reports. Silence and an empty frame read as this, not as -inf.
+pub const SILENCE_DBFS: f32 = -100.0;
+
+/// RMS of one frame in dBFS, for the listening glow (#276). The samples themselves stay in the
+/// capture worker.
+pub fn frame_dbfs(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return SILENCE_DBFS;
+    }
+    let sum: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
+    let rms = (sum / samples.len() as f64).sqrt() / 32_768.0;
+    if rms <= 0.0 {
+        return SILENCE_DBFS;
+    }
+    ((20.0 * rms.log10()) as f32).max(SILENCE_DBFS)
+}
+
+/// The latest frame's level, shared with whoever paints it. Stored as f32 bits.
+#[derive(Clone)]
+pub struct Meter(Arc<AtomicU32>);
+
+impl Default for Meter {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU32::new(SILENCE_DBFS.to_bits())))
+    }
+}
+
+impl Meter {
+    pub fn dbfs(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    fn set(&self, dbfs: f32) {
+        self.0.store(dbfs.to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// An utterance being transcribed.
@@ -112,6 +156,7 @@ pub struct PushToTalk {
     stt: Arc<dyn Transcriber>,
     toggle: bool,
     recording: Option<Recording>,
+    meter: Meter,
 }
 
 impl PushToTalk {
@@ -137,7 +182,12 @@ impl PushToTalk {
             stt,
             toggle: mode.effective(supports_release) == TalkMode::Toggle,
             recording: None,
+            meter: Meter::default(),
         }
+    }
+
+    pub fn meter(&self) -> Meter {
+        self.meter.clone()
     }
 
     pub fn on_hotkey(&mut self, edge: Edge) -> Result<Step, VoiceError> {
@@ -173,6 +223,8 @@ impl PushToTalk {
         };
         let end_of_utterance = Arc::new(AtomicBool::new(false));
         let end = end_of_utterance.clone();
+        let meter = self.meter.clone();
+        meter.set(SILENCE_DBFS);
         let capture = self
             .controller
             .spawn(&session, move |cancel: &CancelToken| {
@@ -183,7 +235,10 @@ impl PushToTalk {
                     let ending = end.load(Ordering::SeqCst);
                     let wait = if ending { Duration::ZERO } else { FRAME_POLL };
                     match stream.next_frame(wait) {
-                        Ok(Some(frame)) => samples.extend_from_slice(&frame.samples),
+                        Ok(Some(frame)) => {
+                            meter.set(frame_dbfs(&frame.samples));
+                            samples.extend_from_slice(&frame.samples);
+                        }
                         Ok(None) if ending => break,
                         Ok(None) => {}
                         Err(AudioError::Closed) => break,
@@ -191,6 +246,7 @@ impl PushToTalk {
                     }
                 }
                 drop(stream);
+                meter.set(SILENCE_DBFS);
                 Ok(samples)
             });
         let capture = match capture {
@@ -200,7 +256,10 @@ impl PushToTalk {
                     &session,
                     StopReason::Failed(format!("capture worker: {e:?}")),
                 );
-                return Err(VoiceError::Busy);
+                // A failed spawn is this session's own failure. Busy is only "another
+                // session still holds the controller", so a later transcript can drop a
+                // press that was refused while it was still running.
+                return Err(VoiceError::Spawn(format!("{e:?}")));
             }
         };
         self.recording = Some(Recording {
@@ -306,6 +365,16 @@ mod tests {
             )
             .unwrap();
         (hk, id, rx)
+    }
+
+    #[test]
+    fn the_meter_reads_frame_loudness_in_dbfs() {
+        assert_eq!(frame_dbfs(&[]), SILENCE_DBFS);
+        assert_eq!(frame_dbfs(&[0; 160]), SILENCE_DBFS);
+        let full = frame_dbfs(&[i16::MAX, i16::MIN, i16::MAX, i16::MIN]);
+        assert!(full > -0.1 && full <= 0.0, "{full}");
+        let tenth = frame_dbfs(&[3277, -3277, 3277, -3277]);
+        assert!((tenth + 20.0).abs() < 0.1, "{tenth}");
     }
 
     fn drive(ptt: &mut PushToTalk, rx: &mpsc::Receiver<HotkeyEvent>) -> Vec<Step> {

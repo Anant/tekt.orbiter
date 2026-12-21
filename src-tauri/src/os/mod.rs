@@ -275,6 +275,10 @@ pub struct Chord {
 
 impl Chord {
     pub fn label(&self) -> String {
+        self.label_parts().join(" + ")
+    }
+
+    pub fn label_parts(&self) -> Vec<&str> {
         let mut parts = Vec::new();
         if self.ctrl {
             parts.push("Ctrl");
@@ -289,7 +293,7 @@ impl Chord {
             parts.push("Meta");
         }
         parts.push(self.code.as_str());
-        parts.join(" + ")
+        parts
     }
 }
 
