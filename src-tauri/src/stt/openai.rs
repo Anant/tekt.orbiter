@@ -326,11 +326,14 @@ fn parse_transcript(reply: &HttpReply, secret: Option<&str>) -> Result<String, S
         };
         return Err(SttError::Engine(message));
     }
-    let text = value
-        .get("text")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("");
+    // A missing or non-string `text` is an unreadable reply, not silence.
+    // `test_call` treats `NoSpeech` as a successful round trip.
+    let Some(text) = value.get("text").and_then(|v| v.as_str()) else {
+        return Err(SttError::Engine(
+            "OpenAI speech recognition answered without a readable transcript.".into(),
+        ));
+    };
+    let text = text.trim();
     if text.is_empty() {
         return Err(SttError::NoSpeech);
     }
@@ -924,6 +927,34 @@ mod tests {
         let stt = ready(http, keys, None, true);
         let err = stt.transcribe(&[1], &CancelToken::new()).unwrap_err();
         assert!(matches!(err, SttError::NoSpeech));
+    }
+
+    #[test]
+    fn missing_or_non_string_text_is_not_silence() {
+        for body in [b"{}".as_slice(), br#"{"text":null}"#] {
+            let http = MockHttp::new(Script::Json {
+                status: 200,
+                body: body.to_vec(),
+            });
+            let keys = MockKeys::new(Ok(Some(SECRET.into())));
+            let stt = ready(http.clone(), keys, None, true);
+            let message = engine(stt.transcribe(&[1, 2], &CancelToken::new()).unwrap_err());
+            assert!(message.contains("readable transcript"));
+            assert_eq!(http.json_posts.load(Ordering::SeqCst), 0);
+
+            let seam = ready(
+                MockHttp::new(Script::Json {
+                    status: 200,
+                    body: body.to_vec(),
+                }),
+                MockKeys::new(Ok(Some(SECRET.into()))),
+                None,
+                true,
+            );
+            let message = seam.test_call().unwrap_err();
+            assert!(message.contains("readable transcript"));
+            assert_no_secret(&message);
+        }
     }
 
     fn u16_le(bytes: &[u8], at: usize) -> u16 {
