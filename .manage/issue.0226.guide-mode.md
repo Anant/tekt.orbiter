@@ -1,8 +1,13 @@
 ---
-id: 0226
-slug: guide-mode
-github: 226
-status: done
+issue: 226
+title: "[W7-1.13] Guide mode"
+state: in-progress
+opened: 2026-12-20
+closed:
+github: https://github.com/Anant/tekt.orbiter/issues/226
+owner: github
+arkitype: [03]
+prerequisites: [224, 225, 235, 236]
 ---
 
 # [W7-1.13] Guide mode
