@@ -69,6 +69,21 @@ The useful upstream ideas tighten that surface. They do not add a second write p
 - **Adopt:** keep naming the missing method. If Streamable HTTP SSE is ever added, it is
   a new decision; today's 405 stands.
 
+### 1.7 `read_thread` — v0.6 / opt-in L1 MCP backlog
+
+- **From:** ThreadShelf MCP `read_thread` in `mcp/server.ts` (tool table starts at
+  L33–L55; the `read_thread` definition is L118–L138). Search returns hits; `read_thread`
+  then loads the full normalized transcript of a matching thread.
+- **Backlog, not skip:** keep this as a planned v0.6 MCP tool. After the user opts into
+  L1 message-body storage for a named provider (principle 2, explicit consent), an MCP
+  client can `index_search` / L1 search and then read the matching thread. The tool stays
+  off the default allowlist until that consent is on. Phase 1 MCP continues to drop
+  `messages`, `content` and `body`.
+- **Gate:** explicit user consent per provider, plus the MCP allowlist. No silent L1
+  read. Shared workspaces stay an L0 index (principle 2).
+- **Do not adopt yet:** returning transcripts from Phase 1 `index_search`; reading a
+  body the user has not opted in to store.
+
 ---
 
 ## 2. Optional internal CLI / TUI
@@ -319,7 +334,8 @@ backlogged separately.
 ### 8.4 Skip
 
 `client/` UI, LanceDB, embeddings, llama.cpp, OpenRouter continuation, Obsidian,
-live Codex/Claude Code watch, MCP `read_thread`.
+live Codex/Claude Code watch. ThreadShelf `read_thread` is **not** skipped; it is
+the v0.6 / opt-in L1 MCP backlog item in §1.7.
 
 ---
 
@@ -352,3 +368,5 @@ live Codex/Claude Code watch, MCP `read_thread`.
 5. Export-file adapter trait + ChatGPT/Claude ZIP ingest of **L0 fields**, preview first.
 6. sqlite-vec only after a principle-1 embedding path exists.
 7. L1 capture, encryption, OpenMem-style pipeline — v0.6, opt-in per provider.
+8. MCP `read_thread` (ThreadShelf pattern) — v0.6, only after L1 consent and the
+   MCP allowlist allow a transcript read.
