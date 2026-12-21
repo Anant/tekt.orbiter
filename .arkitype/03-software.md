@@ -81,9 +81,10 @@ voice_intent_routing:
   default: grammar only; zero model calls
   opt_in: >
     Unresolved utterances go through model_clients on the path the user chose, after the
-    recipient is confirmed. Local model is the suggested path; CLI and own key stay explicit.
-    Invalid model output falls back to local search. A failed path is a clear error, never
-    retried on another billing source. Session cancel aborts inference (#234).
+    recipient is confirmed. Dispatch is bound to that same recipient. Local model is the
+    suggested path; CLI and own key stay explicit. Invalid model output falls back to local
+    search. A failed path is a clear error, never retried on another billing source. Session
+    cancel aborts inference (#234). Grammar is intent::resolve (#217).
   intents: [search, open, focus]
   urls: copied from an index hit; never taken from the utterance or the model
 

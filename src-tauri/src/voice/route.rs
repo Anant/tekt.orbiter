@@ -1,10 +1,11 @@
 //! Opt-in AI intent routing for voice commands (#234, W7-1.4b).
 //!
-//! Deterministic fixed-phrase routing runs first and never calls a model. Only when the user
-//! has turned AI routing on, confirmed the recipient, and the grammar cannot resolve the
-//! utterance, the text goes through `model_clients` on the path the user chose. A failed path
-//! returns; it is never retried on another billing source. Invalid model output is refused and
-//! the utterance is searched locally.
+//! Deterministic fixed-phrase routing (`intent`, #217) runs first and never calls a model. Only
+//! when the user has turned AI routing on, confirmed the recipient, and the grammar cannot
+//! resolve the utterance, the text goes through `model_clients` on the path the user chose.
+//! Dispatch is bound to that same confirmed recipient: consent and the call cannot diverge.
+//! A failed path returns; it is never retried on another billing source. Invalid model output
+//! is refused and the utterance is searched locally.
 //!
 //! No desktop-shell type and no platform. Opening a saved link is the caller's job. Phase 1A
 //! does not capture the screen.
@@ -16,110 +17,26 @@ use crate::model_clients::{
     self, Billing, Edges, IntentRequest, LocalApi, ModelError, ModelPath, Recipient, Selection,
 };
 use crate::session::CancelToken;
-use rusqlite::Connection;
-use serde_json::Value;
+use crate::voice::intent::{self, Hit, SearchIndex, SearchQuery, HIT_LIMIT};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How many hits a voice search asks the index for. Matches the popup's open path.
-pub const HIT_LIMIT: usize = 30;
-
-/// Phase 1A intents the grammar and the model may return. Anything else is refused.
+/// Phase 1A intents the model may return. Anything else is refused.
 pub const PHASE1A_INTENTS: &[&str] = &["search", "open", "focus"];
 
 /// Local-model routing budget from #234: added latency under 1 s at p95.
 pub const LOCAL_P95_BUDGET: Duration = Duration::from_secs(1);
 
-/// L0 search the router talks to. Tests use a fake; today's adapter is `CurrentIndex`.
-pub trait SearchIndex {
-    fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String>;
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SearchQuery {
-    pub text: String,
-    pub provider: Option<String>,
-    pub limit: usize,
-}
-
-/// One L0 row. `url` is whatever the index stored; the router never fills it in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Hit {
-    pub id: String,
-    pub kind: String,
-    pub title: String,
-    pub provider: String,
-    pub url: String,
-}
-
-impl Hit {
-    pub fn from_public_item(item: &Value) -> Option<Self> {
-        let id = item.get("id")?.as_str()?.to_string();
-        if id.is_empty() {
-            return None;
-        }
-        Some(Self {
-            id,
-            kind: item
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            title: item
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            provider: item
-                .get("provider")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            url: item
-                .get("url")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-        })
-    }
-}
-
-/// Today's `index::find`. Swap for FTS5 without changing the router.
-pub struct CurrentIndex<'a> {
-    pub conn: &'a Connection,
-}
-
-impl SearchIndex for CurrentIndex<'_> {
-    fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String> {
-        let rows = crate::index::find(
-            self.conn,
-            &query.text,
-            query.provider.as_deref(),
-            None,
-            query.limit,
-        )?;
-        Ok(rows.iter().filter_map(Hit::from_public_item).collect())
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Intent {
+pub enum ModelIntent {
     Search,
     Open,
     Focus,
 }
 
-impl Intent {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Search => "search",
-            Self::Open => "open",
-            Self::Focus => "focus",
-        }
-    }
-
+impl ModelIntent {
     fn parse(name: &str) -> Option<Self> {
         match name {
             "search" => Some(Self::Search),
@@ -128,22 +45,6 @@ impl Intent {
             _ => None,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Grammar {
-    Intent {
-        intent: Intent,
-        query: String,
-        provider: Option<String>,
-    },
-    EmptyQuery {
-        verb: &'static str,
-    },
-    UnknownProvider {
-        spoken: String,
-    },
-    Unresolved,
 }
 
 /// Where a resolved result came from. The default path is always `Grammar`.
@@ -242,7 +143,9 @@ pub fn disclose(selection: &Selection) -> Result<Recipient, ModelError> {
 }
 
 /// Classifies one unresolved utterance. Production uses `ClientsClassifier`; tests count calls.
+/// `approved_recipient_id` is the recipient this classifier will actually send to.
 pub trait IntentClassifier: Send + Sync {
+    fn approved_recipient_id(&self) -> Option<&str>;
     fn classify(&self, utterance: &str, cancel: &CancelToken) -> Result<Classified, ClassifyError>;
 }
 
@@ -270,6 +173,10 @@ pub struct ClientsClassifier<'a> {
 }
 
 impl IntentClassifier for ClientsClassifier<'_> {
+    fn approved_recipient_id(&self) -> Option<&str> {
+        self.selection.confirmed_recipient.as_deref()
+    }
+
     fn classify(&self, utterance: &str, cancel: &CancelToken) -> Result<Classified, ClassifyError> {
         cancel.check().map_err(|_| ClassifyError::Cancelled)?;
         let request = IntentRequest {
@@ -356,19 +263,6 @@ impl Drop for CancelBridge {
     }
 }
 
-/// Provider ids the index already stores, plus spoken forms STT is likely to emit.
-const PROVIDERS: &[(&str, &str)] = &[
-    ("claude", "claude"),
-    ("chatgpt", "chatgpt"),
-    ("chat gpt", "chatgpt"),
-    ("grok", "grok"),
-    ("gemini", "gemini"),
-    ("copilot", "copilot"),
-    ("codex", "codex"),
-    ("claude code", "claude-code"),
-    ("claude-code", "claude-code"),
-];
-
 fn normalize(utterance: &str) -> String {
     utterance
         .trim()
@@ -378,83 +272,6 @@ fn normalize(utterance: &str) -> String {
         .join(" ")
 }
 
-fn strip_verb<'a>(lower: &'a str, original: &'a str, verb: &str) -> Option<&'a str> {
-    if lower == verb {
-        return Some("");
-    }
-    let prefix = format!("{verb} ");
-    if lower.starts_with(&prefix) {
-        Some(original[prefix.len()..].trim())
-    } else {
-        None
-    }
-}
-
-fn canonical_provider(spoken: &str) -> Option<&'static str> {
-    let key = spoken.trim().to_lowercase();
-    PROVIDERS
-        .iter()
-        .find(|(alias, _)| *alias == key)
-        .map(|(_, id)| *id)
-}
-
-fn split_provider(rest: &str) -> (String, Option<String>, Option<String>) {
-    let words: Vec<&str> = rest.split_whitespace().collect();
-    let Some(in_at) = words
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(i, word)| *i > 0 && word.eq_ignore_ascii_case("in"))
-        .map(|(i, _)| i)
-    else {
-        return (rest.to_string(), None, None);
-    };
-    let query = words[..in_at].join(" ");
-    let spoken = words[in_at + 1..].join(" ");
-    if spoken.is_empty() {
-        return (rest.to_string(), None, None);
-    }
-    match canonical_provider(&spoken) {
-        Some(provider) => (query, Some(provider.to_string()), None),
-        None => (query, None, Some(spoken)),
-    }
-}
-
-/// Parse a fixed phrase. Case, extra spaces and a trailing stop are ignored.
-pub fn parse_grammar(utterance: &str) -> Grammar {
-    let original = normalize(utterance);
-    if original.is_empty() {
-        return Grammar::Unresolved;
-    }
-    let lower = original.to_lowercase();
-
-    for (verb, intent) in [
-        ("search", Intent::Search),
-        ("find", Intent::Search),
-        ("open", Intent::Open),
-        ("focus", Intent::Focus),
-    ] {
-        if let Some(rest) = strip_verb(&lower, &original, verb) {
-            if rest.is_empty() {
-                return Grammar::EmptyQuery { verb };
-            }
-            let (query, provider, unknown) = split_provider(rest);
-            if query.is_empty() {
-                return Grammar::EmptyQuery { verb };
-            }
-            if let Some(spoken) = unknown {
-                return Grammar::UnknownProvider { spoken };
-            }
-            return Grammar::Intent {
-                intent,
-                query,
-                provider,
-            };
-        }
-    }
-    Grammar::Unresolved
-}
-
 fn zero_hits_message(query: &str, provider: Option<&str>) -> String {
     match provider {
         Some(provider) => format!("No saved chats in {provider} match '{query}'."),
@@ -462,16 +279,79 @@ fn zero_hits_message(query: &str, provider: Option<&str>) -> String {
     }
 }
 
-fn execute(
-    intent: Intent,
-    query: String,
-    provider: Option<String>,
-    index: &dyn SearchIndex,
-    via: Via,
-) -> Routed {
+fn looks_like_url(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+fn from_grammar(outcome: intent::Outcome) -> Routed {
+    match outcome {
+        intent::Outcome::Search {
+            query,
+            provider,
+            hits,
+        } => Routed::Search {
+            query,
+            provider,
+            hits,
+            via: Via::Grammar,
+        },
+        intent::Outcome::Open { hit } => Routed::Open {
+            hit,
+            via: Via::Grammar,
+        },
+        intent::Outcome::ZeroHits {
+            query,
+            provider,
+            message,
+        } => Routed::ZeroHits {
+            query,
+            provider,
+            message,
+            via: Via::Grammar,
+        },
+        intent::Outcome::EmptyQuery { message } => Routed::EmptyQuery { message },
+        intent::Outcome::UnknownProvider { spoken, message } => {
+            Routed::UnknownProvider { spoken, message }
+        }
+        intent::Outcome::MissingUrl { hit, message } => Routed::MissingUrl { hit, message },
+        intent::Outcome::Unresolved { utterance } => Routed::Unresolved { utterance },
+        intent::Outcome::IndexError { message } => Routed::IndexError { message },
+    }
+}
+
+fn open_or_focus(intent: ModelIntent, hit: Hit, via: Via) -> Routed {
+    if intent == ModelIntent::Open && hit.url.trim().is_empty() {
+        Routed::MissingUrl {
+            message: format!("'{}' has no saved link.", hit.title),
+            hit,
+        }
+    } else if intent == ModelIntent::Open {
+        Routed::Open { hit, via }
+    } else {
+        Routed::Focus { hit, via }
+    }
+}
+
+fn execute_model(intent: ModelIntent, query: String, index: &dyn SearchIndex, via: Via) -> Routed {
+    if intent == ModelIntent::Open && looks_like_url(&query) {
+        let hits = match index.lookup_url(&query) {
+            Ok(hits) => hits,
+            Err(message) => return Routed::IndexError { message },
+        };
+        return match hits.into_iter().next() {
+            Some(hit) => open_or_focus(intent, hit, via),
+            None => Routed::ZeroHits {
+                message: zero_hits_message(&query, None),
+                query,
+                provider: None,
+                via,
+            },
+        };
+    }
     let search = SearchQuery {
         text: query.clone(),
-        provider: provider.clone(),
+        provider: None,
         limit: HIT_LIMIT,
     };
     let hits = match index.search(&search) {
@@ -480,31 +360,21 @@ fn execute(
     };
     if hits.is_empty() {
         return Routed::ZeroHits {
-            message: zero_hits_message(&query, provider.as_deref()),
+            message: zero_hits_message(&query, None),
             query,
-            provider,
+            provider: None,
             via,
         };
     }
     match intent {
-        Intent::Search => Routed::Search {
+        ModelIntent::Search => Routed::Search {
             query,
-            provider,
+            provider: None,
             hits,
             via,
         },
-        Intent::Open | Intent::Focus => {
-            let hit = hits.into_iter().next().expect("non-empty");
-            if intent == Intent::Open && hit.url.trim().is_empty() {
-                Routed::MissingUrl {
-                    message: format!("'{}' has no saved link.", hit.title),
-                    hit,
-                }
-            } else if intent == Intent::Open {
-                Routed::Open { hit, via }
-            } else {
-                Routed::Focus { hit, via }
-            }
+        ModelIntent::Open | ModelIntent::Focus => {
+            open_or_focus(intent, hits.into_iter().next().expect("non-empty"), via)
         }
     }
 }
@@ -519,10 +389,10 @@ fn search_fallback(utterance: &str, index: &dyn SearchIndex) -> Routed {
             via: Via::SearchFallback,
         };
     }
-    execute(Intent::Search, query, None, index, Via::SearchFallback)
+    execute_model(ModelIntent::Search, query, index, Via::SearchFallback)
 }
 
-fn recipient_gate(selection: &Selection) -> Result<(), Routed> {
+fn recipient_gate(selection: &Selection) -> Result<Recipient, Routed> {
     match disclose(selection) {
         Ok(recipient) => {
             if selection.confirmed_recipient.as_deref() != Some(recipient.id.as_str()) {
@@ -534,7 +404,7 @@ fn recipient_gate(selection: &Selection) -> Result<(), Routed> {
                     recipient,
                 })
             } else {
-                Ok(())
+                Ok(recipient)
             }
         }
         Err(e) => Err(Routed::ModelUnavailable {
@@ -543,8 +413,29 @@ fn recipient_gate(selection: &Selection) -> Result<(), Routed> {
     }
 }
 
+/// The classifier must send to the same recipient the voice settings just approved.
+fn bind_dispatch(approved: &Recipient, classifier: &dyn IntentClassifier) -> Result<(), Routed> {
+    match classifier.approved_recipient_id() {
+        Some(id) if id == approved.id => Ok(()),
+        Some(_) => Err(Routed::ModelUnavailable {
+            message: format!(
+                "The model client would send this text to a different recipient than {} ({}). Consent and dispatch must name the same recipient.",
+                approved.name, approved.destination
+            ),
+        }),
+        None => Err(Routed::RecipientNotConfirmed {
+            message: format!(
+                "Confirm that Orbiter may send this text to {} ({}) before the first call.",
+                approved.name, approved.destination
+            ),
+            recipient: approved.clone(),
+        }),
+    }
+}
+
 /// Route one utterance. Grammar first. A model call happens only when AI routing is on, the
-/// recipient is confirmed, a classifier is present, and the grammar left the utterance unresolved.
+/// recipient is confirmed, the classifier is bound to that same recipient, and the grammar left
+/// the utterance unresolved.
 pub fn route(
     utterance: &str,
     settings: &RoutingSettings,
@@ -555,45 +446,41 @@ pub fn route(
     if cancel.is_cancelled() {
         return Routed::Cancelled;
     }
-    match parse_grammar(utterance) {
-        Grammar::Intent {
-            intent,
-            query,
-            provider,
-        } => return execute(intent, query, provider, index, Via::Grammar),
-        Grammar::EmptyQuery { verb } => {
-            return Routed::EmptyQuery {
-                message: format!("Say {verb} and then what to look for."),
-            };
+    match intent::resolve(utterance, index) {
+        intent::Outcome::Unresolved { utterance } => {
+            if !settings.ai_intent {
+                return Routed::Unresolved { utterance };
+            }
+            route_unresolved(&utterance, settings, index, classifier, cancel)
         }
-        Grammar::UnknownProvider { spoken } => {
-            return Routed::UnknownProvider {
-                message: format!("'{spoken}' is not a known service."),
-                spoken,
-            };
-        }
-        Grammar::Unresolved => {}
+        other => from_grammar(other),
     }
+}
 
-    if !settings.ai_intent {
-        return Routed::Unresolved {
-            utterance: normalize(utterance),
-        };
-    }
-
+fn route_unresolved(
+    utterance: &str,
+    settings: &RoutingSettings,
+    index: &dyn SearchIndex,
+    classifier: Option<&dyn IntentClassifier>,
+    cancel: &CancelToken,
+) -> Routed {
     let Some(selection) = settings.selection.as_ref() else {
         return Routed::ModelUnavailable {
             message: "AI intent routing is on, but no model path is selected. Choose a local model, your signed-in CLI, or your own API key.".into(),
         };
     };
-    if let Err(refused) = recipient_gate(selection) {
-        return refused;
-    }
+    let approved = match recipient_gate(selection) {
+        Ok(recipient) => recipient,
+        Err(refused) => return refused,
+    };
     let Some(classifier) = classifier else {
         return Routed::ModelUnavailable {
             message: "AI intent routing is on, but the model client is not available.".into(),
         };
     };
+    if let Err(refused) = bind_dispatch(&approved, classifier) {
+        return refused;
+    }
 
     match classifier.classify(utterance, cancel) {
         Err(ClassifyError::Cancelled) => Routed::Cancelled,
@@ -614,7 +501,7 @@ fn apply_classified(utterance: &str, classified: Classified, index: &dyn SearchI
     if classified.intent == model_clients::NO_INTENT {
         return search_fallback(utterance, index);
     }
-    let Some(intent) = Intent::parse(&classified.intent) else {
+    let Some(intent) = ModelIntent::parse(&classified.intent) else {
         return search_fallback(utterance, index);
     };
     let query = classified.query.trim();
@@ -626,7 +513,7 @@ fn apply_classified(utterance: &str, classified: Classified, index: &dyn SearchI
     if query.is_empty() {
         return search_fallback(utterance, index);
     }
-    execute(intent, query, None, index, Via::Model)
+    execute_model(intent, query, index, Via::Model)
 }
 
 /// Times `n` local-model routes and returns the p95 duration. Used by the latency note.
@@ -663,6 +550,8 @@ mod tests {
     use crate::os::{Edge, KillSwitch, ObservedKey};
     use crate::session::{Controller, SessionKind, StopReason};
     use crate::store;
+    use crate::voice::intent::CurrentIndex;
+    use rusqlite::Connection;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
@@ -670,6 +559,7 @@ mod tests {
     struct MemoryIndex {
         items: Vec<Hit>,
         queries: Mutex<Vec<SearchQuery>>,
+        url_lookups: Mutex<Vec<String>>,
     }
 
     impl MemoryIndex {
@@ -677,6 +567,7 @@ mod tests {
             Self {
                 items,
                 queries: Mutex::new(Vec::new()),
+                url_lookups: Mutex::new(Vec::new()),
             }
         }
     }
@@ -709,6 +600,16 @@ mod tests {
             hits.truncate(query.limit);
             Ok(hits)
         }
+
+        fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String> {
+            self.url_lookups.lock().unwrap().push(url.to_string());
+            Ok(self
+                .items
+                .iter()
+                .filter(|hit| hit.url == url)
+                .cloned()
+                .collect())
+        }
     }
 
     fn hit(id: &str, title: &str, provider: &str, url: &str) -> Hit {
@@ -734,6 +635,7 @@ mod tests {
         calls: AtomicUsize,
         reply: Mutex<Result<Classified, ClassifyError>>,
         hang: bool,
+        recipient_id: Option<String>,
     }
 
     impl CountingClassifier {
@@ -742,6 +644,7 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 reply: Mutex::new(reply),
                 hang: false,
+                recipient_id: Some(disclose(&confirmed_local()).unwrap().id),
             }
         }
         fn hanging() -> Self {
@@ -753,7 +656,12 @@ mod tests {
                     confidence: 1.0,
                 })),
                 hang: true,
+                recipient_id: Some(disclose(&confirmed_local()).unwrap().id),
             }
+        }
+        fn with_recipient(mut self, id: Option<String>) -> Self {
+            self.recipient_id = id;
+            self
         }
         fn calls(&self) -> usize {
             self.calls.load(Ordering::SeqCst)
@@ -768,6 +676,10 @@ mod tests {
     }
 
     impl IntentClassifier for CountingClassifier {
+        fn approved_recipient_id(&self) -> Option<&str> {
+            self.recipient_id.as_deref()
+        }
+
         fn classify(&self, _: &str, cancel: &CancelToken) -> Result<Classified, ClassifyError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.hang {
@@ -833,7 +745,7 @@ mod tests {
         let index = sample();
         let settings = opted_in_local();
         match route(
-            "search robot camera",
+            "find robot camera",
             &settings,
             &index,
             Some(&model),
@@ -843,7 +755,7 @@ mod tests {
                 assert_eq!(via, Via::Grammar);
                 assert_eq!(hits.len(), 2);
             }
-            other => panic!("grammar search missed: {other:?}"),
+            other => panic!("grammar find missed: {other:?}"),
         }
         match route(
             "open lens choice",
@@ -859,17 +771,23 @@ mod tests {
             other => panic!("grammar open missed: {other:?}"),
         }
         match route(
-            "focus robot camera",
+            "search robot camera in claude",
             &settings,
             &index,
             Some(&model),
             &cancel(),
         ) {
-            Routed::Focus { hit, via } => {
+            Routed::Search {
+                via,
+                hits,
+                provider,
+                ..
+            } => {
                 assert_eq!(via, Via::Grammar);
-                assert_eq!(hit.id, "c1");
+                assert_eq!(provider.as_deref(), Some("claude"));
+                assert_eq!(hits.len(), 1);
             }
-            other => panic!("grammar focus missed: {other:?}"),
+            other => panic!("grammar provider search missed: {other:?}"),
         }
         assert_eq!(model.calls(), 0, "a grammar intent invoked the model");
     }
@@ -893,6 +811,24 @@ mod tests {
             other => panic!("opt-in open missed: {other:?}"),
         }
         assert_eq!(model.calls(), 1);
+    }
+
+    #[test]
+    fn opted_in_model_can_focus_an_index_hit() {
+        let model = CountingClassifier::ok("focus", "robot camera");
+        match route(
+            "please focus the robot camera",
+            &opted_in_local(),
+            &sample(),
+            Some(&model),
+            &cancel(),
+        ) {
+            Routed::Focus { hit, via } => {
+                assert_eq!(via, Via::Model);
+                assert_eq!(hit.id, "c1");
+            }
+            other => panic!("model focus missed: {other:?}"),
+        }
     }
 
     #[test]
@@ -922,6 +858,55 @@ mod tests {
             other => panic!("undisclosed recipient was allowed: {other:?}"),
         }
         assert_eq!(model.calls(), 0);
+    }
+
+    #[test]
+    fn dispatch_recipient_is_bound_to_the_approved_voice_settings_recipient() {
+        let settings = opted_in_local();
+        let approved = disclose(settings.selection.as_ref().unwrap()).unwrap();
+        let bound = CountingClassifier::ok("search", "robot camera");
+        assert_eq!(bound.approved_recipient_id(), Some(approved.id.as_str()));
+        match route(
+            "please show me the robot camera",
+            &settings,
+            &sample(),
+            Some(&bound),
+            &cancel(),
+        ) {
+            Routed::Search { via, .. } => assert_eq!(via, Via::Model),
+            other => panic!("bound recipient did not dispatch: {other:?}"),
+        }
+        assert_eq!(bound.calls(), 1);
+
+        let mut cli = Selection {
+            path: ModelPath::SignedInCli {
+                provider: "claude-code".into(),
+                model: None,
+            },
+            billing: Billing::Subscription,
+            confirmed_recipient: None,
+        };
+        cli.confirmed_recipient = Some(disclose(&cli).unwrap().id);
+        let diverged = CountingClassifier::ok("search", "robot camera")
+            .with_recipient(cli.confirmed_recipient.clone());
+        match route(
+            "please show me the robot camera",
+            &settings,
+            &sample(),
+            Some(&diverged),
+            &cancel(),
+        ) {
+            Routed::ModelUnavailable { message } => {
+                assert!(message.contains("different recipient"));
+                assert!(message.contains(&approved.name));
+            }
+            other => panic!("diverged recipient was dispatched: {other:?}"),
+        }
+        assert_eq!(
+            diverged.calls(),
+            0,
+            "a classifier aimed at another recipient was invoked"
+        );
     }
 
     #[test]
@@ -1042,6 +1027,19 @@ mod tests {
                 assert_eq!(message, "'No link project' has no saved link.");
             }
             Routed::Open { hit, .. } => panic!("invented a url for a hit with none: {}", hit.url),
+            other => panic!("unexpected {other:?}"),
+        }
+        match route(
+            "open https://evil.example/phish",
+            &RoutingSettings::off(),
+            &index,
+            Some(&model),
+            &cancel(),
+        ) {
+            Routed::ZeroHits { query, .. } => {
+                assert_eq!(query, "https://evil.example/phish");
+            }
+            Routed::Open { hit, .. } => panic!("opened an invented url {}", hit.url),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -1200,6 +1198,40 @@ mod tests {
             fake.posted.lock().unwrap()[0].0,
             "http://127.0.0.1:11434/api/chat"
         );
+    }
+
+    #[test]
+    fn clients_classifier_on_another_path_is_refused_before_dispatch() {
+        let fake = CountingEdges::ready(ollama_reply(
+            r#"{"intent":"search","query":"x","confidence":1}"#,
+        ));
+        let mut cli = Selection {
+            path: ModelPath::SignedInCli {
+                provider: "claude-code".into(),
+                model: None,
+            },
+            billing: Billing::Subscription,
+            confirmed_recipient: None,
+        };
+        cli.confirmed_recipient = Some(disclose(&cli).unwrap().id);
+        let classifier = ClientsClassifier {
+            edges: fake.edges(),
+            selection: cli,
+            timeout_ms: Some(2_000),
+        };
+        match route(
+            "please show me the robot camera",
+            &opted_in_local(),
+            &sample(),
+            Some(&classifier),
+            &cancel(),
+        ) {
+            Routed::ModelUnavailable { message } => {
+                assert!(message.contains("different recipient"));
+            }
+            other => panic!("CLI classifier ran under a local-model consent: {other:?}"),
+        }
+        assert_eq!(fake.touched(), (0, 0, 0, 0));
     }
 
     #[test]
@@ -1398,7 +1430,7 @@ mod tests {
         .unwrap();
         let index = CurrentIndex { conn: &conn };
         match route(
-            "search robot firmware",
+            "find robot firmware",
             &RoutingSettings::off(),
             &index,
             None,
@@ -1417,7 +1449,7 @@ mod tests {
     fn zero_hits_says_so_and_unresolved_default_stays_unresolved() {
         let index = sample();
         match route(
-            "search warp drive",
+            "find warp drive",
             &RoutingSettings::off(),
             &index,
             None,
@@ -1439,6 +1471,18 @@ mod tests {
             ),
             Routed::Unresolved {
                 utterance: "please show me the robot".into()
+            }
+        );
+        assert_eq!(
+            route(
+                "search robot camera",
+                &RoutingSettings::off(),
+                &index,
+                None,
+                &cancel(),
+            ),
+            Routed::Unresolved {
+                utterance: "search robot camera".into()
             }
         );
     }

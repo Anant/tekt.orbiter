@@ -30,11 +30,13 @@ Optional AI routing in `src-tauri/src/voice/route.rs`, on top of `model_clients.
   (hits or a zero-hits message).
 - Cancellation uses the session `CancelToken`. Esc-Esc / stop cancels the token and returns
   without waiting on inference; the model call is aborted.
+- Dispatch is bound to the recipient the voice settings approved. A classifier aimed at another
+  recipient is refused before any call.
 - Phase 1A: no screen capture.
 
-#217's grammar is not on `dev` yet (PR #253). This module includes a deterministic first pass
-for `search` / `find` / `open` / `focus` so routing can be tested on `dev`. When #217 lands, the
-two grammars should share one parser.
+Grammar is `#217`'s `intent::resolve` (`find`, `open`, `search … in <provider>`). Unmatched
+speech stays unresolved until the user opts in. The model may still return `search`, `open` or
+`focus`.
 
 ## Why it matters
 

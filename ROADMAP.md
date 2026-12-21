@@ -214,7 +214,7 @@ local index over MCP. Orbiter does not drive a bundled or remote browser.
 
 ## [v0.5](https://github.com/Anant/tekt.orbiter/milestone/4) — Orbits: shared spaces and sync
 
-Goal: a person's index syncs to storage they own, and people can join an orbit to share parts of it.
+Goal: a person's index syncs to storage they own, and people can join an orbit to share parts of it. Accounts and sync stay optional; local-only stays complete — `.knowledge/accounts.sync.md` (#229).
 
 | Item | Issue | Type | Notes |
 | --- | --- | --- | --- |
