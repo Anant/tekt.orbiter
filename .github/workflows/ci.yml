@@ -11,8 +11,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-22.04
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect build or code changes
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "workflow_dispatch always runs Rust/Tauri CI"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+            if [ "$base" = "0000000000000000000000000000000000000000" ]; then
+              echo "push has no previous commit; running Rust/Tauri CI"
+              echo "code=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          git fetch --no-tags origin "$base"
+          mapfile -t files < <(git diff --name-only "$base...HEAD")
+          echo "changed files:"
+          printf '  %s\n' "${files[@]+"${files[@]}"}"
+
+          code=false
+          for path in "${files[@]+"${files[@]}"}"; do
+            case "$path" in
+              src-tauri/*|src/*|tests/*|browser-extension/*|scripts/*) code=true ;;
+              index.html|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|tsconfig.json|vite.config.ts|deny.toml) code=true ;;
+              .github/workflows/ci.yml) code=true ;;
+            esac
+            if [ "$code" = true ]; then
+              echo "code path changed: $path"
+              break
+            fi
+          done
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   deny:
     name: cargo-deny
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +76,8 @@ jobs:
 
   build:
     name: ${{ matrix.name }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -149,3 +203,28 @@ jobs:
             src-tauri/target/**/release/bundle/dmg/*.dmg
             dist-release/*.tar.gz
           if-no-files-found: error
+
+  ci-gate:
+    name: CI Gate
+    needs: [changes, deny, build]
+    if: always()
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Require Rust/Tauri jobs only when code changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "changes job did not succeed: ${{ needs.changes.result }}" >&2
+            exit 1
+          fi
+          if [ "${{ needs.changes.outputs.code }}" != "true" ]; then
+            echo "docs/non-code-only change skipped Rust/Tauri builds"
+            exit 0
+          fi
+          if [ "${{ needs.deny.result }}" = "success" ] && [ "${{ needs.build.result }}" = "success" ]; then
+            echo "cargo-deny and platform builds succeeded"
+            exit 0
+          fi
+          echo "code changed, but deny=${{ needs.deny.result }} build=${{ needs.build.result }}" >&2
+          exit 1
