@@ -14,12 +14,12 @@ const connection = JSON.stringify({
 const link = { url, connection };
 
 test('preferences follow setup order: pairing, connection, providers, sync, then the rest', () => {
-  assert.deepEqual(settingsSectionOrder(), ['Connect / Pair Browser', 'Connect with Agent / MCP', 'Providers', 'Sync', 'Appearance', 'Behavior', 'Advanced', 'About']);
+  assert.deepEqual(settingsSectionOrder(), ['Connect / Pair Browser', 'Connect with Agent / MCP', 'AI Models', 'Providers', 'Sync', 'Appearance', 'Voice', 'Behavior', 'Advanced', 'About']);
   assert.deepEqual(settingsTabs.map(tab => tab.title), ['Setup', 'Work', 'More']);
   assert.deepEqual(settingsTabs.map(tab => tab.sections), [
-    ['pairing', 'connection'],
+    ['pairing', 'connection', 'ai-models'],
     ['providers', 'sync'],
-    ['appearance', 'behavior', 'advanced', 'about'],
+    ['appearance', 'voice', 'behavior', 'advanced', 'about'],
   ]);
   assert.deepEqual(defaultSettingsFocus(), { tab: 'setup', section: 'pairing' });
   assert.deepEqual(focusSettings('pairing'), { tab: 'setup', section: 'pairing' });
