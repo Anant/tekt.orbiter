@@ -11,6 +11,13 @@ test('insertDraft defaults to off in emptyData and sanitizeData', () => {
   assert.equal(sanitizeData({ settings: { insertDraft: true } }).settings.insertDraft, true);
 });
 
+test('updateChannel is kept only when it is Stable or Dev', () => {
+  assert.equal(sanitizeData({ settings: {} }).settings.updateChannel, undefined);
+  assert.equal(sanitizeData({ settings: { updateChannel: 'dev' } }).settings.updateChannel, 'dev');
+  assert.equal(sanitizeData({ settings: { updateChannel: 'stable' } }).settings.updateChannel, 'stable');
+  assert.equal(sanitizeData({ settings: { updateChannel: 'nightly' } }).settings.updateChannel, undefined);
+});
+
 test('Preferences selects set color-scheme: dark and explicit option colors for WebKitGTK', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   assert.match(css, /\.pill-place select,\.choice-row select[^{]*\{[^}]*color-scheme:\s*dark/);

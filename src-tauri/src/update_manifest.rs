@@ -3,6 +3,8 @@ use std::time::Duration;
 
 pub const UPDATE_ENDPOINT: &str =
     "https://github.com/Anant/tekt.orbiter/releases/download/updater/latest.json";
+pub const DEV_UPDATE_ENDPOINT: &str =
+    "https://github.com/Anant/tekt.orbiter/releases/download/updater-dev/latest.json";
 pub const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 const MIN_TIMEOUT_MS: u64 = 100;
 const MAX_TIMEOUT_MS: u64 = 60_000;
@@ -19,6 +21,18 @@ fn format_reqwest_error(error: reqwest::Error) -> String {
         format!("operation timed out: {error}")
     } else {
         error.to_string()
+    }
+}
+
+pub fn allowed_feed(url: &str) -> bool {
+    url == UPDATE_ENDPOINT || url == DEV_UPDATE_ENDPOINT
+}
+
+pub fn endpoint_for_channel(channel: &str) -> Result<&'static str, String> {
+    match channel {
+        "dev" => Ok(DEV_UPDATE_ENDPOINT),
+        "stable" | "" => Ok(UPDATE_ENDPOINT),
+        other => Err(format!("Unknown update channel: {other}")),
     }
 }
 
@@ -58,8 +72,17 @@ pub async fn fetch_from(url: &str, timeout_ms: u64) -> Result<ManifestResponse, 
 }
 
 #[tauri::command]
-pub async fn fetch_update_manifest(timeout_ms: Option<u64>) -> Result<ManifestResponse, String> {
-    fetch_from(UPDATE_ENDPOINT, timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)).await
+pub async fn fetch_update_manifest(
+    timeout_ms: Option<u64>,
+    url: Option<String>,
+) -> Result<ManifestResponse, String> {
+    let feed = url.as_deref().unwrap_or(UPDATE_ENDPOINT);
+    if !allowed_feed(feed) {
+        return Err(format!(
+            "The update feed must be {UPDATE_ENDPOINT} or {DEV_UPDATE_ENDPOINT}, not {feed}."
+        ));
+    }
+    fetch_from(feed, timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)).await
 }
 
 #[cfg(test)]
@@ -135,6 +158,19 @@ mod tests {
             err.to_lowercase().contains("timed out"),
             "expected timeout message, got: {err}"
         );
+    }
+
+    #[test]
+    fn only_the_two_standing_feeds_are_allowed() {
+        assert!(allowed_feed(UPDATE_ENDPOINT));
+        assert!(allowed_feed(DEV_UPDATE_ENDPOINT));
+        assert!(!allowed_feed(
+            "https://github.com/Anant/tekt.orbiter/releases/latest/download/latest.json"
+        ));
+        assert_eq!(endpoint_for_channel("stable").unwrap(), UPDATE_ENDPOINT);
+        assert_eq!(endpoint_for_channel("dev").unwrap(), DEV_UPDATE_ENDPOINT);
+        assert_eq!(endpoint_for_channel("").unwrap(), UPDATE_ENDPOINT);
+        assert!(endpoint_for_channel("nightly").is_err());
     }
 
     #[test]

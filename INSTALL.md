@@ -137,13 +137,20 @@ The install page has no pairing token and no workspace in it.
 ## Updates
 
 Orbiter checks `https://github.com/Anant/tekt.orbiter/releases/download/updater/latest.json` when it
-opens, and again every 6 hours while it stays open. That file is replaced on every release.
+opens, and again every 6 hours while it stays open. That file is replaced on every tagged release.
 Downloads use the [latest release](https://github.com/Anant/tekt.orbiter/releases/latest). The
 updater feed stays on the `updater` release, which is never marked Latest.
 
+Preferences → Advanced → **Release channel** chooses Stable or Dev. Dev reads
+`https://github.com/Anant/tekt.orbiter/releases/download/updater-dev/latest.json`, which is replaced
+on every merge to `dev`. Those installers are on the rolling
+[dev-latest](https://github.com/Anant/tekt.orbiter/releases/tag/dev-latest) prerelease. That
+prerelease is never Latest, and it never writes `updater/latest.json`.
+
 When a newer version is signed with the key in the app, Orbiter asks you to **Install and restart**
-or **Not now**. It does not install by itself. A signature or manifest that does not verify is
-shown. A missed network check stays quiet.
+or **Not now**. It does not install by itself. Install and restart downloads and installs in place
+through the Tauri updater, then relaunches. It does not open a browser download. A signature or
+manifest that does not verify is shown. A missed network check stays quiet.
 
 Orbiter Link is still the zip or xpi you load yourself. When the manifest names a newer extension
 than the one this app was built with (0.3.3 in this build), Orbiter says so and points at
@@ -151,8 +158,9 @@ Preferences → Install Orbiter Link.
 
 The v0.3.0-alpha.2 install reports its version as 0.3.0. Semver treats that as newer than
 0.3.0-alpha.3, so that install will not offer this one. Install alpha.3 once. After that, a later
-prerelease is offered. The NSIS installer (`.exe`) is what the updater installs on Windows. The
-MSI, deb, and tarball stay manual downloads.
+prerelease is offered. The NSIS installer (`.exe`) is what the updater installs on Windows, and
+that install runs quietly. MSI does not support Tauri's in-place updater. The MSI, deb, and
+tarball stay manual downloads. The rolling `dev` prerelease publishes NSIS, not MSI.
 
 ## Claude Desktop
 
