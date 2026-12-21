@@ -32,3 +32,10 @@
 .ui-result-row--borderless {
   --result-row-divider: var(--result-row-borderless);
 }
+
+.provider-glyph[data-provider="claude"] { color: #dfaa88 }
+.provider-glyph[data-provider="chatgpt"] { color: #8fceb7 }
+.provider-glyph[data-provider="grok"],
+.provider-glyph[data-provider="grok-bot"] { color: #ccd4dc }
+.provider-glyph[data-provider="gemini"] { color: #9bb7f0 }
+.provider-glyph[data-provider="copilot"] { color: #e7b3d1 }

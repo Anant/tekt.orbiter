@@ -327,3 +327,9 @@ test('Grok never receives ?q=, and a refused new chat opens without it', async (
   assert.equal(fake.scripts.length, 0);
   assert.match(result.report, /sends a prompt/);
 });
+
+test('bare prompts preserve multiline comparisons without contributing a search query', () => {
+  assert.deepEqual(splitFindPrompt('  >  compare a > b\nthen b > c '), {
+    query: '', prompt: 'compare a > b\nthen b > c',
+  });
+});
