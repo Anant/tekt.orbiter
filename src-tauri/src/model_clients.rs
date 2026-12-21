@@ -577,6 +577,15 @@ pub struct HttpReply {
     pub body: Vec<u8>,
 }
 
+/// One multipart field. Hosted STT (Lane C3) sends audio this way; L0 only opens the seam.
+#[derive(Clone, Debug)]
+pub struct MultipartPart {
+    pub name: String,
+    pub filename: Option<String>,
+    pub mime: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
 pub trait Http: Send + Sync {
     fn post_json<'a>(
         &'a self,
@@ -584,6 +593,23 @@ pub trait Http: Send + Sync {
         headers: Vec<(&'static str, String)>,
         body: serde_json::Value,
     ) -> BoxFuture<'a, Result<HttpReply, String>>;
+
+    fn post_multipart<'a>(
+        &'a self,
+        _url: &'a str,
+        _headers: Vec<(&'static str, String)>,
+        _parts: Vec<MultipartPart>,
+    ) -> BoxFuture<'a, Result<HttpReply, String>> {
+        Box::pin(async { Err("unsupported".into()) })
+    }
+
+    fn get_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _headers: Vec<(&'static str, String)>,
+    ) -> BoxFuture<'a, Result<HttpReply, String>> {
+        Box::pin(async { Err("unsupported".into()) })
+    }
 }
 
 pub trait Cli: Send + Sync {
@@ -1178,6 +1204,12 @@ fn openrouter_body_for(model: &str, spec: &CallSpec) -> serde_json::Value {
         "response_format": {"type": "json_object"},
         "stream": false,
         "max_tokens": spec.max_tokens,
+        // OpenRouter must not silently retry on another upstream the user did not confirm.
+        "provider": {
+            "allow_fallbacks": false,
+            "require_parameters": true,
+            "data_collection": "deny",
+        },
     })
 }
 
@@ -1599,6 +1631,80 @@ impl Http for ReqwestHttp {
                 .post(url)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(serde_json::to_vec(&body).map_err(|e| e.to_string())?);
+            for (name, value) in headers {
+                req = req.header(name, value);
+            }
+            let resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+            let status = resp.status().as_u16();
+            let body = resp
+                .bytes()
+                .await
+                .map_err(|e| e.without_url().to_string())?
+                .to_vec();
+            Ok(HttpReply { status, body })
+        })
+    }
+
+    fn post_multipart<'a>(
+        &'a self,
+        url: &'a str,
+        headers: Vec<(&'static str, String)>,
+        parts: Vec<MultipartPart>,
+    ) -> BoxFuture<'a, Result<HttpReply, String>> {
+        Box::pin(async move {
+            if rustls::crypto::CryptoProvider::get_default().is_none() {
+                #[allow(deprecated)]
+                let _ = rustls::crypto::ring::default_provider().install_default();
+            }
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_millis(MAX_TIMEOUT_MS + 1_000))
+                .user_agent(format!("Orbiter/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let mut form = reqwest::multipart::Form::new();
+            for part in parts {
+                let mut field = reqwest::multipart::Part::bytes(part.bytes);
+                if let Some(filename) = part.filename {
+                    field = field.file_name(filename);
+                }
+                if let Some(mime) = part.mime {
+                    field = field.mime_str(&mime).map_err(|e| e.to_string())?;
+                }
+                form = form.part(part.name, field);
+            }
+            let mut req = client.post(url).multipart(form);
+            for (name, value) in headers {
+                req = req.header(name, value);
+            }
+            let resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+            let status = resp.status().as_u16();
+            let body = resp
+                .bytes()
+                .await
+                .map_err(|e| e.without_url().to_string())?
+                .to_vec();
+            Ok(HttpReply { status, body })
+        })
+    }
+
+    fn get_json<'a>(
+        &'a self,
+        url: &'a str,
+        headers: Vec<(&'static str, String)>,
+    ) -> BoxFuture<'a, Result<HttpReply, String>> {
+        Box::pin(async move {
+            if rustls::crypto::CryptoProvider::get_default().is_none() {
+                #[allow(deprecated)]
+                let _ = rustls::crypto::ring::default_provider().install_default();
+            }
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_millis(MAX_TIMEOUT_MS + 1_000))
+                .user_agent(format!("Orbiter/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let mut req = client.get(url);
             for (name, value) in headers {
                 req = req.header(name, value);
             }

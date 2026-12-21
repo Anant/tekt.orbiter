@@ -1,6 +1,18 @@
 # W7-0.6 · Local speech recognition (#210)
 
-**Choose whisper-rs with CPU-only whisper.cpp and tiny.en for the first English trial in
+**Locked 2026-12-21 (Rahul, reconciled spec on #210): sherpa-onnx behind cargo feature
+`stt-local`, shipped in all builds.** This supersedes the earlier whisper-rs pick recorded
+for [#272](https://github.com/Anant/tekt.orbiter/issues/272). Prebuilt static libraries avoid
+a CMake/libclang C++ build on Linux, Windows and macOS. Moonshine and Parakeet process only
+the audio they are given, rather than Whisper's fixed 30 s window. Local models are downloaded
+only on explicit consent and never bundled: **Moonshine tiny (English)** is the default,
+**Parakeet TDT 0.6b** is the larger/multilingual option. Hosted STT is OpenAI `gpt-transcribe`
+with the user's own key only. `voice::Transcriber` (`&[i16]`) remains the STT seam.
+
+The comparison below is the earlier spike record. Its whisper-rs recommendation is no longer
+the shipping choice.
+
+**Earlier spike (superseded): choose whisper-rs with CPU-only whisper.cpp and tiny.en for the first English trial in
 [#216](https://github.com/Anant/tekt.orbiter/issues/216).** Push-to-talk supplies a complete
 utterance on release. A single model file, an existing greedy decoder and an abort callback
 fit that job. Accept a native build to avoid maintaining a decoder in Orbiter. Revisit sherpa

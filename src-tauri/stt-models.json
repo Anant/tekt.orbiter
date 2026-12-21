@@ -1,0 +1,22 @@
+{
+  "models": [
+    {
+      "id": "moonshine-tiny-en",
+      "name": "Moonshine tiny (English)",
+      "language": "en",
+      "default": true,
+      "url": "",
+      "sha256": "",
+      "bytes": 0
+    },
+    {
+      "id": "parakeet-tdt-0.6b",
+      "name": "Parakeet TDT 0.6b",
+      "language": "multilingual",
+      "default": false,
+      "url": "",
+      "sha256": "",
+      "bytes": 0
+    }
+  ]
+}

@@ -10,6 +10,8 @@ import { changeApp, LAUNCH_IDS, providers } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
 import { defaultBrowserOptions, keptProviderBrowsers, providerBrowserOptions, resolveDefaultBrowser, selectedDefaultBrowser, selectedProviderBrowser } from './default-browser.mjs';
 import ProviderMark from './provider-mark';
+import VoiceSection from './settings/VoiceSection';
+import ModelsSection from './settings/ModelsSection';
 import type { Item, LaunchId, PillPlace, Settings } from './types';
 
 type Paired = { origin: string; label: string; kind?: string; paired_at: number; last_seen?: number };
@@ -303,6 +305,7 @@ export default function Preferences({
       </div>
       <p className="pref-note">Check and repair reads the Claude Desktop config. It copies that file to a timestamped backup before it changes anything. A file that is not JSON is left unchanged. Restart Claude Desktop after a repair. The pairing token is not written into that config.</p>
     </>;
+    if (id === 'ai-models') return <ModelsSection />;
     if (id === 'providers') return <>
       <p className="pref-note">Turn a provider on or off. One stays on. One can be the default for a new chat.</p>
       {(LAUNCH_IDS as readonly LaunchId[]).map(appId => {
@@ -337,6 +340,7 @@ export default function Preferences({
       <div className="settings-note"><ShieldCheck size={20} /><p>Orbiter opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
       <div className="setting"><span><strong>3D robot</strong><small>The animated robot. Off leaves a flat mark and never loads the 3D renderer.</small></span><button type="button" role="switch" aria-checked={settings.robot} aria-label="3D robot" disabled={!enabled('robot')} className={`toggle ${settings.robot ? 'on' : ''}`} onClick={() => onToggle('robot')}><span /></button></div>
     </>;
+    if (id === 'voice') return <VoiceSection />;
     if (id === 'behavior') return <>
       <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
       <div className="shortcut-row"><span>{native ? 'Move the pill' : 'Move the pill in the desktop app'}</span><kbd>{native ? (caps?.move_shortcut === false ? 'Unavailable here' : caps?.move_shortcut_label || (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)) : (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)}</kbd></div>
