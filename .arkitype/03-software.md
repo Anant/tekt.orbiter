@@ -58,20 +58,32 @@ commands:
       The loopback MCP URL (`http://127.0.0.1:<port>/mcp`, no token) and the Streamable HTTP
       connection JSON. The token is only in `connection`, and only because Preferences copies it.
       The command does not write a file.
+  push_to_talk_settings:
+    returns: "{ enabled, chord, mode, effective_mode, supports_release, registered, available }"
+    purpose: the saved push-to-talk chord, hold/toggle mode, and whether the user opted in
+  set_push_to_talk_settings:
+    args: { chord: string, mode: "hold | toggle", enabled: bool }
+    behaviour: >
+      Validates the chord against known key names, refuses a clash with the summon, move, or
+      in-window search shortcuts by name, and writes settings only after a replacement chord
+      registers. The hotkey is registered only while enabled is true. A refused registration
+      leaves the previous chord and the saved settings in place.
   model_recipient:
     args: { selection }
     returns: "{ id, name, destination, billing, billing_note, model }"
     behaviour: >
       Validates a model selection (path and billing must agree; Codex is refused as having no
-      tool-free mode) and names who would receive the text. Starts nothing, sends nothing (#224).
+      tool-free mode) and names who would receive the text. An OpenRouter recipient is shown as
+      `openrouter.ai -> <provider/model>`. Starts nothing, sends nothing (#224, #248).
   model_route_intent:
     args: { call_id, selection, request: "{ utterance, intents[], timeout_ms? }" }
     returns: "{ intent, query, confidence, recipient }"
     behaviour: >
       One text-only call on exactly the selected path: signed-in Claude Code (answer-only, tools,
       MCP, hooks off, text on stdin), a loopback local model, or the user's own key from the OS
-      keychain. Refuses an unconfirmed recipient, never falls back, refuses any tool call in the
-      reply, 0.25-20 s bound. Errors are "{ code, message, recipient? }".
+      keychain (Anthropic, OpenAI or OpenRouter at a fixed host). Refuses an unconfirmed recipient,
+      never falls back, refuses any tool call in the reply, 0.25-20 s bound. Errors are
+      "{ code, message, recipient? }".
   model_cancel:     { args: { call_id }, returns: bool, behaviour: cancel an in-flight model call; the request is aborted or the CLI child killed }
   model_key_set:    { args: { vendor, key }, behaviour: "store the user's own key in the OS keychain only; never returned" }
   model_key_present: { args: { vendor }, returns: bool }
