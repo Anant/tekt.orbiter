@@ -136,7 +136,7 @@ impl Dictation {
                     &session,
                     StopReason::Failed(format!("capture worker: {e:?}")),
                 );
-                return Err(VoiceError::Busy);
+                return Err(VoiceError::Spawn(format!("{e:?}")));
             }
         };
         self.recording = Some(Recording {

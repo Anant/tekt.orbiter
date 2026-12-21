@@ -136,5 +136,5 @@ export function buildMascot(THREE) {
   lampLight.position.set(0, 0.98, 0.82);
   robot.add(lampLight);
 
-  return { robot, head, lamp, lampLight, materials };
+  return { robot, head, lamp, lampLight, cyan, materials };
 }
