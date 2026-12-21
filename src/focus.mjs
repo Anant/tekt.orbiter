@@ -16,6 +16,14 @@ export function searchScopeShortcut(event, dialogOpen = false) {
   return null;
 }
 
+/** Ctrl/Cmd+K opens Find. Shift or Alt makes a different chord, so those stay available. */
+export function findShortcut(event, dialogOpen = false) {
+  if (dialogOpen || !event || event.altKey || event.shiftKey || event.repeat) return false;
+  if (!(event.ctrlKey || event.metaKey)) return false;
+  const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+  return key === 'k';
+}
+
 /** Find and Projects are opened in order to type. Focus only when that box is actually on screen. */
 export function filterWantsFocus({ expanded, view, projectOpen, dialogOpen }) {
   return !!expanded && !projectOpen && !dialogOpen && (view === 'find' || view === 'projects');

@@ -71,6 +71,7 @@ SITE PROFILE:
     collapsed: { normal: [354, 270], compact: [318, 205], tiny: [318, 180] }
     shortcut: "Ctrl/Cmd + Shift + Space"
     move_shortcut: "Ctrl/Cmd + Alt/Option + Shift + M"
+    push_to_talk: "Ctrl + Alt + Space"
     move_places: [cursor, center, top-left, top-right, bottom-left, bottom-right]
     move_default: cursor
     search_shortcut: "Ctrl/Cmd + K"
@@ -85,6 +86,8 @@ SITE PROFILE:
     planned: >
       A chosen remote server, with other people's workspaces joinable. Nothing about the current
       build assumes it. See .manage/issue.0014.shared-workspaces.md
+      An optional Orbiter account and index sync to user-owned storage are later choices;
+      local-only stays complete. See .knowledge/accounts.sync.md (#229)
 ```
 
 ## Open decisions

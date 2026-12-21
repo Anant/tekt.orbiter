@@ -98,7 +98,9 @@ open_decisions:
     constraint: >
       The current service's security model is loopback + one static token + an extension caller.
       None of that survives exposure to a network. Remote is a separate binary or mode with
-      per-user credentials and TLS, not a bind-address flag.
+      per-user credentials and TLS, not a bind-address flag. Optional OAuth sign-in uses a
+      local loopback redirect; index sync talks to user-owned storage from the desktop app.
+      Neither widens this listener. See .knowledge/accounts.sync.md (#229).
     leaning: reach a self-hosted instance over a private network (e.g. a tailnet) before
              attempting anything public
     affects: [03]
