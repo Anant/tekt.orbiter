@@ -656,19 +656,21 @@ fn extract_archive(archive: &Path, staging: &Path) -> Result<(), String> {
 }
 
 fn safe_relative(path: &Path) -> Result<PathBuf, String> {
-    if path.is_absolute() {
-        return Err(format!("archive path {} is absolute", path.display()));
-    }
+    // A rooted path is absolute even when `is_absolute` is false. On Windows
+    // `/etc/passwd` has `RootDir` and no drive prefix, so `is_absolute` is false.
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
             Component::Normal(name) => out.push(name),
             Component::CurDir => {}
-            _ => {
+            Component::ParentDir => {
                 return Err(format!(
                     "archive path {} leaves the model directory",
                     path.display()
                 ))
+            }
+            Component::Prefix(_) | Component::RootDir => {
+                return Err(format!("archive path {} is absolute", path.display()));
             }
         }
     }
