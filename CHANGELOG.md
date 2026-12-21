@@ -31,6 +31,13 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Rust assist planner** ([#235](https://github.com/Anant/tekt.orbiter/issues/235)).
+  Phase 1B planning runs in-process: a request and permitted context become a
+  proposal, never an executed action. The MIT Freefall `freefall-gate`,
+  `freefall-lines` and `freefall-pycompat` crates are vendored at `67d3757`.
+  Dry-run and Guide refuse acting commands; Drive marks each action as needing
+  confirmation. Stop cancels an in-flight planning step.
+
 - **Third-party licence scaffolding** ([#208](https://github.com/Anant/tekt.orbiter/issues/208)).
   `NOTICE` lists reused code, native libraries, and model-weight rules.
   `THIRD_PARTY_LICENSES/` carries the texts, including Freefall MIT for

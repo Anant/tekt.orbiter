@@ -39,8 +39,10 @@ need those projects' licence texts.
 
 Reused third-party code
 -----------------------
-Windows screen capture for Phase 1B assist (GitHub issue 225) adapts MIT Rust
-code from walidboulanouar/freefall at commit 67d3757:
+This tree vendors MIT Rust primitives from walidboulanouar/freefall at commit
+67d3757, copied for GitHub issue 235. Each vendored directory keeps a NOTICE
+with the MIT copyright and permission notice. Windows screen capture for
+Phase 1B assist (GitHub issue 225) adapts MIT Rust code from the same commit:
 
 freefall
 Copyright (c) 2026 Freefall contributors
@@ -64,17 +66,21 @@ session per frame, and no Private-mode compositing. Nothing else from
 clients/windows (ax.rs, input.rs, monitor.rs, uia.rs, keys.rs, winlist.rs
 beyond the parts named) has been copied yet.
 
-freefall-gate (safety gate) and freefall-lines (command parser) may be copied
-from the same commit if GitHub issue 235 does so; their MIT texts are already
-here so that copy can land with attribution:
-
 freefall-gate
-clients/brain/gate in the same repository and commit. MIT.
+src-tauri/vendor/freefall/gate (upstream clients/brain/gate). MIT.
 THIRD_PARTY_LICENSES/freefall-gate-MIT.txt
+src-tauri/vendor/freefall/gate/NOTICE
 
 freefall-lines
-clients/brain/lines in the same repository and commit. MIT.
+src-tauri/vendor/freefall/lines (upstream clients/brain/lines). MIT.
 THIRD_PARTY_LICENSES/freefall-lines-MIT.txt
+src-tauri/vendor/freefall/lines/NOTICE
+
+freefall-pycompat
+src-tauri/vendor/freefall/pycompat (upstream clients/brain/pycompat). MIT.
+Required by the gate and the parser so Python character classes still match.
+THIRD_PARTY_LICENSES/freefall-pycompat-MIT.txt
+src-tauri/vendor/freefall/pycompat/NOTICE
 
 Copied files keep the MIT copyright, and this notice applies to them.
 
@@ -191,6 +197,7 @@ License texts
 THIRD_PARTY_LICENSES/freefall-MIT.txt
 THIRD_PARTY_LICENSES/freefall-gate-MIT.txt
 THIRD_PARTY_LICENSES/freefall-lines-MIT.txt
+THIRD_PARTY_LICENSES/freefall-pycompat-MIT.txt
 THIRD_PARTY_LICENSES/react-MIT.txt
 THIRD_PARTY_LICENSES/three-MIT.txt
 THIRD_PARTY_LICENSES/lucide-ISC.txt

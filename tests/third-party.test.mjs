@@ -41,7 +41,7 @@ test('every file adapted from Freefall carries its MIT copyright and is named in
 });
 
 test('THIRD_PARTY_LICENSES carries Freefall MIT texts and model-weight rules', () => {
-  for (const name of ['freefall-MIT.txt', 'freefall-gate-MIT.txt', 'freefall-lines-MIT.txt', 'MPL-2.0.txt', 'LGPL-2.1.txt', 'SQLite-public-domain.txt', 'model-weights.md', 'react-MIT.txt', 'three-MIT.txt', 'lucide-ISC.txt']) {
+  for (const name of ['freefall-MIT.txt', 'freefall-gate-MIT.txt', 'freefall-lines-MIT.txt', 'freefall-pycompat-MIT.txt', 'MPL-2.0.txt', 'LGPL-2.1.txt', 'SQLite-public-domain.txt', 'model-weights.md', 'react-MIT.txt', 'three-MIT.txt', 'lucide-ISC.txt']) {
     assert.equal(licenses.includes(name), true, name);
     assert.equal(existsSync(new URL(`../THIRD_PARTY_LICENSES/${name}`, import.meta.url)), true, name);
   }
