@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { UpdateManifestError, validateUpdateManifest } from '../src/updates.mjs';
-import { UPDATE_PLATFORMS } from './updater-manifest.mjs';
+import { DEV_UPDATE_PLATFORMS, UPDATE_PLATFORMS } from './updater-manifest.mjs';
 
 /** A signature that does not verify, or verifies for a different release. */
 export class UpdateSignatureError extends Error {
@@ -94,7 +94,9 @@ export function verifyUpdateManifest(manifest, {
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
-  const manifestPath = process.argv[2] ?? 'latest.json';
+  const args = process.argv.slice(2);
+  const dev = args.includes('--dev');
+  const manifestPath = args.find(arg => arg !== '--dev') ?? 'latest.json';
   let manifest;
   try {
     manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -102,5 +104,9 @@ if (isMain) {
     throw new UpdateManifestError(`${manifestPath} is not JSON: ${error.message}`);
   }
   const tauri = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'));
-  verifyUpdateManifest(manifest, { pubkey: tauri.plugins?.updater?.pubkey, log: line => console.log(line) });
+  verifyUpdateManifest(manifest, {
+    pubkey: tauri.plugins?.updater?.pubkey,
+    platforms: dev ? DEV_UPDATE_PLATFORMS : UPDATE_PLATFORMS,
+    log: line => console.log(line),
+  });
 }

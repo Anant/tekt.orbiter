@@ -18,6 +18,22 @@ test('updateChannel is kept only when it is Stable or Dev', () => {
   assert.equal(sanitizeData({ settings: { updateChannel: 'nightly' } }).settings.updateChannel, undefined);
 });
 
+test('Preferences toggles keep a 33px track that cannot shrink beside a long label', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.toggle\{[^}]*width:33px;[^}]*min-width:33px;[^}]*flex-shrink:0/);
+  assert.match(css, /\.toggle span\{[^}]*width:13px;[^}]*flex-shrink:0/);
+  assert.match(css, /\.preferences \.setting\{[^}]*gap:var\(--space-3\)/);
+  assert.match(css, /\.preferences \.setting>span:first-child\{[^}]*min-width:0/);
+  assert.match(css, /\.app-controls\{[^}]*flex-shrink:0/);
+
+  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  const switches = panel.match(/role="switch"[^>]*className=\{`toggle \$\{/g) || [];
+  assert.equal(switches.length, 5);
+  for (const label of ['3D robot', 'Push to talk', 'Type into an open chat', 'Microphone']) {
+    assert.match(panel, new RegExp(`aria-label="${label}"[^>]*className=\\{\`toggle`));
+  }
+});
+
 test('Preferences selects set color-scheme: dark and explicit option colors for WebKitGTK', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   assert.match(css, /\.pill-place select,\.choice-row select[^{]*\{[^}]*color-scheme:\s*dark/);

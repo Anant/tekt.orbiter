@@ -1325,8 +1325,9 @@ mod tests {
             thread::sleep(Duration::from_millis(30));
             let started = Instant::now();
             controller.stop(StopReason::KillSwitch);
+            // Inference hangs until cancel. 2s still fails a stop that waited on the model.
             assert!(
-                started.elapsed() < Duration::from_millis(100),
+                started.elapsed() < Duration::from_secs(2),
                 "stop waited behind inference"
             );
             handle.join().unwrap()

@@ -90,6 +90,17 @@ commands:
       keychain (Anthropic, OpenAI or OpenRouter at a fixed host). Refuses an unconfirmed recipient,
       never falls back, refuses any tool call in the reply, 0.25-20 s bound. Errors are
       "{ code, message, recipient? }".
+  guide_mode_rust_seam:
+    internal: true
+    behaviour: >
+      Phase 1B Guide mode (#226) extends `model_clients` with `complete_multimodal` and
+      `PermittedScreenContext` (one in-memory PNG frame from `assist::frame_encode`, tool-free
+      across Anthropic, OpenAI, OpenRouter and loopback Ollama/OpenAI-compatible HTTP paths;
+      CLI multimodal is refused without fallback). `assist::plan_with_screen` feeds the permitted
+      frame and bounds to the Rust assist planner (#235), and `assist::guide::run_guide_turn` /
+      `apply_guide_plan` renders non-acting point/draw/explain lines via `GuideOverlay` (#236)
+      while refusing every acting command at the client boundary (`bad_command: guide mode never
+      acts`) with no input-posting trait imported. Phase 1A stays free of screen-capture prompts.
   model_cancel:     { args: { call_id }, returns: bool, behaviour: cancel an in-flight model call; the request is aborted or the CLI child killed }
   model_key_set:    { args: { vendor, key }, behaviour: "store the user's own key in the OS keychain only; never returned" }
   model_key_present: { args: { vendor }, returns: bool }
@@ -98,6 +109,9 @@ commands:
   voice_stop:       { behaviour: "cancels every worker of the live session and returns at once. Does not wait on STT, search or a model." }
   set_microphone_consent: { args: { granted }, behaviour: "records the user's microphone consent. The mic stays closed until granted. Turning it off stops any live session." }
   voice_ptt:        { args: { pressed }, behaviour: "push-to-talk. Refused until microphone consent is granted. A missing adapter is a named error." }
+
+# Phase 1A local STT choice for #216 (pending integration behind voice::Transcriber)
+# See research/local-stt.md for whisper-rs, model consent and cancellation.
 
 voice_intent_routing:
   default: grammar only; zero model calls

@@ -7,6 +7,9 @@ import { Buffer } from 'node:buffer';
 
 export const UPDATE_PLATFORMS = ['linux-x86_64', 'windows-x86_64', 'darwin-aarch64', 'darwin-x86_64'];
 
+/** Dev prereleases skip the Intel Mac build. Tagged releases still require darwin-x86_64. */
+export const DEV_UPDATE_PLATFORMS = UPDATE_PLATFORMS.filter(platform => platform !== 'darwin-x86_64');
+
 /** MSI wants major.minor.patch.build. `0.3.0-alpha.3` becomes `0.3.0.3`. A `.dev` follow uses the tag's build. */
 export function wixVersion(version) {
   const bare = String(version).split('+')[0].replace(/\.dev$/, '').replace(/-dev$/, '');
@@ -122,8 +125,8 @@ export function fragmentFromSignatures({ version, tag, repo, files }) {
   return { version, platforms };
 }
 
-/** Every platform, one version, and the Orbiter Link version a person still has to load by hand. */
-export function assembleManifest(fragments, { extensionVersion, pubDate, notes }) {
+/** Every required platform, one version, and the Orbiter Link version a person still has to load by hand. */
+export function assembleManifest(fragments, { extensionVersion, pubDate, notes, platforms: required = UPDATE_PLATFORMS }) {
   const platforms = {};
   let version = '';
   for (const fragment of fragments) {
@@ -147,7 +150,7 @@ export function assembleManifest(fragments, { extensionVersion, pubDate, notes }
       platforms[platform] = { signature: entry.signature, url: entry.url };
     }
   }
-  for (const platform of UPDATE_PLATFORMS) {
+  for (const platform of required) {
     if (!platforms[platform]) throw Error(`The update manifest is missing ${platform}.`);
   }
   if (!extensionVersion) throw Error('The update manifest has no Orbiter Link version.');

@@ -14,7 +14,7 @@ const connection = JSON.stringify({
 const link = { url, connection };
 
 test('preferences follow setup order: pairing, connection, providers, sync, then the rest', () => {
-  assert.deepEqual(settingsSectionOrder(), ['Connect', 'Connection', 'Providers', 'Sync', 'Appearance', 'Behavior', 'Advanced', 'About']);
+  assert.deepEqual(settingsSectionOrder(), ['Connect / Pair Browser', 'Connect with Agent / MCP', 'Providers', 'Sync', 'Appearance', 'Behavior', 'Advanced', 'About']);
   assert.deepEqual(settingsTabs.map(tab => tab.title), ['Setup', 'Work', 'More']);
   assert.deepEqual(settingsTabs.map(tab => tab.sections), [
     ['pairing', 'connection'],

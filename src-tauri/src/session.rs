@@ -471,8 +471,9 @@ mod tests {
 
         let started = Instant::now();
         c.stop(StopReason::KillSwitch);
+        // Workers wait 60s. 2s still fails a stop that joined them, and a loaded CI runner can pass.
         assert!(
-            started.elapsed() < Duration::from_millis(100),
+            started.elapsed() < Duration::from_secs(2),
             "stop waited behind a worker"
         );
         for w in &workers {

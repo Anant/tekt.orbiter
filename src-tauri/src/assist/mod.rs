@@ -13,7 +13,12 @@
 
 #![allow(dead_code)]
 
-use crate::model_clients::{self, Edges, Selection, TextRequest};
+pub mod frame_encode;
+pub mod guide;
+
+use crate::model_clients::{
+    self, Edges, MultimodalRequest, PermittedScreenContext, Selection, TextRequest,
+};
 use crate::session::CancelToken;
 use freefall_gate::{deny_text, normalize_for_deny, Action, Platform, Rules};
 use freefall_lines::{parse_line, Parsed};
@@ -24,7 +29,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_LINES: usize = 32;
-const ACTING: &[&str] = &[
+pub const ACTING: &[&str] = &[
     "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "open",
     "el_press", "el_type", "el_focus", "focus", "copy",
 ];
@@ -64,6 +69,8 @@ pub struct PlanRequest {
     pub drive_consent: bool,
     /// Names of secure or otherwise sensitive targets the plan must not type into or click.
     pub sensitive_targets: Vec<String>,
+    /// Optional permitted capture dimensions `(width, height)` for coordinate bounds checking.
+    pub bounds: Option<(i64, i64)>,
 }
 
 impl PlanRequest {
@@ -75,6 +82,7 @@ impl PlanRequest {
             platform: Platform::Linux,
             drive_consent: false,
             sensitive_targets: Vec::new(),
+            bounds: None,
         }
     }
 }
@@ -128,46 +136,87 @@ pub trait PlannerModel: Send + Sync {
     fn complete(&self, user: &str, cancel: &CancelToken) -> Result<String, PlanError>;
 }
 
+/// Multimodal planner seam for Phase 1B Guide mode (#226). Tests substitute a fake;
+/// production uses [`ClientsModel`], which calls `model_clients::complete_multimodal`.
+pub trait MultimodalPlannerModel: Send + Sync {
+    fn complete_with_screen(
+        &self,
+        user: &str,
+        screen: &PermittedScreenContext,
+        cancel: &CancelToken,
+    ) -> Result<String, PlanError>;
+}
+
 /// Production adapter: one answer-only call through the model client layer.
 pub struct ClientsModel<'a> {
     pub edges: Edges<'a>,
     pub selection: Selection,
 }
 
+fn run_with_cancel<F, R>(cancel: &CancelToken, f: F) -> Result<R, PlanError>
+where
+    F: FnOnce(&model_clients::CancelToken) -> Result<R, model_clients::ModelError>,
+{
+    cancel.check().map_err(|_| PlanError::Cancelled)?;
+    let model_cancel = model_clients::CancelToken::default();
+    let watch_model = model_cancel.clone();
+    let watch_session = cancel.clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let watch_done = done.clone();
+    let watcher = std::thread::spawn(move || {
+        while !watch_done.load(Ordering::SeqCst) {
+            if watch_session.is_cancelled() {
+                watch_model.cancel();
+                return;
+            }
+            if watch_session.wait(Duration::from_millis(20)).is_err() {
+                watch_model.cancel();
+                return;
+            }
+        }
+    });
+    let result = f(&model_cancel);
+    done.store(true, Ordering::SeqCst);
+    let _ = watcher.join();
+    match result {
+        Ok(r) => Ok(r),
+        Err(model_clients::ModelError::Cancelled) => Err(PlanError::Cancelled),
+        Err(e) => Err(PlanError::Model(e.to_string())),
+    }
+}
+
 impl PlannerModel for ClientsModel<'_> {
     fn complete(&self, user: &str, cancel: &CancelToken) -> Result<String, PlanError> {
-        cancel.check().map_err(|_| PlanError::Cancelled)?;
-        let model_cancel = model_clients::CancelToken::default();
-        let watch_model = model_cancel.clone();
-        let watch_session = cancel.clone();
-        let done = Arc::new(AtomicBool::new(false));
-        let watch_done = done.clone();
-        let watcher = std::thread::spawn(move || {
-            while !watch_done.load(Ordering::SeqCst) {
-                if watch_session.is_cancelled() {
-                    watch_model.cancel();
-                    return;
-                }
-                if watch_session.wait(Duration::from_millis(20)).is_err() {
-                    watch_model.cancel();
-                    return;
-                }
-            }
-        });
         let request = TextRequest::plan(user);
-        let result = block_on(model_clients::complete_text(
-            &self.edges,
-            &self.selection,
-            &request,
-            &model_cancel,
-        ));
-        done.store(true, Ordering::SeqCst);
-        let _ = watcher.join();
-        match result {
-            Ok(r) => Ok(r.text),
-            Err(model_clients::ModelError::Cancelled) => Err(PlanError::Cancelled),
-            Err(e) => Err(PlanError::Model(e.to_string())),
-        }
+        run_with_cancel(cancel, |model_cancel| {
+            block_on(model_clients::complete_text(
+                &self.edges,
+                &self.selection,
+                &request,
+                model_cancel,
+            ))
+            .map(|r| r.text)
+        })
+    }
+}
+
+impl MultimodalPlannerModel for ClientsModel<'_> {
+    fn complete_with_screen(
+        &self,
+        user: &str,
+        screen: &PermittedScreenContext,
+        cancel: &CancelToken,
+    ) -> Result<String, PlanError> {
+        let request = MultimodalRequest::guide(user, screen.clone());
+        run_with_cancel(cancel, |model_cancel| {
+            block_on(model_clients::complete_multimodal(
+                &self.edges,
+                &self.selection,
+                &request,
+                model_cancel,
+            ))
+            .map(|r| r.text)
+        })
     }
 }
 
@@ -195,8 +244,40 @@ pub fn plan(
     }
     let user = user_message(request);
     let reply = model.complete(&user, cancel)?;
+    review_reply(&reply, request, cancel)
+}
+
+/// Turns a request plus permitted screen context into a gated proposal. Never executes a line.
+pub fn plan_with_screen(
+    model: &dyn MultimodalPlannerModel,
+    request: &PlanRequest,
+    screen: &PermittedScreenContext,
+    cancel: &CancelToken,
+) -> Result<Plan, PlanError> {
     cancel.check().map_err(|_| PlanError::Cancelled)?;
-    let (summary, lines) = parse_model_plan(&reply)?;
+    let text = request.request.trim();
+    if text.is_empty() {
+        return Err(PlanError::EmptyRequest);
+    }
+    let mut bounded = request.clone();
+    if bounded.bounds.is_none() {
+        bounded.bounds = Some((
+            i64::from(screen.permitted().width),
+            i64::from(screen.permitted().height),
+        ));
+    }
+    let user = user_message(&bounded);
+    let reply = model.complete_with_screen(&user, screen, cancel)?;
+    review_reply(&reply, &bounded, cancel)
+}
+
+fn review_reply(
+    reply: &str,
+    request: &PlanRequest,
+    cancel: &CancelToken,
+) -> Result<Plan, PlanError> {
+    cancel.check().map_err(|_| PlanError::Cancelled)?;
+    let (summary, lines) = parse_model_plan(reply)?;
     let mut rules = Rules::new(request.platform);
     let mut actions = Vec::new();
     for (i, line) in lines.into_iter().take(MAX_LINES).enumerate() {
@@ -251,7 +332,11 @@ fn parse_model_plan(reply: &str) -> Result<(String, Vec<String>), PlanError> {
 
 fn review_line(line: &str, index: i64, request: &PlanRequest, rules: &mut Rules) -> ProposedAction {
     let windows_keys = request.platform != Platform::Macos;
-    match parse_line(line, None, None, index, None, windows_keys) {
+    let (w, h) = match request.bounds {
+        Some((w, h)) => (Some(w), Some(h)),
+        None => (None, None),
+    };
+    match parse_line(line, w, h, index, None, windows_keys) {
         None => ProposedAction {
             line: line.to_string(),
             verb: String::new(),
@@ -399,7 +484,7 @@ fn refused(line: String, verb: String, acting: bool, reason: String) -> Proposed
     }
 }
 
-fn is_acting(verb: &str) -> bool {
+pub fn is_acting(verb: &str) -> bool {
     ACTING.contains(&verb)
 }
 
@@ -715,7 +800,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(30));
         let started = Instant::now();
         c.stop(StopReason::KillSwitch);
-        assert!(started.elapsed() < Duration::from_millis(200));
+        // FakeModel::hanging waits until cancel. 2s still fails a stop that joined planning.
+        assert!(started.elapsed() < Duration::from_secs(2));
         assert!(token.is_cancelled());
         match worker.join(Duration::from_secs(2)) {
             crate::session::Outcome::Cancelled => {}

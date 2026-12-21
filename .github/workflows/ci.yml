@@ -92,12 +92,7 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
             bundles: dmg
-          - name: macOS Intel
-            # Native Intel. Both Mac jobs used to sit on the arm64 queue, and the one that
-            # never got a runner was cancelled before it started.
-            os: macos-15-intel
-            target: x86_64-apple-darwin
-            bundles: dmg
+          # PR CI skips macOS Intel. Tagged releases still build x86_64-apple-darwin.
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

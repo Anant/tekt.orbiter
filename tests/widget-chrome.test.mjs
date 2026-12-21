@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { layoutOf } from '../src/footprint.mjs';
-import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, isPaired, pairBadgeVisible } from '../src/pair-badge.mjs';
+import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, isPaired, pairBadgeTarget, pairBadgeVisible } from '../src/pair-badge.mjs';
+import { frameHeightAfterResize, nativeFrameHeight, nativeFrameStyle, panelMounted, shellHeight } from '../src/native-frame.mjs';
 import { RESIZE_GRIPS, resizeDirection } from '../src/resize-grips.mjs';
 import { SETTINGS_BUMP, nextHome, nextSettingsFrame, settingsOpenSize, sizeToRemember } from '../src/settings-frame.mjs';
 import { settingsTabKey } from '../src/preference-groups.mjs';
@@ -43,7 +44,54 @@ test('the pair bubble waits until pairing is known, then shows Pair only while u
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.equal(app.includes('pair-badge-bot'), true);
   assert.equal(app.includes('pair-badge-pill'), false);
-  assert.equal(app.includes('PAIR_BADGE_SECTION'), true);
+  assert.equal(app.includes('pairBadgeTarget'), true);
+  assert.equal(app.includes('setSettle(n=>n+1)'), true);
+});
+
+test('clicking Pair expands Settings onto Pairing', () => {
+  assert.deepEqual(pairBadgeTarget(), { view: 'settings', expanded: true, section: 'pairing' });
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /setView\(next\.view as View\);setExpanded\(next\.expanded\)/);
+  assert.equal(app.includes('askPair'), true);
+});
+
+test('collapsed or dismissed, the panel is gone and the shell is not an open sliver', () => {
+  // #286: idle/collapsed shows no panel. #277: Pair must not leave that panel as a dark bar.
+  assert.equal(panelMounted(false), false);
+  assert.equal(panelMounted(true), true);
+  const frames = { collapsed: 205, open: 592, settingsHeight: 688 };
+  assert.equal(shellHeight({ expanded: false, settings: false, nativeHeight: 205, ...frames }), 205);
+  assert.equal(shellHeight({ expanded: true, settings: true, nativeHeight: 205, ...frames }), 688);
+  assert.equal(shellHeight({ expanded: true, settings: false, nativeHeight: 205, ...frames }), 592);
+  assert.equal(shellHeight({ expanded: true, settings: true, nativeHeight: 640, ...frames }), 640);
+  assert.ok(shellHeight({ expanded: true, settings: true, nativeHeight: 205, collapsed: 0, open: 0, settingsHeight: 0 }) >= 400);
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.equal(app.includes('panelMounted(expanded)'), true);
+  assert.equal(app.includes('{expanded&&<section className="panel"'), false);
+  assert.match(css, /\.companion\.collapsed \.panel,\.native \.companion\.collapsed \.panel\{display:none;height:0/);
+});
+
+test('the native shell keeps the asked open height when the viewport is still collapsed', () => {
+  assert.equal(nativeFrameHeight(688, 205), 688);
+  assert.equal(nativeFrameHeight(null, 205), 205);
+  assert.equal(nativeFrameHeight(0, 0), null);
+  assert.deepEqual(nativeFrameStyle(688), { height: '688px' });
+  assert.equal(nativeFrameStyle(null), undefined);
+  // Pair opens Settings from the collapsed window. The viewport can still report 205.
+  assert.equal(frameHeightAfterResize({ asked: 688, inner: 205, expanded: true }), 688);
+  assert.equal(frameHeightAfterResize({ asked: 205, inner: 205, expanded: true }), 400);
+  // Once the viewport catches up, and when the user drags the open panel, the inner height wins.
+  assert.equal(frameHeightAfterResize({ asked: 688, inner: 688, expanded: true }), 688);
+  assert.equal(frameHeightAfterResize({ asked: 688, inner: 640, expanded: true }), 640);
+  // Collapsed, the inner height is the one on screen.
+  assert.equal(frameHeightAfterResize({ asked: 205, inner: 205, expanded: false }), 205);
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.equal(app.includes('nativeFrameHeight'), true);
+  assert.equal(app.includes('useLayoutEffect'), true);
+  assert.equal(app.includes('--native-frame-height'), true);
+  assert.match(css, /\.native\{height:var\(--native-frame-height,100vh\)/);
 });
 
 test('opening settings grows the frame once, and closing gives the previous size back', () => {
@@ -167,4 +215,15 @@ test('provider apps sit under the saved list', () => {
   const filters = app.indexOf('aria-label="Apps"', find);
   assert.ok(find > 0 && results > find && apps > results && filters > apps);
   assert.equal(app.includes('APPS'), true);
+});
+
+test('Find keeps the Apps chips on screen by letting the saved list shrink', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.native \.panel-body:has\(\.panel-tail\)\{[^}]*display:flex;[^}]*flex-direction:column;[^}]*overflow-x:hidden;overflow-y:auto/);
+  assert.match(css, /\.native \.panel-body:has\(\.panel-tail\)>:not\(\.results\):not\(\.panel-tail\)\{flex-shrink:0\}/);
+  assert.match(css, /\.native \.panel-body:has\(\.panel-tail\) \.results\{flex:1 1 0;min-height:24px;overflow:auto\}/);
+  assert.match(css, /\.native \.panel-body:has\(\.panel-tail\) \.panel-tail\{flex-shrink:0\}/);
+  assert.match(css, /\.native\.compact \.apps-section \.filters\{[^}]*flex-wrap:nowrap/);
+  assert.match(css, /\.native\.compact \.panel-tail \.account-note\{display:none\}/);
+  assert.equal(css.includes('min-height:88px'), false);
 });
