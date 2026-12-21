@@ -13,13 +13,17 @@
 #![allow(dead_code)]
 
 pub mod consent;
+pub mod cpal_audio;
 mod dictation;
 pub mod intent;
+pub mod os;
 pub mod route;
 
 pub use dictation::insert_dictation;
 #[allow(unused_imports)]
 pub use dictation::{Dictation, DictationStep};
+#[allow(unused_imports)]
+pub use os::{default_audio, Audio};
 
 use crate::os::{AudioError, AudioIn, Edge, InsertError};
 use crate::ptt::TalkMode;
