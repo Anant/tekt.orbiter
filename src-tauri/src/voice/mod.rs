@@ -19,6 +19,7 @@ pub use dictation::insert_dictation;
 pub use dictation::{Dictation, DictationStep};
 
 use crate::os::{AudioError, AudioIn, Edge, InsertError};
+use crate::ptt::TalkMode;
 use crate::session::{
     CancelToken, Controller, FocusCheck, Outcome, Phase, Session, SessionKind, StopReason, Worker,
 };
@@ -100,8 +101,8 @@ impl Utterance {
     }
 }
 
-/// Push-to-talk: press opens the microphone, release closes it and starts STT. Where the hotkey
-/// cannot report release, a second press stands in for it.
+/// Push-to-talk: press opens the microphone, release closes it and starts STT. Toggle mode, and
+/// Hold when the hotkey cannot report release, ends the utterance on a second press.
 pub struct PushToTalk {
     controller: Controller,
     audio: Box<dyn AudioIn>,
@@ -117,11 +118,21 @@ impl PushToTalk {
         stt: Arc<dyn Transcriber>,
         supports_release: bool,
     ) -> Self {
+        Self::with_mode(controller, audio, stt, TalkMode::Hold, supports_release)
+    }
+
+    pub fn with_mode(
+        controller: Controller,
+        audio: Box<dyn AudioIn>,
+        stt: Arc<dyn Transcriber>,
+        mode: TalkMode,
+        supports_release: bool,
+    ) -> Self {
         Self {
             controller,
             audio,
             stt,
-            toggle: !supports_release,
+            toggle: mode.effective(supports_release) == TalkMode::Toggle,
             recording: None,
         }
     }
@@ -366,6 +377,90 @@ mod tests {
         let mut steps = drive(&mut ptt, &rx);
         let Some(Step::Transcribing(u)) = steps.pop() else {
             panic!("second press did not end the utterance")
+        };
+        assert_eq!(
+            u.wait(Duration::from_secs(5)),
+            Ok(Some("320 samples".into()))
+        );
+    }
+
+    #[test]
+    fn hold_mode_starts_on_press_and_sends_on_release() {
+        let controller = Controller::default();
+        let (hk, id, rx) = hotkey(true);
+        let mut ptt = PushToTalk::with_mode(
+            controller.clone(),
+            Box::new(FakeAudioIn::tones(4, 80)),
+            Arc::new(CountingStt),
+            TalkMode::Hold,
+            hk.supports_release(),
+        );
+        hk.press(id);
+        assert!(matches!(
+            drive(&mut ptt, &rx).as_slice(),
+            [Step::Listening(_)]
+        ));
+        hk.release(id);
+        let mut steps = drive(&mut ptt, &rx);
+        let Some(Step::Transcribing(u)) = steps.pop() else {
+            panic!("release did not send")
+        };
+        assert_eq!(
+            u.wait(Duration::from_secs(5)),
+            Ok(Some("320 samples".into()))
+        );
+        assert_eq!(controller.snapshot().active, None);
+    }
+
+    #[test]
+    fn toggle_mode_ignores_release_and_stops_on_the_second_press() {
+        let controller = Controller::default();
+        let (hk, id, rx) = hotkey(true);
+        let mut ptt = PushToTalk::with_mode(
+            controller,
+            Box::new(FakeAudioIn::tones(3, 80)),
+            Arc::new(CountingStt),
+            TalkMode::Toggle,
+            hk.supports_release(),
+        );
+        hk.press(id);
+        hk.release(id);
+        assert!(matches!(
+            drive(&mut ptt, &rx).as_slice(),
+            [Step::Listening(_), Step::Ignored]
+        ));
+        hk.press(id);
+        let mut steps = drive(&mut ptt, &rx);
+        let Some(Step::Transcribing(u)) = steps.pop() else {
+            panic!("second press did not end the utterance")
+        };
+        assert_eq!(
+            u.wait(Duration::from_secs(5)),
+            Ok(Some("240 samples".into()))
+        );
+    }
+
+    #[test]
+    fn hold_falls_back_to_toggle_when_the_hotkey_cannot_report_release() {
+        let controller = Controller::default();
+        let (hk, id, rx) = hotkey(false);
+        let mut ptt = PushToTalk::with_mode(
+            controller,
+            Box::new(FakeAudioIn::tones(2, 160)),
+            Arc::new(CountingStt),
+            TalkMode::Hold,
+            hk.supports_release(),
+        );
+        hk.press(id);
+        hk.release(id);
+        assert!(matches!(
+            drive(&mut ptt, &rx).as_slice(),
+            [Step::Listening(_)]
+        ));
+        hk.press(id);
+        let mut steps = drive(&mut ptt, &rx);
+        let Some(Step::Transcribing(u)) = steps.pop() else {
+            panic!("fallback toggle did not end on the second press")
         };
         assert_eq!(
             u.wait(Duration::from_secs(5)),

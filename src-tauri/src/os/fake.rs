@@ -119,6 +119,15 @@ impl FakeHotkey {
             self.emit(id, Edge::Released);
         }
     }
+
+    pub fn registered_chords(&self) -> Vec<Chord> {
+        self.registered
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, chord, _)| chord.clone())
+            .collect()
+    }
 }
 
 impl Hotkey for FakeHotkey {
