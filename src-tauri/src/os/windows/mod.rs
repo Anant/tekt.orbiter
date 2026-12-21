@@ -1,16 +1,19 @@
-//! Windows adapters. Skeleton for #209: the capability table is real, the adapters are not built
-//! yet, so every row says which Win32 mechanism will back it and what to use meanwhile.
-//!
-//! Planned: WASAPI shared-mode capture resampled to 16 kHz mono; `RegisterHotKey` for the chord
-//! (key-down only) or a `WH_KEYBOARD_LL` hook when release is needed; the same hook, returning
-//! `CallNextHookEx` for every key, for the Esc-Esc kill switch; `SendInput` with
-//! `KEYEVENTF_UNICODE` for insertion, refused into elevated windows (UIPI); Windows Graphics
-//! Capture in Phase 1B.
+//! Windows adapters. The Esc-Esc kill switch is a `WH_KEYBOARD_LL` hook that forwards every key.
+//! Other adapters are still skeletons: WASAPI capture, `RegisterHotKey`, `SendInput`, Windows
+//! Graphics Capture in Phase 1B.
 
-use super::{Capabilities, CapabilityStatus as S};
+mod kill;
+
+use super::{Capabilities, CapabilityStatus as S, KillSwitch};
+
+pub use kill::WindowsKillSwitch;
 
 pub fn report() -> Option<Capabilities> {
     cfg!(target_os = "windows").then(capabilities)
+}
+
+pub fn kill_switch() -> Option<Box<dyn KillSwitch>> {
+    cfg!(target_os = "windows").then(|| Box::new(WindowsKillSwitch::new()) as Box<dyn KillSwitch>)
 }
 
 pub fn capabilities() -> Capabilities {
@@ -35,11 +38,19 @@ pub fn capabilities() -> Capabilities {
             "copy to clipboard",
         ),
         focus: S::unsupported(NOT_YET, "GetForegroundWindow", "copy to clipboard"),
-        kill_switch: S::unsupported(
-            NOT_YET,
-            "WH_KEYBOARD_LL, forwarding every key",
-            "the stop hotkey or the indicator",
-        ),
+        kill_switch: if cfg!(target_os = "windows") {
+            S::unknown(
+                "checked when Orbiter starts and arms the Esc-Esc hook",
+                "WH_KEYBOARD_LL, forwarding every key",
+                "the stop hotkey or the indicator",
+            )
+        } else {
+            S::unsupported(
+                "the Windows kill switch is only armed on Windows",
+                "WH_KEYBOARD_LL, forwarding every key",
+                "the stop hotkey or the indicator",
+            )
+        },
         capture: S::unsupported(
             "screen capture is Phase 1B",
             "Windows Graphics Capture",

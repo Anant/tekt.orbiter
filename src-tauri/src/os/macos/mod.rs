@@ -6,10 +6,14 @@
 //! Esc-Esc kill switch, which needs Input Monitoring and is never an active tap that could swallow
 //! a key; Accessibility for insertion; ScreenCaptureKit in Phase 1B.
 
-use super::{Capabilities, CapabilityStatus as S};
+use super::{Capabilities, CapabilityStatus as S, KillSwitch};
 
 pub fn report() -> Option<Capabilities> {
     cfg!(target_os = "macos").then(capabilities)
+}
+
+pub fn kill_switch() -> Option<Box<dyn KillSwitch>> {
+    None
 }
 
 pub fn capabilities() -> Capabilities {

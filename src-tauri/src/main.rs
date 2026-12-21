@@ -22,6 +22,7 @@ mod update_manifest;
 #[cfg(test)]
 mod version;
 mod voice;
+mod voice_host;
 mod workspace_api;
 
 use rusqlite::Connection;
@@ -907,6 +908,18 @@ fn desktop() {
             db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")?;
             app.manage(Database(Mutex::new(db)));
 
+            let voice = voice_host::VoiceHost::new();
+            {
+                let state: State<Database> = app.state();
+                let consent = state.0.lock().ok().and_then(|db| {
+                    store::load_settings(&db)
+                        .ok()
+                        .and_then(|settings| voice_host::consent_from_settings(&settings))
+                });
+                voice.load_consent(consent.as_deref());
+            }
+            app.manage(voice);
+
             // The extension can only reach Orbiter while it is running; a failure here must not stop
             // the window from opening, so it is reported and the service is simply absent.
             let service = {
@@ -969,6 +982,8 @@ fn desktop() {
             }
             app.manage(CapabilityState(Mutex::new(caps)));
             app.manage(SummonState(AtomicBool::new(false)));
+            app.state::<voice_host::VoiceHost>()
+                .arm_kill_switch(app.handle().clone());
             #[cfg(target_os = "linux")]
             if tray_built && !host_available {
                 schedule_tray_host_recheck(app.handle().clone());
@@ -980,7 +995,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, update_manifest::fetch_update_manifest])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, update_manifest::fetch_update_manifest, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

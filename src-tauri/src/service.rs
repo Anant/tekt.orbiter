@@ -557,6 +557,24 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                     }
                 }
             }
+            Route::VoiceStatus => voice_reply(
+                app,
+                service,
+                &caller,
+                authorization.as_deref(),
+                host.as_deref(),
+                origin,
+                false,
+            ),
+            Route::VoiceStop => voice_reply(
+                app,
+                service,
+                &caller,
+                authorization.as_deref(),
+                host.as_deref(),
+                origin,
+                true,
+            ),
             Route::Apps => {
                 if !loopback_host(host.as_deref()) {
                     error(403, "Orbiter only answers on 127.0.0.1.", None)
@@ -619,6 +637,46 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
     let _ = request.respond(reply);
 }
 
+/// Stop never waits on STT, search or a model call: those run on session workers, and this
+/// handler only snapshots or cancels. The companion thread still handles one request at a time,
+/// so a long call must not run here.
+fn voice_reply(
+    app: &AppHandle,
+    service: &Service,
+    caller: &Caller,
+    authorization: Option<&str>,
+    host: Option<&str>,
+    origin: Option<&str>,
+    stop: bool,
+) -> Reply {
+    if !loopback_host(host) {
+        return error(
+            403,
+            "Orbiter only answers voice control on 127.0.0.1.",
+            None,
+        );
+    }
+    match caller {
+        Caller::Web => error(403, "A web page cannot control Orbiter voice.", None),
+        _ if !authorized(service, authorization) => {
+            error(401, "Pair this browser with Orbiter first.", origin)
+        }
+        _ => {
+            let Some(voice) = app.try_state::<crate::voice_host::VoiceHost>() else {
+                return error(503, "The voice controller is not running.", origin);
+            };
+            if stop {
+                voice.stop(crate::session::StopReason::Hotkey);
+            }
+            json(
+                200,
+                serde_json::to_string(&voice.status()).unwrap_or_else(|_| "{}".into()),
+                origin,
+            )
+        }
+    }
+}
+
 enum Route {
     Page,
     Health,
@@ -631,6 +689,8 @@ enum Route {
     Renames,
     RenamesClaim,
     RenamesResult,
+    VoiceStatus,
+    VoiceStop,
     Missing,
 }
 
@@ -647,6 +707,8 @@ fn route_for(method: &Method, path: &str) -> Route {
         (Method::Get, "/renames") => Route::Renames,
         (Method::Post, "/renames/claim") => Route::RenamesClaim,
         (Method::Post, "/renames/result") => Route::RenamesResult,
+        (Method::Get, "/voice/status") => Route::VoiceStatus,
+        (Method::Post, "/voice/stop") => Route::VoiceStop,
         _ => Route::Missing,
     }
 }
@@ -2479,6 +2541,18 @@ mod tests {
         ));
         assert!(matches!(
             route_for(&Method::Post, "/renames"),
+            Route::Missing
+        ));
+        assert!(matches!(
+            route_for(&Method::Get, "/voice/status"),
+            Route::VoiceStatus
+        ));
+        assert!(matches!(
+            route_for(&Method::Post, "/voice/stop"),
+            Route::VoiceStop
+        ));
+        assert!(matches!(
+            route_for(&Method::Get, "/voice/stop"),
             Route::Missing
         ));
         assert_eq!(BIND_HOST, "127.0.0.1");

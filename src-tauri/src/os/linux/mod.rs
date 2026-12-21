@@ -10,7 +10,7 @@
 //! the kill switch is unsupported there and stop comes from the hotkey or the indicator; insertion
 //! falls back to the clipboard; capture is the ScreenCast portal in Phase 1B.
 
-use super::{Capabilities, CapabilityStatus as S};
+use super::{Capabilities, CapabilityStatus as S, KillSwitch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
@@ -44,6 +44,10 @@ impl Session {
 
 pub fn report() -> Option<Capabilities> {
     cfg!(target_os = "linux").then(|| capabilities(Session::from_env(|k| std::env::var(k).ok())))
+}
+
+pub fn kill_switch() -> Option<Box<dyn KillSwitch>> {
+    None
 }
 
 pub fn capabilities(session: Session) -> Capabilities {
