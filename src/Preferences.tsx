@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
 import { ago, assistantFromReport, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, rememberDismissal, resyncNotice, settingsTabKey, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeClipboard, writeDismissed } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, releaseChannel, releaseChannelLabel, updateChannel } from './updates.mjs';
+import { EXTENSION_INSTALL_HINT, fallbackDownloads, resolveExtensionDownloads } from './extension-downloads.mjs';
 import { ABOUT_LINES, BUILD_FRESH_NOTE, MODEL_WEIGHTS_NOTE, THIRD_PARTY_CREDITS } from './third-party.mjs';
 import { changeApp, LAUNCH_IDS, providers } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
@@ -82,6 +83,14 @@ export default function Preferences({
   const refreshRef = useRef(onRefresh);
   noticeRef.current = onNotice;
   refreshRef.current = onRefresh;
+  const channel = releaseChannel(settings.updateChannel, version);
+  const [downloads, setDownloads] = useState(() => fallbackDownloads(channel));
+  useEffect(() => {
+    let stop = false;
+    setDownloads(fallbackDownloads(channel));
+    void resolveExtensionDownloads(channel).then(next => { if (!stop) setDownloads(next); });
+    return () => { stop = true; };
+  }, [channel]);
   const initial = focusSettings(focus?.section ?? '') ?? defaultSettingsFocus();
   const [tabId, setTabId] = useState<string>(initial.tab);
   const [sectionId, setSectionId] = useState<string>(initial.section);
@@ -274,6 +283,11 @@ export default function Preferences({
           <button type="button" className="outline-button" onClick={() => setRevealed(true)}>Show checklist</button>
         </div>
       </>}
+      <div className="setting extension-downloads"><span><strong>Download Orbiter Link</strong><small>{EXTENSION_INSTALL_HINT}</small></span><div className="pref-actions">
+        <button type="button" className="outline-button" title={downloads.chrome.name || 'Releases page'} onClick={() => onOpen(downloads.chrome.url)}>Chrome / Edge (.zip)</button>
+        <button type="button" className="outline-button" title={downloads.firefox.name || 'Releases page'} onClick={() => onOpen(downloads.firefox.url)}>Firefox ({downloads.firefox.name.endsWith('.zip') ? '.zip' : '.xpi'})</button>
+      </div></div>
+      {downloads.reason && <p className="pref-note">{downloads.reason}</p>}
       <p className="pref-note">Forget pairing takes a new token. Browsers have to pair again, and a copied MCP connection has to be copied again.</p>
       {extensionNotice && <p className="pref-note">{extensionNotice.startsWith('unknown/invalid') ? `Orbiter Link version is ${extensionNotice}. The update feed's extensionVersion could not be read.` : `Orbiter Link ${extensionNotice} is on this release. Load the new zip or xpi. Orbiter does not install it for you.`}</p>}
       {native && !!service?.paired.length && <div className="setting browser-names"><span><strong>Browser names</strong><small>Rename a browser after it connects. The name is only a label in Orbiter.</small></span><div>{service.paired.map(client => <BrowserNameForm key={client.origin} client={client} onRefresh={onRefresh} onNotice={onNotice} />)}</div></div>}

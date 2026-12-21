@@ -66,11 +66,12 @@ dev_prerelease:
   feed: https://github.com/Anant/tekt.orbiter/releases/download/updater-dev/latest.json
   note: >
     Never marks Latest and never writes updater/latest.json. Windows publishes NSIS only,
-    because MSI does not support Tauri's in-place updater.
+    because MSI does not support Tauri's in-place updater. PR CI and this channel skip
+    macOS Intel; tagged releases still ship Orbit_<v>_x64.dmg. The Dev feed may omit
+    darwin-x86_64.
   targets:
     - { os: windows, artifact: "Orbit_<v>_x64-setup.exe" }
     - { os: macos,   artifact: "Orbit_<v>_aarch64.dmg" }
-    - { os: macos,   artifact: "Orbit_<v>_x64.dmg" }
     - { os: linux,   artifact: "Orbit_<v>_amd64.AppImage" }
     - { os: linux,   artifact: "Orbit_<v>_amd64.deb" }
   signing:
