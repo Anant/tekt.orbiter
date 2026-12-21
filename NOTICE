@@ -50,6 +50,14 @@ https://github.com/walidboulanouar/freefall
 Pinned commit 67d3757. MIT.
 THIRD_PARTY_LICENSES/freefall-MIT.txt
 
+  src-tauri/src/os/linux/x11.rs and src-tauri/src/os/linux/drive.rs
+    from clients/linux/src/x11.rs (XComposite pixmaps, XTest and XI2).
+    Wheel conversion follows clients/linux/src/{input,keysyms}.rs.
+    Orbiter checks X client ownership and uses the shared capture and Drive gates.
+  src-tauri/src/os/linux/atspi.rs
+    from clients/linux/src/atspi.rs (PID-scoped inspection and AT-SPI states).
+    Orbiter resolves the active element afresh using bounded D-Bus calls.
+
   src-tauri/src/os/windows/wgc.rs
     from clients/windows/src/win/capture.rs (D3D11 device, frame pool and
     staging readback, monitor enumeration) and clients/windows/src/win/probe.rs
@@ -59,7 +67,7 @@ THIRD_PARTY_LICENSES/freefall-MIT.txt
     and clients/windows/src/winlist.rs (RawWindow, on_screen)
 
 Each of those files carries the Freefall copyright line and names its MIT
-licence in its header. Orbiter's changes: errors are named CaptureError
+licence in its header. Orbiter's Windows changes: errors are named CaptureError
 variants instead of strings, the D3D11 device is made on the GPU that drives
 the captured display, frames stay BGRA in memory (no JPEG), one capture
 session per frame, and no Private-mode compositing. Nothing else from
