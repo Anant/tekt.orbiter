@@ -174,7 +174,6 @@ jobs:
       # names carry no version, while the Dev feed still advertises them.
       - uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT || secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
@@ -182,10 +181,6 @@ jobs:
           AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE: ${{ vars.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE || secrets.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE }}
         with:
           includeUpdaterJson: false
-          tagName: dev-staging
-          releaseName: Orbiter dev-staging
-          releaseDraft: true
-          prerelease: true
           args: ${{ matrix.args }}${{ steps.windows_signing.outputs.config_arg }}${{ steps.updater_sign.outputs.config_arg }}
 
       - name: Verify Windows Authenticode
