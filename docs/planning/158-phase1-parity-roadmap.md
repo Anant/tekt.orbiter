@@ -20,9 +20,9 @@ It ends with proposed roadmap additions. No feature code is written here.
 
 ## 1. Principles first: two of the five dimensions run into principle 2
 
-`.knowledge/orbit.principles.md`, principle 2: *"Orbiter stores a conversation's title, its id, its
-link, its dates, and the user's own note. It never reads, requests or stores the body of a
-conversation."*
+`.knowledge/orbit.principles.md`, principle 2 (as amended by #205): Phase 1 stores titles, names,
+URLs, notes and tags (L0). Message text is deferred to v0.6 as opt-in L1/L2, not permanently
+ruled out. The #62 decision record is `.knowledge/content.indexing.md` (#206).
 
 Every reference product below is a **content** product: it saves transcripts. Orbiter is an
 **index** product. That difference is a choice, not a gap, and the roadmap keeps it. In practice
@@ -32,7 +32,7 @@ that means each parity dimension is split into tiers:
 | --- | --- | --- | --- |
 | **T0: index** | Title, id, link, dates, kind, parent, account | Allowed today | A thread, a project, a bot, **an artifact's name and link** |
 | **T1: counts** | Numbers and timestamps derived without keeping text | Allowed if the text is never stored or sent, but needs a ruling (see D1) | Message count per thread, prompts sent per provider per day |
-| **T2: content** | Message bodies, artifact bodies, attachments | **Forbidden** until #62 (content-capture decision record) reverses or scopes principle 2 | Transcript export, full-text search over messages, **move chat** |
+| **T2: content** | Message bodies, artifact bodies, attachments | **Forbidden in Phase 1.** #62 / #206 defer L1/L2 to v0.6 as opt-in; see `.knowledge/content.indexing.md` | Transcript export, full-text search over messages, **move chat** |
 
 Decisions this asks Rahul for (they are also issue specs in Phase 2):
 

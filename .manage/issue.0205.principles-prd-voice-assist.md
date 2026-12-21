@@ -26,7 +26,7 @@ CLI, local model, or the user's own key in the OS keychain); audio/STT built fre
   silent fallback from subscription to API key.
 - Automatic submission of a provider composer; dictation and insertion are not submission.
 - Persisting, logging or syncing audio, transcripts or screen frames.
-- Message text in Phase 1; L1/L2 are deferred to v0.6 as opt-in, not ruled out (#206).
+- Message text in Phase 1; L1/L2 are deferred to v0.6 as opt-in, not ruled out (#206, `.knowledge/content.indexing.md`).
 - Any screen-capture permission prompt in Phase 1A. Webcam capture stays a non-goal.
 
 ## Done when
