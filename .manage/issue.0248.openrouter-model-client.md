@@ -52,6 +52,8 @@ A user-supplied base URL would let a key and the utterance leave for an unnamed 
   public site URL, and a GitHub or localhost Referer would either list the app or leak a local
   address. `X-Title` alone does not create a listing.
 - Tool, shell, file, MCP or agent execution on this path.
+- OpenRouter `:online` model variants, including `:free:online`. That suffix turns on paid
+  web search even when the request body names no tools.
 
 ## Done when
 

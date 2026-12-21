@@ -77,9 +77,10 @@ verification_status:
       failed path reads no key, sends no HTTP and starts no CLI; a fake `claude` script shows the
       child gets the text on stdin, an empty working directory and no ANTHROPIC_API_KEY, and is
       killed on timeout and on cancel before it finishes
-    - OpenRouter (#248): 29 model_clients tests on Linux, including fixed-host enforcement, keychain
+    - OpenRouter (#248): 32 model_clients tests on Linux, including fixed-host enforcement, keychain
       account `openrouter`, recipient `openrouter.ai -> provider/model`, no fallback to another
-      vendor or path, tool-free bodies, timeout and cancel. No live OpenRouter call was made
+      vendor or path, tool-free bodies, timeout and cancel, rejection of `:online` variants, and
+      HTTP 200 generation errors. No live OpenRouter call was made
   static_analysis_only:
     - the in-page scripting.executeScript fallback, which has never run in a browser here
     - the Firefox host-permission prompt

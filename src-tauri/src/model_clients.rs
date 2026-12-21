@@ -161,6 +161,15 @@ fn valid_model(model: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '@'))
 }
 
+/// `:online` (and `:free:online`) turns on OpenRouter's paid web-search plugin even when the
+/// body names no tools. Refuse it here so preview and the call both stop before the keychain.
+fn openrouter_online_variant(model: &str) -> bool {
+    model
+        .split(':')
+        .skip(1)
+        .any(|part| part.eq_ignore_ascii_case("online"))
+}
+
 /// Accepts loopback only: a "local model" on another machine is a remote recipient.
 pub fn loopback_base(endpoint: &str) -> Result<url::Url, ModelError> {
     let url = url::Url::parse(endpoint.trim())
@@ -236,6 +245,11 @@ pub fn recipient(selection: &Selection) -> Result<Recipient, ModelError> {
         (ModelPath::OwnKey { vendor, model }, Billing::OwnApiKey) => {
             if !valid_model(model) {
                 return Err(ModelError::InvalidSelection(format!("Invalid model name: {model}")));
+            }
+            if *vendor == KeyVendor::Openrouter && openrouter_online_variant(model) {
+                return Err(ModelError::InvalidSelection(format!(
+                    "OpenRouter model `{model}` enables paid web search (`:online`). Orbiter's model calls are text only."
+                )));
             }
             Ok(Recipient {
                 id: format!("key:{}:{}:{model}", vendor.id(), vendor.host()),
@@ -719,7 +733,8 @@ async fn call_path(
             let value = json_reply(&reply, vendor.name())?;
             match vendor {
                 KeyVendor::Anthropic => anthropic_text(&value),
-                KeyVendor::Openai | KeyVendor::Openrouter => openai_text(&value),
+                KeyVendor::Openai => openai_text(&value),
+                KeyVendor::Openrouter => openrouter_text(&value),
             }
         }
     }
@@ -877,6 +892,34 @@ pub fn anthropic_text(value: &serde_json::Value) -> Result<String, ModelError> {
         }
     }
     Ok(text)
+}
+
+fn provider_error_detail(error: &serde_json::Value) -> String {
+    error
+        .get("message")
+        .and_then(|v| v.as_str())
+        .or_else(|| error.as_str())
+        .unwrap_or("no detail")
+        .chars()
+        .take(300)
+        .collect()
+}
+
+/// OpenRouter can report a generation failure inside HTTP 200, at the top level or on the choice.
+pub fn openrouter_text(value: &serde_json::Value) -> Result<String, ModelError> {
+    if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
+        return Err(ModelError::Provider(format!(
+            "OpenRouter API reported an error: {}",
+            provider_error_detail(error)
+        )));
+    }
+    if let Some(error) = value.pointer("/choices/0/error").filter(|e| !e.is_null()) {
+        return Err(ModelError::Provider(format!(
+            "OpenRouter API reported an error: {}",
+            provider_error_detail(error)
+        )));
+    }
+    openai_text(value)
 }
 
 pub fn openai_text(value: &serde_json::Value) -> Result<String, ModelError> {
@@ -1952,6 +1995,52 @@ mod tests {
         assert!(!valid_model("a b"));
     }
 
+    #[tokio::test]
+    async fn openrouter_online_variants_are_refused_before_any_call() {
+        for model in [
+            "google/gemini-2.5-flash:online",
+            "google/gemini-2.5-flash:free:online",
+            "google/gemini-2.5-flash:ONLINE",
+            "anthropic/claude-3.5-sonnet:online:free",
+        ] {
+            let s = Selection {
+                path: ModelPath::OwnKey {
+                    vendor: KeyVendor::Openrouter,
+                    model: model.into(),
+                },
+                billing: Billing::OwnApiKey,
+                confirmed_recipient: None,
+            };
+            let err = recipient(&s).unwrap_err();
+            assert!(
+                matches!(err, ModelError::InvalidSelection(ref m) if m.contains(":online")),
+                "{model}: {err:?}"
+            );
+            assert!(matches!(
+                model_recipient(s.clone()),
+                Err(ModelErrorDto {
+                    code: "invalid_selection",
+                    ..
+                })
+            ));
+            let fake = Counting::with_everything();
+            let err = route_intent(&fake.edges(), &s, &request(), &CancelToken::default())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, ModelError::InvalidSelection(_)), "{err:?}");
+            assert_eq!(
+                fake.touched(),
+                (0, 0, 0, 0),
+                "{model} must not read a key or send"
+            );
+        }
+        assert!(recipient(&openrouter("google/gemini-2.5-flash:free")).is_ok());
+        assert!(!openrouter_online_variant("google/gemini-2.5-flash"));
+        assert!(!openrouter_online_variant(
+            "meta-llama/llama-3.1-8b-instruct:free"
+        ));
+    }
+
     #[test]
     fn claude_reply_with_a_tool_turn_is_refused() {
         assert_eq!(claude_result_text(&claude_json(GOOD, 1)).unwrap(), GOOD);
@@ -2067,6 +2156,64 @@ mod tests {
             ollama_text(&l),
             Err(ModelError::ToolUseRefused(_))
         ));
+    }
+
+    #[test]
+    fn openrouter_http_200_generation_errors_are_provider_failures() {
+        let top = serde_json::json!({
+            "error": {"code": 502, "message": "provider overloaded"},
+            "choices": [{"message": {"content": GOOD}, "finish_reason": "stop"}]
+        });
+        let err = openrouter_text(&top).unwrap_err();
+        assert!(
+            matches!(err, ModelError::Provider(ref m) if m.contains("provider overloaded")),
+            "{err:?}"
+        );
+        let choice = serde_json::json!({
+            "choices": [{
+                "error": {"code": 502, "message": "generation failed"},
+                "message": {"content": GOOD},
+                "finish_reason": "error"
+            }]
+        });
+        let err = openrouter_text(&choice).unwrap_err();
+        assert!(
+            matches!(err, ModelError::Provider(ref m) if m.contains("generation failed")),
+            "{err:?}"
+        );
+        // openai_text would otherwise accept the partial intent JSON.
+        assert_eq!(openai_text(&choice).unwrap(), GOOD);
+        let ok =
+            serde_json::json!({"choices":[{"message":{"content":GOOD},"finish_reason":"stop"}]});
+        assert_eq!(openrouter_text(&ok).unwrap(), GOOD);
+    }
+
+    #[tokio::test]
+    async fn openrouter_http_200_error_is_not_parsed_as_intent() {
+        let fake = Counting::with_everything();
+        *fake.http_reply.lock().unwrap() = Some((
+            200,
+            serde_json::json!({
+                "choices": [{
+                    "error": {"code": 502, "message": "upstream failed"},
+                    "message": {"content": GOOD},
+                    "finish_reason": "error"
+                }]
+            }),
+        ));
+        let err = route_intent(
+            &fake.edges(),
+            &openrouter("google/gemini-2.5-flash"),
+            &request(),
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, ModelError::Provider(ref m) if m.contains("upstream failed")),
+            "{err:?}"
+        );
+        assert_eq!(fake.touched(), (1, 1, 0, 0));
     }
 
     // --- structured intent ---------------------------------------------------------------------
