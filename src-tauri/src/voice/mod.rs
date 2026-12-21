@@ -2,6 +2,9 @@
 //! insert path are wired against the `os` traits and the session controller. Consent lives here
 //! so the microphone cannot open without it.
 //!
+//! Fixed-phrase intent (`find`, `open`, `search … in <provider>`) lives in `intent` and makes no
+//! model call (#217).
+//!
 //! This module names no desktop-shell type and no platform: it sees the microphone, the hotkey
 //! and the focused window only through `crate::os` traits.
 
@@ -9,6 +12,7 @@
 #![allow(dead_code)]
 
 pub mod consent;
+pub mod intent;
 
 use crate::os::{AudioError, AudioIn, Edge, Focus, FocusError, InsertError, InsertText, TextInput};
 use crate::session::{
