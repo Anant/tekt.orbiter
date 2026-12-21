@@ -399,6 +399,26 @@ fn auth_headers(vendor: KeyVendor, key: String) -> Vec<(&'static str, String)> {
 
 /// One GET of this vendor's model list, using the keychain key. No retry, no other vendor.
 pub async fn list_models(edges: &Edges<'_>, vendor: KeyVendor) -> Result<Vec<String>, ModelError> {
+    fetch_models(edges, vendor, vendor.models_endpoint()).await
+}
+
+pub async fn verified_model_count(
+    edges: &Edges<'_>,
+    vendor: KeyVendor,
+) -> Result<usize, ModelError> {
+    let endpoint = match vendor {
+        // The public OpenRouter catalog succeeds even with an invalid bearer token.
+        KeyVendor::Openrouter => "https://openrouter.ai/api/v1/models/user",
+        _ => vendor.models_endpoint(),
+    };
+    Ok(fetch_models(edges, vendor, endpoint).await?.len())
+}
+
+async fn fetch_models(
+    edges: &Edges<'_>,
+    vendor: KeyVendor,
+    endpoint: &'static str,
+) -> Result<Vec<String>, ModelError> {
     let key = edges
         .keys
         .get(vendor)
@@ -407,7 +427,7 @@ pub async fn list_models(edges: &Edges<'_>, vendor: KeyVendor) -> Result<Vec<Str
         .ok_or(ModelError::NoKey(vendor))?;
     let reply = edges
         .http
-        .get_json(vendor.models_endpoint(), auth_headers(vendor, key))
+        .get_json(endpoint, auth_headers(vendor, key))
         .await
         .map_err(|e| {
             ModelError::Unavailable(format!("{} could not be reached: {e}", vendor.host()))
@@ -1257,7 +1277,16 @@ async fn call_path(
             match vendor {
                 KeyVendor::Anthropic => anthropic_text(&value),
                 KeyVendor::OpenaiResponses => responses_text(&value),
-                KeyVendor::Openai | KeyVendor::DeepseekChat => openai_text(&value),
+                KeyVendor::Openai => openai_text(&value),
+                KeyVendor::DeepseekChat => {
+                    let text = openai_text(&value)?;
+                    if text.trim().is_empty() {
+                        return Err(ModelError::BadResponse(
+                            "DeepSeek returned a blank reply.".into(),
+                        ));
+                    }
+                    Ok(text)
+                }
                 KeyVendor::Openrouter => openrouter_text(&value),
             }
         }
@@ -3184,6 +3213,27 @@ mod tests {
             !marker.exists(),
             "the killed child must not finish its work"
         );
+    }
+
+    #[tokio::test]
+    async fn deepseek_rejects_blank_success_without_retry_or_fallback() {
+        let fake = Counting::with_everything();
+        *fake.http_reply.lock().unwrap() = Some((
+            200,
+            serde_json::json!({
+                "choices": [{"message": {"content": "   "}, "finish_reason": "stop"}]
+            }),
+        ));
+        let err = complete_text(
+            &fake.edges(),
+            &own_key(KeyVendor::DeepseekChat),
+            &TextRequest::plan("find search"),
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ModelError::BadResponse(message) if message.contains("blank")));
+        assert_eq!(fake.touched(), (1, 1, 0, 0));
     }
 
     #[tokio::test]

@@ -34,7 +34,7 @@ export const choices: Choice[] = [
     'deepseek/deepseek-v4.1-flash-1214'].map(model => keyed('openrouter', model)),
   ...(['openai', 'openai-responses'] as const).flatMap(vendor =>
     ['gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini'].map(model => keyed(vendor, model))),
-  ...['deepseek-chat', 'deepseek-reasoner'].map(model => keyed('deepseek-chat', model)),
+  ...['deepseek-flash', 'deepseek-v4-pro'].map(model => keyed('deepseek-chat', model)),
   ...['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5'].map(model => keyed('anthropic', model)),
 ];
 export const allowsGuide = (choice: Choice) => choice.vision && choice.selection.path.kind !== 'signed_in_cli';
@@ -46,6 +46,24 @@ export const catalog: Record<LocalSttModel, { name: string; size: string; licens
 };
 export const devices = ['System default', 'Built-in microphone', 'USB microphone'];
 export type Task = keyof ModelSettings;
+
+export function retentionNotice(task: Task, choice: Choice | null) {
+  const path = choice?.selection.path;
+  if (path?.kind !== 'own_key') return null;
+  if (path.vendor === 'openai-responses') {
+    const data = task === 'guide' ? 'Guide screenshots' : 'voice-command text';
+    return 'OpenAI may retain your ' + data + ' under its API retention policy.';
+  }
+  if (path.vendor === 'deepseek-chat' && task === 'intent') {
+    return 'DeepSeek may retain your voice-command text under its retention policy.';
+  }
+  return null;
+}
+
+function retentionLines(selected: Record<Task, Choice | null>) {
+  return (['intent', 'guide'] as const).map(task => retentionNotice(task, selected[task]))
+    .filter((notice): notice is string => notice !== null);
+}
 
 function safeText(value: unknown) {
   if (typeof value !== 'string' || value.includes('[object Object]')) return '';
@@ -202,7 +220,7 @@ function createMockPreview(mock: VoiceContractMock) {
     if (mock.voice.stt.engine === 'openai') lines.push('Audio → OpenAI');
     if (selected.intent && selected.intent.selection.path.kind !== 'local_model') lines.push('Voice commands → ' + selected.intent.recipient);
     if (selected.guide && selected.guide.selection.path.kind !== 'local_model') lines.push('Screenshots → ' + selected.guide.recipient);
-    return lines;
+    return [...lines, ...retentionLines(selected)];
   }
   function model_test(task: Task) {
     const path = mock.models[task]?.path;
@@ -374,7 +392,7 @@ function createNativePreview() {
     hydrated = true;
     publish();
   }
-  function disclosure_lines() { return lines; }
+  function disclosure_lines() { return [...lines, ...retentionLines(selected)]; }
   let writes = Promise.resolve();
   function enqueue<T>(work: () => Promise<T>) {
     const run = writes.then(work, work);

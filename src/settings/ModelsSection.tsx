@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { allowsGuide, debugPaths, usePreview, vendors, type Choice, type Task } from './voice-preview';
+import { allowsGuide, debugPaths, retentionNotice, usePreview, vendors, type Choice, type Task } from './voice-preview';
 import type { KeyVendor } from './voice-contract';
 import './voice-models.css';
 
@@ -101,6 +101,7 @@ function Picker({ task }: { task: Task }) {
   const [result, setResult] = useState<{ revision: number; message: string }>();
   const testSeq = useRef(0);
   const current = api.selected[task];
+  const pendingNotice = retentionNotice(task, pending);
   const label = guide ? 'Guide' : 'Voice commands';
   return <div className="setting vm-picker">
     <label className="vm-line"><strong>{label}</strong>
@@ -117,6 +118,7 @@ function Picker({ task }: { task: Task }) {
         {options.map(option => <option key={option.label}>{option.label}</option>)}
       </select>
     </label>
+    {pendingNotice && <small>{pendingNotice}</small>}
     {pending ? <div className="vm-line">
       <button type="button" className="outline-button" onClick={() => setPending(null)}>Cancel</button>
       <button type="button" className="primary-button" onClick={() => {

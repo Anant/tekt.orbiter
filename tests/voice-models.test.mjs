@@ -124,7 +124,7 @@ test('Freefall defaults stay first and explicit additions preserve saved models'
     'qwen3-vl:4b-instruct', 'qwen2.5vl', 'anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5',
     'anthropic/claude-opus-5.5', 'openai/gpt-5.6-luna', 'google/gemini-3.8-flash', 'x-ai/grok-4.7',
     'deepseek/deepseek-v4.1-flash-1214', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini',
-    'gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini', 'deepseek-chat', 'deepseek-reasoner',
+    'gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini', 'deepseek-flash', 'deepseek-v4-pro',
     'claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5',
   ]);
   assert.doesNotMatch(JSON.stringify(choices), /gpt-4o|llava/i);
@@ -268,4 +268,24 @@ test('new key rows verify on demand and discover chat models per vendor', async 
   }
   const failed = createModelTools(new Set(), () => {}, async () => { throw Error('private-key'); });
   assert.equal(await failed.model_verify_key('deepseek-chat'), 'Could not verify the saved key.');
+});
+
+test('retention notices follow the selected provider and data being sent', async () => {
+  const responses = choices.find(c => c.selection.path.vendor === 'openai-responses');
+  const deepseek = choices.filter(c => c.selection.path.vendor === 'deepseek-chat');
+  assert.deepEqual(deepseek.map(c => c.selection.path.model), ['deepseek-flash', 'deepseek-v4-pro']);
+  await preview.select('intent', responses);
+  await preview.select('guide', responses);
+  for (const html of [models(), voice()]) {
+    assert.match(html, /OpenAI may retain your voice-command text/);
+    assert.match(html, /OpenAI may retain your Guide screenshots/);
+  }
+  await preview.select('intent', deepseek[0]);
+  await preview.select('guide', null);
+  for (const html of [models(), voice()]) {
+    assert.match(html, /DeepSeek may retain your voice-command text/);
+    assert.doesNotMatch(html, /OpenAI may retain|DeepSeek may retain your Guide/);
+  }
+  await preview.select('intent', null);
+  assert.doesNotMatch(models(), /DeepSeek may retain/);
 });

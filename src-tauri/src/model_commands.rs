@@ -96,18 +96,19 @@ pub struct KeyVerification {
 
 async fn verify_key(edges: &Edges<'_>, vendor: KeyVendor) -> KeyVerification {
     // Return only fixed messages. Transport and keychain errors may include secrets.
-    let (verified, model_count, message) = match list_models(edges, vendor).await {
-        Ok(models) => (true, models.len(), "Verified"),
-        Err(ModelError::NoKey(_)) => (false, 0, "No key saved for this provider."),
-        Err(ModelError::InvalidKey) => (false, 0, "Invalid key or insufficient permissions."),
-        Err(ModelError::Keychain(_)) => (false, 0, "Could not read the OS keychain."),
-        Err(ModelError::BadResponse(_)) => (false, 0, "Invalid model list from provider."),
-        Err(_) => (
-            false,
-            0,
-            "Could not retrieve the model list. Try again later.",
-        ),
-    };
+    let (verified, model_count, message) =
+        match model_clients::verified_model_count(edges, vendor).await {
+            Ok(count) => (true, count, "Verified"),
+            Err(ModelError::NoKey(_)) => (false, 0, "No key saved for this provider."),
+            Err(ModelError::InvalidKey) => (false, 0, "Invalid key or insufficient permissions."),
+            Err(ModelError::Keychain(_)) => (false, 0, "Could not read the OS keychain."),
+            Err(ModelError::BadResponse(_)) => (false, 0, "Invalid model list from provider."),
+            Err(_) => (
+                false,
+                0,
+                "Could not retrieve the model list. Try again later.",
+            ),
+        };
     KeyVerification {
         vendor,
         verified,
@@ -558,10 +559,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn openrouter_verification_uses_authenticated_catalog_only() {
+        let vendor = KeyVendor::Openrouter;
+        assert_eq!(
+            vendor.models_endpoint(),
+            "https://openrouter.ai/api/v1/models"
+        );
+        let fake = Fake::with_key(vendor, "invalid");
+        *fake.http_reply.lock().unwrap() = Some((401, serde_json::json!({})));
+        let result = verify_key(&fake.edges(), vendor).await;
+        assert!(!result.verified);
+        assert_eq!(fake.gets.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fake.got.lock().unwrap()[0].0,
+            "https://openrouter.ai/api/v1/models/user"
+        );
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn verification_only_gets_the_selected_catalog_and_never_returns_secrets() {
         for (vendor, url) in [
             (KeyVendor::Openai, "https://api.openai.com/v1/models"),
-            (KeyVendor::Openrouter, "https://openrouter.ai/api/v1/models"),
+            (
+                KeyVendor::Openrouter,
+                "https://openrouter.ai/api/v1/models/user",
+            ),
             (
                 KeyVendor::OpenaiResponses,
                 "https://api.openai.com/v1/models",
