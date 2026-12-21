@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { client, execute, insertActive, poll, trustedPopup } from '../browser-extension/background/voice.js';
+import { createHmac } from 'node:crypto';
+import { sendVoiceRequest } from '../browser-extension/open.js';
+import { pairVoice, requestInsertion, client, execute, insertActive, poll, trustedPopup } from '../browser-extension/background/voice.js';
 
 const url = 'https://chatgpt.com/c/abc';
 const receipt = { version: 1, command_id: 42, session_id: 42 };
-const grant = { port: 41479, bearer: 'voice-only' };
+const grant = { port: 41479, bearer: 'voice-only', responseKey: 'a'.repeat(64) };
 const wire = payload => ({ ...receipt, payload, submit: false, expires_in_ms: 9500 });
 const snapshot = command => ({ version: 1, commands: [command] });
 
@@ -23,8 +25,8 @@ function fixture() {
       return [{ result: true }];
     } },
   };
-  const pending = new Map([[7, { id: 1, url, text: 'private' }]]);
-  return { actions, run: (payload, deadline) => execute(browser, payload, pending, deadline) };
+  const pending = new Map([[7, { id: 1, url, text: 'private', finish() {} }]]);
+  return { browser, actions, run: (payload, deadline) => execute(browser, payload, pending, deadline) };
 }
 
 for (const payload of [
@@ -64,11 +66,12 @@ for (const payload of [
       assert.equal(options.headers.Authorization, 'Bearer voice-only');
       assert.equal(options.redirect, 'error');
       assert.equal(new URL(address).origin, 'http://127.0.0.1:41479');
-      if (options.method === 'GET') {
+      assert.equal(options.method, 'POST');
+      if (new URL(address).pathname === '/voice/commands') {
         const stale = snapshot(wire(payload));
         // Desktop wins during delivery for safe launches. Other commands expire.
         if (['open_item', 'focus_item'].includes(payload.kind)) desktop++;
-        return Response.json(stale);
+        return signed(address, options, stale);
       }
       posts.push(new URL(address).pathname);
       return new Response(null, { status: 410 });
@@ -134,4 +137,99 @@ test('a lost result cannot cause a second insertion on the next snapshot', async
   await assert.rejects(poll(request, run), /result lost/);
   await poll(request, run);
   assert.equal(actions.length, 1);
+});
+
+function signed(address, options, value, key = grant.responseKey) {
+  const nonce = options.headers['X-Orbiter-Nonce'];
+  const body = JSON.stringify(value);
+  const proof = createHmac('sha256', key)
+    .update([new URL(address).pathname, nonce, body].join('\n')).digest('base64');
+  return new Response(body, { headers: { 'X-Orbiter-Proof': proof } });
+}
+
+test('Firefox pairing and polling use POST and keep the proof key out of requests', async () => {
+  const paired = await pairVoice(grant.port, async (address, options) => {
+    assert.equal(options.method, 'POST');
+    assert.equal(new URL(address).searchParams.get('voice'), '1');
+    return Response.json({ version: 1, token: 'index', voice_token: grant.bearer, response_key: grant.responseKey });
+  });
+  assert.deepEqual(paired.grant, grant);
+  const { actions, run } = fixture();
+  const command = wire({ kind: 'open_item', url });
+  const nonces = new Set();
+  await poll(client(paired.grant, async (address, options) => {
+    assert.equal(options.method, 'POST');
+    assert.ok(!JSON.stringify([address, options]).includes(grant.responseKey));
+    nonces.add(options.headers['X-Orbiter-Nonce']);
+    const path = new URL(address).pathname;
+    return signed(address, options, path.endsWith('/commands') ? snapshot(command)
+      : path.endsWith('/claim') ? command : { ok: true });
+  }), run);
+  assert.equal(nonces.size, 3);
+  assert.deepEqual(actions, [['create', { url }]]);
+});
+
+test('a replacement listener with the bearer cannot forge a snapshot or claim', async () => {
+  const command = wire({ kind: 'open_item', url });
+  for (const forged of ['/voice/commands', '/voice/commands/claim']) {
+    const { actions, run } = fixture();
+    const request = client(grant, async (address, options) => {
+      const path = new URL(address).pathname;
+      const value = path === '/voice/commands' ? snapshot(command) : command;
+      return signed(address, options, value, path === forged ? grant.bearer : grant.responseKey);
+    });
+    await assert.rejects(poll(request, run), /Unverified/);
+    assert.deepEqual(actions, []);
+  }
+});
+
+test('a previous snapshot cannot be replayed for a new nonce', async () => {
+  let saved;
+  const request = client(grant, async (address, options) => {
+    saved ??= signed(address, options, snapshot(wire({ kind: 'open_item', url })));
+    return saved.clone();
+  });
+  await request('/commands');
+  const { actions, run } = fixture();
+  await assert.rejects(poll(request, run), /Unverified/);
+  assert.deepEqual(actions, []);
+});
+
+test('focus never creates a duplicate when provider URLs are redacted', async () => {
+  const { browser, actions, run } = fixture();
+  browser.tabs.query = async () => [{ id: 1 }];
+  browser.permissions = { contains: async ({ origins }) => {
+    assert.deepEqual(origins, ['https://chatgpt.com/*']);
+    return false;
+  } };
+  assert.equal(await run({ kind: 'focus_item', url }, Infinity), false);
+  assert.deepEqual(actions, []);
+  browser.permissions.contains = async () => true;
+  browser.tabs.query = async () => [];
+  assert.equal(await run({ kind: 'focus_item', url }, Infinity), true);
+  assert.deepEqual(actions, [['create', { url }]]);
+});
+
+test('queueing preserves the draft until insertion succeeds and never clears later edits', async () => {
+  for (const [result, edited, expected] of [[false, false, 'draft'], [true, true, 'edited'], [true, false, '']]) {
+    const { browser } = fixture();
+    browser.scripting.executeScript = async () => [{ result }];
+    const pending = new Map();
+    const field = { value: 'draft' };
+    let command;
+    const runtime = { sendMessage: ({ text }) =>
+      requestInsertion(pending, { id: 1, url }, text, async (path, body) => {
+        assert.equal(path, '/intent');
+        command = body.command;
+        return receipt;
+      }) };
+    const sent = sendVoiceRequest(runtime, 'voice-insert', grant.port, field);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(field.value, 'draft');
+    if (edited) field.value = 'edited';
+    await execute(browser, command, pending, Infinity);
+    assert.equal(await sent, result);
+    assert.equal(field.value, expected);
+    assert.equal(pending.size, 0);
+  }
 });

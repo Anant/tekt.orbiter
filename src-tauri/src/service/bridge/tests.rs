@@ -9,11 +9,15 @@ const HOST: &str = "127.0.0.1:41479";
 
 fn granted() -> Bridge {
     let bridge = Bridge::default();
-    bridge.lock().grant = Some((ORIGIN.into(), "voice-secret".into()));
+    bridge.lock().grant = Some(Grant {
+        origin: ORIGIN.into(),
+        bearer: "voice-secret".into(),
+        response_key: "proof-key".into(),
+    });
     bridge
 }
 
-fn request(origin: &str, host: &str, auth: &str) -> (Request, TcpStream) {
+fn request(path: &str, origin: &str, host: &str, auth: &str) -> (Request, TcpStream) {
     let server = Server::http((BIND_HOST, 0)).unwrap();
     let mut client = TcpStream::connect(server.server_addr().to_ip().unwrap()).unwrap();
     client
@@ -21,7 +25,7 @@ fn request(origin: &str, host: &str, auth: &str) -> (Request, TcpStream) {
         .unwrap();
     write!(
         client,
-        "POST /voice/stop HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n"
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n"
     )
     .unwrap();
     if !origin.is_empty() {
@@ -38,6 +42,37 @@ fn request(origin: &str, host: &str, auth: &str) -> (Request, TcpStream) {
             .unwrap(),
         client,
     )
+}
+
+#[test]
+fn firefox_posts_preserve_extension_identity_for_pairing_and_polling() {
+    let origin = "moz-extension://12345678-abcd-4321-9876-123456789abc";
+    let (pair, _client) = request("/pair?voice=1", origin, HOST, "");
+    assert!(matches!(route_for(pair.method(), "/pair"), Route::Pair));
+    assert_eq!(identity(&pair, 41479), Some(origin));
+    let bridge = granted();
+    bridge.lock().grant.as_mut().unwrap().origin = origin.into();
+    let (poll, _client) = request("/voice/commands", origin, HOST, "voice-secret");
+    assert!(matches!(
+        route_for(poll.method(), poll.url()),
+        Route::Voice(Action::Commands)
+    ));
+    assert_eq!(
+        authenticate(&bridge, &poll, 41479),
+        Ok((0, "proof-key".into()))
+    );
+    for untrusted in ["", "null", "https://example.com"] {
+        let (pair, _client) = request("/pair?voice=1", untrusted, HOST, "");
+        assert_eq!(identity(&pair, 41479), None);
+    }
+}
+
+#[test]
+fn response_proof_matches_web_crypto_wire_format() {
+    assert_eq!(
+        response_proof(&"a".repeat(64), "/voice/commands", "challenge", "{}"),
+        "1+J1f2FdOn9bNQdPYgVY3HV0W6ESEmR7lFZdhrFgjGQ="
+    );
 }
 
 #[test]
@@ -60,8 +95,11 @@ fn voice_requires_exact_pair_origin_host_port_and_separate_bearer() {
             Err(401),
         ),
     ] {
-        let (req, _client) = request(origin, host, secret);
-        assert_eq!(authenticate(&bridge, &req, 41479), expected);
+        let (req, _client) = request("/voice/stop", origin, host, secret);
+        assert_eq!(
+            authenticate(&bridge, &req, 41479).map(|pair| pair.0),
+            expected
+        );
     }
 }
 
@@ -227,7 +265,7 @@ fn http_stop_responds_before_busy_worker_is_released() {
     let poll = crate::session::CancelToken::new();
     let stalled = poll.clone();
     serve(server.clone(), service.clone(), move |req, _| {
-        let generation = authenticate(&shared.voice, req, port).unwrap();
+        let (generation, _) = authenticate(&shared.voice, req, port).unwrap();
         match route_for(req.method(), req.url()) {
             Route::Voice(Action::Commands) => {
                 polling.send(()).unwrap();
@@ -294,11 +332,16 @@ fn listen_requires_fresh_native_confirmation_and_an_idle_host() {
 
 #[test]
 fn v1_command_names_and_methods_are_explicit() {
+    for method in [Method::Get, Method::Post] {
+        assert!(matches!(
+            route_for(&method, "/voice/commands"),
+            Route::Voice(Action::Commands)
+        ));
+    }
     for (method, path) in [
         (Method::Post, "/voice/intent"),
         (Method::Post, "/voice/listen"),
         (Method::Get, "/voice/events"),
-        (Method::Get, "/voice/commands"),
         (Method::Post, "/voice/commands/claim"),
         (Method::Post, "/voice/commands/result"),
     ] {
