@@ -399,6 +399,10 @@ void (async () => {
 })();
 
 const findInput = el('find');
+el('full-search').addEventListener('click', () => {
+  const url = api.runtime.getURL('search.html') + '?' + new URLSearchParams({ q: findInput.value });
+  void api.tabs.create({ url });
+});
 const findTools = el('find-tools');
 const results = el('results');
 const findHint = el('find-hint');

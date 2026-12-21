@@ -8,6 +8,7 @@ const workerFiles = [
   'manifest.json', 'icons', 'background.js', 'background',
   'providers', 'providers.js', 'orbit.js', 'prime.js',
 ];
+// Bundle popup.html, search.html and any future extension pages with shared UI assets.
 const pages = readdirSync(root).filter(name => name.endsWith('.html'));
 
 export default defineConfig({
