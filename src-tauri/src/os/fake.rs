@@ -3,7 +3,7 @@
 //! mode" or a headless CI smoke run can drive the real controller with them.
 
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -322,5 +322,85 @@ impl KillSwitch for FakeKillSwitch {
 
     fn disarm(&mut self) {
         self.state.lock().unwrap().on_trip = None;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+/// Records Guide cues. Never opens a window, never takes a click, never captures the screen.
+#[derive(Clone, Default)]
+pub struct FakeGuideOverlay {
+    state: Arc<Mutex<FakeOverlayState>>,
+}
+
+#[derive(Default)]
+struct FakeOverlayState {
+    excluded: Vec<String>,
+    visible: bool,
+    cue: Option<GuideCue>,
+    shown: Vec<GuideCue>,
+}
+
+impl FakeGuideOverlay {
+    pub fn shown(&self) -> Vec<GuideCue> {
+        self.state.lock().unwrap().shown.clone()
+    }
+}
+
+impl GuideOverlay for FakeGuideOverlay {
+    fn set_excluded(&mut self, apps: &[String]) {
+        let mut s = self.state.lock().unwrap();
+        s.excluded = apps.to_vec();
+        if s.cue
+            .as_ref()
+            .is_some_and(|c| s.excluded.iter().any(|a| a == &c.app_id))
+        {
+            s.visible = false;
+            s.cue = None;
+        }
+    }
+
+    fn show(&mut self, cue: &GuideCue, permitted: &PermittedCapture) -> Result<(), OverlayError> {
+        let excluded: HashSet<String> = self
+            .state
+            .lock()
+            .unwrap()
+            .excluded
+            .iter()
+            .cloned()
+            .collect();
+        validate_guide_cue(cue, permitted, &excluded)?;
+        let mut s = self.state.lock().unwrap();
+        s.visible = true;
+        s.cue = Some(cue.clone());
+        s.shown.push(cue.clone());
+        Ok(())
+    }
+
+    fn hide(&mut self) {
+        let mut s = self.state.lock().unwrap();
+        s.visible = false;
+        s.cue = None;
+    }
+
+    fn is_visible(&self) -> bool {
+        self.state.lock().unwrap().visible
+    }
+
+    fn is_click_through(&self) -> bool {
+        true
+    }
+
+    fn native_window_created(&self) -> bool {
+        false
+    }
+
+    fn dismiss_on_kill_switch(&mut self, kill: &mut dyn KillSwitch) -> Result<(), KillSwitchError> {
+        let state = self.state.clone();
+        kill.arm(Arc::new(move |_| {
+            let mut s = state.lock().unwrap();
+            s.visible = false;
+            s.cue = None;
+        }))
     }
 }
