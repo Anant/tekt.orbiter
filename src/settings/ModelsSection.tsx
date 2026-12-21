@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { allowsGuide, choices, usePreview, vendors, type Choice, type Task } from './voice-preview';
+import { allowsGuide, debugPaths, usePreview, vendors, type Choice, type Task } from './voice-preview';
 import type { KeyVendor } from './voice-contract';
 import './voice-models.css';
 
@@ -9,30 +9,89 @@ export function submitKey(input: HTMLInputElement, save: (value: string) => void
   if (value) save(value);
 }
 
+function VendorModels({ vendor }: { vendor: KeyVendor }) {
+  const api = usePreview();
+  const [status, setStatus] = useState('');
+  const [loading, setLoading] = useState(false);
+  return <div>
+    <button type="button" className="outline-button" disabled={loading || !api.native} onClick={async () => {
+      setLoading(true);
+      setStatus(await api.model_list(vendor));
+      setLoading(false);
+    }}>{loading ? 'Loading…' : 'Load live models'}</button>
+    <form className="vm-line" onSubmit={event => {
+      event.preventDefault();
+      const input = event.currentTarget.elements.namedItem('model') as HTMLInputElement;
+      if (!api.addCustom(vendor, input.value)) {
+        setStatus('Invalid model ID. Use up to 100 model ID characters and omit OpenRouter :online.');
+        return;
+      }
+      input.value = '';
+      setStatus('Model added to compatible menus');
+    }}>
+      <input type="text" name="model" required maxLength={100} autoComplete="off" spellCheck={false}
+        aria-label={vendors[vendor] + ' custom model ID'} placeholder="Custom model ID" />
+      <button className="outline-button">Add model</button>
+    </form>
+    <span role="status">{status}</span>
+  </div>;
+}
+
+const debugKey = 'orbiter.settings.debugMode';
+
+function DebugMode() {
+  const api = usePreview();
+  const [enabled, setEnabled] = useState(() => {
+    try { return localStorage.getItem(debugKey) === 'true'; } catch { return false; }
+  });
+  return <div className="setting vm-debug">
+    <label className="vm-line">Debug mode<input type="checkbox" checked={enabled} onChange={event => {
+      const checked = event.target.checked;
+      setEnabled(checked);
+      try { localStorage.setItem(debugKey, String(checked)); } catch { /* Session only. */ }
+    }} /></label>
+    {enabled && <div>
+      <pre>{JSON.stringify({ ...debugPaths(api.models), savedVendors: [...api.keys] }, null, 2)}</pre>
+      {(['model_test', 'model_list'] as const).map(name => {
+        const call = api.calls[name];
+        if (!call) return <p key={name}>{name} · No calls yet</p>;
+        return <div key={name}>
+          <strong>{name} · {call.task ?? call.vendor} · {call.status} · {call.elapsedMs} ms</strong>
+          {'message' in call.payload && <div>{call.payload.code} {call.payload.message}</div>}
+          <details><summary>Sanitized JSON</summary><pre>{JSON.stringify(call.payload, null, 2)}</pre></details>
+        </div>;
+      })}
+    </div>}
+  </div>;
+}
+
 function KeyRow({ vendor }: { vendor: KeyVendor }) {
   const api = usePreview();
   const saved = api.keys.has(vendor);
-  return <form onSubmit={event => {
-    event.preventDefault();
-    submitKey(event.currentTarget.elements.namedItem('secret') as HTMLInputElement, value => api.setKey(vendor, value));
-  }}>
-    <div className="vm-line"><strong>{vendors[vendor]}</strong><small>{saved ? 'Saved in keychain' : 'Not set'}</small></div>
-    <div className="vm-line">
-      <input type="password" name="secret" required autoComplete="new-password" spellCheck={false}
-        aria-label={vendors[vendor] + ' API key'} placeholder={api.native ? 'Paste your API key' : 'Paste a test key'} />
-      <button className="outline-button" type="submit">{saved ? 'Replace' : 'Add'}</button>
-      {saved && <button className="outline-button" type="button" onClick={event => {
-        event.currentTarget.form?.reset();
-        api.setKey(vendor, null);
-      }}>Remove</button>}
-    </div>
-  </form>;
+  return <div className="vm-vendor">
+    <form onSubmit={event => {
+      event.preventDefault();
+      submitKey(event.currentTarget.elements.namedItem('secret') as HTMLInputElement, value => api.setKey(vendor, value));
+    }}>
+      <div className="vm-line"><strong>{vendors[vendor]}</strong><small>{saved ? 'Saved in keychain' : 'Not set'}</small></div>
+      <div className="vm-line">
+        <input type="password" name="secret" required autoComplete="new-password" spellCheck={false}
+          aria-label={vendors[vendor] + ' API key'} placeholder={api.native ? 'Paste your API key' : 'Paste a test key'} />
+        <button className="outline-button" type="submit">{saved ? 'Replace' : 'Add'}</button>
+        {saved && <button className="outline-button" type="button" onClick={event => {
+          event.currentTarget.form?.reset();
+          api.setKey(vendor, null);
+        }}>Remove</button>}
+      </div>
+    </form>
+    {saved && <VendorModels vendor={vendor} />}
+  </div>;
 }
 
 function Picker({ task }: { task: Task }) {
   const api = usePreview();
   const guide = task === 'guide';
-  const options = guide ? choices.filter(allowsGuide) : choices;
+  const options = guide ? api.options.filter(allowsGuide) : api.options;
   const [pending, setPending] = useState<Choice | null>(null);
   const [result, setResult] = useState<{ revision: number; message: string }>();
   const testSeq = useRef(0);
@@ -87,6 +146,7 @@ export default function ModelsSection() {
       <summary>API keys</summary>
       {(Object.keys(vendors) as KeyVendor[]).map(vendor => <KeyRow key={vendor} vendor={vendor} />)}
     </details>
+    <DebugMode />
     {api.disclosure_lines().map(line => <p className="vm-route" key={line}>{line}</p>)}
   </div>;
 }
