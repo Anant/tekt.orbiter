@@ -176,6 +176,10 @@ robot:
 
 ## Browser extension popup
 
+The built popup loads shared tokens from `src/ui/tokens.css` and local DM Sans and Manrope
+font faces. The existing popup keeps its Segoe UI stack. New lists can use `.ui-result-row`
+for transparent rows with a faint divider or add `.ui-result-row--borderless` to remove it.
+
 ```yaml
 controls:
   - { id: status,      shows: whether Orbit is running, and on which port }

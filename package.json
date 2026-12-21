@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc && vite build",
-    "package:extension": "node scripts/package-extension.mjs",
+    "build:extension": "vite build --config vite.extension.config.ts",
+    "watch:extension": "pnpm build:extension --watch",
+    "package:extension": "pnpm build:extension && node scripts/package-extension.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "tauri": "tauri",
     "test": "node --test tests/*.test.mjs tests/providers/*.test.mjs"
@@ -22,6 +24,8 @@
     "three": "^0.180.0"
   },
   "devDependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@fontsource-variable/manrope": "^5.3.2",
     "@tauri-apps/cli": "^2.8.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
