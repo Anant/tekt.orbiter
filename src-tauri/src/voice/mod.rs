@@ -8,7 +8,13 @@
 // The contracts land before their first caller (W7-1.x); until then only the tests use them.
 #![allow(dead_code)]
 
-use crate::os::{AudioError, AudioIn, Edge, Focus, FocusError, InsertError, InsertText, TextInput};
+mod dictation;
+
+pub use dictation::insert_dictation;
+#[allow(unused_imports)]
+pub use dictation::{Dictation, DictationStep};
+
+use crate::os::{AudioError, AudioIn, Edge, InsertError};
 use crate::session::{
     CancelToken, Controller, FocusCheck, Outcome, Phase, Session, SessionKind, StopReason, Worker,
 };
@@ -226,33 +232,13 @@ impl PushToTalk {
     }
 }
 
-/// Inserts dictated text into the window the session was bound to, after checking focus has not
-/// moved. Line breaks are refused, not translated: R9 never submits.
-pub fn insert_dictation(
-    controller: &Controller,
-    session: &Session,
-    focus: &dyn Focus,
-    input: &mut dyn TextInput,
-    text: &str,
-) -> Result<(), VoiceError> {
-    let text = InsertText::new(text).map_err(VoiceError::Insert)?;
-    let now = focus.current().map_err(|e| match e {
-        FocusError::NoTarget | FocusError::Unknowable | FocusError::Backend(_) => {
-            VoiceError::Insert(InsertError::FocusMoved)
-        }
-    })?;
-    let target = controller
-        .revalidate_focus(session, &now)
-        .map_err(VoiceError::Focus)?;
-    controller.set_phase(session, Phase::Inserting);
-    input.insert(&target, &text).map_err(VoiceError::Insert)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::os::fake::{FakeAudioIn, FakeFocus, FakeHotkey, FakeKillSwitch, FakeTextInput};
-    use crate::os::{Chord, FocusTarget, Hotkey, HotkeyEvent, KillSwitch, ObservedKey};
+    use crate::os::{
+        Chord, Focus, FocusTarget, Hotkey, HotkeyEvent, InsertError, KillSwitch, ObservedKey,
+    };
     use std::sync::mpsc;
     use std::time::Instant;
 
@@ -472,6 +458,7 @@ mod tests {
             app_id: "code".into(),
             pid: 1,
             window: 10,
+            control: 20,
         };
         focus.set(Some(editor.clone()));
 

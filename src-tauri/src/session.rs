@@ -423,6 +423,7 @@ mod tests {
             app_id: app.into(),
             pid: 7,
             window,
+            control: 0,
         }
     }
 

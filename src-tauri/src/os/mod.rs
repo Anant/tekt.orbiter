@@ -254,8 +254,9 @@ pub trait Hotkey: Send {
 // ---------------------------------------------------------------------------------------------
 // Focus
 
-/// The window text will go into, captured when dictation starts and checked again before every
-/// insertion. Deliberately carries no window title: titles hold message and document text.
+/// The window and focused control text will go into, captured when dictation starts and checked
+/// again before every insertion. Deliberately carries no window title: titles hold message and
+/// document text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FocusTarget {
     /// Bundle id on macOS, executable file name on Windows, `WM_CLASS` or app id on Linux.
@@ -263,6 +264,10 @@ pub struct FocusTarget {
     pub pid: u32,
     /// The platform's window handle, opaque outside the adapter.
     pub window: u64,
+    /// The focused control inside `window`. `0` when the platform cannot name one; a later
+    /// non-zero value that differs is still a focus move, so tabbing into a password field
+    /// cannot keep the original binding.
+    pub control: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

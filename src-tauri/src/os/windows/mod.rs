@@ -1,13 +1,27 @@
-//! Windows adapters. Skeleton for #209: the capability table is real, the adapters are not built
-//! yet, so every row says which Win32 mechanism will back it and what to use meanwhile.
+//! Windows adapters. The capability table is real on every target. The insert-only `TextInput`
+//! adapter and the `Focus` reader are built here for #218; other rows still name the Win32
+//! mechanism that will back them.
 //!
-//! Planned: WASAPI shared-mode capture resampled to 16 kHz mono; `RegisterHotKey` for the chord
-//! (key-down only) or a `WH_KEYBOARD_LL` hook when release is needed; the same hook, returning
-//! `CallNextHookEx` for every key, for the Esc-Esc kill switch; `SendInput` with
-//! `KEYEVENTF_UNICODE` for insertion, refused into elevated windows (UIPI); Windows Graphics
+//! Insertion is paced `SendInput` with `KEYEVENTF_UNICODE`. It never posts Enter. The clipboard
+//! is snapshotted before the first unit and restored afterwards if anything changed it. Password
+//! and secure fields are refused (UI Automation `IsPassword`, then Win32 `ES_PASSWORD`). Focus
+//! is the foreground window plus the focused control, rebound at the start of dictation and
+//! checked again before every unit.
+//!
+//! Planned still: WASAPI shared-mode capture resampled to 16 kHz mono; `RegisterHotKey` for the
+//! chord (key-down only) or a `WH_KEYBOARD_LL` hook when release is needed; the same hook,
+//! returning `CallNextHookEx` for every key, for the Esc-Esc kill switch; Windows Graphics
 //! Capture in Phase 1B.
 
+mod insert;
+#[cfg(target_os = "windows")]
+mod native;
+
 use super::{Capabilities, CapabilityStatus as S};
+
+#[cfg(target_os = "windows")]
+#[allow(unused_imports)]
+pub use native::{WindowsFocus, WindowsTextInput};
 
 pub fn report() -> Option<Capabilities> {
     cfg!(target_os = "windows").then(capabilities)
@@ -29,12 +43,16 @@ pub fn capabilities() -> Capabilities {
             "WH_KEYBOARD_LL",
             "press once to start listening, again to stop",
         ),
-        text_input: S::unsupported(
-            NOT_YET,
+        text_input: S::unknown(
+            "the Windows insert adapter is built; this machine has not been probed",
             "SendInput (KEYEVENTF_UNICODE)",
             "copy to clipboard",
         ),
-        focus: S::unsupported(NOT_YET, "GetForegroundWindow", "copy to clipboard"),
+        focus: S::unknown(
+            "the Windows focus reader is built; this machine has not been probed",
+            "GetForegroundWindow",
+            "copy to clipboard",
+        ),
         kill_switch: S::unsupported(
             NOT_YET,
             "WH_KEYBOARD_LL, forwarding every key",

@@ -31,6 +31,11 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Dictation inserts into the focused field** ([#218](https://github.com/Anant/tekt.orbiter/issues/218)).
+  On Windows, recognised text is typed in paced Unicode into the window and control that had
+  focus when dictation started. The clipboard is saved and restored. Password fields are
+  refused, a focus change aborts insertion, and Enter is never pressed.
+
 - **Third-party licence scaffolding** ([#208](https://github.com/Anant/tekt.orbiter/issues/208)).
   `NOTICE` lists reused code, native libraries, and model-weight rules.
   `THIRD_PARTY_LICENSES/` carries the texts, including Freefall MIT for

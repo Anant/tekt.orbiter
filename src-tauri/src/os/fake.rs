@@ -163,19 +163,57 @@ impl Focus for FakeFocus {
     }
 }
 
-/// Records what would have been typed, and where.
+/// Records what would have been typed, and where. Optionally watches a `FakeFocus` and a
+/// password flag so dictation tests can refuse a secure field or a moved target.
 #[derive(Clone, Default)]
-pub struct FakeTextInput(Arc<Mutex<Vec<(FocusTarget, String)>>>);
+pub struct FakeTextInput {
+    inserted: Arc<Mutex<Vec<(FocusTarget, String)>>>,
+    focus: Option<FakeFocus>,
+    password: Arc<Mutex<bool>>,
+    enter: Arc<Mutex<bool>>,
+}
 
 impl FakeTextInput {
+    pub fn watching(focus: FakeFocus) -> Self {
+        Self {
+            focus: Some(focus),
+            ..Self::default()
+        }
+    }
+
     pub fn inserted(&self) -> Vec<(FocusTarget, String)> {
-        self.0.lock().unwrap().clone()
+        self.inserted.lock().unwrap().clone()
+    }
+
+    pub fn set_password(&self, password: bool) {
+        *self.password.lock().unwrap() = password;
+    }
+
+    /// True if anything asked this fake to submit. The insert path has no such method, so this
+    /// stays false unless a test itself sets it.
+    pub fn pressed_enter(&self) -> bool {
+        *self.enter.lock().unwrap()
     }
 }
 
 impl TextInput for FakeTextInput {
     fn insert(&mut self, target: &FocusTarget, text: &InsertText) -> Result<(), InsertError> {
-        self.0
+        if *self.password.lock().unwrap() {
+            return Err(InsertError::Refused(
+                "the focused field is a password or secure field".into(),
+            ));
+        }
+        if let Some(focus) = &self.focus {
+            match focus.current() {
+                Ok(now) if now == *target => {}
+                _ => return Err(InsertError::FocusMoved),
+            }
+        }
+        if text.as_str().contains('\n') || text.as_str().contains('\r') {
+            *self.enter.lock().unwrap() = true;
+            return Err(InsertError::WouldSubmit);
+        }
+        self.inserted
             .lock()
             .unwrap()
             .push((target.clone(), text.as_str().to_string()));
