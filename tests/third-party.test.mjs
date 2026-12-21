@@ -28,6 +28,18 @@ test('NOTICE records the build-fresh rule and does not attribute unused opendive
   assert.equal(/skydive/i.test(panel), false);
 });
 
+test('every file adapted from Freefall carries its MIT copyright and is named in NOTICE', () => {
+  for (const path of ['src-tauri/src/os/windows/wgc.rs', 'src-tauri/src/os/windows/capture.rs']) {
+    const text = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+    const header = text.split('\nuse ')[0];
+    assert.match(header, /Copyright \(c\) 2026 Freefall contributors/, path);
+    assert.match(header, /MIT License/, path);
+    assert.match(header, /THIRD_PARTY_LICENSES\/freefall-MIT\.txt/, path);
+    assert.match(header, /67d3757/, path);
+    assert.equal(notice.includes(path), true, `NOTICE names ${path}`);
+  }
+});
+
 test('THIRD_PARTY_LICENSES carries Freefall MIT texts and model-weight rules', () => {
   for (const name of ['freefall-MIT.txt', 'freefall-gate-MIT.txt', 'freefall-lines-MIT.txt', 'freefall-pycompat-MIT.txt', 'MPL-2.0.txt', 'LGPL-2.1.txt', 'SQLite-public-domain.txt', 'model-weights.md', 'react-MIT.txt', 'three-MIT.txt', 'lucide-ISC.txt']) {
     assert.equal(licenses.includes(name), true, name);

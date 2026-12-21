@@ -16,9 +16,12 @@
 //! window, the focused control, and the UI Automation element, rebound at the start of
 //! dictation and checked again before every unit. Stop is checked before every unit too.
 //!
-//! Planned: Windows Graphics Capture in Phase 1B.
+//! Built (#225): Windows Graphics Capture for Phase 1B assist. `capture.rs` holds every decision
+//! and is compiled and tested on every OS; `wgc.rs` is the Win32 half and exists only on Windows.
+//! Both are reached only through `assist_capture`, whose gate opens nothing until assist is on.
 
 pub mod audio;
+pub mod capture;
 mod hotkey;
 mod identity;
 mod insert;
@@ -28,11 +31,14 @@ mod native;
 mod overlay;
 #[cfg(target_os = "windows")]
 mod wasapi;
+#[cfg(target_os = "windows")]
+mod wgc;
 
 pub use hotkey::{plugin_hotkey, PluginHotkey};
 pub use kill::WindowsKillSwitch;
 pub use overlay::guide_overlay;
 
+use super::capture::{AssistCapture, Exclusions, OpenSource};
 use super::{Capabilities, CapabilityStatus as S, KillSwitch};
 
 #[cfg(target_os = "windows")]
@@ -85,25 +91,67 @@ pub fn capabilities() -> Capabilities {
                 "the stop hotkey or the indicator",
             )
         },
-        capture: S::unsupported(
-            "screen capture is Phase 1B",
+        // Built, but deliberately not probed: checking WGC here would touch the capture API before
+        // the user turned assist on. Phase 1A therefore reports it unknown, never available.
+        capture: S::unknown(
+            "screen capture is Phase 1B assist; Windows is checked only when you turn assist on",
             "Windows Graphics Capture",
             "none needed in Phase 1A",
         ),
     }
 }
 
+/// Windows capture behind the assist gate. Building it asks Windows for nothing; the backend is
+/// opened by `AssistCapture::enable_assist` and by nothing else.
+pub fn assist_capture(exclusions: Exclusions) -> AssistCapture {
+    AssistCapture::new(opener(), exclusions)
+}
+
+#[cfg(target_os = "windows")]
+fn opener() -> OpenSource {
+    Box::new(|| Ok(Box::new(wgc::WgcSource::open()?) as Box<dyn super::capture::CaptureSource>))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn opener() -> OpenSource {
+    Box::new(|| Err(super::CaptureError::Unsupported))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::fake::FakeKillSwitch;
     use super::super::{
-        CaptureTarget, Edge, GuideCue, GuideHighlight, GuideOverlay, ObservedKey, OverlayError,
-        PermittedCapture,
+        Capture, CaptureError, CaptureTarget, Edge, GuideCue, GuideHighlight, GuideOverlay,
+        ObservedKey, OverlayError, PermittedCapture,
     };
     use super::overlay::{
         overlay_ex_style_is_click_through, WindowsGuideOverlay, OVERLAY_EX_STYLE, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
     };
+    use super::*;
+
+    #[test]
+    fn the_capability_report_never_claims_or_probes_capture() {
+        let caps = capabilities();
+        assert_eq!(caps.capture.state, crate::os::CapabilityState::Unknown);
+        assert!(caps.capture.reason.contains("assist"));
+    }
+
+    #[test]
+    fn windows_capture_is_off_until_assist_and_off_windows_cannot_be_enabled() {
+        let ex = Exclusions::default();
+        ex.set(Vec::<String>::new());
+        let mut cap = assist_capture(ex);
+        cap.permit(CaptureTarget::Display(0));
+        assert_eq!(
+            cap.capture(&CaptureTarget::Display(0)),
+            Err(CaptureError::AssistOff)
+        );
+        if !cfg!(target_os = "windows") {
+            assert_eq!(cap.enable_assist(), Err(CaptureError::Unsupported));
+            assert!(!cap.assist_enabled());
+        }
+    }
 
     fn permitted(app: &str) -> PermittedCapture {
         PermittedCapture {

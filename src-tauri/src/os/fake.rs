@@ -238,8 +238,8 @@ impl TextInput for FakeTextInput {
     }
 }
 
-/// Returns a solid frame. Exists so Phase 1B code has something to test against; nothing in
-/// Phase 1A constructs it.
+/// Returns a solid frame, ungated. For code downstream of capture; `FakeCaptureSource` is the one
+/// that exercises the gates. Nothing in Phase 1A constructs either.
 pub struct FakeCapture {
     pub width: u32,
     pub height: u32,
@@ -253,6 +253,126 @@ impl Capture for FakeCapture {
             height: self.height,
             bgra: vec![0x80; len],
         })
+    }
+}
+
+/// A scripted capture backend for `capture::AssistCapture`. Counts how often it was opened (each
+/// open is where a real backend could prompt), how many backends are alive, and how many grabs
+/// reached it, so a test can prove the OS was never asked.
+#[derive(Clone)]
+pub struct FakeCaptureSource(Arc<Mutex<FakeCaptureState>>);
+
+type GrabHook = Box<dyn FnMut() + Send>;
+
+struct FakeCaptureState {
+    owners: Vec<capture::AppIdentity>,
+    owners_after_grab: Option<Vec<capture::AppIdentity>>,
+    open_error: Option<CaptureError>,
+    owners_error: Option<CaptureError>,
+    grab_result: Result<CaptureFrame, CaptureError>,
+    during_grab: Option<GrabHook>,
+    grabbed: bool,
+    opens: usize,
+    grabs: usize,
+    live: usize,
+}
+
+impl FakeCaptureSource {
+    pub fn new(owners: Vec<capture::AppIdentity>) -> Self {
+        Self(Arc::new(Mutex::new(FakeCaptureState {
+            owners,
+            owners_after_grab: None,
+            open_error: None,
+            owners_error: None,
+            grab_result: Ok(CaptureFrame {
+                width: 2,
+                height: 2,
+                bgra: vec![0x80; 16],
+            }),
+            during_grab: None,
+            grabbed: false,
+            opens: 0,
+            grabs: 0,
+            live: 0,
+        })))
+    }
+
+    /// What `AssistCapture`'s opener calls.
+    pub fn open(&self) -> Result<Box<dyn capture::CaptureSource>, CaptureError> {
+        let mut s = self.0.lock().unwrap();
+        s.opens += 1;
+        if let Some(e) = &s.open_error {
+            return Err(e.clone());
+        }
+        s.live += 1;
+        Ok(Box::new(FakeOpenSource(self.clone())))
+    }
+
+    pub fn opens(&self) -> usize {
+        self.0.lock().unwrap().opens
+    }
+    pub fn grabs(&self) -> usize {
+        self.0.lock().unwrap().grabs
+    }
+    pub fn live(&self) -> usize {
+        self.0.lock().unwrap().live
+    }
+    pub fn fail_open(&self, e: CaptureError) {
+        self.0.lock().unwrap().open_error = Some(e);
+    }
+    pub fn fail_owners(&self, e: CaptureError) {
+        self.0.lock().unwrap().owners_error = Some(e);
+    }
+    pub fn fail_grab(&self, e: CaptureError) {
+        self.0.lock().unwrap().grab_result = Err(e);
+    }
+    pub fn grab_frame(&self, f: CaptureFrame) {
+        self.0.lock().unwrap().grab_result = Ok(f);
+    }
+    /// Owners as read after the grab, standing in for a window that changed while it was taken.
+    pub fn owners_after_grab(&self, owners: Vec<capture::AppIdentity>) {
+        self.0.lock().unwrap().owners_after_grab = Some(owners);
+    }
+    /// Runs inside the grab, outside the lock.
+    pub fn during_grab(&self, f: impl FnMut() + Send + 'static) {
+        self.0.lock().unwrap().during_grab = Some(Box::new(f));
+    }
+}
+
+struct FakeOpenSource(FakeCaptureSource);
+
+impl capture::CaptureSource for FakeOpenSource {
+    fn owners(
+        &mut self,
+        _target: &CaptureTarget,
+    ) -> Result<Vec<capture::AppIdentity>, CaptureError> {
+        let s = self.0 .0.lock().unwrap();
+        if let Some(e) = &s.owners_error {
+            return Err(e.clone());
+        }
+        Ok(match (&s.owners_after_grab, s.grabbed) {
+            (Some(after), true) => after.clone(),
+            _ => s.owners.clone(),
+        })
+    }
+
+    fn grab(&mut self, _target: &CaptureTarget) -> Result<CaptureFrame, CaptureError> {
+        let hook = {
+            let mut s = self.0 .0.lock().unwrap();
+            s.grabs += 1;
+            s.grabbed = true;
+            s.during_grab.take()
+        };
+        if let Some(mut hook) = hook {
+            hook();
+        }
+        self.0 .0.lock().unwrap().grab_result.clone()
+    }
+}
+
+impl Drop for FakeOpenSource {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap().live -= 1;
     }
 }
 
