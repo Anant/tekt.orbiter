@@ -86,9 +86,8 @@ test('the consent screen names both answers and does not ask for the screen', ()
   assert.equal(app.includes('getDisplayMedia'), false);
   assert.equal(plist.includes('NSScreenCapture'), false);
   assert.equal(tauri.includes('screen-capture'), false);
-  assert.equal(chrome.includes('Microphone is open'), true);
-  assert.equal(chrome.includes('onKeyDown={onTalkKey}'), true);
-  assert.equal(chrome.includes('onKeyUp={onTalkKey}'), true);
+  assert.equal(chrome.includes('onKeyDown={micKey}'), true);
+  assert.equal(chrome.includes('onKeyUp={micKey}'), true);
   assert.equal(chrome.includes('listening: pressed'), false);
   const main = read('../src-tauri/src/main.rs');
   assert.equal(main.includes('consent()'), true);

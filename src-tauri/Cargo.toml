@@ -44,6 +44,8 @@ bzip2 = "0.5"
 # Prebuilt static sherpa-onnx 2.0.4. `stt-local` links it; `--no-default-features`
 # leaves it out. libbz2-rs-sys keeps the `bzip2-1.0.6` licence, allowed in deny.toml.
 sherpa-onnx = { version = "2.0.4", optional = true }
+# OS microphone capture (#214). Linux links ALSA, so that job needs libasound2-dev.
+cpal = "0.18"
 
 [features]
 default = ["stt-local"]
@@ -55,11 +57,6 @@ x11rb = { version = "0.13", default-features = false, features = ["xtest", "reco
 
 [dev-dependencies]
 semver = "1"
-
-# WASAPI microphone capture (#214). Windows only: on Linux cpal would pull in ALSA headers the
-# other adapters do not need yet.
-[target.'cfg(target_os = "windows")'.dependencies]
-cpal = "0.18"
 
 # Microsoft's projection of the Windows API, pinned to the version tauri already locks.
 # Capture (#225) and dictation insert (#218) share this crate; only the features each path uses.
