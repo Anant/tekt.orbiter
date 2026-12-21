@@ -33,8 +33,11 @@ import {
   validateUpdateManifest,
   withTimeout,
 } from '../src/updates.mjs';
-import { DEV_FEED_TAG, DEV_RELEASE_TAG, publishDevUpdaterFeed } from '../scripts/publish-dev-updater-feed.mjs';
+import { DEV_FEED_TAG, DEV_RELEASE_TAG, publishDevUpdaterFeed, readDevFeedVersion } from '../scripts/publish-dev-updater-feed.mjs';
 import { publishedDevVersion } from '../scripts/stamp-release-version.mjs';
+import { devReleaseAction } from '../scripts/dev-release-gate.mjs';
+import { stagedDevAssetName } from '../scripts/stage-dev-release-assets.mjs';
+import { pruneDevAssetAction } from '../scripts/prune-dev-release-assets.mjs';
 import { UpdateSignatureError, signedVersion, verifyUpdateManifest } from '../scripts/verify-update-signatures.mjs';
 import { assembleFromDirectory, readFragments } from '../scripts/assemble-update-manifest.mjs';
 import { publishUpdaterFeed, UPDATER_TITLE } from '../scripts/publish-updater-feed.mjs';
@@ -951,8 +954,12 @@ test('the dev updater feed never writes the stable updater release or Latest', (
   assert.match(workflow, /cancel-in-progress: true/);
   assert.match(workflow, /--prerelease/);
   assert.match(workflow, /--latest=false/);
-  assert.match(workflow, /tagName: dev-latest/);
+  assert.match(workflow, /tagName: dev-staging/);
   assert.match(workflow, /publish-dev-updater-feed\.mjs/);
+  assert.match(workflow, /dev-release-gate\.mjs/);
+  assert.match(workflow, /stage-dev-release-assets\.mjs/);
+  assert.match(workflow, /prune-dev-release-assets\.mjs/);
+  assert.match(workflow, /verify-windows-authenticode\.ps1 -RequireMsi:\$false/);
   assert.match(workflow, /--bundles nsis/);
   assert.doesNotMatch(workflow, /--bundles nsis,msi/);
   assert.match(workflow, /--bundles app,dmg/);
@@ -960,6 +967,103 @@ test('the dev updater feed never writes the stable updater release or Latest', (
   assert.doesNotMatch(workflow, /promote-latest-release/);
   assert.doesNotMatch(workflow, /gh release upload updater /);
   assert.match(workflow, /updater-dev\/latest\.json/);
+  assert.match(workflow, /needs\.prepare\.outputs\.proceed == 'true'/);
+  const pruneAt = workflow.indexOf('prune-dev-release-assets.mjs');
+  const publishAt = workflow.indexOf('publish-dev-updater-feed.mjs');
+  assert.ok(publishAt > 0 && pruneAt > publishAt, 'old assets are removed only after the feed is published');
   const fragment = readFileSync(new URL('../scripts/updater-fragment.mjs', import.meta.url), 'utf8');
   assert.match(fragment, /dev-latest/);
+  const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  assert.match(release, /verify-windows-authenticode\.ps1$/m);
+  assert.doesNotMatch(release, /RequireMsi/);
+});
+
+test('an older or equal dev stamp cannot replace the live feed', () => {
+  assert.equal(devReleaseAction('0.3.0-dev.12', ''), 'publish');
+  assert.equal(devReleaseAction('0.3.0-dev.12', '0.3.0-dev.11'), 'publish');
+  assert.equal(devReleaseAction('0.3.0-dev.12', '0.3.0-dev.12'), 'skip');
+  assert.equal(devReleaseAction('0.3.0-dev.11', '0.3.0-dev.12'), 'skip');
+});
+
+test('dev-latest Mac updater archives carry the version so a new upload cannot replace the live one', () => {
+  const bytes = Buffer.from('untrusted comment: signature\nABC=\n');
+  assert.equal(
+    releaseAssetName('src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Orbiter.app.tar.gz.sig', 'Orbiter.app.tar.gz', '0.3.0-dev.12'),
+    'Orbiter_0.3.0-dev.12_aarch64.app.tar.gz',
+  );
+  assert.equal(
+    stagedDevAssetName('bundles/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Orbiter.app.tar.gz', '0.3.0-dev.12'),
+    'Orbiter_0.3.0-dev.12_aarch64.app.tar.gz',
+  );
+  const built = fragmentFromSignatures({
+    version: '0.3.0-dev.12',
+    tag: 'dev-latest',
+    repo: 'Anant/tekt.orbiter',
+    files: [
+      { path: 'src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Orbiter.app.tar.gz.sig', name: 'Orbiter.app.tar.gz', bytes },
+      { path: 'src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Orbiter.app.tar.gz.sig', name: 'Orbiter.app.tar.gz', bytes },
+    ],
+  });
+  assert.equal(built.platforms['darwin-aarch64'].url, 'https://github.com/Anant/tekt.orbiter/releases/download/dev-latest/Orbiter_0.3.0-dev.12_aarch64.app.tar.gz');
+  assert.equal(built.platforms['darwin-x86_64'].url, 'https://github.com/Anant/tekt.orbiter/releases/download/dev-latest/Orbiter_0.3.0-dev.12_x64.app.tar.gz');
+  assert.throws(() => assembleManifest([{
+    version: '0.3.0-dev.12',
+    platforms: {
+      'linux-x86_64': { signature: 'c2ln', url: 'https://github.com/Anant/tekt.orbiter/releases/download/dev-latest/Orbiter_0.3.0-dev.12_amd64.AppImage' },
+      'windows-x86_64': { signature: 'c2ln', url: 'https://github.com/Anant/tekt.orbiter/releases/download/dev-latest/Orbiter_0.3.0-dev.12_x64-setup.exe' },
+      'darwin-aarch64': { signature: 'c2ln', url: 'https://github.com/Anant/tekt.orbiter/releases/download/dev-latest/Orbiter_aarch64.app.tar.gz' },
+      'darwin-x86_64': { signature: 'c2ln', url: 'https://github.com/Anant/tekt.orbiter/releases/download/dev-latest/Orbiter_0.3.0-dev.12_x64.app.tar.gz' },
+    },
+  }], { extensionVersion: '0.3.5', pubDate: '2026-12-21T00:00:00Z' }), /must carry 0\.3\.0-dev\.12/);
+});
+
+test('a missing updater-dev latest.json is restored, and a broken read is not treated as missing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-dev-restore-'));
+  const manifest = join(root, 'latest.json');
+  writeFileSync(manifest, `${JSON.stringify({ version: '0.3.0-dev.13' })}\n`);
+  const missing = [];
+  const restored = publishDevUpdaterFeed({
+    tag: DEV_RELEASE_TAG,
+    manifestPath: manifest,
+    gh(args) {
+      missing.push(args);
+      if (args.includes('--json')) return JSON.stringify({ assets: [{ name: 'notes.txt' }] });
+      return 0;
+    },
+  });
+  assert.equal(restored, 'restore');
+  assert.equal(missing.some(args => args[1] === 'upload' && args[2] === DEV_FEED_TAG), true);
+
+  assert.throws(() => readDevFeedVersion({
+    gh(args) {
+      if (args[1] === 'view' && !args.includes('--json')) return 0;
+      if (args.includes('--json')) return '{not json';
+      return 0;
+    },
+  }), /not JSON/);
+
+  assert.throws(() => readDevFeedVersion({
+    gh() {
+      throw Error('network down');
+    },
+  }), /network down/);
+
+  assert.equal(readDevFeedVersion({
+    gh(args) {
+      if (args[1] === 'view' && !args.includes('--json')) {
+        const error = new Error('not found');
+        error.status = 1;
+        throw error;
+      }
+      return 0;
+    },
+  }), '');
+});
+
+test('superseded dev assets stay until they are older than the previous published stamp', () => {
+  assert.equal(pruneDevAssetAction('Orbiter_0.3.0-dev.12_x64-setup.exe', { current: '0.3.0-dev.12', previous: '0.3.0-dev.11' }), 'keep');
+  assert.equal(pruneDevAssetAction('Orbiter_0.3.0-dev.11_x64-setup.exe', { current: '0.3.0-dev.12', previous: '0.3.0-dev.11' }), 'keep');
+  assert.equal(pruneDevAssetAction('Orbiter_0.3.0-dev.10_x64-setup.exe', { current: '0.3.0-dev.12', previous: '0.3.0-dev.11' }), 'delete');
+  assert.equal(pruneDevAssetAction('Orbiter_aarch64.app.tar.gz', { current: '0.3.0-dev.12', previous: '0.3.0-dev.11' }), 'keep');
+  assert.equal(pruneDevAssetAction('Orbiter_0.3.0-dev.12_aarch64.app.tar.gz', { current: '0.3.0-dev.12', previous: '0.3.0-dev.11' }), 'keep');
 });

@@ -17,7 +17,7 @@ export const DEV_FEED_NOTES =
 function statusOf(gh, args) {
   try {
     const code = gh(args);
-    return code ?? 0;
+    return typeof code === 'number' ? code : 0;
   } catch (error) {
     const status = error && typeof error === 'object' ? error.status : undefined;
     if (status) return status;
@@ -25,12 +25,47 @@ function statusOf(gh, args) {
   }
 }
 
-function feedVersion(gh) {
+function capture(gh, args) {
+  const output = gh(args);
+  return typeof output === 'string' ? output : '';
+}
+
+function releaseAssets(gh) {
+  const raw = capture(gh, ['release', 'view', DEV_FEED_TAG, '--json', 'assets']);
+  if (!raw) throw Error('Could not read the updater-dev release assets.');
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw Error(`updater-dev assets are not JSON: ${error.message}`);
+  }
+  return Array.isArray(parsed?.assets) ? parsed.assets : [];
+}
+
+/**
+ * Reads the live Dev feed version.
+ * A confirmed missing latest.json is empty, so a cancelled clobber can recover.
+ * A network failure or malformed manifest still throws.
+ */
+export function readDevFeedVersion({ gh, missing = 'empty' } = {}) {
+  if (statusOf(gh, ['release', 'view', DEV_FEED_TAG]) !== 0) {
+    return missing === 'empty' ? '' : null;
+  }
+  const assets = releaseAssets(gh);
+  if (!assets.some(asset => asset && asset.name === 'latest.json')) {
+    if (missing === 'empty') return '';
+    throw Error('updater-dev has no latest.json asset.');
+  }
   const dir = mkdtempSync(join(tmpdir(), 'orbit-dev-feed-'));
   gh(['release', 'download', DEV_FEED_TAG, '--dir', dir, '--pattern', 'latest.json']);
-  const version = JSON.parse(readFileSync(join(dir, 'latest.json'), 'utf8')).version;
-  if (!version) throw Error('The dev updater feed has no version.');
-  return version;
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(join(dir, 'latest.json'), 'utf8'));
+  } catch (error) {
+    throw Error(`updater-dev latest.json is not JSON: ${error.message}`);
+  }
+  if (!manifest?.version) throw Error('The dev updater feed has no version.');
+  return manifest.version;
 }
 
 /** Newer or equal replaces. An older rolling build must not hide a newer one. */
@@ -57,23 +92,32 @@ export function publishDevUpdaterFeed({ tag = DEV_RELEASE_TAG, manifestPath, gh 
     return 'create';
   }
   gh(['release', 'edit', DEV_FEED_TAG, '--prerelease', '--latest=false', '--title', DEV_FEED_TITLE, '--notes', DEV_FEED_NOTES]);
-  const current = feedVersion(gh);
+  const current = readDevFeedVersion({ gh, missing: 'empty' });
+  if (!current) {
+    gh(['release', 'upload', DEV_FEED_TAG, manifestPath, '--clobber']);
+    console.error(`Restoring the missing dev updater feed with ${candidate}.`);
+    return 'restore';
+  }
   if (devUpdaterFeedAction(candidate, current) === 'keep') {
     console.error(`Leaving the dev updater feed at ${current}. ${candidate} is older.`);
     return 'keep';
   }
-  const latest = feedVersion(gh);
-  if (devUpdaterFeedAction(candidate, latest) === 'keep') {
+  const latest = readDevFeedVersion({ gh, missing: 'empty' });
+  if (latest && devUpdaterFeedAction(candidate, latest) === 'keep') {
     console.error(`The dev updater feed moved ahead to ${latest}. Leaving it.`);
     return 'keep';
   }
   gh(['release', 'upload', DEV_FEED_TAG, manifestPath, '--clobber']);
-  console.error(`Replacing the dev updater feed ${latest} with ${candidate}.`);
+  console.error(`Replacing the dev updater feed ${latest || current} with ${candidate}.`);
   return 'replace';
 }
 
 function ghCli(args) {
+  if (args.includes('--json')) {
+    return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  }
   execFileSync('gh', args, { stdio: 'inherit' });
+  return '';
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
