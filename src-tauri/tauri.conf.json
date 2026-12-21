@@ -48,6 +48,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../NOTICE": "NOTICE",
+      "../THIRD_PARTY_LICENSES/": "THIRD_PARTY_LICENSES/"
+    },
     "macOS": {
       "minimumSystemVersion": "11.0"
     },
