@@ -96,14 +96,30 @@ html:has(.native),body:has(.native){overflow:hidden}
 .app-controls .text-button{font-size:10px}
 .result-main small{display:flex;align-items:center;gap:4px}
 .result-main small span{min-width:0;overflow:hidden;text-overflow:ellipsis;padding:0}
-/* Find and Projects: the list scrolls, and the provider apps sit under it. */
+/* Find and Projects: the list scrolls, and the provider apps sit under it. The open floor is
+   330x430; a results min-height of 88px plus the chips was taller than that body, so the chips
+   sat below the fold until the window was resized. The list takes whatever remains. */
 .panel-tail .account-note{margin:12px 0 4px}
 .apps-section{margin-top:4px;padding-top:8px;border-top:1px solid var(--line)}
 .apps-section .section-label{margin:0 0 8px}
 .apps-section .filters{margin:0 0 12px}
-.native .panel-body:has(.panel-tail){display:flex;flex-direction:column}
-.native .panel-body:has(.panel-tail) .results{flex:1 1 auto;min-height:88px;overflow:auto}
+.native .panel-body:has(.panel-tail){display:flex;flex-direction:column;overflow:hidden}
+.native .panel-body:has(.panel-tail)>:not(.results):not(.panel-tail){flex-shrink:0}
+.native .panel-body:has(.panel-tail) .results{flex:1 1 0;min-height:0;overflow:auto}
 .native .panel-body:has(.panel-tail) .panel-tail{flex-shrink:0}
+/* The 330-wide floor leaves the Find body ~170px. Full chrome plus wrapping chips is taller than
+   that, so the chips sat below the fold. Compact Find keeps one chip row and gives the rest to the list. */
+.native.compact .panel:has(.panel-tail) .panel-heading .eyebrow{display:none}
+.native.compact .panel:has(.panel-tail) .panel-heading{margin-bottom:8px}
+.native.compact .panel-body:has(.panel-tail) .search-box,
+.native.compact .panel-body:has(.panel-tail) .search-box:has(textarea){min-height:34px;margin-bottom:8px;padding-top:6px;padding-bottom:6px}
+.native.compact .panel-body:has(.panel-tail) .scope-switch{margin:0 0 6px;row-gap:4px}
+.native.compact .panel-body:has(.panel-tail)>.section-label{margin:6px 0 4px}
+.native.compact .panel-tail .account-note{display:none}
+.native.compact .apps-section{margin-top:0;padding-top:6px}
+.native.compact .apps-section .section-label{display:none}
+.native.compact .apps-section .filters{flex-wrap:nowrap;overflow-x:auto;margin:0 0 6px;scrollbar-width:thin}
+.native.compact .apps-section .filters button{padding:3px 7px}
 /* Settings: three tabs, one section open. Setup is first. */
 .settings-tabs{display:flex;gap:3px;margin:0 0 var(--space-3);padding:3px;border-radius:10px;background:#ffffff0a}
 .settings-tabs button{flex:1;min-width:0;padding:6px 4px;border-radius:8px;font-size:11px;color:#9aafb4}
