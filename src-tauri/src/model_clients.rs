@@ -107,6 +107,14 @@ impl KeyVendor {
             Self::Openrouter => "openrouter.ai",
         }
     }
+    /// Fixed models list. There is no base-URL override, same as the call endpoints.
+    pub fn models_endpoint(self) -> &'static str {
+        match self {
+            Self::Anthropic => "https://api.anthropic.com/v1/models",
+            Self::Openai => "https://api.openai.com/v1/models",
+            Self::Openrouter => "https://openrouter.ai/api/v1/models",
+        }
+    }
     /// OpenRouter is a router: the user must see the host and the upstream slug together.
     pub fn destination(self, model: &str) -> String {
         match self {
@@ -284,6 +292,116 @@ pub fn recipient(selection: &Selection) -> Result<Recipient, ModelError> {
             }
         ))),
     }
+}
+
+/// Guide is vision only. A signed-in CLI cannot take a screen, and this refusal does
+/// not fall through to a key or a local model.
+pub fn check_guide(selection: &Selection) -> Result<(), ModelError> {
+    check_supported(selection)?;
+    if matches!(selection.path, ModelPath::SignedInCli { .. }) {
+        return Err(ModelError::Unsupported(
+            "Guide does not use a signed-in CLI. Choose a local vision model or your own API key."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+pub const GUIDE_TEST_EDGE: u32 = 8;
+pub const TEST_MAX_TOKENS: u32 = 16;
+pub const STT_TEST_SAMPLES: usize = 16_000;
+
+/// One second of 16 kHz silence. The hosted STT test sends this and nothing from the microphone.
+pub fn stt_test_silence() -> Vec<i16> {
+    vec![0; STT_TEST_SAMPLES]
+}
+
+/// An 8×8 PNG generated in memory. Guide's test never captures the screen.
+pub fn synthetic_guide_png_base64() -> Result<String, ModelError> {
+    let mut rgba = vec![0u8; (GUIDE_TEST_EDGE * GUIDE_TEST_EDGE * 4) as usize];
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.copy_from_slice(&[32, 96, 160, 255]);
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, GUIDE_TEST_EDGE, GUIDE_TEST_EDGE);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| {
+            ModelError::Unavailable(format!("Could not build the Guide test image: {e}"))
+        })?;
+        writer.write_image_data(&rgba).map_err(|e| {
+            ModelError::Unavailable(format!("Could not build the Guide test image: {e}"))
+        })?;
+    }
+    Ok(base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        out,
+    ))
+}
+
+pub fn synthetic_guide_screen() -> Result<PermittedScreenContext, ModelError> {
+    PermittedScreenContext::new(
+        crate::os::PermittedCapture {
+            target: crate::os::CaptureTarget::Window(0),
+            app_id: "orbiter-synthetic".into(),
+            origin_x: 0,
+            origin_y: 0,
+            width: GUIDE_TEST_EDGE,
+            height: GUIDE_TEST_EDGE,
+        },
+        ImageMediaType::Png,
+        synthetic_guide_png_base64()?,
+    )
+}
+
+fn auth_headers(vendor: KeyVendor, key: String) -> Vec<(&'static str, String)> {
+    match vendor {
+        KeyVendor::Anthropic => vec![
+            ("x-api-key", key),
+            ("anthropic-version", "2023-06-01".into()),
+        ],
+        KeyVendor::Openai => vec![("authorization", format!("Bearer {key}"))],
+        KeyVendor::Openrouter => vec![
+            ("authorization", format!("Bearer {key}")),
+            ("x-title", "Tekt Orbiter".into()),
+        ],
+    }
+}
+
+/// One GET of this vendor's model list, using the keychain key. No retry, no other vendor.
+pub async fn list_models(edges: &Edges<'_>, vendor: KeyVendor) -> Result<Vec<String>, ModelError> {
+    let key = edges
+        .keys
+        .get(vendor)
+        .map_err(ModelError::Keychain)?
+        .filter(|key| !key.trim().is_empty())
+        .ok_or(ModelError::NoKey(vendor))?;
+    let reply = edges
+        .http
+        .get_json(vendor.models_endpoint(), auth_headers(vendor, key))
+        .await
+        .map_err(|e| {
+            ModelError::Unavailable(format!("{} could not be reached: {e}", vendor.host()))
+        })?;
+    let value = json_reply(&reply, vendor.name())?;
+    let Some(data) = value.get("data").and_then(serde_json::Value::as_array) else {
+        return Err(ModelError::BadResponse(format!(
+            "The model list from {} did not include data.",
+            vendor.name()
+        )));
+    };
+    let mut models = Vec::new();
+    for item in data {
+        let Some(id) = item.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
+            continue;
+        }
+        models.push(id.to_string());
+    }
+    Ok(models)
 }
 
 /// Whether the selected provider can be driven answer-only. No model integration is
@@ -1757,6 +1875,17 @@ impl Cli for SystemCli {
 pub struct InFlight(std::sync::Mutex<std::collections::HashMap<String, CancelToken>>);
 
 impl InFlight {
+    pub fn begin(&self, id: String, token: CancelToken) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, token);
+    }
+
+    pub fn end(&self, id: &str) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    }
+
     /// Stop always wins: cancel every in-flight model call without waiting for it to finish.
     pub fn cancel_all(&self) {
         for token in self.0.lock().unwrap_or_else(|e| e.into_inner()).values() {
@@ -1827,8 +1956,14 @@ pub fn model_key_present(vendor: KeyVendor) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn model_key_delete(vendor: KeyVendor) -> Result<(), String> {
-    OsKeychain::delete(vendor).map_err(|e| format!("The OS keychain refused the delete: {e}"))
+pub fn model_key_delete(
+    vendor: KeyVendor,
+    db: tauri::State<'_, crate::Database>,
+) -> Result<(), String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    crate::voice_settings::forget_vendor_key(&conn, vendor, |vendor| {
+        OsKeychain::delete(vendor).map_err(|e| format!("The OS keychain refused the delete: {e}"))
+    })
 }
 
 #[cfg(test)]
