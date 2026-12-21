@@ -15,6 +15,7 @@ export default defineConfig({
   root,
   base: './',
   publicDir: false,
+  define: { 'import.meta.env.HAS_SEARCH_PAGE': pages.includes('search.html') },
   build: {
     outDir,
     emptyOutDir: true,

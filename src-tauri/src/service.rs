@@ -2364,7 +2364,17 @@ fn search_chats(app: &AppHandle, query: &str, origin: Option<&str>) -> Reply {
         return error(500, "Orbiter could not reach its own storage.", origin);
     };
     match index::find(&db, &text, provider.as_deref(), kind.as_deref(), limit) {
-        Ok(matches) => {
+        Ok(mut matches) => {
+            // Link needs only the browser name. Keep profiles private and older rows unknown.
+            for item in &mut matches {
+                if let Some(id) = item["id"].as_str() {
+                    if let Ok(crate::source_browser::SourceRecord::Known { name, .. }) =
+                        crate::source_browser::read_item(&db, id)
+                    {
+                        item["sourceBrowser"] = serde_json::Value::String(name);
+                    }
+                }
+            }
             // `total` is the whole index, so the popup can say "Loading 1,240 chats…" without
             // waiting for those rows. A count that fails still returns the matches.
             let total = index::count(&db).unwrap_or(matches.len() as i64);
