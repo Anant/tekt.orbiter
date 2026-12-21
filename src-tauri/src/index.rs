@@ -1008,16 +1008,6 @@ mod tests {
         }
     }
 
-    fn query_plan(conn: &Connection, sql: &str) -> String {
-        let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        statement
-            .query_map([], |row| row.get::<_, String>(3))
-            .unwrap()
-            .map(|row| row.unwrap())
-            .collect::<Vec<_>>()
-            .join(" | ")
-    }
-
     /// First test: FTS5 has to be in the bundled SQLite `rusqlite` ships, or nothing below can run.
     #[test]
     fn fts5_is_compiled_into_the_bundled_sqlite() {
@@ -1493,6 +1483,16 @@ mod tests {
         }
     }
 
+    fn query_plan(conn: &Connection, sql: &str) -> String {
+        let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        statement
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
     #[test]
     fn bulk_import_does_not_scan_fts_for_each_new_row() {
         use std::time::Instant;
@@ -1510,7 +1510,7 @@ mod tests {
                     "url": format!("https://claude.ai/chat/seed-{index}"),
                     "note": "",
                     "pinned": false,
-                    "updated": index
+                    "updated": index + 1
                 })
             })
             .collect();
@@ -1542,8 +1542,7 @@ mod tests {
             .unwrap();
         assert_eq!(fts_after_missing, fts_before);
         assert_eq!(map_after_missing, fts_before);
-        // Shared macos-15-intel runners have taken 256–412ms for this loop. 2000ms still
-        // fails an O(n²) FTS scan, and the query plan above is the actual non-scan check.
+        // macOS Intel CI has taken 389ms for this loop. 2000ms still fails an O(n²) FTS scan.
         assert!(
             missing_ms < 2_000,
             "dropping 2000 ids that are not in the FTS map took {missing_ms}ms"
@@ -1559,7 +1558,7 @@ mod tests {
                     "url": format!("https://claude.ai/chat/bulk-{index}"),
                     "note": "",
                     "pinned": false,
-                    "updated": index
+                    "updated": index + 1
                 })
             })
             .collect();
