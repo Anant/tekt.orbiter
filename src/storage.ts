@@ -7,10 +7,9 @@ import { keptDefaultBrowser, keptProviderBrowsers } from './default-browser.mjs'
 import { keptConsent } from './voice-ui.mjs';
 import { keptReleaseChannel } from './updates.mjs';
 import { PORTS, canonical, previewCaption, sourceCaption, stickBackend, watchChanges } from './workspace.mjs';
-import type { ModelSettings, Selection, SttEngine, VoiceSettings } from './settings/voice-contract';
+import { defaultVoiceSettings as defaultVoice, sanitizeSttSettings, type ModelSettings, type Selection, type VoiceSettings } from './settings/voice-contract.ts';
 export type Data = { items: Item[]; settings: Settings };
 const fresh = appSettings(undefined);
-const defaultVoice = (): VoiceSettings => ({ enabled: false, consent: null, dictation: false, guide: false, stt: { engine: 'none', local_model: 'moonshine-tiny-en', language: 'en', confirmed_recipient: null } });
 const defaultModels = (): ModelSettings => ({ intent: null, guide: null });
 export const emptyData: Data = { items: [], settings: { grok: fresh.grok, compact: false, robot: true, insertDraft: false, microphoneConsent: 'unset', apps: fresh.apps, defaultApp: '', pillPlace: 'cursor', chatSort: 'recent', defaultBrowser: '', providerBrowsers: {}, voice: defaultVoice(), models: defaultModels() } };
 function keptText(raw: unknown, max: number): string | null {
@@ -29,14 +28,7 @@ function keptVoice(raw: unknown): VoiceSettings {
   next.guide = value.guide === true;
   const consent = value.consent && typeof value.consent === 'object' ? value.consent as Record<string, unknown> : null;
   if (consent && Number.isInteger(consent.version) && (consent.version as number) > 0 && (consent.version as number) <= 0xffff_ffff && Number.isInteger(consent.at) && (consent.at as number) > 0) next.consent = { version: consent.version as number, at: consent.at as number };
-  const stt = value.stt && typeof value.stt === 'object' ? value.stt as Record<string, unknown> : null;
-  if (stt) {
-    next.stt.engine = (['none', 'local', 'openai'] as SttEngine[]).includes(stt.engine as SttEngine) ? stt.engine as SttEngine : 'none';
-    next.stt.local_model = stt.local_model === 'parakeet-tdt-0.6b' ? 'parakeet-tdt-0.6b' : 'moonshine-tiny-en';
-    const language = keptText(stt.language, 16);
-    if (language && /^[A-Za-z0-9_-]+$/.test(language)) next.stt.language = language;
-    next.stt.confirmed_recipient = keptText(stt.confirmed_recipient, 200);
-  }
+  next.stt = sanitizeSttSettings(value.stt);
   return next;
 }
 function keptSelection(raw: unknown): Selection | null {

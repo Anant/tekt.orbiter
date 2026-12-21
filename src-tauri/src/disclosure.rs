@@ -113,6 +113,16 @@ pub fn lines(
     if let Some(where_) = models.intent.as_ref().and_then(selection_where) {
         out.push(line(Feature::Commands, "Text", where_));
     }
+    if voice.stt.engine == SttEngine::OpenRouter {
+        out.push(line(
+            Feature::Voice,
+            "Audio",
+            format!(
+                "OpenRouter ({})",
+                KeyVendor::Openrouter.destination(&voice.stt.openrouter_model)
+            ),
+        ));
+    }
     if voice.stt.engine == SttEngine::OpenAi {
         out.push(line(
             Feature::Voice,
@@ -153,9 +163,7 @@ mod tests {
             guide: true,
             stt: SttSettings {
                 engine: SttEngine::OpenAi,
-                local_model: "moonshine-tiny-en".into(),
-                language: "en".into(),
-                confirmed_recipient: None,
+                ..SttSettings::default()
             },
         }
     }
