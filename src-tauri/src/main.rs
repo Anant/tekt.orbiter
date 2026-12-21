@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assist;
 mod browsers;
 mod claude_desktop;
 mod clients;
@@ -7,17 +8,20 @@ mod index;
 mod install_page;
 mod link_browser;
 mod mcp;
+mod os;
 mod paths;
 mod providers;
 mod renames;
 mod screen;
 mod service;
+mod session;
 mod source_browser;
 mod store;
 mod terminal;
 mod update_manifest;
 #[cfg(test)]
 mod version;
+mod voice;
 mod workspace_api;
 
 use rusqlite::Connection;
