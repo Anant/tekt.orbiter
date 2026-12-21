@@ -63,6 +63,11 @@ GitHub issue #214 (`W7-1.1`). This file is our reading of it, and a record of ho
 ## Verified
 
 - `cargo test` on Linux: the new `os::pcm` and `os::windows::audio` tests pass.
+  (`terminal::tests::linux_adapters_put_folder_in_its_own_argument` fails in a container with xterm
+  installed, on `dev` without this change too.)
+- `cargo deny check`: advisories, bans, licences and sources ok; cpal adds duplicate-version
+  warnings only (`multiple-versions = "warn"`).
+- `pnpm build && pnpm test`: pass.
 - The `os/` tree type-checks and is clippy-clean for `x86_64-pc-windows-msvc`,
   `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu` (the tree linked into a scratch crate with
   cpal; a full cross-build of the app stops at `ring`'s C build, which needs MSVC).
