@@ -105,7 +105,7 @@ Owner-gated for external store submissions and signing certificates:
 ### Wave 6 — Orbits shared spaces, cloud sync & archive (v0.5 – v0.6)
 
 - **v0.5 Shared Spaces & Sync:** `#14`, `#16`, `#15`, `#39`, `#52`, `#53`, `#58`, `#59`, `#60`, `#61`, `#63` (all `clarify` — require `shared-vs-overlay` and server decisions before coding).
-- **v0.6 Archive:** `#62` (requires explicit reversal/consent ADR for Principle 2).
+- **v0.6 Archive:** `#62` (indexing decided in `.knowledge/content.indexing.md`: L0 in Phase 1; L1/L2 deferred to v0.6 as opt-in. Archive target and capture mechanism still open. #211 FTS5 search uses the L0 boundary).
 - **Parked / Deferred:** `#17` (declarative robot genome, after `#113`), `#36` (local area scanning), `#50` (Linkwarden sync).
 
 ### Proposed — Wave P "Parity v2": threads, projects, bots, messages, named artifacts (#158)
@@ -113,7 +113,7 @@ Owner-gated for external store submissions and signing certificates:
 > **Proposed, not scheduled.** From the #158 competitive review (AI Chat Keeper, ContextWizard, AI Chat
 > Backup, MoveChat) and an open-source survey. Plan: [`docs/planning/158-phase1-parity-roadmap.md`](docs/planning/158-phase1-parity-roadmap.md);
 > landscape and specs: [`docs/planning/158-phase2-landscape-and-specs.md`](docs/planning/158-phase2-landscape-and-specs.md).
-> Messages and artifacts are split into T0 index / T1 counts / T2 content; T2 stays behind #62 (principle 2).
+> Messages and artifacts are split into T0 index / T1 counts / T2 content; T2 stays behind #62 (principle 2). Phase 1 indexes L0 only; L1/L2 are deferred to v0.6 — `.knowledge/content.indexing.md` (#206).
 
 | Proposal | Type | Track | Spec |
 | --- | --- | --- | --- |
@@ -236,7 +236,7 @@ Goal: everything a person has organised can be archived to storage they control.
 
 | Item | Issue | Type | Notes |
 | --- | --- | --- | --- |
-| Content capture and archive: decision record | [#62](https://github.com/Anant/tekt.orbiter/issues/62) | CLARIFY | Reverses "never message content" in today's principles; needs an explicit decision, consent model and storage target. The browsable map of what has been captured is part of this decision, after the index is shared and synced |
+| Content capture and archive: decision record | [#62](https://github.com/Anant/tekt.orbiter/issues/62) | CLARIFY | Indexing is decided in `.knowledge/content.indexing.md` (#206): L0 in Phase 1; L1/L2 deferred to v0.6 as opt-in, not ruled out. Archive target, capture mechanism and the browsable map stay open on #62. #211 FTS5 search depends on the L0 boundary. |
 
 ## Parked / outside this repository
 

@@ -47,10 +47,20 @@ test('blank strings count as absent', () => {
 test('the generated Tauri config signs through the Windows script and invents no account', () => {
   const dir = mkdtempSync(join(tmpdir(), 'orbit-sign-'));
   const path = join(dir, 'tauri.windows-signing.conf.json');
-  writeSigningConfig(path, '/tmp/sign-windows.ps1');
+  const script = '/tmp/Orbiter Sign/sign-windows.ps1';
+  writeSigningConfig(path, script);
   const conf = JSON.parse(readFileSync(path, 'utf8'));
-  assert.equal(conf.bundle.windows.signCommand, signCommand('/tmp/sign-windows.ps1'));
-  assert.match(conf.bundle.windows.signCommand, /sign-windows\.ps1" %1$/);
+  assert.deepEqual(conf.bundle.windows.signCommand, signCommand(script));
+  assert.equal(conf.bundle.windows.signCommand.cmd, 'pwsh');
+  assert.deepEqual(conf.bundle.windows.signCommand.args, [
+    '-NoProfile',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    script,
+    '%1',
+  ]);
+  assert.equal(conf.bundle.windows.signCommand.args[4].includes('"'), false);
   const text = readFileSync(path, 'utf8');
   for (const key of [...LOGIN_KEYS, ...ACCOUNT_KEYS]) {
     assert.equal(text.includes(filled[key]), false, key);
@@ -109,6 +119,10 @@ test('the Windows sign script refuses a missing file and names the empty variabl
   const verify = readFileSync(new URL('../scripts/verify-windows-authenticode.ps1', import.meta.url), 'utf8');
   assert.match(verify, /Authenticode status is/);
   assert.match(verify, /updater \.sig/);
+  assert.match(verify, /bundle\/nsis/);
+  assert.match(verify, /bundle\/msi/);
+  assert.doesNotMatch(verify, /orbit\.exe/);
+  assert.doesNotMatch(verify, /target\/release'/);
 });
 
 test('configure writes GitHub output for the unsigned path', async () => {

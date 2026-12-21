@@ -128,7 +128,9 @@ Do this after section 2, before telling anyone the Windows download is signed.
    Signing** or **Require a complete Artifact Signing configuration**.
 3. Download the `windows-signed-installer` artifact. It contains the NSIS `.exe`, the
    MSI, and the updater `.sig` files.
-4. On Windows, check Authenticode:
+4. On Windows, check Authenticode on the NSIS and MSI installers. Do not use
+   `target/release/orbit.exe` for this check: Tauri restores that file unsigned
+   after bundling.
 
    ```powershell
    Get-AuthenticodeSignature .\Orbiter_*_x64-setup.exe | Format-List Status, StatusMessage, SignerCertificate

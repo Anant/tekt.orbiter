@@ -37,6 +37,8 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   `freefall-gate` and `freefall-lines` if Phase 1B reuses them. Settings → About
   shows the attribution. `cargo-deny` runs in CI. Audio and speech-to-text stay
   built fresh, with no opendive attribution unless code is copied later.
+  Native desktop installers (NSIS, MSI, DMG, AppImage, deb) carry `LICENSE`,
+  `NOTICE`, and `THIRD_PARTY_LICENSES/` through Tauri `bundle.resources`.
 
 - **Chrome and Edge store packages for Orbiter Link** ([#100](https://github.com/Anant/tekt.orbiter/issues/100), [#101](https://github.com/Anant/tekt.orbiter/issues/101), [#89](https://github.com/Anant/tekt.orbiter/issues/89), [#114](https://github.com/Anant/tekt.orbiter/issues/114)).
   `pnpm package:extension` writes `orbiter-link-chrome-v<version>.zip` and

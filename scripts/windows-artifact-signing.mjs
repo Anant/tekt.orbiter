@@ -42,9 +42,15 @@ export function signingPlan(env = process.env) {
   };
 }
 
+// Tauri splits a string signCommand on spaces and does not strip quotes, so a
+// quoted -File path arrives at PowerShell with the quote characters still in it.
+// The object form keeps the script path as one argument, spaces included.
 export function signCommand(scriptPath) {
   const path = String(scriptPath).replaceAll('\\', '/');
-  return `pwsh -NoProfile -ExecutionPolicy Bypass -File "${path}" %1`;
+  return {
+    cmd: 'pwsh',
+    args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path, '%1'],
+  };
 }
 
 export function writeSigningConfig(path, scriptPath) {

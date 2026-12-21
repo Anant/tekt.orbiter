@@ -54,7 +54,9 @@ The index is stepped, and each step is a separate decision:
   user turned on, principle 1).
 
 L1 and L2 live in their own table and full-text index so either can be deleted whole without
-touching L0. See the #62 decision record (#206).
+touching L0. See the #62 decision record in [content.indexing.md](content.indexing.md)
+(#206). That record is the L0 metadata boundary [#211](https://github.com/Anant/tekt.orbiter/issues/211)
+FTS5 search depends on.
 
 Orbiter does **not persist, log or sync transient audio, transcripts or screen frames.** Audio and
 frames exist in memory only for as long as the request that needs them; the recognised text of a
@@ -78,6 +80,7 @@ A provider link only opens for whoever owns that session, so sharing an entry gr
 
 *Decided:* 2026-12-20, Rahul (#205, #206): "progressively… chat titles, names, urls, then text of
 requests/replies, then compacted chat". L0 in Phase 1; L1/L2 deferred to v0.6 as opt-in.
+The written record is [content.indexing.md](content.indexing.md) (#62).
 *Rules out:* message text in Phase 1; L1/L2 mixed into the L0 tables; L1 turned on for all
 providers at once; storing audio, transcripts or screen frames; a voice-query history.
 
