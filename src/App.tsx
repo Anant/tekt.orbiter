@@ -25,6 +25,7 @@ import BrowserMark from './browser-mark';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, watchWorkspace, type Data } from './storage';
 import Preferences from './Preferences';
 import { consentOf, useVoice, VoiceRig } from './VoiceChrome';
+import { watchVoiceWorkspace } from './settings/voice-preview';
 import { APP_CHECK_MS, APP_VERSION, UPDATE_INTERVAL_MS, UpdateFeedError, UpdateTimeoutError, explicitUpdateFailure, extensionOffer, fetchUpdateManifest, isUpdateTimeout, releaseChannel, timeoutMessage, updateEndpoint, updateFailure, withTimeout } from './updates.mjs';
 import type { Item } from './types';
 
@@ -69,6 +70,7 @@ export default function App() {
   const [query,setQuery]=useState('');
   const [launchPrompt,setLaunchPrompt]=useState('');
   const [filter,setFilter]=useState('all');
+  const voiceProvider=useRef<string|null>(null);
   const [scope,setScope]=useState<'all'|'chat'|'project'|'bot'>('all');
   const [expanded,setExpanded]=useState(false);
   // Escape closes the panel first and leaves the pill up; the next press sets `pillHidden`.
@@ -138,6 +140,7 @@ export default function App() {
   /** Entries deleted here since the last successful save; everything else in storage is kept. */
   const removedIds=useRef<string[]>([]);
   const dataRef=useRef(data); dataRef.current=data;
+  const openVoiceUrl=useRef<(url:string)=>void>(()=>{});
   const capsRef=useRef(caps); capsRef.current=caps;
   const hostOs=()=>capsRef.current?.os??(mac?'macos':/Win/i.test(navigator.platform||'')?'windows':'linux');
   const readyRef=useRef(ready); readyRef.current=ready;
@@ -194,6 +197,10 @@ export default function App() {
     target?.scrollIntoView({block:'nearest'});
   },[menu?.id,menu?.openIn]);
   useEffect(()=>{loadData().then(value=>{setData(value);setReady(true);}).catch(()=>{setLoadingError(true);setNotice('Could not read saved data. Reload to try again; saving is paused.');});},[]);
+  useEffect(()=>watchVoiceWorkspace((voice,models)=>setData(current=>{
+    if(JSON.stringify(current.settings.voice)===JSON.stringify(voice)&&JSON.stringify(current.settings.models)===JSON.stringify(models))return current;
+    return {...current,settings:{...current.settings,voice,models}};
+  })),[]);
   useEffect(()=>{
     if(!ready)return;
     return watchWorkspace(change=>{
@@ -584,7 +591,19 @@ export default function App() {
   useEffect(()=>{
     if(!native)return;
     const subscription=listen('open-launcher',()=>{setExpanded(true);setView('find');setScope('all');setProject(null);setTimeout(()=>focusFilter(searchRef.current),60);});
-    return()=>{void subscription.then(unlisten=>unlisten());};
+    const found=listen<{query?:string;provider?:string|null}>('voice-find',event=>{
+      const provider=event.payload.provider||null;
+      voiceProvider.current=provider;
+      setQuery(event.payload.query||'');
+      setFilter(provider||'all');
+      setScope('all');setExpanded(true);setProject(null);setView('find');
+      setTimeout(()=>focusFilter(searchRef.current),60);
+    });
+    const opened=listen<{url?:string}>('voice-open',event=>{
+      const url=event.payload.url||'';
+      if(url)openVoiceUrl.current(url);
+    });
+    return()=>{void subscription.then(unlisten=>unlisten());void found.then(unlisten=>unlisten());void opened.then(unlisten=>unlisten());};
   },[]);
   useEffect(()=>{
     if(!native)return;
@@ -784,9 +803,19 @@ export default function App() {
     const timer=window.setTimeout(()=>focusFilter(searchRef.current),0);
     return()=>window.clearTimeout(timer);
   },[expanded,view,project,modal,remove]);
+  const filterSeen=useRef(new Set<string>());
   useEffect(()=>{
-    if(filter==='all')return;
-    if(!filterApps(data.settings, data.items).some(provider=>provider.id===filter))setFilter('all');
+    const visible=new Set(filterApps(data.settings, data.items).map(provider=>provider.id));
+    if(filter!=='all'&&!visible.has(filter)){
+      // A voice search may name a provider that is off and has no rows. Keep that
+      // filter until a later deletion removes the last row that put it in the list.
+      const keepVoice=voiceProvider.current===filter&&!filterSeen.current.has(filter);
+      if(!keepVoice){
+        if(voiceProvider.current===filter)voiceProvider.current=null;
+        setFilter('all');
+      }
+    }
+    filterSeen.current=visible;
   },[filter,data.settings,data.items]);
   const openChosen=async(url:string,browser:string)=>{
     // The saved name is launched every time. Detection runs then, so a browser
@@ -829,6 +858,14 @@ export default function App() {
     if(!opened)return;
     updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
     if(decision.report)setNotice(decision.report);
+  };
+  openVoiceUrl.current=(url)=>{
+    const item=dataRef.current.items.find(row=>row.url===url);
+    void (async()=>{
+      if(await openLink(url,item?.provider||'') && item && item.type!=='project'){
+        updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
+      }
+    })();
   };
   const launchPrimed=async(provider:{id:string;url:string})=>{
     const decision=decidePrime({provider:provider.id,url:provider.url,prompt:launchPrompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});

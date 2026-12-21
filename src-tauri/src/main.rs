@@ -1107,6 +1107,10 @@ fn desktop() {
             app.manage(Database(Mutex::new(db)));
 
             let voice = voice_host::VoiceHost::new();
+            voice.set_store_paths(
+                data_path.join("orbit.sqlite"),
+                data_path.join("models").join("stt"),
+            );
             {
                 let state: State<Database> = app.state();
                 let consent = state.0.lock().ok().and_then(|db| {
@@ -1117,6 +1121,7 @@ fn desktop() {
                 voice.load_consent(consent.as_deref());
             }
             app.manage(voice);
+            voice_host::refresh_from_store(app.handle());
 
             // The extension can only reach Orbiter while it is running; a failure here must not stop
             // the window from opening, so it is reported and the service is simply absent.

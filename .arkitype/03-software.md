@@ -122,8 +122,11 @@ commands:
 
 # Phase 1A local STT for #216: sherpa-onnx behind cargo feature stt-local.
 # Rahul's lock supersedes the earlier whisper-rs pick from #272.
-# voice::Transcriber (&[i16]) stays the only STT trait. L0 select_transcriber
-# returns the missing/unconfigured engine. No silent fallback between engines.
+# voice::Transcriber (&[i16]) stays the only STT trait. select_transcriber returns
+# exactly the saved engine: none, SherpaStt for an installed local model, or
+# OpenAiStt with the keychain key and a confirmed recipient. A missing model,
+# a build without stt-local, a missing key, or an unconfirmed recipient fails
+# loudly. No silent fallback between engines.
 # Hosted STT is OpenAI gpt-transcribe with the user's own key only.
 # See research/local-stt.md.
 

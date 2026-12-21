@@ -25,7 +25,7 @@ fn jobs() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
     &JOBS
 }
 
-fn models_root(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn models_root(app: &AppHandle) -> Result<PathBuf, String> {
     let data = app
         .path()
         .app_data_dir()
@@ -92,7 +92,9 @@ pub async fn stt_model_download(app: AppHandle, id: String) -> Result<SttModelSt
     .await
     .map_err(|e| format!("download of {id} stopped: {e}"));
     finish_download(&id, &cancel_for_finish);
-    result?
+    let status = result??;
+    crate::voice_host::refresh_from_store(&app);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -113,7 +115,9 @@ pub async fn stt_model_remove(app: AppHandle, id: String) -> Result<SttModelStat
         tauri::async_runtime::spawn_blocking(move || models::remove_model(&root, &task_id))
             .await
             .map_err(|e| format!("remove of {id} stopped: {e}"))?;
-    result
+    let status = result?;
+    crate::voice_host::refresh_from_store(&app);
+    Ok(status)
 }
 
 #[cfg(test)]

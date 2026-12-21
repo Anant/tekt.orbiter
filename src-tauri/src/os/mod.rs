@@ -157,6 +157,20 @@ pub fn report() -> Capabilities {
         .unwrap_or_else(other_os)
 }
 
+/// The focused window, when this build has a reader. `None` is not a guess at the target.
+pub fn focus() -> Option<Box<dyn Focus>> {
+    windows::focus()
+        .or_else(|| linux::focus(linux::Session::current()))
+        .or_else(macos::focus)
+}
+
+/// Text insertion for this build. `None` means dictation cannot type, and it does not paste.
+pub fn text_input() -> Option<Box<dyn TextInput>> {
+    windows::text_input()
+        .or_else(|| linux::text_input(linux::Session::current()))
+        .or_else(macos::text_input)
+}
+
 /// The kill switch for this build. A platform whose adapter cannot arm still returns a switch
 /// that refuses, and stop then comes from the indicator.
 pub fn kill_switch() -> Box<dyn KillSwitch> {
