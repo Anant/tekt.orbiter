@@ -10,7 +10,7 @@ use crate::model_clients::{
     CancelToken, Edges, KeyVendor, ModelError, ModelErrorDto, MultimodalRequest, OsKeychain,
     ReqwestHttp, Selection, SystemCli, TextRequest, TEST_MAX_TOKENS,
 };
-use crate::stt::{openai, HostedStt};
+use crate::stt::{select_hosted, HostedStt};
 use crate::voice_settings::{self, ModelSettings, SttEngine, VoiceSettings, STT_OPENAI_RECIPIENT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -152,7 +152,17 @@ fn confirmed_selection(selection: &Selection) -> Result<model_clients::Recipient
     Ok(recipient)
 }
 
-fn stt_recipient() -> model_clients::Recipient {
+fn stt_recipient(stt: &voice_settings::SttSettings) -> model_clients::Recipient {
+    if stt.engine == SttEngine::OpenRouter {
+        return model_clients::Recipient {
+            id: stt.router_recipient(),
+            name: "OpenRouter API with your key".into(),
+            destination: KeyVendor::Openrouter.destination(&stt.openrouter_model),
+            billing: model_clients::Billing::OwnApiKey,
+            billing_note: "Billed by OpenRouter to your stored API key.".into(),
+            model: Some(stt.openrouter_model.clone()),
+        };
+    }
     model_clients::Recipient {
         id: STT_OPENAI_RECIPIENT.into(),
         name: "OpenAI API with your key".into(),
@@ -249,8 +259,9 @@ pub async fn run_model_test(
                     "Voice needs your consent before a speech-to-text test.".into(),
                 ));
             }
-            match voice.stt.engine {
-                SttEngine::OpenAi => {}
+            let vendor = match voice.stt.engine {
+                SttEngine::OpenAi => KeyVendor::Openai,
+                SttEngine::OpenRouter => KeyVendor::Openrouter,
                 SttEngine::Local => return Err(ModelError::Unsupported(
                     "Speech-to-text is set to a local model. The hosted test is not a substitute."
                         .into(),
@@ -260,17 +271,17 @@ pub async fn run_model_test(
                         "No speech-to-text engine is selected.".into(),
                     ))
                 }
-            }
-            let recipient = stt_recipient();
-            if voice.stt.confirmed_recipient.as_deref() != Some(STT_OPENAI_RECIPIENT) {
+            };
+            let recipient = stt_recipient(&voice.stt);
+            if voice.stt.confirmed_recipient.as_deref() != Some(recipient.id.as_str()) {
                 return Err(ModelError::RecipientNotConfirmed(Box::new(recipient)));
             }
             let key = edges
                 .keys
-                .get(KeyVendor::Openai)
+                .get(vendor)
                 .map_err(ModelError::Keychain)?
                 .filter(|key| !key.trim().is_empty())
-                .ok_or(ModelError::NoKey(KeyVendor::Openai))?;
+                .ok_or(ModelError::NoKey(vendor))?;
             let _ = key;
             // One second of silence. The HostedStt seam owns the provider request; a failure
             // is returned and is not retried on a local engine.
@@ -302,10 +313,17 @@ pub async fn model_test(
         load_pair(&db).map_err(|e| ModelErrorDto::from(ModelError::Unavailable(e)))?;
     let token = CancelToken::default();
     let _tracked = track_test(&inflight, token.clone());
-    let hosted = openai::hosted();
-    run_model_test(kind, &voice, &models, &real_edges(), &hosted, &token)
-        .await
-        .map_err(Into::into)
+    let hosted = select_hosted(&voice.stt, crate::stt::upload_guard(&db, &voice));
+    run_model_test(
+        kind,
+        &voice,
+        &models,
+        &real_edges(),
+        hosted.as_ref(),
+        &token,
+    )
+    .await
+    .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -487,9 +505,8 @@ mod tests {
             guide: false,
             stt: SttSettings {
                 engine: SttEngine::OpenAi,
-                local_model: "moonshine-tiny-en".into(),
-                language: "en".into(),
                 confirmed_recipient: Some(STT_OPENAI_RECIPIENT.into()),
+                ..SttSettings::default()
             },
         }
     }
@@ -868,5 +885,141 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(hosted.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn locked_openrouter_recording_rechecks_persisted_sharing_before_upload() {
+        use crate::voice::Transcriber;
+        use std::sync::Arc;
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        crate::store::migrate(&conn).unwrap();
+        let mut voice = voice_settings::set_consent(&conn, true, 1).unwrap();
+        voice.enabled = true;
+        voice.stt.engine = SttEngine::OpenRouter;
+        voice.stt.confirmed_recipient = Some(voice.stt.router_recipient());
+        let voice =
+            voice_settings::save_voice(&conn, &serde_json::to_value(voice).unwrap()).unwrap();
+        let db = crate::Database(Arc::new(Mutex::new(conn)));
+        let fake = Arc::new(Fake::with_key(KeyVendor::Openrouter, "stored"));
+        *fake.http_reply.lock().unwrap() = Some((200, serde_json::json!({"text":"accepted"})));
+        let hosted = crate::stt::openrouter::OpenRouterStt {
+            settings: voice.stt.clone(),
+            guard: crate::stt::upload_guard(&db, &voice),
+            keys: fake.clone(),
+            http: fake.clone(),
+        };
+        assert!(
+            (hosted.guard)(),
+            "the initial confirmation should allow upload"
+        );
+        let mut withdrawn = voice.clone();
+        withdrawn.stt.confirmed_recipient = None;
+        voice_settings::save_voice(
+            &db.0.lock().unwrap(),
+            &serde_json::to_value(withdrawn).unwrap(),
+        )
+        .unwrap();
+        let cancel = crate::session::CancelToken::new();
+        let err = hosted.transcribe(&[1, 2], &cancel).unwrap_err();
+        assert!(
+            matches!(err, crate::voice::SttError::Engine(message) if message.contains("permission changed"))
+        );
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+        voice_settings::set_consent(&db.0.lock().unwrap(), false, 2).unwrap();
+        assert!(hosted.transcribe(&[1, 2], &cancel).is_err());
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn openrouter_accepts_seventy_second_locked_recording() {
+        use crate::voice::Transcriber;
+        use std::sync::Arc;
+        let fake = Arc::new(Fake::with_key(KeyVendor::Openrouter, "stored"));
+        *fake.http_reply.lock().unwrap() = Some((200, serde_json::json!({"text":"accepted"})));
+        let mut settings = SttSettings {
+            engine: SttEngine::OpenRouter,
+            ..Default::default()
+        };
+        settings.confirmed_recipient = Some(settings.router_recipient());
+        let hosted = crate::stt::openrouter::OpenRouterStt {
+            settings,
+            guard: Arc::new(|| true),
+            keys: fake.clone(),
+            http: fake.clone(),
+        };
+        assert_eq!(
+            hosted
+                .transcribe(&vec![1; 70 * 16000], &crate::session::CancelToken::new())
+                .unwrap(),
+            "accepted"
+        );
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn openrouter_stt_test_posts_only_confirmed_wav_with_keychain_key() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use std::sync::Arc;
+        let fake = Arc::new(Fake::with_key(KeyVendor::Openrouter, "stored"));
+        let mut voice = consented_voice();
+        voice.stt.engine = SttEngine::OpenRouter;
+        voice.stt.openrouter_model = "deepgram/nova-3".into();
+        let mut hosted = crate::stt::openrouter::OpenRouterStt {
+            settings: voice.stt.clone(),
+            guard: Arc::new(|| true),
+            keys: fake.clone(),
+            http: fake.clone(),
+        };
+        assert!(hosted.test_call().is_err());
+        assert_eq!(fake.key_reads.load(Ordering::SeqCst), 0);
+        voice.stt.confirmed_recipient = Some(voice.stt.router_recipient());
+        hosted.settings = voice.stt.clone();
+        *fake.http_reply.lock().unwrap() = Some((200, serde_json::json!({"text": "hello"})));
+        let result = run_model_test(
+            ModelTestKind::Stt,
+            &voice,
+            &ModelSettings::default(),
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.recipient, voice.stt.router_recipient());
+        assert_eq!(
+            crate::disclosure::lines(&voice, &ModelSettings::default()).unwrap()[0].line,
+            "Audio → OpenRouter (openrouter.ai -> deepgram/nova-3)"
+        );
+        {
+            let posts = fake.posted.lock().unwrap();
+            let (url, headers, body) = &posts[0];
+            assert_eq!(url, "https://openrouter.ai/api/v1/audio/transcriptions");
+            assert_eq!(headers, &[("authorization", "Bearer stored".to_string())]);
+            assert_eq!(body["model"], "deepgram/nova-3");
+            assert_eq!(body["language"], "en");
+            assert_eq!(body["input_audio"]["format"], "wav");
+            let wav = STANDARD
+                .decode(body["input_audio"]["data"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(&wav[..4], b"RIFF");
+            assert_eq!(wav.len(), 32044);
+            assert!(wav[44..].iter().all(|x| *x == 0));
+        }
+        for status in [400, 401, 402, 429, 503] {
+            *fake.http_reply.lock().unwrap() =
+                Some((status, serde_json::json!({"error":"stored"})));
+            let err = hosted.test_call().unwrap_err();
+            assert!(err.contains(&status.to_string()) && !err.contains("stored"));
+        }
+        *fake.http_reply.lock().unwrap() = None;
+        assert!(hosted.test_call().is_err());
+        fake.keys.lock().unwrap().clear();
+        std::env::set_var("OPENROUTER_API_KEY", "unused");
+        let result = hosted.test_call();
+        std::env::remove_var("OPENROUTER_API_KEY");
+        assert!(result.unwrap_err().contains("key"));
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 7);
     }
 }

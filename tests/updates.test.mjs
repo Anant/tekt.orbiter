@@ -1017,7 +1017,7 @@ test('the dev updater feed never writes the stable updater release or Latest', (
   assert.match(workflow, /cancel-in-progress: true/);
   assert.match(workflow, /--prerelease/);
   assert.match(workflow, /--latest=false/);
-  assert.match(workflow, /tagName: dev-staging/);
+  assert.doesNotMatch(workflow, /^\s*(tagName|releaseId|GITHUB_TOKEN):/m);
   assert.match(workflow, /publish-dev-updater-feed\.mjs/);
   assert.match(workflow, /dev-release-gate\.mjs/);
   assert.match(workflow, /stage-dev-release-assets\.mjs/);

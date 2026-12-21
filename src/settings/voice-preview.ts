@@ -3,12 +3,12 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
   validModel, createVoiceContractMock, recipientId, sanitizeModelSettings, sanitizeSelection, sanitizeVoiceSettings,
-  STT_OPENAI_RECIPIENT, type KeyVendor, type LocalSttModel, type ModelSettings, type Selection,
+  type KeyVendor, type LocalSttModel, type ModelSettings, type Selection,
   type VoiceCommand, type VoiceContractMock, type VoiceSettings,
 } from './voice-contract';
 
 export const vendors = { anthropic: 'Anthropic', openai: 'OpenAI', openrouter: 'OpenRouter' };
-export const engines = { none: 'Off', local: 'This device', openai: 'OpenAI (with my key)' };
+export const engines = { none: 'Off', local: 'This device', openai: 'OpenAI (with my key)', openrouter: 'OpenRouter (with my key)' };
 
 export type Choice = { label: string; recipient: string; vision: boolean; selection: Selection };
 const nonChat = /(?:^|[-_/:.])(?:whisper|tts|embeddings?|moderation|dall-e|gpt-image|transcribe|realtime|sora|babbage|davinci)(?=$|[-_/:.])|:batch(?:$|:)/i;
@@ -187,6 +187,7 @@ function createMockPreview(mock: VoiceContractMock) {
 
   function disclosure_lines() {
     const lines: string[] = [];
+    if (mock.voice.stt.engine === 'openrouter') lines.push('Audio → OpenRouter (openrouter.ai -> ' + mock.voice.stt.openrouter_model + ')');
     if (mock.voice.stt.engine === 'openai') lines.push('Audio → OpenAI');
     if (selected.intent && selected.intent.selection.path.kind !== 'local_model') lines.push('Voice commands → ' + selected.intent.recipient);
     if (selected.guide && selected.guide.selection.path.kind !== 'local_model') lines.push('Screenshots → ' + selected.guide.recipient);
@@ -217,7 +218,10 @@ function createMockPreview(mock: VoiceContractMock) {
   async function consent(granted: boolean) {
     await mock.invoke('voice_consent_set', { granted });
     if (!granted) input = { ...input, push: false };
-    await save(granted ? { enabled: true } : { enabled: false, guide: false, dictation: false });
+    await save(granted ? { enabled: true } : {
+      enabled: false, guide: false, dictation: false,
+      stt: { ...mock.voice.stt, engine: 'none', confirmed_recipient: null },
+    });
   }
   async function select(task: Task, choice: Choice | null) {
     if (choice && (!tools.options.includes(choice) || (task === 'guide' && !allowsGuide(choice)))) return;
@@ -249,7 +253,10 @@ function createMockPreview(mock: VoiceContractMock) {
     publish();
   }
   function setKey(vendor: KeyVendor, secret: string | null) {
-    if (secret === null) keys.delete(vendor);
+    if (secret === null) {
+      keys.delete(vendor);
+      if (mock.voice.stt.engine === vendor) mock.voice.stt.confirmed_recipient = null;
+    }
     else if (secret.trim()) keys.add(vendor);
     keyRevision++;
     publish();
@@ -459,6 +466,7 @@ function createNativePreview() {
   async function setKey(vendor: KeyVendor, secret: string | null) {
     if (secret === null) {
       await invoke('model_key_delete', { vendor });
+      if (voice.stt.engine === vendor) voice = { ...voice, stt: { ...voice.stt, confirmed_recipient: null } };
       // Mirror the backend before committing settings back to the workspace.
       const next = { ...models };
       for (const task of ['intent', 'guide'] as const) {
