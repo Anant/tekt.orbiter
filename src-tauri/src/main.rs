@@ -25,6 +25,7 @@ mod update_manifest;
 #[cfg(test)]
 mod version;
 mod voice;
+mod voice_host;
 mod workspace_api;
 
 use os::Hotkey;
@@ -345,14 +346,23 @@ fn load_data(db: State<Database>) -> Result<String, String> {
 /// chat could reappear without the project it belonged to. Entries in storage that the window
 /// neither sent nor says it removed are therefore kept.
 #[tauri::command]
-fn save_data(json: String, removed: Vec<String>, db: State<Database>) -> Result<(), String> {
+fn save_data(
+    json: String,
+    removed: Vec<String>,
+    db: State<Database>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
     let value: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
     if !value["items"].is_array() {
         return Err("Invalid workspace data".into());
     }
-    let db = db.0.lock().map_err(|e| e.to_string())?;
-    // Rows replace the single JSON cell, so the 2 MB ceiling on that cell is gone with it.
-    store::save_window(&db, &value, &removed)
+    {
+        let db = db.0.lock().map_err(|e| e.to_string())?;
+        // Rows replace the single JSON cell, so the 2 MB ceiling on that cell is gone with it.
+        store::save_window(&db, &value, &removed)?;
+    }
+    voice_host::sync_consent_from_store(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1075,6 +1085,18 @@ fn desktop() {
             db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")?;
             app.manage(Database(Mutex::new(db)));
 
+            let voice = voice_host::VoiceHost::new();
+            {
+                let state: State<Database> = app.state();
+                let consent = state.0.lock().ok().and_then(|db| {
+                    store::load_settings(&db)
+                        .ok()
+                        .and_then(|settings| voice_host::consent_from_settings(&settings))
+                });
+                voice.load_consent(consent.as_deref());
+            }
+            app.manage(voice);
+
             // The extension can only reach Orbiter while it is running; a failure here must not stop
             // the window from opening, so it is reported and the service is simply absent.
             let service = {
@@ -1145,6 +1167,16 @@ fn desktop() {
             app.manage(CapabilityState(Mutex::new(caps)));
             app.manage(SummonState(AtomicBool::new(false)));
             app.manage(model_clients::InFlight::default());
+            // Principle 8: the global Esc hook is a keyboard capability. Arm it only after
+            // the user has granted microphone consent, never unconditionally at startup.
+            if app
+                .state::<voice_host::VoiceHost>()
+                .consent()
+                .allows_mic()
+            {
+                app.state::<voice_host::VoiceHost>()
+                    .arm_kill_switch(app.handle().clone());
+            }
             #[cfg(target_os = "linux")]
             if tray_built && !host_available {
                 schedule_tray_host_recheck(app.handle().clone());
@@ -1156,7 +1188,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

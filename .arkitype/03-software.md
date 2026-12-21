@@ -94,6 +94,10 @@ commands:
   model_key_set:    { args: { vendor, key }, behaviour: "store the user's own key in the OS keychain only; never returned" }
   model_key_present: { args: { vendor }, returns: bool }
   model_key_delete: { args: { vendor } }
+  voice_status:     { returns: "consent, listening, phase, kill_switch, snapshot", purpose: "what the voice session is doing" }
+  voice_stop:       { behaviour: "cancels every worker of the live session and returns at once. Does not wait on STT, search or a model." }
+  set_microphone_consent: { args: { granted }, behaviour: "records the user's microphone consent. The mic stays closed until granted. Turning it off stops any live session." }
+  voice_ptt:        { args: { pressed }, behaviour: "push-to-talk. Refused until microphone consent is granted. A missing adapter is a named error." }
 
 voice_intent_routing:
   default: grammar only; zero model calls
@@ -111,6 +115,7 @@ events_emitted:
   move-pill:     the move shortcut asked the window to place the pill; the window saves the new position the same way a drag does
   chats-added:   items the service added or re-linked, so the window merges rather than re-reads
   source-browsers-changed: Link stored a source browser for at least one indexed item
+  voice-status:  the voice session started, stopped or changed phase
 ```
 
 ## Companion service
@@ -130,6 +135,8 @@ routes:
       `browser` query value (`{ "name": "Brave" }`, or a plain name) is the browser
       Orbiter Link itself is running in. It is stored as `paired.kind` and shown in
       Connect. A missing `browser` is not guessed. It does not write `source_browsers`.
+  GET /voice/status: { auth: token + extension-or-headless caller, returns: voice snapshot }
+  POST /voice/stop:  { auth: token + extension-or-headless caller, behaviour: "Controller::stop. Returns without waiting on a worker." }
   POST /chats:
     auth: token + extension-or-headless caller
     body: "{ items: [...] } or a single item. Optional sourceBrowser on the body or on an item."

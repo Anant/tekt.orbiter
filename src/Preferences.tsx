@@ -24,7 +24,7 @@ type SettingsFocus = { section: string; nonce: number } | null;
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
   version, availableUpdate, updateError, checkNote, checking, checkedAt, updating, focus,
-  installed, installedKnown, onToggle, onInsertDraft, onApps, onPlace, onBrowser, onProviderBrowser, onReleaseChannel, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
+  installed, installedKnown, onToggle, onInsertDraft, onMicrophone, onApps, onPlace, onBrowser, onProviderBrowser, onReleaseChannel, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
 }: {
   native: boolean;
   ready: boolean;
@@ -49,6 +49,7 @@ export default function Preferences({
   installedKnown: boolean;
   onToggle: (key: 'robot') => void;
   onInsertDraft: () => void;
+  onMicrophone: (granted: boolean) => void;
   onPlace: (place: PillPlace) => void;
   onBrowser: (browser: string) => void;
   onProviderBrowser: (provider: string, browser: string) => void;
@@ -350,6 +351,8 @@ export default function Preferences({
         </div>;
       })}
       <div className="setting"><span><strong>Type into an open chat</strong><small>{settings.insertDraft ? 'On. Orbiter Link types a prompt into the composer and does not press Enter. A draft that is already there is left alone. If the composer cannot be found, Orbiter says so.' : 'Off. A prompt in Find opens the chat and leaves the composer alone. Turn this on to let Orbiter Link type into an open chat. It never sends.'}</small></span><button type="button" role="switch" aria-checked={settings.insertDraft === true} aria-label="Type into an open chat" disabled={!enabled('insert-draft')} className={`toggle ${settings.insertDraft ? 'on' : ''}`} onClick={onInsertDraft}><span /></button></div>
+      <div className="setting"><span><strong>Microphone</strong><small>{settings.microphoneConsent === 'granted' ? 'On. Hold to talk opens the microphone. Esc twice stops listening. A red indicator shows while the mic is open.' : 'Off. Orbiter does not open the microphone until you allow it. Screen capture is not requested.'}</small></span><button type="button" role="switch" aria-checked={settings.microphoneConsent === 'granted'} aria-label="Microphone" disabled={!ready} className={`toggle ${settings.microphoneConsent === 'granted' ? 'on' : ''}`} onClick={() => onMicrophone(settings.microphoneConsent !== 'granted')}><span /></button></div>
+      <p className="pref-note">Esc Esc stops listening and dictation. A single Esc still reaches the app you are using. Stop never waits on speech recognition or a model.</p>
       <p className="muted">{native ? 'Local tools must already be installed and signed in. Orbiter removes API-key variables from terminals it launches.' : 'This preview saves to this browser. The desktop app uses a local SQLite database.'}</p>
     </>;
     if (id === 'about') return <>

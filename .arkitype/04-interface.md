@@ -89,6 +89,15 @@ resize_affordance: >
   No decorations, and the window is resizable. Edges and corners draw a grip. The bottom-right
   corner is the clear one. A grip calls startResizeDragging. The footprint pass still owns
   open and close, and layoutOf stays on the footprint width.
+voice:
+  consent: >
+    First run asks before any microphone use. The mic is off by default. Allow and Not now are
+    both unfocused. Not now leaves the mic off. Screen capture is not mentioned as a request
+    and is not prompted.
+  indicator: while the microphone is open, a visible indicator says Listening. The overlay names
+    Working or Inserting after the mic closes. Stop on the overlay cancels the session.
+  kill_switch: Esc Esc stops listening and dictation. A single Esc still steps the window and
+    still reaches other applications.
 pair_badge: >
   While no browser is paired, and only after the service has answered, the robot carries a red
   Pair bubble. It stays off the pill so the actions stay clickable. It opens Settings on Pairing.
@@ -128,8 +137,8 @@ preferences:
   - id: behavior
     tab: More
     title: Behavior
-    controls: [Move the pill, Default browser, Provider browser]
-    note: "The shortcuts, where the move shortcut puts the pill, and which browser opens web chats and links. System default, or a paired browser (its kind, shown with the rename) or an installed browser. No profile. Each provider can override that choice (Same as the default, System default, or a named browser). Precedence is the provider, then the global choice, then the system default. A choice that is unpaired, forgotten, or not installed opens in the system default, and the status says so."
+    controls: [Move the pill, Push to talk, Default browser, Provider browser, Type into an open chat, Microphone]
+    note: "The shortcuts, where the move shortcut puts the pill, the push-to-talk chord, and which browser opens web chats and links. System default, or a paired browser (its kind, shown with the rename) or an installed browser. No profile. Each provider can override that choice (Same as the default, System default, or a named browser). Precedence is the provider, then the global choice, then the system default. A choice that is unpaired, forgotten, or not installed opens in the system default, and the status says so. The microphone is off until the user allows it."
   - id: advanced
     tab: More
     title: Advanced
