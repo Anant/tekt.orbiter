@@ -20,6 +20,11 @@ pub fn report() -> Option<Capabilities> {
     cfg!(target_os = "macos").then(capabilities)
 }
 
+/// macOS has no Guide overlay yet (#237). The stub keeps this module answering on macOS CI.
+pub fn guide_overlay() -> Option<Box<dyn super::GuideOverlay>> {
+    cfg!(target_os = "macos").then(|| Box::new(super::UnsupportedGuideOverlay) as _)
+}
+
 pub fn audio_in() -> Option<Box<dyn AudioIn>> {
     cfg!(target_os = "macos").then(|| Box::new(audio::MacAudioIn::new()) as Box<dyn AudioIn>)
 }
