@@ -374,6 +374,44 @@ fn index_status(db: State<Database>) -> Result<store::IndexStatus, String> {
     store::index_status(&db)
 }
 
+/// Find asks the same ranked index HTTP and MCP use. The window keeps folder matching.
+#[tauri::command]
+fn search_index(
+    query: String,
+    provider: String,
+    scope: String,
+    sort: String,
+    db: State<Database>,
+) -> Result<Vec<String>, String> {
+    let db = db.0.lock().map_err(|e| e.to_string())?;
+    let exclude_bots = scope == "project";
+    let kind = match scope.as_str() {
+        "chat" | "project" | "bot" => Some(scope),
+        _ => None,
+    };
+    let hits = index::search(
+        &db,
+        &index::SearchQuery {
+            text: query,
+            provider: if provider.is_empty() || provider == "all" {
+                None
+            } else {
+                Some(provider)
+            },
+            kind,
+            exclude_bots,
+            include_folder: true,
+            sort: if sort == "alpha" {
+                index::Sort::Alpha
+            } else {
+                index::Sort::Recent
+            },
+            ..index::SearchQuery::default()
+        },
+    )?;
+    Ok(hits.into_iter().map(|hit| hit.id).collect())
+}
+
 #[tauri::command]
 fn start_pairing(service: State<Option<Arc<service::Service>>>) -> Result<u64, String> {
     service
@@ -1118,7 +1156,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

@@ -58,6 +58,12 @@ commands:
       The loopback MCP URL (`http://127.0.0.1:<port>/mcp`, no token) and the Streamable HTTP
       connection JSON. The token is only in `connection`, and only because Preferences copies it.
       The command does not write a file.
+  search_index:
+    args: { query: string, provider: string, scope: string, sort: string }
+    returns: "id[]"
+    behaviour: >
+      Find calls index::search. Folder matching stays on for the window. HTTP GET /search
+      and MCP index_search use the same function.
   push_to_talk_settings:
     returns: "{ enabled, chord, mode, effective_mode, supports_release, registered, available }"
     purpose: the saved push-to-talk chord, hold/toggle mode, and whether the user opted in
@@ -88,6 +94,17 @@ commands:
   model_key_set:    { args: { vendor, key }, behaviour: "store the user's own key in the OS keychain only; never returned" }
   model_key_present: { args: { vendor }, returns: bool }
   model_key_delete: { args: { vendor } }
+
+voice_intent_routing:
+  default: grammar only; zero model calls
+  opt_in: >
+    Unresolved utterances go through model_clients on the path the user chose, after the
+    recipient is confirmed. Dispatch is bound to that same recipient. Local model is the
+    suggested path; CLI and own key stay explicit. Invalid model output falls back to local
+    search. A failed path is a clear error, never retried on another billing source. Session
+    cancel aborts inference (#234). Grammar is intent::resolve (#217).
+  intents: [search, open, focus]
+  urls: copied from an index hit; never taken from the utterance or the model
 
 events_emitted:
   open-launcher: shortcut or tray asked for the finder

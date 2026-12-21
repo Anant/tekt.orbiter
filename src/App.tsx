@@ -124,6 +124,7 @@ export default function App() {
   const drawnStage=useRef<number|null>(null);
   if(!sizedOnce.current){let resolve=()=>{};const done=new Promise<void>(r=>{resolve=r;});sizedOnce.current={done,resolve};}
   const searchRef=useRef<HTMLTextAreaElement>(null);
+  const [rankedIds,setRankedIds]=useState<string[]|null>(null);
   const importRef=useRef<HTMLInputElement>(null);
   const persistQueue=useRef(Promise.resolve());
   const persistFailed=useRef(false);
@@ -841,7 +842,15 @@ export default function App() {
   const showPair=pairBadgeVisible({known:serviceKnown,clients:service?.paired});
   const askPair=(event:ReactMouseEvent)=>{event.preventDefault();event.stopPropagation();pairNonce.current+=1;setSettingsFocus({section:PAIR_BADGE_SECTION,nonce:pairNonce.current});navigate('settings');};
   const asked=splitFindPrompt(query);
-  const results:Item[]=searchItems(data.items,asked.query,filter,view==='find'||view==='projects'?scope:'all',sort);
+  const localResults:Item[]=searchItems(data.items,asked.query,filter,view==='find'||view==='projects'?scope:'all',sort);
+  useEffect(()=>{
+    if(!native||(view!=='find'&&view!=='projects')){setRankedIds(null);return;}
+    let cancelled=false;
+    setRankedIds(null);
+    void invoke<string[]>('search_index',{query:asked.query,provider:filter,scope,sort}).then(ids=>{if(!cancelled)setRankedIds(ids);}).catch(()=>{if(!cancelled)setRankedIds(null);});
+    return()=>{cancelled=true;};
+  },[native,view,asked.query,filter,scope,sort,data.items]);
+  const results:Item[]=rankedIds?rankedIds.map(id=>data.items.find(item=>item.id===id)).filter((item):item is Item=>!!item):localResults;
   const add=listAdd(view,scope);
   const linked=data.items.filter(i=>i.type==='chat'&&i.projectId===project?.id);
   const openRowMenu=(item:Item,x:number,y:number,opener:HTMLElement|null)=>{
