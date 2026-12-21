@@ -34,7 +34,7 @@ const PUBLIC_KEYS: &[&str] = &[
 
 /// Bumped when `items_fts` columns or the integrity rule change. A count of rows is not enough:
 /// a rename keeps the count and leaves the old title in the index.
-const FTS_VERSION: &str = "1";
+const FTS_VERSION: &str = "2";
 
 const FTS_SCHEMA: &str = "
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
@@ -45,6 +45,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
     note,
     tags,
     tokenize = 'unicode61'
+);
+CREATE TABLE IF NOT EXISTS items_fts_map (
+    id TEXT PRIMARY KEY,
+    fts_rowid INTEGER NOT NULL
 );
 ";
 
@@ -109,13 +113,29 @@ pub fn ensure(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(TAGS).map_err(|e| e.to_string())
 }
 
-/// Creates `items_fts` and rebuilds it when the version or the indexed text is wrong.
+/// Creates the FTS tables and rebuilds when the schema version is missing. No text compare.
 /// Called from `store::migrate`, so this must not call `migrate` itself.
-pub fn ensure_search(conn: &Connection) -> Result<(), String> {
+pub fn ensure_fts_schema(conn: &Connection) -> Result<(), String> {
     ensure(conn)?;
     conn.execute_batch(FTS_SCHEMA).map_err(|e| {
         format!("SQLite FTS5 is required for search and is not available in this build: {e}")
     })?;
+    let version: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = 'fts'", [], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if version.as_deref() != Some(FTS_VERSION) {
+        rebuild_fts(conn)?;
+    }
+    Ok(())
+}
+
+/// Creates `items_fts` and rebuilds it when the version or the indexed text is wrong.
+/// Called from `store::migrate`, so this must not call `migrate` itself.
+pub fn ensure_search(conn: &Connection) -> Result<(), String> {
+    ensure_fts_schema(conn)?;
     if fts_ready(conn)? {
         return Ok(());
     }
@@ -127,8 +147,7 @@ pub fn ensure_search(conn: &Connection) -> Result<(), String> {
 
 /// Writes one item into `items_fts` from the current `items` and `item_tags` rows.
 pub fn sync_item(conn: &Connection, id: &str) -> Result<(), String> {
-    ensure(conn)?;
-    conn.execute_batch(FTS_SCHEMA).map_err(|e| e.to_string())?;
+    ensure_fts_schema(conn)?;
     drop_item(conn, id)?;
     let row = conn
         .query_row(
@@ -155,23 +174,32 @@ pub fn sync_item(conn: &Connection, id: &str) -> Result<(), String> {
         params![id, title, url, provider, note, tags],
     )
     .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO items_fts_map (id, fts_rowid) VALUES (?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET fts_rowid = excluded.fts_rowid",
+        params![id, conn.last_insert_rowid()],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 pub fn drop_item(conn: &Connection, id: &str) -> Result<(), String> {
-    let exists: bool = conn
+    ensure_fts_schema(conn)?;
+    let mapped: Option<i64> = conn
         .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'items_fts'",
-            [],
-            |_| Ok(true),
+            "SELECT fts_rowid FROM items_fts_map WHERE id = ?1",
+            [id],
+            |row| row.get(0),
         )
         .optional()
-        .map_err(|e| e.to_string())?
-        .unwrap_or(false);
-    if !exists {
+        .map_err(|e| e.to_string())?;
+    let Some(rowid) = mapped else {
         return Ok(());
-    }
-    conn.execute("DELETE FROM items_fts WHERE id = ?1", [id])
+    };
+    // `id` is UNINDEXED, so DELETE WHERE id scans the whole FTS table. The map stores the rowid.
+    conn.execute("DELETE FROM items_fts WHERE rowid = ?1", [rowid])
+        .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM items_fts_map WHERE id = ?1", [id])
         .map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -276,6 +304,13 @@ fn rebuild_fts(conn: &Connection) -> Result<(), String> {
            FROM (SELECT item_id, tag FROM item_tags ORDER BY tag)
            GROUP BY item_id
          ) t ON t.item_id = i.id",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM items_fts_map", [])
+        .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO items_fts_map (id, fts_rowid) SELECT id, rowid FROM items_fts",
         [],
     )
     .map_err(|e| e.to_string())?;
@@ -410,19 +445,21 @@ pub fn search_text(
 /// Ranked L0 search. UI, HTTP, MCP, and a later voice caller all use this.
 pub fn search(conn: &Connection, query: &SearchQuery) -> Result<Vec<Hit>, String> {
     store::migrate(conn)?;
-    ensure_search(conn)?;
     let text = query.text.trim();
     if text.is_empty() {
         return list_hits(conn, query);
     }
+    ensure_search(conn)?;
     let fts = fts_hits(conn, query, text).unwrap_or_default();
-    // Prefix FTS covers token queries. A mid-word fragment, or a query FTS cannot parse,
-    // falls back to the old scan so substring coverage does not shrink.
-    let hits = if fts.is_empty() || substring_only(text) {
+    // Prefix hits stay first. A mid-word fragment or a folder match still belongs in the list.
+    let mut hits = if fts.is_empty() || substring_only(text) {
         scan_hits(conn, query, text)?
     } else {
-        fts
+        union_hits(fts, scan_hits(conn, query, text)?)
     };
+    if query.sort == Sort::Alpha {
+        hits.sort_by(|a, b| pin_then(&a.item, &b.item, Sort::Alpha));
+    }
     Ok(apply_limit(hits, query.limit))
 }
 
@@ -663,6 +700,21 @@ fn scan_hits(conn: &Connection, query: &SearchQuery, text: &str) -> Result<Vec<H
         .collect())
 }
 
+fn union_hits(fts: Vec<Hit>, scanned: Vec<Hit>) -> Vec<Hit> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for hit in fts {
+        seen.insert(hit.id.clone());
+        out.push(hit);
+    }
+    for hit in scanned {
+        if seen.insert(hit.id.clone()) {
+            out.push(hit);
+        }
+    }
+    out
+}
+
 fn apply_limit(mut hits: Vec<Hit>, limit: Option<usize>) -> Vec<Hit> {
     if let Some(limit) = limit {
         hits.truncate(limit);
@@ -730,26 +782,7 @@ fn fts_match(text: &str) -> Option<String> {
 }
 
 fn sort_plain(rows: &mut [Value], sort: Sort) {
-    rows.sort_by(|a, b| {
-        let pinned = |item: &Value| item["pinned"].as_bool().unwrap_or(false);
-        pinned(b).cmp(&pinned(a)).then_with(|| match sort {
-            Sort::Alpha => a["title"]
-                .as_str()
-                .unwrap_or("")
-                .to_lowercase()
-                .cmp(&b["title"].as_str().unwrap_or("").to_lowercase())
-                .then_with(|| {
-                    b["updated"]
-                        .as_i64()
-                        .unwrap_or(0)
-                        .cmp(&a["updated"].as_i64().unwrap_or(0))
-                }),
-            Sort::Recent => b["updated"]
-                .as_i64()
-                .unwrap_or(0)
-                .cmp(&a["updated"].as_i64().unwrap_or(0)),
-        })
-    });
+    rows.sort_by(|a, b| pin_then(a, b, sort));
 }
 
 fn sort_ranked(
@@ -775,11 +808,15 @@ fn sort_ranked(
 fn pin_then(a: &Value, b: &Value, sort: Sort) -> std::cmp::Ordering {
     let pinned = |item: &Value| item["pinned"].as_bool().unwrap_or(false);
     pinned(b).cmp(&pinned(a)).then_with(|| match sort {
-        Sort::Alpha => a["title"]
-            .as_str()
-            .unwrap_or("")
-            .to_lowercase()
-            .cmp(&b["title"].as_str().unwrap_or("").to_lowercase())
+        Sort::Alpha => fold_title(a["title"].as_str().unwrap_or(""))
+            .cmp(&fold_title(b["title"].as_str().unwrap_or("")))
+            .then_with(|| {
+                a["title"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .cmp(&b["title"].as_str().unwrap_or("").to_lowercase())
+            })
             .then_with(|| {
                 b["updated"]
                     .as_i64()
@@ -791,6 +828,29 @@ fn pin_then(a: &Value, b: &Value, sort: Sort) -> std::cmp::Ordering {
             .unwrap_or(0)
             .cmp(&a["updated"].as_i64().unwrap_or(0)),
     })
+}
+
+/// Dictionary order for titles. Code-unit order puts “Éclair” after “Zebra”; folding the
+/// accent keeps it with E, matching the window collator.
+fn fold_title(title: &str) -> String {
+    title
+        .chars()
+        .map(|c| match c {
+            'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => {
+                'a'
+            }
+            'Ç' | 'ç' => 'c',
+            'È' | 'É' | 'Ê' | 'Ë' | 'è' | 'é' | 'ê' | 'ë' => 'e',
+            'Ì' | 'Í' | 'Î' | 'Ï' | 'ì' | 'í' | 'î' | 'ï' => 'i',
+            'Ñ' | 'ñ' => 'n',
+            'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => {
+                'o'
+            }
+            'Ù' | 'Ú' | 'Û' | 'Ü' | 'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'Ý' | 'ý' | 'ÿ' => 'y',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect()
 }
 
 fn haystack(item: &Value, include_folder: bool) -> String {
@@ -1093,7 +1153,7 @@ mod tests {
         conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
             .unwrap();
         store::save_window(&conn, &json!({ "items": [], "settings": {} }), &[]).unwrap();
-        let count: i64 = 8_000;
+        let count: i64 = 10_000;
         let tx = conn.unchecked_transaction().unwrap();
         for index in 0..count {
             tx.execute(
@@ -1421,5 +1481,187 @@ mod tests {
                 hits.len()
             );
         }
+    }
+
+    #[test]
+    fn bulk_import_does_not_scan_fts_for_each_new_row() {
+        use std::time::Instant;
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        store::save_window(&conn, &json!({ "items": [], "settings": {} }), &[]).unwrap();
+        let started = Instant::now();
+        for index in 0..2_000 {
+            drop_item(&conn, &format!("missing-{index}")).unwrap();
+        }
+        let missing_ms = started.elapsed().as_millis();
+        assert!(
+            missing_ms < 200,
+            "dropping 2000 ids that are not in the FTS map took {missing_ms}ms"
+        );
+
+        let items: Vec<Value> = (0..2_000)
+            .map(|index| {
+                json!({
+                    "id": format!("bulk-{index}"),
+                    "type": "chat",
+                    "title": format!("Bulk {index}"),
+                    "provider": "claude",
+                    "url": format!("https://claude.ai/chat/bulk-{index}"),
+                    "note": "",
+                    "pinned": false,
+                    "updated": index
+                })
+            })
+            .collect();
+        let started = Instant::now();
+        store::save_import(&conn, &items, &[]).unwrap();
+        let import_ms = started.elapsed().as_millis();
+        eprintln!("bulk import of 2000 chats: {import_ms}ms, missing drops {missing_ms}ms");
+        assert_eq!(
+            ids(&search(&conn, &query("Bulk 1999")).unwrap()),
+            ["bulk-1999"]
+        );
+        store::save_import(&conn, &[], &["bulk-1999".into()]).unwrap();
+        assert!(search(&conn, &query("Bulk 1999")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn prefix_hits_keep_substring_and_folder_matches() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        store::save_window(
+            &conn,
+            &json!({
+                "items": [
+                    {"id":"prefix","type":"chat","title":"mera","provider":"claude","url":"https://claude.ai/chat/prefix","note":"","pinned":false,"updated":2},
+                    {"id":"mid","type":"chat","title":"XcameraY","provider":"claude","url":"https://claude.ai/chat/mid","note":"","pinned":false,"updated":1},
+                    {"id":"folder","type":"project","title":"Unrelated","provider":"codex","url":"","folder":"/tmp/robot-lab","note":"","pinned":false,"updated":3},
+                    {"id":"named","type":"chat","title":"robot-lab notes","provider":"claude","url":"https://claude.ai/chat/named","note":"","pinned":false,"updated":4}
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+        let mid_hits = search(&conn, &query("mera")).unwrap();
+        let mut mid = ids(&mid_hits);
+        mid.sort();
+        assert_eq!(mid, ["mid", "prefix"]);
+        let folder = search(
+            &conn,
+            &SearchQuery {
+                text: "robot-lab".into(),
+                include_folder: true,
+                limit: Some(20),
+                ..SearchQuery::default()
+            },
+        )
+        .unwrap();
+        let mut folder_ids = ids(&folder);
+        folder_ids.sort();
+        assert_eq!(folder_ids, ["folder", "named"]);
+    }
+
+    #[test]
+    fn empty_find_does_not_recheck_the_fts_index() {
+        use std::time::Instant;
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        store::save_window(&conn, &json!({ "items": [], "settings": {} }), &[]).unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        for index in 0..10_000 {
+            tx.execute(
+                "INSERT INTO items (
+                    id, type, title, provider, url, folder, note, pinned, updated, project_id,
+                    title_edited_by_user, missing_since, origin
+                 ) VALUES (?1, 'chat', ?2, 'claude', ?3, '', '', 0, ?4, '', 0, NULL, 'import')",
+                params![
+                    format!("id-{index}"),
+                    format!("Chat {index}"),
+                    format!("https://claude.ai/chat/{index}"),
+                    index,
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        ensure_search(&conn).unwrap();
+        let started = Instant::now();
+        let found = find(&conn, "", None, None, 30).unwrap();
+        let open_ms = started.elapsed().as_millis();
+        assert_eq!(found.len(), 30);
+        eprintln!("empty find of 10000 chats: {open_ms}ms");
+        assert!(
+            open_ms < 100,
+            "empty find of 10000 chats took {open_ms}ms; the popup budget is 200ms"
+        );
+        assert_eq!(super::count(&conn).unwrap(), 10_000);
+    }
+
+    #[test]
+    fn alphabetical_sort_applies_to_ranked_hits() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        store::save_window(
+            &conn,
+            &json!({
+                "items": [
+                    {"id":"zebra","type":"chat","title":"Zebra camera","provider":"claude","url":"https://claude.ai/chat/zebra","note":"","pinned":false,"updated":20},
+                    {"id":"alpha","type":"chat","title":"Alpha camera","provider":"claude","url":"https://claude.ai/chat/alpha","note":"","pinned":false,"updated":10}
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+        let recent = search(&conn, &query("camera")).unwrap();
+        assert_eq!(ids(&recent), ["zebra", "alpha"]);
+        let alpha = search(
+            &conn,
+            &SearchQuery {
+                text: "camera".into(),
+                sort: Sort::Alpha,
+                limit: Some(20),
+                ..SearchQuery::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(ids(&alpha), ["alpha", "zebra"]);
+    }
+
+    #[test]
+    fn alphabetical_sort_keeps_accents_with_their_letter() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        store::save_window(
+            &conn,
+            &json!({
+                "items": [
+                    {"id":"zebra","type":"chat","title":"Zebra","provider":"claude","url":"https://claude.ai/chat/zebra","note":"","pinned":false,"updated":1},
+                    {"id":"eclair","type":"chat","title":"Éclair","provider":"claude","url":"https://claude.ai/chat/eclair","note":"","pinned":false,"updated":2},
+                    {"id":"echo","type":"chat","title":"echo","provider":"claude","url":"https://claude.ai/chat/echo","note":"","pinned":false,"updated":3}
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+        let alpha = search(
+            &conn,
+            &SearchQuery {
+                text: String::new(),
+                sort: Sort::Alpha,
+                limit: Some(20),
+                ..SearchQuery::default()
+            },
+        )
+        .unwrap();
+        let titles: Vec<_> = alpha
+            .iter()
+            .map(|hit| hit.item["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles, ["echo", "Éclair", "Zebra"]);
     }
 }

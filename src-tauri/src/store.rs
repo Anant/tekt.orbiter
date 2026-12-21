@@ -77,7 +77,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         .optional()
         .map_err(|e| e.to_string())?;
     if version.as_deref() == Some("2") {
-        return crate::index::ensure_search(conn);
+        return crate::index::ensure_fts_schema(conn);
     }
     // Take the write lock before reading the old document. Otherwise the desktop and the stdio
     // process can both copy it, and the slower one writes the old titles back over the first.
@@ -141,7 +141,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
             [],
         )
         .map_err(|e| e.to_string())?;
-        crate::index::ensure_search(conn)?;
+        crate::index::ensure_fts_schema(conn)?;
         Ok(())
     })();
     if let Err(error) = locked {
@@ -152,7 +152,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         let _ = conn.execute_batch("ROLLBACK");
         return Err(error.to_string());
     }
-    crate::index::ensure_search(conn)
+    crate::index::ensure_fts_schema(conn)
 }
 
 fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Result<(), String> {
