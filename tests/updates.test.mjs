@@ -1,10 +1,10 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   APP_CHECK_MS,
@@ -1075,15 +1075,9 @@ if (args[0] === 'release' && args[1] === 'download') {
 process.stderr.write('unexpected gh ' + args.join(' ') + '\\n');
 process.exit(1);
 `);
-  if (process.platform === 'win32') {
-    writeFileSync(join(bin, 'gh.cmd'), `@echo off\r\n"${process.execPath}" "${impl}" %*\r\n`);
-  } else {
-    writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash\nexec "${process.execPath}" "${impl}" "$@"\n`);
-    chmodSync(join(bin, 'gh'), 0o755);
-  }
   return {
     ...process.env,
-    PATH: `${bin}${delimiter}${process.env.PATH}`,
+    ORBIT_DEV_RELEASE_GH: impl,
     FAKE_FEED_VERSION: liveVersion,
     FAKE_FEED_MISSING: missing ? '1' : '',
   };

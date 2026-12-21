@@ -17,7 +17,12 @@ function ghCli(args) {
   // The workflow captures this process's stdout as the single word publish or skip.
   // `gh release view` and `gh release download` both write to stdout, so inherit
   // would make $action something other than those words and silently skip the matrix.
-  const output = execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  // Tests point ORBIT_DEV_RELEASE_GH at a Node fake: Windows execFileSync('gh')
+  // looks for gh.exe and would otherwise miss a PATH shim.
+  const fake = process.env.ORBIT_DEV_RELEASE_GH;
+  const output = fake
+    ? execFileSync(process.execPath, [fake, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+    : execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
   if (args.includes('--json')) return output;
   if (output) process.stderr.write(output);
   return 0;
