@@ -34,6 +34,7 @@ impl AudioIn for WasapiAudioIn {
             SampleFormat::F32 => build::<f32>(&device, config, tx),
             SampleFormat::F64 => build::<f64>(&device, config, tx),
             SampleFormat::I16 => build::<i16>(&device, config, tx),
+            SampleFormat::I24 => build::<cpal::I24>(&device, config, tx),
             SampleFormat::I32 => build::<i32>(&device, config, tx),
             SampleFormat::I8 => build::<i8>(&device, config, tx),
             SampleFormat::U8 => build::<u8>(&device, config, tx),
@@ -41,6 +42,7 @@ impl AudioIn for WasapiAudioIn {
             other => Err(AudioError::Format(format!(
                 "WASAPI mix format uses {other:?} samples, which Orbiter does not convert"
             ))),
+        }?;
         }?;
         stream.play().map_err(opening)?;
         Ok(Box::new(WasapiStream {
