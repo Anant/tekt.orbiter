@@ -186,6 +186,11 @@ function createNativePreview() {
     try {
       voice = sanitizeVoiceSettings(await invoke('voice_settings_get'));
     } catch { /* The saved row stays as it was. */ }
+    try {
+      const raw = await invoke<string>('load_data');
+      const parsed = raw ? JSON.parse(raw) as { settings?: { models?: unknown } } : null;
+      rememberModels(sanitizeModelSettings(parsed?.settings?.models));
+    } catch { /* A failed read leaves the last model row in place. */ }
     await reloadLines();
     try {
       const catalog = await invoke<{ models?: { id?: string; installed?: boolean }[] }>('stt_models');
@@ -221,7 +226,7 @@ function createNativePreview() {
     const next = sanitizeVoiceSettings({ ...voice, ...patch, consent: voice.consent });
     if (patch.enabled && !voice.consent) return;
     if (patch.guide && !guideReady()) return;
-    const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: { ...next, models } }));
+    const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: next }));
     voice = saved;
     await reloadLines();
     commit();

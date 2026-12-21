@@ -75,6 +75,9 @@ struct Recording {
     session: Session,
     end_of_utterance: Arc<AtomicBool>,
     capture: Worker<Result<Vec<i16>, AudioError>>,
+    /// The engine chosen when listening started. A later settings change must not
+    /// send this recording to a different recipient.
+    stt: Arc<dyn Transcriber>,
 }
 
 /// What one hotkey edge did.
@@ -201,7 +204,7 @@ impl PushToTalk {
         self.meter.clone()
     }
 
-    /// The next utterance uses this engine. A capture already running keeps the one it started with.
+    /// The next capture uses this engine. A recording already open keeps the engine it started with.
     pub fn set_transcriber(&mut self, stt: Arc<dyn Transcriber>) {
         self.stt = stt;
     }
@@ -282,6 +285,7 @@ impl PushToTalk {
             session: session.clone(),
             end_of_utterance,
             capture,
+            stt: self.stt.clone(),
         });
         Ok(Step::Listening(session))
     }
@@ -310,7 +314,7 @@ impl PushToTalk {
             }
         };
         self.controller.set_phase(&rec.session, Phase::Working);
-        let stt = self.stt.clone();
+        let stt = rec.stt;
         let worker = self
             .controller
             .spawn(&rec.session, move |cancel: &CancelToken| {

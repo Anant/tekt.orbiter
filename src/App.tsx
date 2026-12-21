@@ -70,6 +70,7 @@ export default function App() {
   const [query,setQuery]=useState('');
   const [launchPrompt,setLaunchPrompt]=useState('');
   const [filter,setFilter]=useState('all');
+  const voiceProvider=useRef<string|null>(null);
   const [scope,setScope]=useState<'all'|'chat'|'project'|'bot'>('all');
   const [expanded,setExpanded]=useState(false);
   // Escape closes the panel first and leaves the pill up; the next press sets `pillHidden`.
@@ -591,8 +592,10 @@ export default function App() {
     if(!native)return;
     const subscription=listen('open-launcher',()=>{setExpanded(true);setView('find');setScope('all');setProject(null);setTimeout(()=>focusFilter(searchRef.current),60);});
     const found=listen<{query?:string;provider?:string|null}>('voice-find',event=>{
+      const provider=event.payload.provider||null;
+      voiceProvider.current=provider;
       setQuery(event.payload.query||'');
-      if(event.payload.provider)setFilter(event.payload.provider);
+      setFilter(provider||'all');
       setScope('all');setExpanded(true);setProject(null);setView('find');
       setTimeout(()=>focusFilter(searchRef.current),60);
     });
@@ -802,6 +805,7 @@ export default function App() {
   },[expanded,view,project,modal,remove]);
   useEffect(()=>{
     if(filter==='all')return;
+    if(voiceProvider.current===filter)return;
     if(!filterApps(data.settings, data.items).some(provider=>provider.id===filter))setFilter('all');
   },[filter,data.settings,data.items]);
   const openChosen=async(url:string,browser:string)=>{
@@ -848,8 +852,7 @@ export default function App() {
   };
   openVoiceUrl.current=(url)=>{
     const item=dataRef.current.items.find(row=>row.url===url);
-    if(item)void openItem(item);
-    else void openLink(url,'');
+    void openLink(url,item?.provider||'');
   };
   const launchPrimed=async(provider:{id:string;url:string})=>{
     const decision=decidePrime({provider:provider.id,url:provider.url,prompt:launchPrompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});

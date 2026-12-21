@@ -671,11 +671,16 @@ fn voice_reply(
                     models.cancel_all();
                 }
             }
-            json(
-                200,
-                serde_json::to_string(&voice.status()).unwrap_or_else(|_| "{}".into()),
-                origin,
-            )
+            {
+                // The window may show the ready flash. A paired caller does not receive the transcript.
+                let mut status = voice.status();
+                status.transcript = None;
+                json(
+                    200,
+                    serde_json::to_string(&status).unwrap_or_else(|_| "{}".into()),
+                    origin,
+                )
+            }
         }
     }
 }

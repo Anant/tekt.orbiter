@@ -176,7 +176,8 @@ impl VoiceHost {
             self.arm_kill_switch(app.clone());
         } else {
             self.stop(StopReason::Indicator);
-            if self.consent() != MicConsent::Unset {
+            // An explicit refusal stays denied. Turning it back into Unset reopens the prompt.
+            if self.consent() == MicConsent::Granted {
                 self.set_consent(MicConsent::Unset);
             }
             self.disarm_kill_switch();
@@ -340,6 +341,11 @@ impl VoiceHost {
                                     controller.end(&utterance.session, StopReason::Spoken);
                                 }
                             }
+                            Ok(Some(text)) if spoken_stop(&text) => {
+                                if controller.is_live(&utterance.session) {
+                                    controller.end(&utterance.session, StopReason::Spoken);
+                                }
+                            }
                             Ok(Some(text)) => {
                                 // Dispatch while the session is still live, so cancel and focus
                                 // checks can still refuse it. The finished status is emitted after.
@@ -497,6 +503,12 @@ fn error_line(error: &VoiceError) -> String {
 /// A press while another utterance still holds the controller. Cleared when that
 /// utterance's transcript arrives. A capture-worker failure does not use this string.
 const BUSY_REFUSAL: &str = "another voice session is running";
+
+/// A lone "stop" is a cancellation, not dictation and not a search (principle 9).
+fn spoken_stop(text: &str) -> bool {
+    let trimmed = text.trim().trim_end_matches(['.', '?', '!']);
+    trimmed.eq_ignore_ascii_case("stop")
+}
 
 fn finished_cleanly(controller: &Controller, session: SessionId) -> bool {
     controller
@@ -809,7 +821,15 @@ fn publish_routed(app: &AppHandle, routed: crate::voice::route::Routed) -> Resul
     }
 }
 
+fn reveal_for_voice(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+    }
+}
+
 fn emit_find(app: &AppHandle, query: String, provider: Option<String>) {
+    reveal_for_voice(app);
     let _ = app.emit("voice-find", VoiceFind { query, provider });
 }
 
@@ -817,6 +837,7 @@ fn emit_open(app: &AppHandle, url: &str) -> Result<(), String> {
     if url.is_empty() {
         return Err("That saved item has no link, so it was not opened.".into());
     }
+    reveal_for_voice(app);
     let _ = app.emit("voice-open", serde_json::json!({ "url": url }));
     Ok(())
 }
