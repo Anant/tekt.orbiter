@@ -177,40 +177,53 @@ function createNativePreview() {
   async function reloadLines() {
     try {
       const rows = await invoke<DisclosureRow[]>('disclosure_lines');
-      lines = rows.map(row => row.line || '').filter(Boolean);
+      return rows.map(row => row.line || '').filter(Boolean);
     } catch {
-      lines = [];
+      return [];
     }
   }
+  let hydrateSeq = 0;
   async function hydrate() {
+    const seq = ++hydrateSeq;
+    const current = () => seq === hydrateSeq;
     try {
-      voice = sanitizeVoiceSettings(await invoke('voice_settings_get'));
+      const next = sanitizeVoiceSettings(await invoke('voice_settings_get'));
+      if (!current()) return;
+      voice = next;
     } catch { /* The saved row stays as it was. */ }
     try {
       const raw = await invoke<string>('load_data');
       const parsed = raw ? JSON.parse(raw) as { settings?: { models?: unknown } } : null;
+      if (!current()) return;
       rememberModels(sanitizeModelSettings(parsed?.settings?.models));
     } catch { /* A failed read leaves the last model row in place. */ }
-    await reloadLines();
+    const nextLines = await reloadLines();
+    if (!current()) return;
+    lines = nextLines;
     try {
       const catalog = await invoke<{ models?: { id?: string; installed?: boolean }[] }>('stt_models');
+      if (!current()) return;
       const installed = new Set((catalog.models ?? []).filter(model => model.installed).map(model => model.id));
       for (const id of ['moonshine-tiny-en', 'parakeet-tdt-0.6b'] as LocalSttModel[]) {
-        const current = progress.get(id);
+        const percent = progress.get(id);
         if (installed.has(id)) progress.set(id, 100);
-        else if (current == null || current >= 100) progress.delete(id);
+        else if (percent == null || percent >= 100) progress.delete(id);
       }
     } catch { /* Downloads stay unmarked. */ }
     for (const vendor of Object.keys(vendors) as KeyVendor[]) {
       try {
-        if (await invoke<boolean>('model_key_present', { vendor })) keys.add(vendor);
+        const present = await invoke<boolean>('model_key_present', { vendor });
+        if (!current()) return;
+        if (present) keys.add(vendor);
         else keys.delete(vendor);
       } catch { /* A missing keychain read is not a saved key. */ }
     }
     try {
       const ptt = await invoke<{ enabled?: boolean; hint?: string }>('push_to_talk_settings');
+      if (!current()) return;
       input = { ...input, push: ptt.enabled === true, shortcut: ptt.hint || input.shortcut };
     } catch { /* The chord row below still edits push to talk. */ }
+    if (!current()) return;
     hydrated = true;
     publish();
   }
@@ -237,7 +250,7 @@ function createNativePreview() {
       if (patch.guide && !guideReady()) return;
       const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: next }));
       voice = saved;
-      await reloadLines();
+      lines = await reloadLines();
       commit();
     });
   }
@@ -251,7 +264,25 @@ function createNativePreview() {
       voice = sanitizeVoiceSettings(await invoke('voice_consent_set', { granted }));
       if (!granted) input = { ...input, push: false };
     });
-    await save(granted ? { enabled: true } : { enabled: false, guide: false, dictation: false, stt: { ...voice.stt, engine: 'none', confirmed_recipient: null } });
+    if (granted) {
+      await save({ enabled: true });
+      return;
+    }
+    await enqueue(async () => {
+      // Read stt when this write starts, so a local_model save queued during consent is kept.
+      const next = sanitizeVoiceSettings({
+        ...voice,
+        enabled: false,
+        guide: false,
+        dictation: false,
+        stt: { ...voice.stt, engine: 'none', confirmed_recipient: null },
+        consent: voice.consent,
+      });
+      const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: next }));
+      voice = saved;
+      lines = await reloadLines();
+      commit();
+    });
   }
   async function select(task: Task, choice: Choice | null) {
     if (choice && (!choices.includes(choice) || (task === 'guide' && !allowsGuide(choice)))) return;
@@ -262,7 +293,7 @@ function createNativePreview() {
       await invoke('voice_settings_save', { settings: { ...voice, models: next } });
       rememberModels(next);
       if (task !== 'guide') {
-        await reloadLines();
+        lines = await reloadLines();
         commit();
       }
     });
@@ -312,7 +343,7 @@ function createNativePreview() {
     if (present) keys.add(vendor);
     else keys.delete(vendor);
     keyRevision++;
-    await reloadLines();
+    lines = await reloadLines();
     commit();
   }
   async function setInput(patch: Partial<typeof input>) {

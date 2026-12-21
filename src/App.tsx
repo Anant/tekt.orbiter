@@ -803,10 +803,19 @@ export default function App() {
     const timer=window.setTimeout(()=>focusFilter(searchRef.current),0);
     return()=>window.clearTimeout(timer);
   },[expanded,view,project,modal,remove]);
+  const filterSeen=useRef(new Set<string>());
   useEffect(()=>{
-    if(filter==='all')return;
-    if(voiceProvider.current===filter)return;
-    if(!filterApps(data.settings, data.items).some(provider=>provider.id===filter))setFilter('all');
+    const visible=new Set(filterApps(data.settings, data.items).map(provider=>provider.id));
+    if(filter!=='all'&&!visible.has(filter)){
+      // A voice search may name a provider that is off and has no rows. Keep that
+      // filter until a later deletion removes the last row that put it in the list.
+      const keepVoice=voiceProvider.current===filter&&!filterSeen.current.has(filter);
+      if(!keepVoice){
+        if(voiceProvider.current===filter)voiceProvider.current=null;
+        setFilter('all');
+      }
+    }
+    filterSeen.current=visible;
   },[filter,data.settings,data.items]);
   const openChosen=async(url:string,browser:string)=>{
     // The saved name is launched every time. Detection runs then, so a browser
