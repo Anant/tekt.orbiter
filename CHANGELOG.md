@@ -31,6 +31,11 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Dictation inserts into the focused field** ([#218](https://github.com/Anant/tekt.orbiter/issues/218)).
+  On Windows, recognised text is typed in paced Unicode into the window and control that had
+  focus when dictation started. The clipboard is left untouched. Password fields are
+  refused, a focus change aborts insertion, and Enter is never pressed.
+
 - **Dev-channel prereleases and quiet in-app updates.** A merge to `dev` publishes a rolling
   GitHub prerelease tagged `dev-latest` and a signed feed at
   `updater-dev/latest.json`. Preferences → Advanced → Release channel chooses Stable or Dev.

@@ -1,15 +1,20 @@
-//! Windows adapters. The capability table is real; rows whose adapter is not built yet say which
-//! Win32 mechanism will back it and what to use meanwhile.
+//! Windows adapters. The capability table is real on every target. Rows whose adapter is not
+//! built yet say which Win32 mechanism will back it and what to use meanwhile.
 //!
 //! Built: `AudioIn` over WASAPI shared-mode capture, resampled to 16 kHz mono (`audio`, #214).
 //! The hotkey adapter (#215) registers through `tauri-plugin-global-shortcut`. `RegisterHotKey`
 //! reports key-down; the plugin's Windows backend polls the key and reports key-up, so
-//! hold-to-talk can end on release. The Esc-Esc kill switch is a `WH_KEYBOARD_LL` hook that
-//! forwards every key (`kill`). The Guide pointer overlay (#236) is a layered, click-through,
+//! hold-to-talk can end on release. The insert-only `TextInput` adapter and the `Focus` reader
+//! are built here for #218. The Esc-Esc kill switch is a `WH_KEYBOARD_LL` hook that forwards
+//! every key (`kill`). The Guide pointer overlay (#236) is a layered, click-through,
 //! never-activating window that Guide mode uses to highlight a permitted target.
 //!
-//! Planned: `SendInput` with `KEYEVENTF_UNICODE` for insertion, refused into elevated windows
-//! (UIPI).
+//! Insertion is paced `SendInput` with `KEYEVENTF_UNICODE`. It never posts Enter and never
+//! touches the clipboard: a Unicode type does not own a clipboard change, so restoring one
+//! would erase whatever the user copied while dictation ran. Password and secure fields are
+//! refused (UI Automation `IsPassword`, then Win32 `ES_PASSWORD`). Focus is the foreground
+//! window, the focused control, and the UI Automation element, rebound at the start of
+//! dictation and checked again before every unit. Stop is checked before every unit too.
 //!
 //! Built (#225): Windows Graphics Capture for Phase 1B assist. `capture.rs` holds every decision
 //! and is compiled and tested on every OS; `wgc.rs` is the Win32 half and exists only on Windows.
@@ -18,7 +23,11 @@
 pub mod audio;
 pub mod capture;
 mod hotkey;
+mod identity;
+mod insert;
 mod kill;
+#[cfg(target_os = "windows")]
+mod native;
 mod overlay;
 #[cfg(target_os = "windows")]
 mod wasapi;
@@ -27,11 +36,14 @@ mod wgc;
 
 pub use hotkey::{plugin_hotkey, PluginHotkey};
 pub use kill::WindowsKillSwitch;
+pub use overlay::guide_overlay;
 
 use super::capture::{AssistCapture, Exclusions, OpenSource};
 use super::{Capabilities, CapabilityStatus as S, KillSwitch};
 
-pub use overlay::guide_overlay;
+#[cfg(target_os = "windows")]
+#[allow(unused_imports)]
+pub use native::{WindowsFocus, WindowsTextInput};
 
 pub fn report() -> Option<Capabilities> {
     cfg!(target_os = "windows").then(capabilities)
@@ -42,7 +54,6 @@ pub fn kill_switch() -> Option<Box<dyn KillSwitch>> {
 }
 
 pub fn capabilities() -> Capabilities {
-    const NOT_YET: &str = "the Windows adapter is not built yet";
     Capabilities {
         os: "windows",
         session: "native",
@@ -57,12 +68,16 @@ pub fn capabilities() -> Capabilities {
             "GetAsyncKeyState after RegisterHotKey",
             "press once to start listening, again to stop",
         ),
-        text_input: S::unsupported(
-            NOT_YET,
+        text_input: S::unknown(
+            "the Windows insert adapter is built; this machine has not been probed",
             "SendInput (KEYEVENTF_UNICODE)",
             "copy to clipboard",
         ),
-        focus: S::unsupported(NOT_YET, "GetForegroundWindow", "copy to clipboard"),
+        focus: S::unknown(
+            "the Windows focus reader is built; this machine has not been probed",
+            "GetForegroundWindow",
+            "copy to clipboard",
+        ),
         kill_switch: if cfg!(target_os = "windows") {
             S::unknown(
                 "checked when Orbiter starts and arms the Esc-Esc hook",

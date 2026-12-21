@@ -10,7 +10,7 @@
 export const groups = [
   {
     id: 'pairing',
-    title: 'Connect',
+    title: 'Connect / Pair Browser',
     controls: [
       { id: 'install-link', label: 'Install Orbiter Link' },
       { id: 'pair', label: 'Pair a browser' },
@@ -19,7 +19,7 @@ export const groups = [
   },
   {
     id: 'connection',
-    title: 'Connection',
+    title: 'Connect with Agent / MCP',
     controls: [
       { id: 'connect-claude', label: 'Check and repair' },
       { id: 'copy-connection', label: 'Copy connection JSON' },

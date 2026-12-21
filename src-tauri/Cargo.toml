@@ -42,13 +42,16 @@ base64 = "0.22"
 libc = "0.2"
 x11rb = { version = "0.13", default-features = false, features = ["xtest", "record"] }
 
+[dev-dependencies]
+semver = "1"
+
 # WASAPI microphone capture (#214). Windows only: on Linux cpal would pull in ALSA headers the
 # other adapters do not need yet.
 [target.'cfg(target_os = "windows")'.dependencies]
 cpal = "0.18"
 
-# Windows Graphics Capture for Phase 1B assist (#225), in os/windows/wgc.rs only. Microsoft's
-# projection of the Windows API, pinned to the version tauri already locks, only the features used.
+# Microsoft's projection of the Windows API, pinned to the version tauri already locks.
+# Capture (#225) and dictation insert (#218) share this crate; only the features each path uses.
 [target.'cfg(target_os = "windows")'.dependencies.windows]
 version = "=0.62.2"
 features = [
@@ -66,6 +69,7 @@ features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_Ole",
     "Win32_System_RemoteDesktop",
     "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
@@ -73,8 +77,7 @@ features = [
     "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ]
-
-[dev-dependencies]
-semver = "1"

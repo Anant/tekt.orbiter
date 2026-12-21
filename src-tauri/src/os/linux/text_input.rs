@@ -9,7 +9,7 @@
 //! silently.
 
 use super::Session;
-use crate::os::{FocusTarget, InsertError, InsertText, TextInput};
+use crate::os::{CancelFlag, FocusTarget, InsertError, InsertText, TextInput};
 
 /// Looks up `(keycode, needs_shift)` for `keysym` inside a flat X11 keyboard mapping reply.
 pub fn find_keycode_for_keysym(
@@ -44,17 +44,25 @@ impl LinuxTextInput {
 }
 
 impl TextInput for LinuxTextInput {
-    fn insert(&mut self, target: &FocusTarget, text: &InsertText) -> Result<(), InsertError> {
+    fn insert(
+        &mut self,
+        target: &FocusTarget,
+        text: &InsertText,
+        cancel: &dyn CancelFlag,
+    ) -> Result<(), InsertError> {
+        if cancel.is_cancelled() {
+            return Err(InsertError::Cancelled);
+        }
         if !matches!(self.session, Session::X11) {
             return Err(InsertError::Unsupported);
         }
         #[cfg(target_os = "linux")]
         {
-            x11_text::insert(target, text)
+            x11_text::insert(target, text, cancel)
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (target, text);
+            let _ = (target, text, cancel);
             Err(InsertError::Unsupported)
         }
     }
@@ -70,7 +78,11 @@ mod x11_text {
     use x11rb::protocol::xtest::ConnectionExt as XTestExt;
     use x11rb::rust_connection::RustConnection;
 
-    pub fn insert(target: &FocusTarget, text: &InsertText) -> Result<(), InsertError> {
+    pub fn insert(
+        target: &FocusTarget,
+        text: &InsertText,
+        cancel: &dyn CancelFlag,
+    ) -> Result<(), InsertError> {
         let (conn, screen_num) = RustConnection::connect(None)
             .map_err(|e| InsertError::Backend(format!("X11 connect failed: {e}")))?;
         let root = conn.setup().roots[screen_num].root;
@@ -127,6 +139,9 @@ mod x11_text {
         };
 
         for ch in text.as_str().chars() {
+            if cancel.is_cancelled() {
+                return Err(InsertError::Cancelled);
+            }
             let keysym = char_to_keysym(ch).ok_or(InsertError::ControlCharacter)?;
             if let Some((kc, needs_shift)) = find_keycode_for_keysym(min, per, &map.keysyms, keysym)
             {
@@ -183,11 +198,17 @@ mod tests {
             app_id: "code".into(),
             pid: 1,
             window: 42,
+            control: 0,
+            element: 0,
         };
         let text = InsertText::new("hello").unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
         for session in [Session::Wayland, Session::Unknown] {
             let mut ti = LinuxTextInput::new(session);
-            assert_eq!(ti.insert(&target, &text), Err(InsertError::Unsupported));
+            assert_eq!(
+                ti.insert(&target, &text, &cancel),
+                Err(InsertError::Unsupported)
+            );
         }
     }
 }

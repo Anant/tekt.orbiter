@@ -105,6 +105,9 @@ pub(crate) mod x11_focus {
             app_id,
             pid,
             window: win as u64,
+            // X11 names the window, not the widget inside it.
+            control: 0,
+            element: 0,
         })
     }
 }
