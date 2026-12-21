@@ -176,40 +176,113 @@ pub fn start(app: &AppHandle, token: String) -> Result<Arc<Service>, String> {
 
 const LANE_CAPACITY: usize = 32;
 
+const RESPONSE_WORKERS: usize = 4;
+const RESPONSE_CAPACITY: usize = 8;
+
+struct ResponseWorker {
+    tx: std::sync::mpsc::SyncSender<(Request, Reply)>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
+    peer: Option<std::net::SocketAddr>,
+}
+
+/// Keep stop and overload writes separate. A pipelined connection should wait
+/// on only one writer, leaving other writers free for independent clients.
+struct Responders(Vec<ResponseWorker>);
+
+impl Responders {
+    fn start(name: &str) -> Result<Self, String> {
+        let mut workers = Vec::new();
+        for i in 0..RESPONSE_WORKERS {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(Request, Reply)>(RESPONSE_CAPACITY);
+            let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let outstanding = pending.clone();
+            std::thread::Builder::new()
+                .name(format!("{name}-{i}"))
+                .spawn(move || {
+                    for (request, reply) in rx {
+                        let _ = request.respond(reply);
+                        outstanding.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            workers.push(ResponseWorker {
+                tx,
+                pending,
+                peer: None,
+            });
+        }
+        Ok(Self(workers))
+    }
+
+    fn submit(&mut self, request: Request, reply: Reply) {
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::mpsc::TrySendError::{Disconnected, Full};
+        let peer = request.remote_addr().copied();
+        let worker = self
+            .0
+            .iter_mut()
+            .min_by_key(|worker| {
+                let n = worker.pending.load(Relaxed);
+                if n > 0 && worker.peer == peer {
+                    0
+                } else {
+                    n + 1
+                }
+            })
+            .expect("fixed response pool");
+        worker.peer = peer;
+        worker.pending.fetch_add(1, Relaxed);
+        if let Err(Full((request, _)) | Disconnected((request, _))) =
+            worker.tx.try_send((request, reply))
+        {
+            worker.pending.fetch_sub(1, Relaxed);
+            // Request::drop writes a 500, which would block behind the very
+            // pipeline we are shedding. Dropping the unused writer bypasses it.
+            // tiny_http buffers short bodies unless Expect is present. Larger
+            // fixed-length readers can drain the socket on drop.
+            let streamed = request.body_length().is_some_and(|n| {
+                n > 1024 || (n > 0 && request.headers().iter().any(|h| h.field.equiv("Expect")))
+            });
+            if streamed {
+                let _ = std::thread::Builder::new()
+                    .name("orbit-discard".into())
+                    .spawn(move || drop(request.into_writer()));
+            } else {
+                drop(request.into_writer());
+            }
+        }
+    }
+}
+
 fn serve(
     server: Arc<Server>,
     service: Arc<Service>,
-    respond: impl Fn(Request, u64) + Send + Clone + 'static,
+    respond: impl Fn(&mut Request, u64) -> Reply + Send + Clone + 'static,
 ) -> Result<(), String> {
     // Keep body reads, native dialogs and index work off the accept and stop paths.
-    let lane = |name: &str| {
+    let lane = |name: &str, mut writers: Option<Responders>| {
         let (tx, rx) = std::sync::mpsc::sync_channel(LANE_CAPACITY);
         let respond = respond.clone();
         std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                for (request, generation) in rx {
-                    respond(request, generation);
+                for (mut request, generation) in rx {
+                    let reply = respond(&mut request, generation);
+                    if let Some(pool) = &mut writers {
+                        pool.submit(request, reply);
+                    } else {
+                        let _ = request.respond(reply);
+                    }
                 }
             })
             .map_err(|e| e.to_string())?;
         Ok::<_, String>(tx)
     };
-    let ordinary = lane("orbit-index")?;
-    let pairing = lane("orbit-pair")?;
-    let voice = lane("orbit-voice")?;
-    let stop = lane("orbit-stop")?;
-    // Even dropping a tiny_http Request can write a 500 or drain an unread body.
-    // Transfer ownership without waiting for a socket or a free worker slot.
-    let (reject, overflow) = std::sync::mpsc::channel::<Request>();
-    std::thread::Builder::new()
-        .name("orbit-reject".into())
-        .spawn(move || {
-            for request in overflow {
-                let _ = request.respond(error(503, "Service busy.", None));
-            }
-        })
-        .map_err(|e| e.to_string())?;
+    let ordinary = lane("orbit-index", None)?;
+    let pairing = lane("orbit-pair", None)?;
+    let voice = lane("orbit-voice", None)?;
+    let stop = lane("orbit-stop", Some(Responders::start("orbit-stop-write")?))?;
+    let mut reject = Responders::start("orbit-reject")?;
     std::thread::Builder::new()
         .name("orbit-service".into())
         .spawn(move || loop {
@@ -231,9 +304,7 @@ fn serve(
                     if let Err(failure) = lane.try_send((request, generation)) {
                         use std::sync::mpsc::TrySendError::{Disconnected, Full};
                         let (Full((request, _)) | Disconnected((request, _))) = failure;
-                        if reject.send(request).is_err() {
-                            break;
-                        }
+                        reject.submit(request, error(503, "Service busy.", None));
                     }
                 }
                 Err(error) => {
@@ -504,7 +575,12 @@ fn now_ms() -> i64 {
         .unwrap_or_default()
 }
 
-fn respond(app: &AppHandle, service: &Arc<Service>, mut request: Request, generation: u64) {
+fn respond(
+    app: &AppHandle,
+    service: &Arc<Service>,
+    request: &mut Request,
+    generation: u64,
+) -> Reply {
     let method = request.method().clone();
     let raw_url = request.url().to_string();
     let (path, query) = match raw_url.split_once('?') {
@@ -525,9 +601,9 @@ fn respond(app: &AppHandle, service: &Arc<Service>, mut request: Request, genera
     let allowed = caller.cors().map(str::to_string);
     let origin = allowed.as_deref();
 
-    let reply = if method == Method::Options
+    if method == Method::Options
         && path.starts_with("/voice/")
-        && !service.voice.preflight(&request, service.port)
+        && !service.voice.preflight(request, service.port)
     {
         error(403, "Voice pairing required.", None)
     } else if method == Method::Options {
@@ -565,8 +641,7 @@ fn respond(app: &AppHandle, service: &Arc<Service>, mut request: Request, genera
                 Caller::Web => Ok(()),
             };
             if let Err(fail) = noted {
-                let _ = request.respond(error(fail.status, &fail.message, origin));
-                return;
+                return error(fail.status, &fail.message, origin);
             }
         }
         match route {
@@ -589,7 +664,7 @@ fn respond(app: &AppHandle, service: &Arc<Service>, mut request: Request, genera
                 origin,
             ),
             Route::Pair if form_value(&query, "voice") == "1" => {
-                bridge::pair(app, service, &request, &caller, agent.as_deref(), &query)
+                bridge::pair(app, service, request, &caller, agent.as_deref(), &query)
             }
             Route::Pair => match caller {
                 Caller::Web => error(403, "A web page cannot pair with Orbiter.", None),
@@ -636,7 +711,7 @@ fn respond(app: &AppHandle, service: &Arc<Service>, mut request: Request, genera
                 }
             }
             Route::VoiceStatus | Route::VoiceStop | Route::Voice(_) => {
-                bridge::reply(app, service, route, &mut request, generation)
+                bridge::reply(app, service, route, request, generation)
             }
             Route::Apps => {
                 if !loopback_host(host.as_deref()) {
@@ -656,13 +731,13 @@ fn respond(app: &AppHandle, service: &Arc<Service>, mut request: Request, genera
                 _ if !authorized(service, authorization.as_deref()) => {
                     error(401, "Pair this browser with Orbiter first.", origin)
                 }
-                _ => save_chats(app, &mut request, origin),
+                _ => save_chats(app, request, origin),
             },
             Route::McpGet | Route::McpPost => {
                 let state: State<Database> = app.state();
                 // Auth takes the token lock. Rotation takes that lock and then the database,
                 // so the database is acquired only after auth has released the token.
-                respond_mcp(service, &state.0, &mut request)
+                respond_mcp(service, &state.0, request)
             }
             Route::Renames => match gate(
                 &caller,
@@ -682,7 +757,7 @@ fn respond(app: &AppHandle, service: &Arc<Service>, mut request: Request, genera
                 origin,
             ) {
                 Err(reply) => reply,
-                Ok(()) => claim_rename(app, &mut request, origin),
+                Ok(()) => claim_rename(app, request, origin),
             },
             Route::RenamesResult => match gate(
                 &caller,
@@ -692,12 +767,11 @@ fn respond(app: &AppHandle, service: &Arc<Service>, mut request: Request, genera
                 origin,
             ) {
                 Err(reply) => reply,
-                Ok(()) => report_rename(app, &mut request, origin),
+                Ok(()) => report_rename(app, request, origin),
             },
             Route::Missing => error(404, "Not found.", origin),
         }
-    };
-    let _ = request.respond(reply);
+    }
 }
 
 mod bridge {

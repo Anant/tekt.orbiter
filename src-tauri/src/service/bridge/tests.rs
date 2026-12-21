@@ -227,17 +227,16 @@ fn http_stop_responds_before_busy_worker_is_released() {
     let poll = crate::session::CancelToken::new();
     let stalled = poll.clone();
     serve(server.clone(), service.clone(), move |req, _| {
-        let generation = authenticate(&shared.voice, &req, port).unwrap();
+        let generation = authenticate(&shared.voice, req, port).unwrap();
         match route_for(req.method(), req.url()) {
             Route::Voice(Action::Commands) => {
                 polling.send(()).unwrap();
                 let _ = stalled.wait(Duration::from_secs(5));
-                let _ = req.respond(json(200, "{}".into(), Some(ORIGIN)));
+                json(200, "{}".into(), Some(ORIGIN))
             }
             Route::VoiceStop => {
                 let (status, value) = stop(&shared.voice, &host, generation).unwrap();
-                req.respond(json(status, value.to_string(), Some(ORIGIN)))
-                    .unwrap();
+                json(status, value.to_string(), Some(ORIGIN))
             }
             _ => panic!("unexpected route"),
         }
@@ -330,7 +329,9 @@ fn v1_command_names_and_methods_are_explicit() {
     }
 }
 
-fn test_server(handler: impl Fn(Request, u64) + Clone + Send + 'static) -> (Arc<Server>, u16) {
+fn test_server(
+    handler: impl Fn(&mut Request, u64) -> Reply + Clone + Send + 'static,
+) -> (Arc<Server>, u16) {
     let server = Arc::new(Server::http((BIND_HOST, 0)).unwrap());
     let port = server.server_addr().to_ip().unwrap().port();
     let service = Arc::new(Service {
@@ -372,7 +373,7 @@ fn pairing_dialog_does_not_stall_companion_requests() {
             entered.send(()).unwrap();
             let _ = dialog.wait(Duration::from_secs(5));
         }
-        let _ = request.respond(json(200, "{}".into(), None));
+        json(200, "{}".into(), None)
     });
     let pairing = send_http(port, "GET /pair?voice=1");
     waiting.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -398,7 +399,7 @@ fn blocked_overflow_response_does_not_delay_stop() {
             "/voice/events" => entered.send("overflow dispatched").unwrap(),
             _ => (),
         }
-        let _ = request.respond(json(200, "{}".into(), None));
+        json(200, "{}".into(), None)
     });
     let mut pipeline = send_http(port, "GET /busy");
     assert_eq!(
@@ -473,4 +474,88 @@ fn stop_serializes_with_desktop_launch_and_prevents_late_dispatch() {
         launch_desktop(&pending, id, |_| panic!("launch after stop")),
         None
     );
+}
+
+#[test]
+fn pipelined_stop_and_preflight_do_not_hold_other_clients() {
+    let (tx, rx) = mpsc::channel();
+    let release = crate::session::CancelToken::new();
+    let dialog = release.clone();
+    let host = Arc::new(VoiceHost::new());
+    let bridge = Arc::new(granted());
+    let shared = host.clone();
+    let (server, port) = test_server(move |req, _| {
+        match (req.method(), req.url()) {
+            (Method::Get, "/pair?voice=1") => {
+                tx.send("pair").unwrap();
+                let _ = dialog.wait(Duration::from_secs(6));
+            }
+            (Method::Options, "/voice/stop") => tx.send("options").unwrap(),
+            (Method::Post, "/voice/stop") => {
+                stop(&bridge, &shared, bridge.generation()).unwrap();
+                tx.send("stop").unwrap();
+            }
+            _ => panic!("unexpected request"),
+        }
+        json(200, "{}".into(), None)
+    });
+    let wait = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let mut pipeline = send_http(port, "GET /pair?voice=1");
+    assert_eq!(wait(), "pair");
+    let first = host.controller.begin(SessionKind::VoiceSearch).unwrap();
+    // Enough pending replies to occupy every writer without connection affinity.
+    for _ in 0..RESPONSE_WORKERS {
+        write!(
+            pipeline,
+            "OPTIONS /voice/stop HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\n\r\n"
+        )
+        .unwrap();
+        assert_eq!(wait(), "options");
+    }
+    write!(
+        pipeline,
+        "POST /voice/stop HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\nContent-Length: 0\r\n\r\n"
+    )
+    .unwrap();
+    assert_eq!(wait(), "stop");
+    assert!(first.token.is_cancelled());
+    let second = host.controller.begin(SessionKind::VoiceSearch).unwrap();
+    expect_success(send_http(port, "POST /voice/stop"));
+    assert_eq!(wait(), "stop");
+    assert!(second.token.is_cancelled());
+    release.cancel();
+    expect_success(pipeline);
+    server.unblock();
+}
+
+#[test]
+fn sustained_overflow_sheds_replies_at_the_fixed_limit() {
+    let (tx, rx) = mpsc::channel();
+    let release = crate::session::CancelToken::new();
+    let busy = release.clone();
+    let (server, port) = test_server(move |req, _| {
+        if req.url() == "/busy" {
+            tx.send("busy").unwrap();
+            let _ = busy.wait(Duration::from_secs(6));
+        } else if req.url() == "/voice/events" {
+            tx.send("drained").unwrap();
+        }
+        json(200, "{}".into(), None)
+    });
+    let mut pipeline = send_http(port, "GET /busy");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "busy");
+    let flood = format!("GET /health HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\n\r\n")
+        .repeat(LANE_CAPACITY + RESPONSE_CAPACITY * 16);
+    write!(pipeline,"{flood}GET /voice/events HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\nConnection: close\r\n\r\n").unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "drained");
+    expect_success(send_http(port, "POST /voice/stop"));
+    release.cancel();
+    let mut replies = String::new();
+    pipeline.read_to_string(&mut replies).unwrap();
+    let rejected = replies.matches("HTTP/1.1 503").count();
+    assert!(
+        (1..=RESPONSE_CAPACITY + 1).contains(&rejected),
+        "{rejected} replies queued"
+    );
+    server.unblock();
 }
