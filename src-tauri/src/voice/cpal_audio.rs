@@ -6,9 +6,10 @@
 //! Written fresh for #214; nothing here is taken from `opendive`.
 
 use crate::os::pcm::{pipe, Converter, FrameRx, FrameTx};
-use crate::os::{AudioError, AudioFrame, AudioIn, AudioStream};
+use crate::os::{AudioError, AudioFrame, AudioIn, AudioStream, SAMPLE_RATE_HZ};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,9 +17,11 @@ use std::time::Duration;
 const QUEUE_FRAMES: usize = 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// One input the OS can record from. `name` is what `with_device` accepts.
+/// One input the OS can record from. `id` is the cpal device id (`host:device`); `name` is only
+/// the label. Two microphones can share a name, so selection uses the id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedInput {
+    pub id: String,
     pub name: String,
     pub is_default: bool,
 }
@@ -33,6 +36,8 @@ impl CpalAudio {
         Self { requested: None }
     }
 
+    /// `None`, empty, or `"default"` opens the OS default input. Anything else is a device id
+    /// or, if no id matches, a display name.
     pub fn with_device(name: Option<String>) -> Self {
         let requested = name
             .map(|n| n.trim().to_string())
@@ -44,30 +49,26 @@ impl CpalAudio {
     /// or a mapped error; it does not panic, including on a machine with no audio device.
     pub fn list_input_devices() -> Result<Vec<ListedInput>, AudioError> {
         let host = host()?;
-        let default_name = host
+        let default_id = host
             .default_input_device()
-            .and_then(|device| device_name(&device));
+            .and_then(|device| device_id(&device));
         let mut listed = Vec::new();
         let devices = host.input_devices().map_err(|e| map_open(&e))?;
         for device in devices {
-            let Some(name) = device_name(&device) else {
+            let Some(id) = device_id(&device) else {
                 continue;
             };
-            if name.is_empty() || listed.iter().any(|d: &ListedInput| d.name == name) {
-                continue;
-            }
-            let is_default = default_name.as_deref() == Some(name.as_str());
-            listed.push(ListedInput { name, is_default });
+            remember(&mut listed, id, device_name(&device), default_id.as_deref());
         }
-        if let Some(name) = default_name {
-            if !name.is_empty() && !listed.iter().any(|d| d.name == name) {
-                listed.insert(
-                    0,
-                    ListedInput {
-                        name,
-                        is_default: true,
-                    },
-                );
+        if let Some(device) = host.default_input_device() {
+            if let Some(id) = device_id(&device) {
+                // ALSA's default is a virtual device whose description ("Default Audio Device")
+                // is not the description of any enumerated pcm. Keep it in the list by id.
+                let before = listed.len();
+                remember(&mut listed, id, device_name(&device), default_id.as_deref());
+                if listed.len() != before {
+                    listed.rotate_right(1);
+                }
             }
         }
         Ok(listed)
@@ -126,29 +127,72 @@ fn host() -> Result<cpal::Host, AudioError> {
         .map_err(|_| AudioError::Backend("The audio system is not available.".into()))
 }
 
-fn device_name(device: &cpal::Device) -> Option<String> {
-    let name = device
+fn device_id(device: &cpal::Device) -> Option<String> {
+    device
+        .id()
+        .ok()
+        .map(|id| id.to_string())
+        .filter(|id| !id.is_empty())
+}
+
+fn device_name(device: &cpal::Device) -> String {
+    device
         .description()
         .ok()
         .map(|d| d.name().trim().to_string())
         .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| device.to_string());
-    let name = name.trim().to_string();
-    (!name.is_empty()).then_some(name)
+        .unwrap_or_else(|| device.to_string())
+        .trim()
+        .to_string()
+}
+
+/// Same id is the same device. A repeated id is dropped; a repeated name is kept.
+fn remember(listed: &mut Vec<ListedInput>, id: String, name: String, default_id: Option<&str>) {
+    if id.is_empty() || listed.iter().any(|d| d.id == id) {
+        return;
+    }
+    let is_default = default_id == Some(id.as_str());
+    let name = if name.is_empty() { id.clone() } else { name };
+    listed.push(ListedInput {
+        id,
+        name,
+        is_default,
+    });
 }
 
 fn select_device(requested: Option<&str>) -> Result<cpal::Device, AudioError> {
     let host = host()?;
-    let Some(want) = requested else {
+    let Some(want) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
         return host.default_input_device().ok_or(AudioError::NoDevice);
     };
-    let devices = host.input_devices().map_err(|e| map_open(&e))?;
-    for device in devices {
-        if device_name(&device).is_some_and(|name| name.eq_ignore_ascii_case(want)) {
+    if want.eq_ignore_ascii_case("default") {
+        return host.default_input_device().ok_or(AudioError::NoDevice);
+    }
+    // Match the default before the named search. Its label may not appear on any enumerated
+    // input, and opening that label must still open the default.
+    if let Some(default) = host.default_input_device() {
+        if device_id(&default).is_some_and(|id| id.eq_ignore_ascii_case(want))
+            || device_name(&default).eq_ignore_ascii_case(want)
+        {
+            return Ok(default);
+        }
+    }
+    if let Ok(parsed) = cpal::DeviceId::from_str(want) {
+        if let Some(device) = host.device_by_id(&parsed) {
             return Ok(device);
         }
     }
-    Err(AudioError::NoDevice)
+    let devices = host.input_devices().map_err(|e| map_open(&e))?;
+    let mut by_name = None;
+    for device in devices {
+        if device_id(&device).is_some_and(|id| id.eq_ignore_ascii_case(want)) {
+            return Ok(device);
+        }
+        if by_name.is_none() && device_name(&device).eq_ignore_ascii_case(want) {
+            by_name = Some(device);
+        }
+    }
+    by_name.ok_or(AudioError::NoDevice)
 }
 
 fn start_stream(
@@ -325,17 +369,25 @@ pub fn downmix(interleaved: &[f32], channels: u16) -> Vec<f32> {
         .collect()
 }
 
-/// Downmix and resample a finite buffer to 16 kHz mono. The resampler holds a short tail, so
-/// the result can be a few samples shorter than `samples * 16000 / rate`.
+/// Downmix and resample a finite buffer to 16 kHz mono. The length is the input duration at
+/// 16 kHz. Silence is fed only to release the filter tail, then discarded.
 pub fn to_16k_mono(
     interleaved: &[f32],
     input_rate: u32,
     channels: u16,
 ) -> Result<Vec<i16>, AudioError> {
     let mut converter = Converter::new(input_rate, channels)?;
+    let frames = interleaved.len() / channels as usize;
+    let expected = (frames as u64 * u64::from(SAMPLE_RATE_HZ)) / u64::from(input_rate);
     let mut out = converter.push(interleaved);
-    // Silence after the buffer lets the low-pass kernel emit the samples it was holding.
-    out.extend(converter.push(&vec![0.0; input_rate as usize / 10]));
+    // One input frame of silence at a time. A tenth of a second would come back as audio.
+    let silence = vec![0.0; channels as usize];
+    let mut guard = 0usize;
+    while (out.len() as u64) < expected && guard < expected as usize + 64 {
+        out.extend(converter.push(&silence));
+        guard += 1;
+    }
+    out.truncate(expected as usize);
     Ok(out)
 }
 
@@ -385,11 +437,7 @@ mod tests {
         for rate in [48_000, 44_100] {
             let out = to_16k_mono(&seconds_at(rate, 1.0), rate, 1).unwrap();
             let expected = SAMPLE_RATE_HZ as usize;
-            assert!(
-                out.len() + 64 >= expected && out.len() <= expected + SAMPLE_RATE_HZ as usize / 10,
-                "{rate} Hz gave {} samples",
-                out.len()
-            );
+            assert_eq!(out.len(), expected, "{rate} Hz gave {} samples", out.len());
             let settled = &out[200..expected.saturating_sub(200).min(out.len())];
             assert!(
                 settled.iter().all(|&s| (s - f32_to_i16(0.25)).abs() <= 2),
@@ -403,7 +451,7 @@ mod tests {
         let frames: Vec<f32> = (0..48_000).flat_map(|_| [0.5, -0.1]).collect();
         let out = to_16k_mono(&frames, 48_000, 2).unwrap();
         let expected = SAMPLE_RATE_HZ as usize;
-        assert!(out.len() + 64 >= expected);
+        assert_eq!(out.len(), expected);
         // The flush after the second is silence, so only the steady middle of that second is 0.2.
         let settled = &out[200..expected.saturating_sub(200).min(out.len())];
         assert!(settled.iter().all(|&s| (s - f32_to_i16(0.2)).abs() <= 2));
@@ -499,13 +547,59 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_buffer_converts_to_no_samples() {
+        assert_eq!(to_16k_mono(&[], 48_000, 1).unwrap(), Vec::<i16>::new());
+        assert_eq!(to_16k_mono(&[], 16_000, 2).unwrap(), Vec::<i16>::new());
+    }
+
+    #[test]
+    fn the_same_name_does_not_collapse_two_device_ids() {
+        let mut listed = Vec::new();
+        remember(
+            &mut listed,
+            "alsa:hw:0,0".into(),
+            "Microphone".into(),
+            Some("alsa:hw:1,0"),
+        );
+        remember(
+            &mut listed,
+            "alsa:hw:1,0".into(),
+            "Microphone".into(),
+            Some("alsa:hw:1,0"),
+        );
+        remember(
+            &mut listed,
+            "alsa:hw:1,0".into(),
+            "Microphone again".into(),
+            Some("alsa:hw:1,0"),
+        );
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed.iter().filter(|d| d.name == "Microphone").count(), 2);
+        assert_eq!(
+            listed
+                .iter()
+                .filter(|d| d.is_default)
+                .map(|d| d.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alsa:hw:1,0"]
+        );
+    }
+
+    #[test]
     fn listing_input_devices_does_not_panic_without_a_microphone() {
         let listed = std::panic::catch_unwind(CpalAudio::list_input_devices)
             .expect("device listing panicked");
         match listed {
             Ok(devices) => {
                 assert!(devices.iter().filter(|d| d.is_default).count() <= 1);
-                assert!(devices.iter().all(|d| !d.name.is_empty()));
+                let mut ids: Vec<&str> = devices.iter().map(|d| d.id.as_str()).collect();
+                let count = ids.len();
+                ids.sort_unstable();
+                ids.dedup();
+                assert_eq!(ids.len(), count);
+                assert!(devices
+                    .iter()
+                    .all(|d| !d.id.is_empty() && !d.name.is_empty()));
             }
             Err(err) => {
                 let text = message(&err);
