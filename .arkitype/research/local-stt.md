@@ -12,6 +12,22 @@ with the user's own key only. `voice::Transcriber` (`&[i16]`) remains the STT se
 The comparison below is the earlier spike record. Its whisper-rs recommendation is no longer
 the shipping choice.
 
+## Lane C2 measurements (2026-12-21)
+
+Measured on this Linux x64 VM (rustc 1.100.1). Not a CI installer, and not Windows or macOS.
+
+| Check | Result |
+| --- | --- |
+| Pinned Moonshine archive | `sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2`, 29,858,559 bytes, SHA-256 `9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d` |
+| Pinned Parakeet archive | `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2` (multilingual v3, 25 European languages), 488,251,891 bytes, SHA-256 `a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1` |
+| Stripped debug `orbit` with `stt-local` | 68,307,664 bytes |
+| Stripped debug `orbit` with `--no-default-features` | 36,204,096 bytes |
+| Installed-size delta | 32,103,568 bytes (30.6 MiB). This is over the 25 MB gate. The bulk is the prebuilt static sherpa-onnx and ONNX Runtime objects. A release installer on CI was not built here. |
+| Cold / warm | Debug build, Moonshine tiny, 80,000 samples (five seconds) of a constant non-zero PCM buffer, four threads, CPU. Cold 662 ms including model load, warm 261 ms on the reused recognizer. Not a spoken-command match, not a release p95, and not 30 warm runs. |
+| `cargo deny check` | Exit 0 with `src-tauri/deny.toml` covering Linux x64, Windows x64, and macOS Apple Silicon. `bzip2-1.0.6` is on the allow list for `libbz2-rs-sys`. Duplicate-crate warnings stay at the existing warn level. |
+
+`voice_host` still installs the unconfigured transcriber. Wiring `SherpaStt` into a live session is the integration lane, not this one. Stop during `sherpa-onnx` 2.0.4 offline decode cannot abort the native call; the token is checked before and after, and a late result is discarded.
+
 **Earlier spike (superseded): choose whisper-rs with CPU-only whisper.cpp and tiny.en for the first English trial in
 [#216](https://github.com/Anant/tekt.orbiter/issues/216).** Push-to-talk supplies a complete
 utterance on release. A single model file, an existing greedy decoder and an abort callback
