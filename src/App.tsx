@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { Search, Plus, Folder, ArrowUpRight, Pin, Trash2, X, Settings as SettingsIcon, Command, ChevronRight, MessageSquare, ShieldCheck, Minimize2, Terminal, ArrowLeft, Bot } from 'lucide-react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, LogicalPosition, LogicalSize, PhysicalPosition, primaryMonitor } from '@tauri-apps/api/window';
@@ -9,7 +9,8 @@ import ProviderMark from './provider-mark';
 import { footprint, keptClosed, restoreAt } from './footprint.mjs';
 import { nextHome, nextSettingsFrame } from './settings-frame.mjs';
 import { RESIZE_GRIPS, resizeDirection } from './resize-grips.mjs';
-import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, pairBadgeVisible } from './pair-badge.mjs';
+import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, pairBadgeTarget, pairBadgeVisible } from './pair-badge.mjs';
+import { frameHeightAfterResize, nativeFrameHeight, panelMounted, shellHeight } from './native-frame.mjs';
 import { anchorOf, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from './placement.mjs';
 import { dismissEscape, escapeStep, filterWantsFocus, findShortcut, focusFilter, searchScopeShortcut } from './focus.mjs';
 import { allSearchOpen } from './summon-state.mjs';
@@ -117,6 +118,10 @@ export default function App() {
   const pairNonce=useRef(0);
   // Window sizes and layout come from src/footprint.mjs, chosen per monitor by the sizing pass.
   const [layout,setLayout]=useState<'normal'|'compact'|'tiny'>('normal');
+  // 100vh can stay at the collapsed height after setSize, which leaves the open panel as a sliver.
+  const [nativeHeight,setNativeHeight]=useState<number|null>(null);
+  const askedHeight=useRef<number|null>(null);
+  const [frameHeights,setFrameHeights]=useState({collapsed:0,open:0,settings:0});
   // Launch puts the closed window back where it was, and the closed width is per monitor, so the
   // remembered top-left only means the same robot once the first sizing pass has run.
   const sizedOnce=useRef<{done:Promise<void>;resolve:()=>void}|null>(null);
@@ -264,6 +269,16 @@ export default function App() {
     setPillHidden(false);
   },[expanded]);
   const settingsOpen=expanded&&view==='settings';
+  // Paint the open height in the same turn as the expand. The sizing pass is async, and a
+  // collapsed shell height leaves the new panel as a sliver until that pass finishes.
+  useLayoutEffect(()=>{
+    if(!native)return;
+    const heights=frameHeights;
+    const target=!expanded?heights.collapsed:settingsOpen?(heights.settings||heights.open):heights.open;
+    if(!target)return;
+    askedHeight.current=target;
+    setNativeHeight(target);
+  },[expanded,settingsOpen,frameHeights]);
   useEffect(()=>{
     if(!native)return;
     // A newer pass invalidates this one. Strict mode runs the effect twice; the first must not
@@ -299,9 +314,13 @@ export default function App() {
           wasExpanded:fromExpanded,
         });
         settingsFrame.current=frame.session;
+        setFrameHeights(current=>{
+          const next={collapsed:fit.collapsed.height,open:fit.open.height,settings:(frame.size??fit.open).height};
+          return current.collapsed===next.collapsed&&current.open===next.open&&current.settings===next.settings?current:next;
+        });
         const chosen=!expanded?fit.collapsed:(frame.size??fit.open);
         const {width,height}=chosen;
-        if(!m||!area){if(!stale())await w.setSize(new LogicalSize(width,height));return;}
+        if(!m||!area){if(!stale()){const frameHeight=nativeFrameHeight(height,null);askedHeight.current=frameHeight;setNativeHeight(frameHeight);await w.setSize(new LogicalSize(width,height));}return;}
         const a=m.workArea,left=a.position.x/s,top=a.position.y/s;
         const stageHeight=fit.stage;
         const reach=(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth||width)*ROBOT_REACH;
@@ -328,6 +347,9 @@ export default function App() {
         placed.current={above:next.above,shift:next.shift};
         setPlacement({...placed.current,pill:Math.max(-limit,Math.min(next.shift,limit))});
         lastSet.current={x:next.x,y:next.y};lastSize.current={w:width,h:next.height};
+        // Apply the asked height before the window finishes growing, so the panel is not laid out
+        // against the collapsed viewport.
+        if(!stale()){const frameHeight=nativeFrameHeight(next.height,null);askedHeight.current=frameHeight;setNativeHeight(frameHeight);}
         if(settled||stale())return;
         if(sized){if(!positioned)await w.setPosition(new LogicalPosition(next.x,next.y));}
         // The window manager keeps a window inside the screen by the size it last saw, so a window that
@@ -354,6 +376,18 @@ export default function App() {
       finally{if(!stale())panelOpen.current=expanded;sizedOnce.current?.resolve();}
     })();
   },[expanded,data.settings.robot,settle,settingsOpen]);
+  useEffect(()=>{
+    if(!native)return;
+    // A grip drag changes the window without a sizing pass. The shell follows the inner height,
+    // unless that height is still the collapsed viewport after an open was asked for.
+    const sync=()=>{
+      const next=frameHeightAfterResize({asked:askedHeight.current,inner:window.innerHeight,expanded:expandedRef.current});
+      if(next)setNativeHeight(next);
+    };
+    sync();
+    window.addEventListener('resize',sync);
+    return()=>window.removeEventListener('resize',sync);
+  },[]);
   useEffect(()=>{
     if(!native)return;
     // After the user drags a closed robot, re-check whether its pill still fits below it. Moves this
@@ -848,7 +882,7 @@ export default function App() {
   };
   const sort=chatSort(data.settings.chatSort);
   const showPair=pairBadgeVisible({known:serviceKnown,clients:service?.paired});
-  const askPair=(event:ReactMouseEvent)=>{event.preventDefault();event.stopPropagation();pairNonce.current+=1;setSettingsFocus({section:PAIR_BADGE_SECTION,nonce:pairNonce.current});navigate('settings');};
+  const askPair=(event:ReactMouseEvent)=>{event.preventDefault();event.stopPropagation();const next=pairBadgeTarget();pairNonce.current+=1;setSettingsFocus({section:next.section,nonce:pairNonce.current});setView(next.view as View);setExpanded(next.expanded);setProject(null);setFilter('all');setSettle(n=>n+1);};
   const asked=splitFindPrompt(query);
   const localResults:Item[]=searchItems(data.items,asked.query,filter,view==='find'||view==='projects'?scope:'all',sort);
   useEffect(()=>{
@@ -883,13 +917,14 @@ export default function App() {
     {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} <button type="button" className="text-button" disabled={checking||updating} onClick={()=>void (updateOffer?installUpdate():checkRef.current(true))}>Retry</button> <button type="button" className="text-button" onClick={()=>setUpdateError('')}>Dismiss</button> </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button type="button" className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button type="button" className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>{extensionNotice.startsWith('unknown/invalid')?<>Orbiter Link version is {extensionNotice}. The update feed's extensionVersion could not be read. </>:<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. </>}<button type="button" className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
     {notice&&<div className="toast" role="status"><span>{notice}{fallback&&<> <button type="button" className="text-button" onClick={()=>{void tryOpen(fallback);setNotice('');setFallback('');}}>Open web version <ArrowUpRight size={12}/></button></>}</span><button type="button" className="icon-button" aria-label="Dismiss message" onClick={()=>{setNotice('');setFallback('');}}><X size={14}/></button></div>}
   </>;
-  return <div className={`${native?`app native${layout==='normal'?'':layout==='tiny'?' compact tiny':' compact'}`:'app browser'}${data.settings.robot?'':' flat'}`}>
+  const paintedHeight=native?shellHeight({expanded,settings:settingsOpen,nativeHeight,collapsed:frameHeights.collapsed,open:frameHeights.open,settingsHeight:frameHeights.settings}):null;
+  return <div className={`${native?`app native${layout==='normal'?'':layout==='tiny'?' compact tiny':' compact'}`:'app browser'}${data.settings.robot?'':' flat'}`} style={paintedHeight?{'--native-frame-height':`${paintedHeight}px`} as CSSProperties:undefined}>
     {native&&<div className="resize-grips">{RESIZE_GRIPS.map(grip=><button key={grip.edge} type="button" className={`resize-grip edge-${grip.edge}${grip.corner?' is-corner':''}`} aria-label={grip.label} title={grip.label} onMouseDown={event=>{if(event.button!==0)return;event.preventDefault();event.stopPropagation();startResize(grip.direction);}}/>)}</div>}
     {!native&&<><header className="page-header"><a className="brand" href="#"><span className="brand-symbol">◉</span> Orbiter<span className="version">EARLY BUILD 01</span></a><span className="header-caption">Your AI workspace, within reach.</span><button className="outline-button" onClick={()=>navigate('settings')}><SettingsIcon size={15}/> Preferences</button></header><aside className="intro"><div className="eyebrow"><span/> DESKTOP COMPANION</div><h1>A small robot. <br/>A doorway to <br/><em>all your work.</em></h1><p>Start a conversation, pick up a thread,<br/>or return to your next big idea.</p><div className="intro-rule"/><div className="principles"><span><ShieldCheck size={16}/> Your accounts. Your subscriptions.</span><span><Folder size={16}/> Chats and projects, together.</span><span><Command size={16}/> One shortcut away.</span></div><div className="preview-label"><span className="status-dot"/> Interactive browser preview <small>The floating companion runs in the desktop app.</small></div></aside></>}
     <main className={`companion ${expanded?'expanded':'collapsed'}${pillHeld?' pill-held':''}${pillHidden?' pill-hidden':''}${placement.above?' above':''}`} style={{'--shift':`${placement.shift}px`,'--pill-shift':`${placement.pill}px`} as CSSProperties} onMouseEnter={event=>{const from=event.relatedTarget;if(from instanceof Node&&event.currentTarget.contains(from))return;setPillHidden(false);}}>
       <div className="robot-stage" data-tauri-drag-region><div className="robot-halo"/><button className="robot-button" aria-label={expanded?'Collapse companion':'Open companion'} title={native?`Click to open or close.${caps?.tray?' Double-click to hide in the tray.':''} Drag to move.`:undefined} onMouseDown={e=>{if(native&&e.button===0)drag.current={x:e.screenX,y:e.screenY,moved:false};}} onMouseMove={e=>{const d=drag.current;if(!d||d.moved||Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)<5)return;d.moved=true;void getCurrentWindow().startDragging();}} onClick={e=>{const d=drag.current;drag.current=null;if(d?.moved)return;const tray=native&&!!caps?.tray;window.clearTimeout(clickTimer.current);if(tray&&e.detail>1){void getCurrentWindow().hide();return;}if(expanded){setExpanded(false);return;}clickTimer.current=window.setTimeout(()=>setExpanded(true),tray?DOUBLE_CLICK_MS:0);}}>{data.settings.robot?<Suspense fallback={<span className="robot-glyph" aria-hidden="true">◉</span>}><Robot active={expanded}/></Suspense>:<span className="robot-glyph" aria-hidden="true">◉</span>}</button><span className="robot-caption"><span/> ORBITER / 360</span>{showPair&&<button type="button" className="pair-badge pair-badge-bot" aria-label="Pair Orbiter Link" onMouseDown={event=>event.stopPropagation()} onClick={askPair}>{PAIR_BADGE_LABEL}</button>}</div>
       <nav className={`pill ${expanded?'open':''}`} aria-label="Companion actions">{([['new','New chat',Plus],['find','Find',Search],['projects','Projects',Folder]] as const).map(([id,label,Icon])=><button key={id} aria-label={label} className={view===id&&expanded?'selected':''} onClick={()=>view===id&&expanded&&!project?setExpanded(false):navigate(id)}><Icon size={17}/><span>{label}</span></button>)}</nav>
-      {expanded&&<section className="panel" onMouseDown={e=>{if(native&&e.button===0&&!(e.target as Element).closest('button,a,input,select,textarea,label,.result-row'))void getCurrentWindow().startDragging();}}>
+      {panelMounted(expanded)&&<section className="panel" onMouseDown={e=>{if(native&&e.button===0&&!(e.target as Element).closest('button,a,input,select,textarea,label,.result-row'))void getCurrentWindow().startDragging();}}>
         <div className="panel-heading"><div><div className="eyebrow">{project?'PROJECT SPACE':view==='settings'?'MAKE IT YOURS':view==='new'?'PICK YOUR NEXT CONVERSATION':'PICK UP WHERE YOU LEFT OFF'}</div><h2>{project?project.title:view==='new'?'Where shall we begin?':view==='find'?'Find your work.':view==='projects'?'Your project spaces.':'Preferences.'}</h2></div><button className="icon-button" aria-label="Collapse panel" onClick={()=>setExpanded(false)}><Minimize2 size={17}/></button></div>
         <div className="panel-body">
         {!ready&&<div className="inline-error">{loadingError?'Saved data could not be loaded. Reload before making changes.':'Loading your workspace…'}</div>}
