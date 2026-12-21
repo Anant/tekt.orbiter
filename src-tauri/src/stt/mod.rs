@@ -7,6 +7,7 @@
 pub mod commands;
 pub mod models;
 pub mod openai;
+pub mod openrouter;
 pub mod sherpa;
 
 use crate::session::CancelToken;
@@ -51,7 +52,8 @@ pub fn select_transcriber(settings: &SttSettings, models_root: &Path) -> Arc<dyn
     match settings.engine {
         SttEngine::None => Arc::new(UnconfiguredStt),
         SttEngine::Local => select_local(settings, models_root),
-        SttEngine::OpenAi => select_openai(settings),
+        SttEngine::OpenAi => Arc::new(select_openai(settings)),
+        SttEngine::OpenRouter => Arc::new(openrouter::OpenRouterStt::new(settings)),
     }
 }
 
@@ -75,7 +77,7 @@ fn select_local(settings: &SttSettings, models_root: &Path) -> Arc<dyn Transcrib
 /// Hosted OpenAI. The key is read later, only from the OS keychain, and only when
 /// the saved confirmation is the speech-to-text recipient. Anything else refuses
 /// before the keychain and before the network.
-fn select_openai(settings: &SttSettings) -> Arc<dyn Transcriber> {
+fn select_openai(settings: &SttSettings) -> openai::OpenAiStt {
     let confirmed = if settings.confirmed_recipient.as_deref() == Some(STT_OPENAI_RECIPIENT) {
         Some(openai::RECIPIENT_ID.to_string())
     } else {
@@ -89,11 +91,18 @@ fn select_openai(settings: &SttSettings) -> Arc<dyn Transcriber> {
             Some(text.to_string())
         }
     };
-    Arc::new(openai::OpenAiStt::new(language, confirmed))
+    openai::OpenAiStt::new(language, confirmed)
 }
 
-/// Seam for the hosted STT test call (`model_test` / OpenAI `gpt-transcribe`).
-/// Lane C3 implements the request. L0 refuses rather than calling a provider.
+pub fn select_hosted(settings: &SttSettings) -> Box<dyn HostedStt> {
+    match settings.engine {
+        SttEngine::OpenAi => Box::new(select_openai(settings)),
+        SttEngine::OpenRouter => Box::new(openrouter::OpenRouterStt::new(settings)),
+        SttEngine::Local | SttEngine::None => Box::new(UnconfiguredHostedStt),
+    }
+}
+
+/// Test hosted speech recognition with one second of silence.
 pub trait HostedStt: Send + Sync {
     fn test_call(&self) -> Result<(), String>;
 }

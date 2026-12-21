@@ -1,6 +1,6 @@
 import { useRef, type ReactNode } from 'react';
 import { catalog, devices, engines, usePreview } from './voice-preview';
-import { STT_OPENAI_RECIPIENT, type LocalSttModel, type SttEngine } from './voice-contract';
+import { routerSttModels, routerSttRecipient, type RouterSttModel, STT_OPENAI_RECIPIENT, type LocalSttModel, type SttEngine } from './voice-contract';
 import './voice-models.css';
 
 function Toggle({ label, checked, disabled, onClick, children }: {
@@ -16,16 +16,35 @@ function Toggle({ label, checked, disabled, onClick, children }: {
 function Recognition() {
   const api = usePreview();
   const { stt } = api.voice;
+  const recipient = stt.engine === 'openrouter' ? routerSttRecipient(stt.openrouter_model)
+    : stt.engine === 'openai' ? STT_OPENAI_RECIPIENT : null;
   return <details className="setting">
     <summary>Speech recognition <span>{engines[stt.engine]}</span></summary>
     <label className="vm-line">Engine
-      <select value={stt.engine} onChange={event => {
+      <select disabled={!api.voice.consent} value={stt.engine} onChange={event => {
         const engine = event.target.value as SttEngine;
-        void api.save({ stt: { ...stt, engine, confirmed_recipient: engine === 'openai' ? STT_OPENAI_RECIPIENT : null } });
+        void api.save({ stt: { ...stt, engine, confirmed_recipient: null } });
       }}>
         {Object.entries(engines).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
       </select>
     </label>
+    {!api.voice.consent && <small>Allow microphone access under Voice to choose a speech recognition engine.</small>}
+    {stt.engine === 'openrouter' && <>
+      <label className="vm-line">OpenRouter model
+        <select value={stt.openrouter_model} onChange={event => api.save({ stt: {
+          ...stt, openrouter_model: event.target.value as RouterSttModel, confirmed_recipient: null,
+        } })}>
+          {routerSttModels.map(id => <option key={id} value={id}>{id}</option>)}
+        </select>
+      </label>
+      {!api.keys.has('openrouter') && <small>Add an OpenRouter key under AI Models to use speech recognition.</small>}
+    </>}
+    {recipient && <label className="vm-line">
+      <input type="checkbox" checked={stt.confirmed_recipient === recipient}
+        onChange={event => api.save({ stt: { ...stt, confirmed_recipient: event.target.checked ? recipient : null } })} />
+      Allow audio to be sent to {stt.engine === 'openrouter'
+        ? 'OpenRouter (openrouter.ai -> ' + stt.openrouter_model + ')' : 'OpenAI (api.openai.com, gpt-transcribe)'}
+    </label>}
     {stt.engine === 'openai' && !api.keys.has('openai') && <small>Add an OpenAI key under AI Models to use speech recognition.</small>}
     {stt.engine === 'local' && (Object.keys(catalog) as LocalSttModel[]).map(id => {
       const model = catalog[id];

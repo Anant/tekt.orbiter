@@ -23,7 +23,7 @@ pub const RECIPIENT_ID: &str = "key:openai:api.openai.com:gpt-transcribe";
 const SAMPLE_RATE: u32 = 16_000;
 const MAX_SECONDS: u32 = 60;
 const MAX_SAMPLES: usize = SAMPLE_RATE as usize * MAX_SECONDS as usize;
-const MAX_REPLY_BYTES: usize = 256 * 1024;
+pub(super) const MAX_REPLY_BYTES: usize = 256 * 1024;
 const HEADER_BYTES: usize = 44;
 
 /// Hosted OpenAI speech recognition. `language` is an optional ISO-639-1 hint.
@@ -105,18 +105,20 @@ impl Transcriber for OpenAiStt {
         }
         let parts = transcription_parts(wav, language.as_deref());
         let headers = vec![("authorization", format!("Bearer {key}"))];
-        let reply =
-            post_cancellable(self.http.clone(), headers, parts, cancel).map_err(
-                |err| match err {
-                    PostFail::Cancelled => SttError::Cancelled,
-                    PostFail::Transport(message) => {
-                        SttError::Engine(transport_message(&message, Some(&key)))
-                    }
-                    PostFail::Runtime(message) => {
-                        SttError::Engine(runtime_message(&message, Some(&key)))
-                    }
-                },
-            )?;
+        let reply = {
+            let http = self.http.clone();
+            post_cancellable(
+                async move { http.post_multipart(ENDPOINT, headers, parts).await },
+                cancel,
+            )
+        }
+        .map_err(|err| match err {
+            PostFail::Cancelled => SttError::Cancelled,
+            PostFail::Transport(message) => {
+                SttError::Engine(transport_message(&message, Some(&key)))
+            }
+            PostFail::Runtime(message) => SttError::Engine(runtime_message(&message, Some(&key))),
+        })?;
         if cancel.is_cancelled() {
             return Err(SttError::Cancelled);
         }
@@ -145,7 +147,7 @@ pub fn test_call() -> Result<(), String> {
     hosted().test_call()
 }
 
-fn language_hint(raw: Option<&str>) -> Result<Option<String>, SttError> {
+pub(super) fn language_hint(raw: Option<&str>) -> Result<Option<String>, SttError> {
     let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
         return Ok(None);
     };
@@ -162,7 +164,7 @@ fn language_hint(raw: Option<&str>) -> Result<Option<String>, SttError> {
 }
 
 /// 16 kHz mono PCM as a WAV file. Built in a `Vec`; nothing is written to disk.
-fn encode_wav(samples: &[i16]) -> Result<Vec<u8>, SttError> {
+pub(super) fn encode_wav(samples: &[i16]) -> Result<Vec<u8>, SttError> {
     if samples.is_empty() {
         return Err(SttError::NoSpeech);
     }
@@ -225,16 +227,14 @@ fn transcription_parts(wav: Vec<u8>, language: Option<&str>) -> Vec<MultipartPar
     parts
 }
 
-enum PostFail {
+pub(super) enum PostFail {
     Cancelled,
     Transport(String),
     Runtime(String),
 }
 
-fn post_cancellable(
-    http: Arc<dyn Http>,
-    headers: Vec<(&'static str, String)>,
-    parts: Vec<MultipartPart>,
+pub(super) fn post_cancellable(
+    request: impl std::future::Future<Output = Result<HttpReply, String>> + Send + 'static,
     cancel: &CancelToken,
 ) -> Result<HttpReply, PostFail> {
     if cancel.is_cancelled() {
@@ -243,7 +243,7 @@ fn post_cancellable(
     let cancel_bg = cancel.clone();
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
-        .name("orbiter-openai-stt".into())
+        .name("orbiter-hosted-stt".into())
         .spawn(move || {
             let result = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -256,7 +256,7 @@ fn post_cancellable(
                     tokio::select! {
                         biased;
                         _ = until_cancelled(&cancel_bg) => Err(PostFail::Cancelled),
-                        reply = http.post_multipart(ENDPOINT, headers, parts) => {
+                        reply = request => {
                             reply.map_err(PostFail::Transport)
                         }
                     }
@@ -277,7 +277,7 @@ fn post_cancellable(
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err(PostFail::Runtime(
-                    "Hosted speech recognition stopped before OpenAI answered.".into(),
+                    "Hosted speech recognition stopped before the provider answered.".into(),
                 ));
             }
         }
@@ -358,7 +358,7 @@ fn runtime_message(detail: &str, secret: Option<&str>) -> String {
     }
 }
 
-fn public_error(err: &SttError) -> String {
+pub(super) fn public_error(err: &SttError) -> String {
     match err {
         SttError::Cancelled => "The transcription was cancelled.".into(),
         SttError::NoSpeech => "No speech was recognised.".into(),

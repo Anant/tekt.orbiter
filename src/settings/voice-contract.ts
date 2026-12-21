@@ -17,7 +17,13 @@ export const VOICE_COMMANDS = [
 
 export type VoiceCommand = (typeof VOICE_COMMANDS)[number];
 
-export type SttEngine = 'none' | 'local' | 'openai';
+export type SttEngine = 'none' | 'local' | 'openai' | 'openrouter';
+export const routerSttModels = [
+  'openai/gpt-transcribe', 'elevenlabs/scribe-v3', 'x-ai/grok-stt-2.0',
+  'google/gemini-3.5-transcribe', 'deepgram/nova-3',
+] as const;
+export type RouterSttModel = typeof routerSttModels[number];
+export const routerSttRecipient = (model: RouterSttModel) => 'stt:openrouter:openrouter.ai:' + model;
 export type LocalSttModel = 'moonshine-tiny-en' | 'parakeet-tdt-0.6b';
 export type Billing = 'subscription' | 'local' | 'own_api_key';
 export type LocalApi = 'ollama' | 'openai_compatible';
@@ -27,6 +33,7 @@ export type ConsentRecord = { version: number; at: number };
 
 export type SttSettings = {
   engine: SttEngine;
+  openrouter_model: RouterSttModel;
   local_model: LocalSttModel;
   language: string;
   confirmed_recipient: string | null;
@@ -69,13 +76,14 @@ export const STT_OPENAI_RECIPIENT = 'stt:openai:api.openai.com';
 export const DEFAULT_LOCAL_MODEL: LocalSttModel = 'moonshine-tiny-en';
 export const DEFAULT_LANGUAGE = 'en';
 const LOCAL_MODELS: readonly LocalSttModel[] = ['moonshine-tiny-en', 'parakeet-tdt-0.6b'];
-const ENGINES: readonly SttEngine[] = ['none', 'local', 'openai'];
+const ENGINES: readonly SttEngine[] = ['none', 'local', 'openai', 'openrouter'];
 const BILLINGS: readonly Billing[] = ['subscription', 'local', 'own_api_key'];
 const VENDORS: readonly KeyVendor[] = ['anthropic', 'openai', 'openrouter'];
 const LOCAL_APIS: readonly LocalApi[] = ['ollama', 'openai_compatible'];
 
 export const defaultSttSettings = (): SttSettings => ({
   engine: 'none',
+  openrouter_model: routerSttModels[0],
   local_model: DEFAULT_LOCAL_MODEL,
   language: DEFAULT_LANGUAGE,
   confirmed_recipient: null,
@@ -134,11 +142,17 @@ export function sanitizeLanguage(raw: unknown): string {
 
 export function sanitizeSttSettings(raw: unknown): SttSettings {
   const obj = asRecord(raw);
+  const engine = sanitizeEngine(obj?.engine);
+  const model = obj?.openrouter_model === undefined ? routerSttModels[0] : obj.openrouter_model;
+  const valid = routerSttModels.find(id => id === model);
+  const confirmation = keptText(obj?.confirmed_recipient, 200);
   return {
-    engine: sanitizeEngine(obj?.engine),
+    engine,
+    openrouter_model: valid ?? routerSttModels[0],
     local_model: sanitizeLocalModel(obj?.local_model),
     language: sanitizeLanguage(obj?.language),
-    confirmed_recipient: keptText(obj?.confirmed_recipient, 200),
+    confirmed_recipient: engine === 'openrouter' && (!valid || confirmation !== routerSttRecipient(valid))
+      ? null : confirmation,
   };
 }
 

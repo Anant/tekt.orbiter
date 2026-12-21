@@ -100,3 +100,15 @@ test('mousedown on a disclosure summary does not start a window drag', () => {
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
   assert.match(panel, /<details><summary>Other clients<\/summary>/);
 });
+
+test('workspace preserves OpenRouter speech confirmation only for its exact model', () => {
+  const confirmed_recipient = 'stt:openrouter:openrouter.ai:deepgram/nova-3';
+  const restore = openrouter_model => sanitizeData({ settings: { voice: {
+    stt: { engine: 'openrouter', openrouter_model, confirmed_recipient },
+  } } }).settings.voice.stt;
+  assert.equal(restore('deepgram/nova-3').engine, 'openrouter');
+  assert.equal(restore('deepgram/nova-3').confirmed_recipient, confirmed_recipient);
+  assert.equal(restore('deepgram/nova-3:online').confirmed_recipient, null);
+  assert.equal(restore('elevenlabs/scribe-v3').confirmed_recipient, null);
+  assert.equal(restore(undefined).openrouter_model, 'openai/gpt-transcribe');
+});
