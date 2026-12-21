@@ -5,7 +5,7 @@
 //! and injects UTF-16 chunks via `CGEventKeyboardSetUnicodeString`. `InsertText` already excludes
 //! line breaks and control characters, so insertion never sends Return.
 
-use crate::os::{FocusTarget, InsertError, InsertText, TextInput};
+use crate::os::{CancelFlag, FocusTarget, InsertError, InsertText, TextInput};
 
 /// Splits `text` into UTF-16 chunks of at most `max_units` code units without splitting a
 /// surrogate pair across chunks. `CGEventKeyboardSetUnicodeString` accepts at most 20 UTF-16 units.
@@ -37,14 +37,22 @@ impl MacTextInput {
 }
 
 impl TextInput for MacTextInput {
-    fn insert(&mut self, target: &FocusTarget, text: &InsertText) -> Result<(), InsertError> {
+    fn insert(
+        &mut self,
+        target: &FocusTarget,
+        text: &InsertText,
+        cancel: &dyn CancelFlag,
+    ) -> Result<(), InsertError> {
+        if cancel.is_cancelled() {
+            return Err(InsertError::Cancelled);
+        }
         #[cfg(target_os = "macos")]
         {
-            cg_text::insert(target, text)
+            cg_text::insert(target, text, cancel)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (target, text);
+            let _ = (target, text, cancel);
             Err(InsertError::Unsupported)
         }
     }
@@ -93,7 +101,11 @@ mod cg_text {
         fn CFRelease(cf: *const c_void);
     }
 
-    pub fn insert(target: &FocusTarget, text: &InsertText) -> Result<(), InsertError> {
+    pub fn insert(
+        target: &FocusTarget,
+        text: &InsertText,
+        cancel: &dyn CancelFlag,
+    ) -> Result<(), InsertError> {
         if !unsafe { AXIsProcessTrusted() } {
             return Err(InsertError::PermissionDenied);
         }
@@ -110,6 +122,9 @@ mod cg_text {
         }
 
         for chunk in chunk_utf16(text.as_str(), MAX_UNICODE_UNITS) {
+            if cancel.is_cancelled() {
+                return Err(InsertError::Cancelled);
+            }
             unsafe {
                 let down = CGEventCreateKeyboardEvent(ptr::null(), 0, true);
                 if down.is_null() {
