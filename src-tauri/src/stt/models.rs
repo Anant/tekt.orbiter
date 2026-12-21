@@ -224,6 +224,7 @@ fn cancelled(id: &str) -> String {
 }
 
 const HEADER_WAIT: Duration = Duration::from_secs(30);
+const CHUNK_WAIT: Duration = Duration::from_secs(120);
 
 async fn until_cancelled(cancel: &AtomicBool) {
     while !cancel.load(Ordering::SeqCst) {
@@ -519,10 +520,18 @@ fn fetch_once(
                 file.sync_all().ok();
                 return Err(cancelled(&model.id));
             }
-            let chunk = tokio::time::timeout(Duration::from_secs(120), response.chunk())
-                .await
-                .map_err(|_| format!("download of {} stalled", model.url))?
-                .map_err(|e| format!("download of {} failed: {e}", model.url))?;
+            let chunk = tokio::select! {
+                biased;
+                _ = until_cancelled(cancel) => {
+                    file.sync_all().ok();
+                    return Err(cancelled(&model.id));
+                }
+                chunk = tokio::time::timeout(CHUNK_WAIT, response.chunk()) => {
+                    chunk
+                        .map_err(|_| format!("download of {} stalled", model.url))?
+                        .map_err(|error| format!("download of {} failed: {error}", model.url))?
+                }
+            };
             let Some(chunk) = chunk else { break };
             file.write_all(&chunk)
                 .map_err(|e| format!("could not write {}: {e}", part.display()))?;
