@@ -36,6 +36,8 @@ allow = [
   "0BSD",
   "MPL-2.0",
   "CDLA-Permissive-2.0",
+  # libbz2-rs-sys, reached through sherpa-onnx-sys. Same allow as src-tauri/deny.toml.
+  "bzip2-1.0.6",
 ]
 # r-efi is MIT OR Apache-2.0 OR LGPL-2.1-or-later; Orbiter takes MIT or Apache-2.0.
 # MPL-2.0 crates (cssparser, selectors, option-ext, dtoa-short) stay under MPL.

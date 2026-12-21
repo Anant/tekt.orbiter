@@ -24,7 +24,7 @@ dunce = "1"
 tiny_http = { version = "0.12", default-features = false }
 tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.4.0"
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "multipart"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "multipart", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["process", "time", "sync", "macros", "io-util", "rt"] }
 # Each answer-only CLI turn runs in an empty throwaway directory (#224).
@@ -41,16 +41,15 @@ base64 = "0.22"
 sha2 = "0.10"
 tar = "0.4"
 bzip2 = "0.5"
-# Prebuilt static sherpa-onnx 2.0.4 resolves on crates.io. It stays optional and off the
-# default graph until cargo-deny allows libbz2-rs-sys (`bzip2-1.0.6`), which
-# sherpa-onnx-sys pulls through zip. Lane C2 enables `dep:sherpa-onnx` with that allow.
+# Prebuilt static sherpa-onnx 2.0.4. `stt-local` links it; `--no-default-features`
+# leaves it out. libbz2-rs-sys keeps the `bzip2-1.0.6` licence, allowed in deny.toml.
 sherpa-onnx = { version = "2.0.4", optional = true }
 # OS microphone capture (#214). Linux links ALSA, so that job needs libasound2-dev.
 cpal = "0.18"
 
 [features]
 default = ["stt-local"]
-stt-local = []
+stt-local = ["dep:sherpa-onnx"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
