@@ -1,0 +1,331 @@
+use super::*;
+use std::io::Write;
+use std::net::TcpStream;
+use std::sync::mpsc;
+use std::thread;
+
+const ORIGIN: &str = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const HOST: &str = "127.0.0.1:41479";
+
+fn granted() -> Bridge {
+    let bridge = Bridge::default();
+    bridge.lock().grant = Some((ORIGIN.into(), "voice-secret".into()));
+    bridge
+}
+
+fn request(origin: &str, host: &str, auth: &str) -> (Request, TcpStream) {
+    let server = Server::http((BIND_HOST, 0)).unwrap();
+    let mut client = TcpStream::connect(server.server_addr().to_ip().unwrap()).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    write!(
+        client,
+        "POST /voice/stop HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n"
+    )
+    .unwrap();
+    if !origin.is_empty() {
+        write!(client, "Origin: {origin}\r\n").unwrap();
+    }
+    if !auth.is_empty() {
+        write!(client, "Authorization: Bearer {auth}\r\n").unwrap();
+    }
+    write!(client, "Content-Length: 0\r\n\r\n").unwrap();
+    (
+        server
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap(),
+        client,
+    )
+}
+
+#[test]
+fn voice_requires_exact_pair_origin_host_port_and_separate_bearer() {
+    let bridge = granted();
+    for (origin, host, secret, expected) in [
+        (ORIGIN, HOST, "voice-secret", Ok(0)),
+        ("https://example.com", HOST, "voice-secret", Err(403)),
+        ("", HOST, "voice-secret", Err(403)),
+        ("moz-extension://other", HOST, "voice-secret", Err(403)),
+        (ORIGIN, "example.com:41479", "voice-secret", Err(403)),
+        (ORIGIN, "127.0.0.1:41480", "voice-secret", Err(403)),
+        (ORIGIN, "127.0.0.1", "voice-secret", Err(403)),
+        (ORIGIN, HOST, "", Err(401)),
+        (ORIGIN, HOST, "index-secret", Err(401)),
+        (
+            ORIGIN,
+            HOST,
+            "voice-secret\r\nAuthorization: Bearer second",
+            Err(401),
+        ),
+    ] {
+        let (req, _client) = request(origin, host, secret);
+        assert_eq!(authenticate(&bridge, &req, 41479), expected);
+    }
+}
+
+fn command(payload: Payload, age: Duration) -> (Bridge, Controller, u64) {
+    let controller = Controller::default();
+    let session = controller.begin(SessionKind::VoiceSearch).unwrap();
+    let id = session.id.0;
+    let bridge = granted();
+    bridge.lock().command = Some(Command {
+        session,
+        payload,
+        created: Instant::now() - age,
+        owner: None,
+    });
+    (bridge, controller, id)
+}
+
+fn claim(id: u64) -> Receipt {
+    Receipt {
+        version: 1,
+        session_id: id,
+        command_id: id,
+        ok: None,
+    }
+}
+
+fn open() -> Payload {
+    Payload::Open {
+        url: "https://chatgpt.com/".into(),
+    }
+}
+
+#[test]
+fn desktop_claim_is_final_even_before_completion() {
+    let (bridge, controller, id) = command(open(), GRACE);
+    {
+        let mut state = bridge.lock();
+        let cmd = state.command.as_mut().unwrap();
+        assert!(!cmd.claim(
+            id,
+            Owner::Desktop,
+            cmd.created + GRACE - Duration::from_millis(1)
+        ));
+        assert!(cmd.claim(id, Owner::Desktop, cmd.created + GRACE));
+        assert!(!cmd.claim(id, Owner::Desktop, Instant::now()));
+    }
+    assert_eq!(receipt(&bridge, &controller, 0, claim(id), true), Err(410));
+    assert_eq!(
+        receipt(
+            &bridge,
+            &controller,
+            0,
+            Receipt {
+                ok: Some(true),
+                ..claim(id)
+            },
+            false
+        ),
+        Err(410)
+    );
+}
+
+#[test]
+fn racing_extension_and_fallback_have_exactly_one_winner() {
+    let (bridge, controller, id) = command(open(), GRACE);
+    let start = std::sync::Barrier::new(2);
+    thread::scope(|scope| {
+        let desktop = scope.spawn(|| {
+            start.wait();
+            bridge
+                .lock()
+                .command
+                .as_mut()
+                .unwrap()
+                .claim(id, Owner::Desktop, Instant::now())
+        });
+        start.wait();
+        let extension = receipt(&bridge, &controller, 0, claim(id), true);
+        assert_ne!(desktop.join().unwrap(), extension.is_ok());
+        assert_eq!(receipt(&bridge, &controller, 0, claim(id), true), Err(410));
+    });
+}
+
+#[test]
+fn cancelled_expired_and_wrong_session_commands_are_gone() {
+    assert_eq!(TTL, Duration::from_secs(10));
+    let (bridge, controller, id) = command(open(), TTL);
+    assert_eq!(receipt(&bridge, &controller, 0, claim(id), true), Err(410));
+    let (bridge, controller, id) = command(open(), Duration::ZERO);
+    assert_eq!(
+        receipt(&bridge, &controller, 0, claim(id + 1), true),
+        Err(410)
+    );
+    controller.stop(StopReason::Hotkey);
+    assert_eq!(receipt(&bridge, &controller, 0, claim(id), true), Err(410));
+}
+
+#[test]
+fn insertion_is_reference_only_and_never_runs_on_desktop_or_retries() {
+    assert!(!Payload::Open {
+        url: "file:///etc/passwd".into()
+    }
+    .valid());
+    assert!(!Payload::Focus {
+        url: format!("https://chatgpt.com/{}", "x".repeat(2048))
+    }
+    .valid());
+    for extra in ["text", "audio", "submit"] {
+        let value = json!({"kind":"insert_text","ref_id":7,(extra):true});
+        assert!(serde_json::from_value::<Payload>(value).is_err());
+    }
+    let (bridge, controller, id) = command(Payload::InsertText { ref_id: 7 }, GRACE);
+    assert!(!bridge
+        .lock()
+        .command
+        .as_mut()
+        .unwrap()
+        .claim(id, Owner::Desktop, Instant::now()));
+    let (_, wire) = receipt(&bridge, &controller, 0, claim(id), true).unwrap();
+    assert_eq!(wire["submit"], false);
+    assert_eq!(wire["payload"], json!({"kind":"insert_text","ref_id":7}));
+    assert_eq!(receipt(&bridge, &controller, 0, claim(id), true), Err(410));
+    receipt(
+        &bridge,
+        &controller,
+        0,
+        Receipt {
+            ok: Some(false),
+            ..claim(id)
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(receipt(&bridge, &controller, 0, claim(id), true), Err(410));
+    assert!(controller.snapshot().active.is_none());
+}
+
+#[test]
+fn http_stop_responds_before_busy_worker_is_released() {
+    let host = Arc::new(VoiceHost::new());
+    let session = host.controller.begin(SessionKind::VoiceSearch).unwrap();
+    host.controller.set_phase(&session, Phase::Working);
+    let (ready, started) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let _worker = host
+        .controller
+        .spawn(&session, move |_| {
+            ready.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).ok();
+        })
+        .unwrap();
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    let server = Arc::new(Server::http((BIND_HOST, 0)).unwrap());
+    let port = server.server_addr().to_ip().unwrap().port();
+    let service = Arc::new(Service {
+        port,
+        token: Mutex::new("index-secret".into()),
+        pair_until: Mutex::new(None),
+        voice: granted(),
+    });
+    let shared = service.clone();
+    let (polling, poll_started) = mpsc::channel();
+    let poll = crate::session::CancelToken::new();
+    let stalled = poll.clone();
+    serve(server.clone(), service.clone(), move |req, _| {
+        let generation = authenticate(&shared.voice, &req, port).unwrap();
+        match route_for(req.method(), req.url()) {
+            Route::Voice(Action::Commands) => {
+                polling.send(()).unwrap();
+                let _ = stalled.wait(Duration::from_secs(5));
+                let _ = req.respond(json(200, "{}".into(), Some(ORIGIN)));
+            }
+            Route::VoiceStop => {
+                let (status, value) = stop(&shared.voice, &host, generation).unwrap();
+                req.respond(json(status, value.to_string(), Some(ORIGIN)))
+                    .unwrap();
+            }
+            _ => panic!("unexpected route"),
+        }
+    })
+    .unwrap();
+    let send = |path: &str| {
+        let mut stream = TcpStream::connect((BIND_HOST, port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        write!(stream,"{path} HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\nOrigin: {ORIGIN}\r\nAuthorization: Bearer voice-secret\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+        stream
+    };
+    let _poll = send("GET /voice/commands");
+    poll_started.recv_timeout(Duration::from_secs(2)).unwrap();
+    let start = Instant::now();
+    let mut client = send("POST /voice/stop");
+    let mut buf = [0; 128];
+    let n = client.read(&mut buf).unwrap();
+    assert!(buf[..n].starts_with(b"HTTP/1.1 200"));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(session.token.is_cancelled());
+    assert_eq!(service.voice.generation(), 1);
+    poll.cancel();
+    server.unblock();
+    release.send(()).unwrap();
+}
+
+#[test]
+fn listen_requires_fresh_native_confirmation_and_an_idle_host() {
+    let bridge = granted();
+    let host = VoiceHost::new();
+    assert_eq!(LISTEN, Duration::from_secs(15));
+    assert_eq!(
+        authorize_listen(&bridge, &host, 0, || panic!("no prompt before consent")),
+        Err(403)
+    );
+    host.load_consent(Some("granted"));
+    assert_eq!(authorize_listen(&bridge, &host, 0, || false), Err(403));
+    assert_eq!(authorize_listen(&bridge, &host, 0, || true), Ok(()));
+    host.controller.begin(SessionKind::Dictation).unwrap();
+    assert_eq!(
+        authorize_listen(&bridge, &host, 0, || panic!("busy")),
+        Err(409)
+    );
+    host.stop(StopReason::Hotkey);
+    assert_eq!(
+        authorize_listen(&bridge, &host, 0, || {
+            stop(&bridge, &host, 0).unwrap();
+            true
+        }),
+        Err(410)
+    );
+}
+
+#[test]
+fn v1_command_names_and_methods_are_explicit() {
+    for (method, path) in [
+        (Method::Post, "/voice/intent"),
+        (Method::Post, "/voice/listen"),
+        (Method::Get, "/voice/events"),
+        (Method::Get, "/voice/commands"),
+        (Method::Post, "/voice/commands/claim"),
+        (Method::Post, "/voice/commands/result"),
+    ] {
+        assert!(matches!(route_for(&method, path), Route::Voice(_)));
+        let wrong = if method == Method::Post {
+            Method::Get
+        } else {
+            Method::Post
+        };
+        assert!(matches!(route_for(&wrong, path), Route::Missing));
+    }
+    let results = Payload::ShowResults {
+        ids: vec!["item".into()],
+    };
+    assert!(results.desktop_url().is_none());
+    for (payload, kind) in [
+        (open(), "open_item"),
+        (
+            Payload::Focus {
+                url: "https://claude.ai/".into(),
+            },
+            "focus_item",
+        ),
+        (results, "show_results"),
+    ] {
+        assert!(payload.valid());
+        assert_eq!(json!(payload)["kind"], kind);
+    }
+}
