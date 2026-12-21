@@ -18,7 +18,7 @@ pub mod macos;
 pub mod pcm;
 pub mod windows;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -202,7 +202,7 @@ pub trait AudioStream: Send {
 // ---------------------------------------------------------------------------------------------
 // Hotkey
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Chord {
     pub ctrl: bool,
     pub alt: bool,
@@ -211,6 +211,26 @@ pub struct Chord {
     pub meta: bool,
     /// A W3C `KeyboardEvent.code` name such as `Space` or `KeyV`, the same names the webview uses.
     pub code: String,
+}
+
+impl Chord {
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        if self.meta {
+            parts.push("Meta");
+        }
+        parts.push(self.code.as_str());
+        parts.join(" + ")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -232,11 +252,38 @@ pub struct HotkeyEvent {
 pub enum HotkeyError {
     /// Another application or the OS already owns the chord; preferences offer another.
     Conflict,
+    /// The chord is already one of Orbiter's own shortcuts. `with` names which one.
+    Reserved {
+        with: &'static str,
+    },
     /// The chord cannot be expressed on this platform (for example a portal that refuses it).
     Invalid(String),
     PermissionDenied,
     Unsupported,
     Backend(String),
+}
+
+/// A held key must yield one `Pressed`. Extra presses before release, and a release with no
+/// press, are dropped.
+#[derive(Clone, Debug, Default)]
+pub struct EdgeGate {
+    down: bool,
+}
+
+impl EdgeGate {
+    pub fn accept(&mut self, edge: Edge) -> Option<Edge> {
+        match (edge, self.down) {
+            (Edge::Pressed, false) => {
+                self.down = true;
+                Some(Edge::Pressed)
+            }
+            (Edge::Released, true) => {
+                self.down = false;
+                Some(Edge::Released)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A global hotkey. Auto-repeat is the adapter's problem: a held key yields one `Pressed`.
@@ -559,6 +606,16 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(run(&seq), vec![100, 300]);
+    }
+
+    #[test]
+    fn a_held_key_yields_one_press_and_one_release() {
+        let mut gate = EdgeGate::default();
+        assert_eq!(gate.accept(Edge::Pressed), Some(Edge::Pressed));
+        assert_eq!(gate.accept(Edge::Pressed), None);
+        assert_eq!(gate.accept(Edge::Released), Some(Edge::Released));
+        assert_eq!(gate.accept(Edge::Released), None);
+        assert_eq!(gate.accept(Edge::Pressed), Some(Edge::Pressed));
     }
 
     #[test]

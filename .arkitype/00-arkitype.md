@@ -71,6 +71,7 @@ SITE PROFILE:
     collapsed: { normal: [354, 270], compact: [318, 205], tiny: [318, 180] }
     shortcut: "Ctrl/Cmd + Shift + Space"
     move_shortcut: "Ctrl/Cmd + Alt/Option + Shift + M"
+    push_to_talk: "Ctrl + Alt + Space"
     move_places: [cursor, center, top-left, top-right, bottom-left, bottom-right]
     move_default: cursor
     search_shortcut: "Ctrl/Cmd + K"

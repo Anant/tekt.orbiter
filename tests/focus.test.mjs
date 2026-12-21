@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dismissEscape, escapeStep, filterWantsFocus, focusFilter, pillIsVisible, searchScopeShortcut } from '../src/focus.mjs';
+import { dismissEscape, escapeStep, filterWantsFocus, findShortcut, focusFilter, pillIsVisible, searchScopeShortcut } from '../src/focus.mjs';
 
 const open = (view, extra = {}) => filterWantsFocus({ expanded: true, view, projectOpen: false, dialogOpen: false, ...extra });
 
@@ -31,6 +31,16 @@ test('an existing filter is selected and an empty one is only focused', () => {
   focusFilter(empty);
   assert.deepEqual(calls.at(-1), 'empty');
   assert.equal(calls.includes('nope'), false);
+});
+
+test('Find is ctrl or cmd K, and extra modifiers are a different chord', () => {
+  assert.equal(findShortcut({ ctrlKey: true, key: 'k' }), true);
+  assert.equal(findShortcut({ metaKey: true, key: 'K' }), true);
+  assert.equal(findShortcut({ ctrlKey: true, shiftKey: true, key: 'k' }), false);
+  assert.equal(findShortcut({ ctrlKey: true, altKey: true, key: 'k' }), false);
+  assert.equal(findShortcut({ metaKey: true, shiftKey: true, key: 'k' }), false);
+  assert.equal(findShortcut({ ctrlKey: true, key: 'k', repeat: true }), false);
+  assert.equal(findShortcut({ ctrlKey: true, key: 'k' }, true), false);
 });
 
 test('ctrl or cmd shift space, c, p, and b choose all, chats, projects, and bots', () => {
