@@ -2,6 +2,9 @@
 //! and the dictation insert path are wired against the `os` traits and the session controller so
 //! they can be tested with fakes; the real STT engine and the UI arrive in W7-1.x.
 //!
+//! Fixed-phrase intent (`find`, `open`, `search … in <provider>`) lives in `intent` and makes no
+//! model call (#217).
+//!
 //! This module names no desktop-shell type and no platform: it sees the microphone, the hotkey
 //! and the focused window only through `crate::os` traits.
 
@@ -9,6 +12,7 @@
 #![allow(dead_code)]
 
 mod dictation;
+pub mod intent;
 
 pub use dictation::insert_dictation;
 #[allow(unused_imports)]
