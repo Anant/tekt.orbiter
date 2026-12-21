@@ -1,14 +1,20 @@
-//! Windows adapters. The capability table is real; most adapters are still skeletons for later
-//! W7-1.x issues. The Guide pointer overlay (#236) is built: a layered, click-through, never-
-//! activating window that Guide mode uses to highlight a permitted target.
+//! Windows adapters. The capability table is real; rows whose adapter is not built yet say which
+//! Win32 mechanism will back it and what to use meanwhile.
 //!
-//! Planned: WASAPI shared-mode capture resampled to 16 kHz mono; `RegisterHotKey` for the chord
+//! Built: `AudioIn` over WASAPI shared-mode capture, resampled to 16 kHz mono (`audio`, #214).
+//! The Guide pointer overlay (#236) is a layered, click-through, never-activating window that
+//! Guide mode uses to highlight a permitted target.
+//!
+//! Planned: `RegisterHotKey` for the chord
 //! (key-down only) or a `WH_KEYBOARD_LL` hook when release is needed; the same hook, returning
 //! `CallNextHookEx` for every key, for the Esc-Esc kill switch; `SendInput` with
 //! `KEYEVENTF_UNICODE` for insertion, refused into elevated windows (UIPI); Windows Graphics
 //! Capture in Phase 1B.
 
+pub mod audio;
 mod overlay;
+#[cfg(target_os = "windows")]
+mod wasapi;
 
 use super::{Capabilities, CapabilityStatus as S};
 
@@ -23,7 +29,7 @@ pub fn capabilities() -> Capabilities {
     Capabilities {
         os: "windows",
         session: "native",
-        audio_in: S::unsupported(NOT_YET, "WASAPI", "typed Find"),
+        audio_in: audio::status_unprobed(),
         hotkey: S::unsupported(
             NOT_YET,
             "RegisterHotKey",
