@@ -33,8 +33,15 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 - **Dictation inserts into the focused field** ([#218](https://github.com/Anant/tekt.orbiter/issues/218)).
   On Windows, recognised text is typed in paced Unicode into the window and control that had
-  focus when dictation started. The clipboard is saved and restored. Password fields are
+  focus when dictation started. The clipboard is left untouched. Password fields are
   refused, a focus change aborts insertion, and Enter is never pressed.
+
+- **Rust assist planner** ([#235](https://github.com/Anant/tekt.orbiter/issues/235)).
+  Phase 1B planning runs in-process: a request and permitted context become a
+  proposal, never an executed action. The MIT Freefall `freefall-gate`,
+  `freefall-lines` and `freefall-pycompat` crates are vendored at `67d3757`.
+  Dry-run and Guide refuse acting commands; Drive marks each action as needing
+  confirmation. Stop cancels an in-flight planning step.
 
 - **Third-party licence scaffolding** ([#208](https://github.com/Anant/tekt.orbiter/issues/208)).
   `NOTICE` lists reused code, native libraries, and model-weight rules.
