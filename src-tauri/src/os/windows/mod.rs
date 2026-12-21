@@ -53,6 +53,26 @@ pub fn kill_switch() -> Option<Box<dyn KillSwitch>> {
     cfg!(target_os = "windows").then(|| Box::new(WindowsKillSwitch::new()) as Box<dyn KillSwitch>)
 }
 
+#[cfg(target_os = "windows")]
+pub fn focus() -> Option<Box<dyn super::Focus>> {
+    Some(Box::new(native::WindowsFocus))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn focus() -> Option<Box<dyn super::Focus>> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn text_input() -> Option<Box<dyn super::TextInput>> {
+    Some(Box::new(native::WindowsTextInput::new()))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn text_input() -> Option<Box<dyn super::TextInput>> {
+    None
+}
+
 pub fn capabilities() -> Capabilities {
     Capabilities {
         os: "windows",

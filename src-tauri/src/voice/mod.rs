@@ -75,6 +75,9 @@ struct Recording {
     session: Session,
     end_of_utterance: Arc<AtomicBool>,
     capture: Worker<Result<Vec<i16>, AudioError>>,
+    /// The engine chosen when listening started. A later settings change must not
+    /// send this recording to a different recipient.
+    stt: Arc<dyn Transcriber>,
 }
 
 /// What one hotkey edge did.
@@ -129,6 +132,17 @@ pub struct Utterance {
 }
 
 impl Utterance {
+    /// The recognised text without ending the session. Dispatch still has to see a live
+    /// session so a cancel or a focus check can refuse the result.
+    pub fn take(&self, timeout: Duration) -> Result<Option<String>, VoiceError> {
+        match self.stt.join(timeout) {
+            Outcome::Done(Ok(text)) => Ok(Some(text)),
+            Outcome::Done(Err(e)) => Err(VoiceError::Stt(e)),
+            Outcome::Cancelled => Err(VoiceError::Stopped),
+            Outcome::Pending => Ok(None),
+        }
+    }
+
     /// The recognised text, or why there is none. Ends the session either way, except on
     /// `Ok(None)` (still running at the deadline).
     pub fn wait(&self, timeout: Duration) -> Result<Option<String>, VoiceError> {
@@ -188,6 +202,11 @@ impl PushToTalk {
 
     pub fn meter(&self) -> Meter {
         self.meter.clone()
+    }
+
+    /// The next capture uses this engine. A recording already open keeps the engine it started with.
+    pub fn set_transcriber(&mut self, stt: Arc<dyn Transcriber>) {
+        self.stt = stt;
     }
 
     pub fn on_hotkey(&mut self, edge: Edge) -> Result<Step, VoiceError> {
@@ -266,6 +285,7 @@ impl PushToTalk {
             session: session.clone(),
             end_of_utterance,
             capture,
+            stt: self.stt.clone(),
         });
         Ok(Step::Listening(session))
     }
@@ -294,7 +314,7 @@ impl PushToTalk {
             }
         };
         self.controller.set_phase(&rec.session, Phase::Working);
-        let stt = self.stt.clone();
+        let stt = rec.stt;
         let worker = self
             .controller
             .spawn(&rec.session, move |cancel: &CancelToken| {

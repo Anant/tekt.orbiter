@@ -529,7 +529,7 @@ fn pipelined_stop_and_preflight_do_not_hold_other_clients() {
 }
 
 #[test]
-fn sustained_overflow_sheds_replies_at_the_fixed_limit() {
+fn queued_overflow_keeps_stop_available_up_to_the_response_limit() {
     let (tx, rx) = mpsc::channel();
     let release = crate::session::CancelToken::new();
     let busy = release.clone();
@@ -545,7 +545,7 @@ fn sustained_overflow_sheds_replies_at_the_fixed_limit() {
     let mut pipeline = send_http(port, "GET /busy");
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "busy");
     let flood = format!("GET /health HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\n\r\n")
-        .repeat(LANE_CAPACITY + RESPONSE_CAPACITY * 16);
+        .repeat(LANE_CAPACITY + RESPONSE_CAPACITY);
     write!(pipeline,"{flood}GET /voice/events HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\nConnection: close\r\n\r\n").unwrap();
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "drained");
     expect_success(send_http(port, "POST /voice/stop"));
@@ -553,9 +553,43 @@ fn sustained_overflow_sheds_replies_at_the_fixed_limit() {
     let mut replies = String::new();
     pipeline.read_to_string(&mut replies).unwrap();
     let rejected = replies.matches("HTTP/1.1 503").count();
-    assert!(
-        (1..=RESPONSE_CAPACITY + 1).contains(&rejected),
-        "{rejected} replies queued"
-    );
+    assert_eq!(rejected, RESPONSE_CAPACITY);
     server.unblock();
+}
+
+#[test]
+fn saturated_responder_preserves_the_shed_requests_pipeline_slot() {
+    let server = Server::http((BIND_HOST, 0)).unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let mut client = send_http(port, "GET /first");
+    write!(client,"GET /overload HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\n\r\nGET /later HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\nConnection: close\r\n\r\n").unwrap();
+    let next = || {
+        server
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+    };
+    let first = next();
+    let overflow = next();
+    let later = next();
+    // A rendezvous channel with no waiting receiver forces TrySendError::Full
+    // deterministically, without depending on scheduling or machine load.
+    let (tx, _rx) = mpsc::sync_channel(0);
+    let mut responders = Responders(vec![ResponseWorker {
+        tx,
+        pending: Default::default(),
+        peer: None,
+    }]);
+    first.respond(json(200, "first".into(), None)).unwrap();
+    responders.submit(overflow, json(200, "must not run".into(), None));
+    later.respond(json(200, "later".into(), None)).unwrap();
+    let mut replies = String::new();
+    client.read_to_string(&mut replies).unwrap();
+    let slots: Vec<_> = replies.split("HTTP/1.1 ").skip(1).collect();
+    assert_eq!(slots.len(), 3);
+    assert!(slots[0].ends_with("first"));
+    assert!(slots[1].starts_with("503 Service Unavailable\r\n"));
+    assert!(slots[1].contains("\r\nConnection: close\r\n"));
+    assert!(slots[1].contains("\r\nContent-Length: 0\r\n"));
+    assert!(slots[2].ends_with("later"));
 }

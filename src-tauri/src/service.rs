@@ -236,20 +236,15 @@ impl Responders {
             worker.tx.try_send((request, reply))
         {
             worker.pending.fetch_sub(1, Relaxed);
-            // Request::drop writes a 500, which would block behind the very
-            // pipeline we are shedding. Dropping the unused writer bypasses it.
-            // tiny_http buffers short bodies unless Expect is present. Larger
-            // fixed-length readers can drain the socket on drop.
-            let streamed = request.body_length().is_some_and(|n| {
-                n > 1024 || (n > 0 && request.headers().iter().any(|h| h.field.equiv("Expect")))
-            });
-            if streamed {
-                let _ = std::thread::Builder::new()
-                    .name("orbit-discard".into())
-                    .spawn(move || drop(request.into_writer()));
-            } else {
-                drop(request.into_writer());
-            }
+            // Preserve the request's position in the HTTP/1.1 pipeline. Dropping
+            // the writer would let the next reply masquerade as this one.
+            // tiny_http filters Connection from Response::add_header, so write
+            // the terminal response directly, only at the pool's hard limit.
+            use std::io::Write;
+            let mut writer = request.into_writer();
+            let _ = writer.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n",
+            ).and_then(|()| writer.flush());
         }
     }
 }
@@ -1362,15 +1357,14 @@ mod bridge {
                 Ok(stopped)
             }
             Route::VoiceStatus => {
-                let mut status = host.status();
-                status.transcript = None;
+                let status = crate::voice_host::without_speech(host.status());
                 let mut value = serde_json::to_value(status).map_err(|_| 503u16)?;
                 value["version"] = json!(1);
                 value["session_id"] = value["session"].clone();
                 Ok((200, value))
             }
             Route::Voice(Action::Events) => {
-                let snapshot = host.controller.snapshot();
+                let snapshot = crate::voice_host::without_speech(host.status()).snapshot;
                 let event = json!({
                     "version":1,
                     "session_id":snapshot.active.map(|a|a.0),

@@ -357,6 +357,21 @@ pub fn save_models(conn: &Connection, raw: &Value) -> Result<ModelSettings, Stri
     Ok(models)
 }
 
+/// The microphone switch. Allowing records consent and turns voice on, still with no
+/// speech engine until the user picks one. Refusing clears consent and every voice feature.
+pub fn persist_microphone_choice(conn: &Connection, granted: bool) -> Result<(), String> {
+    if !granted {
+        set_consent(conn, false, now_ms())?;
+        return Ok(());
+    }
+    set_consent(conn, true, now_ms())?;
+    let mut voice = load_voice(conn)?;
+    voice.enabled = true;
+    let value = serde_json::to_value(&voice).map_err(|e| e.to_string())?;
+    save_voice(conn, &value)?;
+    Ok(())
+}
+
 /// The only path that may write a consent record. Granting does not turn voice on.
 pub fn set_consent(conn: &Connection, granted: bool, at: u64) -> Result<VoiceSettings, String> {
     let mut voice = load_voice(conn)?;
@@ -738,5 +753,63 @@ mod tests {
             .unwrap()
             .confirmed_recipient
             .is_some());
+    }
+
+    #[test]
+    fn a_window_save_does_not_replace_voice_or_models() {
+        let conn = memory();
+        set_consent(&conn, true, 5).unwrap();
+        save_voice(
+            &conn,
+            &json!({
+                "enabled": true,
+                "dictation": true,
+                "stt": { "engine": "local", "local_model": "parakeet-tdt-0.6b" }
+            }),
+        )
+        .unwrap();
+        save_models(&conn, &json!({ "intent": null, "guide": null })).unwrap();
+        crate::store::save_window(
+            &conn,
+            &json!({
+                "items": [],
+                "settings": {
+                    "robot": false,
+                    "voice": { "enabled": false, "stt": { "engine": "openai" } },
+                    "models": {
+                        "intent": {
+                            "path": { "kind": "own_key", "vendor": "openai", "model": "gpt-4o" },
+                            "billing": "own_api_key"
+                        }
+                    }
+                }
+            }),
+            &[],
+        )
+        .unwrap();
+        let voice = load_voice(&conn).unwrap();
+        assert!(voice.enabled);
+        assert!(voice.dictation);
+        assert_eq!(voice.stt.engine, SttEngine::Local);
+        assert_eq!(voice.stt.local_model, "parakeet-tdt-0.6b");
+        assert!(load_models(&conn).unwrap().intent.is_none());
+        let settings = crate::store::load_settings(&conn).unwrap();
+        assert_eq!(settings["robot"], false);
+    }
+
+    #[test]
+    fn allowing_the_microphone_turns_voice_on_without_picking_an_engine() {
+        let conn = memory();
+        persist_microphone_choice(&conn, true).unwrap();
+        let voice = load_voice(&conn).unwrap();
+        assert!(voice.enabled);
+        assert!(consent_is_current(&voice.consent));
+        assert_eq!(voice.stt.engine, SttEngine::None);
+        assert!(!voice.dictation);
+        persist_microphone_choice(&conn, false).unwrap();
+        let voice = load_voice(&conn).unwrap();
+        assert!(!voice.enabled);
+        assert!(voice.consent.is_none());
+        assert_eq!(voice.stt.engine, SttEngine::None);
     }
 }

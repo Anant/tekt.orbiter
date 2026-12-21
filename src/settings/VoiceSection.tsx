@@ -1,6 +1,6 @@
 import { useRef, type ReactNode } from 'react';
 import { catalog, devices, engines, usePreview } from './voice-preview';
-import type { LocalSttModel, SttEngine } from './voice-contract';
+import { STT_OPENAI_RECIPIENT, type LocalSttModel, type SttEngine } from './voice-contract';
 import './voice-models.css';
 
 function Toggle({ label, checked, disabled, onClick, children }: {
@@ -21,7 +21,7 @@ function Recognition() {
     <label className="vm-line">Engine
       <select value={stt.engine} onChange={event => {
         const engine = event.target.value as SttEngine;
-        void api.save({ stt: { ...stt, engine, confirmed_recipient: engine === 'openai' ? 'OpenAI' : null } });
+        void api.save({ stt: { ...stt, engine, confirmed_recipient: engine === 'openai' ? STT_OPENAI_RECIPIENT : null } });
       }}>
         {Object.entries(engines).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
       </select>
@@ -59,14 +59,14 @@ export default function VoiceSection() {
       {voice.consent && <>Consent given {new Date(voice.consent.at).toLocaleDateString()} · <button type="button"
         onClick={() => api.consent(false)}>Revoke</button></>}
     </Toggle>
-    <label className="setting"><strong>Microphone</strong>
+    {!api.native && <label className="setting"><strong>Microphone</strong>
       <select value={input.microphone} onChange={event => api.setInput({ microphone: event.target.value })}>
         {devices.map(device => <option key={device}>{device}</option>)}
       </select>
-    </label>
-    <Toggle label="Push to talk" checked={input.push} onClick={() => api.setInput({ push: !input.push })}>
+    </label>}
+    {!api.native && <Toggle label="Push to talk" checked={input.push} onClick={() => api.setInput({ push: !input.push })}>
       {input.shortcut}
-    </Toggle>
+    </Toggle>}
     <Recognition />
     <Toggle label="Dictation" checked={voice.dictation} onClick={() => api.save({ dictation: !voice.dictation })} />
     <Toggle label="Guide mode (Beta)" checked={voice.guide} disabled={!api.guideReady()}
@@ -74,7 +74,7 @@ export default function VoiceSection() {
       {!api.guideReady() && 'Confirm a vision model under Connect › AI Models.'}
     </Toggle>
     {lines.map(line => <p className="vm-route" key={line}>{line}</p>)}
-    <p className="muted">Preview only. Devices and downloads are simulated. Your microphone stays off.</p>
+    {!api.native && <p className="muted">Preview only. Devices and downloads are simulated. Your microphone stays off.</p>}
     <dialog ref={sheet} className="modal" aria-labelledby="vm-consent">
       <h2 id="vm-consent">Allow the microphone?</h2>
       <p>Voice uses your microphone to recognize speech when you talk. You can revoke access here at any time. This permission excludes screen capture.</p>

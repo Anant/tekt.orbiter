@@ -1,7 +1,6 @@
 /** Voice, STT and AI Models contract (#210, #216, #284).
- *  Mirrors `src-tauri/src/voice_settings.rs`. Native commands currently return
- *  `{ code: "unsupported", message: "Not available in this build yet." }`.
- *  Lane A2 can drive the in-memory mock until those commands are filled in. */
+ *  Mirrors `src-tauri/src/voice_settings.rs`. In the desktop app the window calls the
+ *  Tauri commands. Tests inject `createVoiceContractMock` and never touch a keychain. */
 
 export const VOICE_COMMANDS = [
   'voice_settings_get',
@@ -63,6 +62,9 @@ export const UNSUPPORTED: Unsupported = {
   code: 'unsupported',
   message: 'Not available in this build yet.',
 };
+
+/** Hosted speech recipient. Matches `voice_settings::STT_OPENAI_RECIPIENT`. */
+export const STT_OPENAI_RECIPIENT = 'stt:openai:api.openai.com';
 
 export const DEFAULT_LOCAL_MODEL: LocalSttModel = 'moonshine-tiny-en';
 export const DEFAULT_LANGUAGE = 'en';
@@ -205,6 +207,34 @@ export function sanitizeSelection(raw: unknown): Selection | null {
   return { path, billing, confirmed_recipient: confirmed };
 }
 
+const KEY_HOSTS: Record<KeyVendor, string> = {
+  anthropic: 'api.anthropic.com',
+  openai: 'api.openai.com',
+  openrouter: 'openrouter.ai',
+};
+
+/** The id `model_clients::recipient` would assign. A mismatch is cleared on save, not guessed. */
+export function recipientId(selection: Selection): string | null {
+  const path = selection.path;
+  if (path.kind === 'signed_in_cli') {
+    const provider = path.provider === 'claude' ? 'claude-code' : path.provider;
+    if (provider !== 'claude-code' && provider !== 'codex') return null;
+    const model = path.model ? path.model : 'default';
+    return `cli:${provider}:subscription:${model}`;
+  }
+  if (path.kind === 'local_model') {
+    try {
+      const url = new URL(path.endpoint);
+      const api = path.api === 'ollama' ? 'ollama' : 'openai-compatible';
+      return `local:${api}:${url.origin}:${path.model}`;
+    } catch {
+      return null;
+    }
+  }
+  if (path.kind === 'own_key') return `key:${path.vendor}:${KEY_HOSTS[path.vendor]}:${path.model}`;
+  return null;
+}
+
 export function sanitizeModelSettings(raw: unknown): ModelSettings {
   const obj = asRecord(raw);
   return {
@@ -219,7 +249,7 @@ export type VoiceContractMock = {
   invoke: (command: VoiceCommand, args?: Record<string, unknown>) => Promise<unknown>;
 };
 
-/** In-memory stand-in for Lane A2. Native IPC still returns `unsupported`. */
+/** In-memory stand-in for tests. The desktop app does not use this as its default. */
 export function createVoiceContractMock(initial?: { voice?: unknown; models?: unknown }): VoiceContractMock {
   const state: VoiceContractMock = {
     voice: sanitizeVoiceSettings(initial?.voice),

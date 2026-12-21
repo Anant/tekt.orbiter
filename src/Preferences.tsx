@@ -12,6 +12,7 @@ import { defaultBrowserOptions, keptProviderBrowsers, providerBrowserOptions, re
 import ProviderMark from './provider-mark';
 import VoiceSection from './settings/VoiceSection';
 import ModelsSection from './settings/ModelsSection';
+import { noteVoiceModels } from './settings/voice-preview';
 import type { Item, LaunchId, PillPlace, Settings } from './types';
 
 type Paired = { origin: string; label: string; kind?: string; paired_at: number; last_seen?: number };
@@ -110,6 +111,7 @@ export default function Preferences({
   noticeRef.current = onNotice;
   refreshRef.current = onRefresh;
   const channel = releaseChannel(settings.updateChannel, version);
+  useEffect(() => { noteVoiceModels(settings.models); }, [settings.models]);
   const [downloads, setDownloads] = useState(() => fallbackDownloads(channel));
   useEffect(() => {
     let stop = false;
