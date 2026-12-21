@@ -3,7 +3,8 @@
 //! so the microphone cannot open without it.
 //!
 //! Fixed-phrase intent (`find`, `open`, `search … in <provider>`) lives in `intent` and makes no
-//! model call (#217).
+//! model call (#217). Optional AI classification of unresolved speech lives in `route` and runs
+//! only after the user opts in (#234). Default settings never call a model.
 //!
 //! This module names no desktop-shell type and no platform: it sees the microphone, the hotkey
 //! and the focused window only through `crate::os` traits.
@@ -13,6 +14,7 @@
 
 pub mod consent;
 pub mod intent;
+pub mod route;
 
 use crate::os::{AudioError, AudioIn, Edge, Focus, FocusError, InsertError, InsertText, TextInput};
 use crate::ptt::TalkMode;

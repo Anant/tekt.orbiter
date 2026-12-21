@@ -55,6 +55,33 @@ pub struct CapabilityStatus {
 }
 
 impl CapabilityStatus {
+    pub fn available(reason: &'static str, backend: &'static str) -> Self {
+        Self {
+            state: CapabilityState::Available,
+            reason,
+            backend,
+            fallback: None,
+        }
+    }
+
+    pub fn missing(reason: &'static str, backend: &'static str, fallback: &'static str) -> Self {
+        Self {
+            state: CapabilityState::Missing,
+            reason,
+            backend,
+            fallback: Some(fallback),
+        }
+    }
+
+    pub fn denied(reason: &'static str, backend: &'static str, fallback: &'static str) -> Self {
+        Self {
+            state: CapabilityState::Denied,
+            reason,
+            backend,
+            fallback: Some(fallback),
+        }
+    }
+
     pub fn unsupported(
         reason: &'static str,
         backend: &'static str,
@@ -128,11 +155,11 @@ pub fn report() -> Capabilities {
         .unwrap_or_else(other_os)
 }
 
-/// The kill switch for this build. Linux and macOS adapters are not built yet, so those
-/// platforms get a switch that refuses to arm and stop comes from the indicator.
+/// The kill switch for this build. A platform whose adapter cannot arm still returns a switch
+/// that refuses, and stop then comes from the indicator.
 pub fn kill_switch() -> Box<dyn KillSwitch> {
     windows::kill_switch()
-        .or_else(linux::kill_switch)
+        .or_else(|| linux::kill_switch(linux::Session::current()))
         .or_else(macos::kill_switch)
         .unwrap_or_else(|| Box::new(UnavailableKillSwitch))
 }
@@ -713,6 +740,129 @@ mod tests {
         assert_eq!(caps.os, std::env::consts::OS);
         let json = serde_json::to_value(&caps).unwrap();
         assert_eq!(json["capture"]["state"], "unsupported");
+    }
+
+    fn assert_audio_in_contract(audio: &mut dyn AudioIn) {
+        match audio.open() {
+            Ok(mut stream) => {
+                let _ = stream.next_frame(Duration::from_millis(10));
+                drop(stream);
+            }
+            Err(
+                AudioError::NoDevice
+                | AudioError::PermissionDenied
+                | AudioError::Busy
+                | AudioError::DeviceLost
+                | AudioError::Format(_)
+                | AudioError::Backend(_),
+            ) => {}
+            Err(AudioError::Closed) => panic!("open() returned Closed"),
+        }
+    }
+
+    fn assert_hotkey_contract(hk: &mut dyn Hotkey, expect_release: bool) {
+        assert_eq!(hk.supports_release(), expect_release);
+        let chord = Chord {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            meta: false,
+            code: "F12".into(),
+        };
+        let sink: Sink<HotkeyEvent> = Arc::new(|_| {});
+        match hk.register(&chord, sink.clone()) {
+            Ok(id) => {
+                assert_eq!(hk.register(&chord, sink), Err(HotkeyError::Conflict));
+                hk.unregister(id);
+            }
+            Err(
+                HotkeyError::Unsupported
+                | HotkeyError::PermissionDenied
+                | HotkeyError::Conflict
+                | HotkeyError::Reserved { .. }
+                | HotkeyError::Invalid(_)
+                | HotkeyError::Backend(_),
+            ) => {}
+        }
+    }
+
+    fn assert_text_input_contract(ti: &mut dyn TextInput) {
+        let target = FocusTarget {
+            app_id: "orbiter-test".into(),
+            pid: 0,
+            window: 0,
+        };
+        let text = InsertText::new("hello").unwrap();
+        match ti.insert(&target, &text) {
+            Ok(())
+            | Err(
+                InsertError::Unsupported
+                | InsertError::PermissionDenied
+                | InsertError::FocusMoved
+                | InsertError::Refused(_)
+                | InsertError::Backend(_),
+            ) => {}
+            Err(other) => panic!("unexpected insert error for valid InsertText: {other:?}"),
+        }
+    }
+
+    fn assert_focus_contract(focus: &dyn Focus) {
+        match focus.current() {
+            Ok(target) => assert!(!target.app_id.is_empty()),
+            Err(FocusError::Unknowable | FocusError::NoTarget | FocusError::Backend(_)) => {}
+        }
+    }
+
+    fn assert_kill_switch_contract(ks: &mut dyn KillSwitch) {
+        let sink: Sink<KillTrip> = Arc::new(|_| {});
+        match ks.arm(sink) {
+            Ok(()) => ks.disarm(),
+            Err(
+                KillSwitchError::Unsupported
+                | KillSwitchError::PermissionDenied
+                | KillSwitchError::Backend(_),
+            ) => {}
+        }
+    }
+
+    #[test]
+    fn shared_trait_contract_passes_for_fakes_x11_wayland_and_macos() {
+        // Fakes
+        assert_audio_in_contract(&mut fake::FakeAudioIn::tones(1, 160));
+        assert_hotkey_contract(&mut fake::FakeHotkey::new(true), true);
+        assert_hotkey_contract(&mut fake::FakeHotkey::new(false), false);
+        assert_focus_contract(&fake::FakeFocus::default());
+        assert_text_input_contract(&mut fake::FakeTextInput::default());
+        assert_kill_switch_contract(&mut fake::FakeKillSwitch::default());
+
+        // Linux Wayland: must cleanly report unavailable capabilities
+        assert_audio_in_contract(&mut linux::audio::LinuxAudioIn::new());
+        let mut wl_hk = linux::hotkey::LinuxHotkey::new(linux::Session::Wayland);
+        assert_hotkey_contract(&mut wl_hk, false);
+        assert_focus_contract(&linux::focus::LinuxFocus::new(linux::Session::Wayland));
+        let mut wl_ti = linux::text_input::LinuxTextInput::new(linux::Session::Wayland);
+        assert_text_input_contract(&mut wl_ti);
+        let mut wl_ks = linux::kill_switch::LinuxKillSwitch::new(linux::Session::Wayland);
+        assert_kill_switch_contract(&mut wl_ks);
+
+        // Linux X11
+        let mut x11_hk = linux::hotkey::LinuxHotkey::new(linux::Session::X11);
+        assert_hotkey_contract(&mut x11_hk, true);
+        assert_focus_contract(&linux::focus::LinuxFocus::new(linux::Session::X11));
+        let mut x11_ti = linux::text_input::LinuxTextInput::new(linux::Session::X11);
+        assert_text_input_contract(&mut x11_ti);
+        let mut x11_ks = linux::kill_switch::LinuxKillSwitch::new(linux::Session::X11);
+        assert_kill_switch_contract(&mut x11_ks);
+
+        // macOS
+        assert_audio_in_contract(&mut macos::audio::MacAudioIn::new());
+        let mut mac_hk = macos::hotkey::MacHotkey::new();
+        assert_hotkey_contract(&mut mac_hk, true);
+        assert_focus_contract(&macos::focus::MacFocus::new());
+        let mut mac_ti = macos::text_input::MacTextInput::new();
+        assert_text_input_contract(&mut mac_ti);
+        let mut mac_ks = macos::kill_switch::MacKillSwitch::new();
+        assert_kill_switch_contract(&mut mac_ks);
     }
 
     /// The portability rule, enforced: platform conditionals and OS crates live only under
