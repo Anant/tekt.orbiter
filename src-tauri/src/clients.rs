@@ -23,6 +23,8 @@ pub const SCRUBBED_ENV: &[&str] = &[
     "CLAUDE_CODE_USE_FOUNDRY",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
+    "OPENROUTER_API_KEY",
+    "OPENROUTER_BASE_URL",
     "CODEX_API_KEY",
 ];
 
