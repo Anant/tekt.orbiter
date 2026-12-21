@@ -3062,6 +3062,7 @@ dependencies = [
  "png 0.18.1",
  "reqwest",
  "rfd",
+ "ring",
  "rusqlite",
  "rustls",
  "semver",

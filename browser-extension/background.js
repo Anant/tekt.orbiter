@@ -10,9 +10,11 @@ import { registerCatchUp } from './background/catch-up.js';
 import { registerImport } from './background/import.js';
 import { registerMessages } from './background/messages.js';
 import { registerPrime } from './background/prime.js';
+import { registerVoice } from './background/voice.js';
 
 registerBrowser();
 registerImport();
 registerCatchUp();
 registerPrime();
+registerVoice();
 registerMessages();

@@ -5,7 +5,7 @@ import { visibleImportLines, formatImportReport } from './background/import-repo
 import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannerOrigins, scannersFor } from './providers.js';
 import { splitFindPrompt } from './prime.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
-import { grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps } from './open.js';
+import { grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -537,3 +537,16 @@ void beginOpen().then(opened => {
 }).catch(failure => {
   findHint.textContent = failure?.message || 'Orbiter Link could not open.';
 });
+
+for (const type of ['voice-pair', 'voice-insert']) {
+  const button = el(type);
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    const insert = type === 'voice-insert';
+    const ok = await sendVoiceRequest(api.runtime, type, port, el('voice-text'));
+    el('voice-status').textContent = ok
+      ? (insert ? 'Inserted. Review the chat before sending.' : 'Voice paired.')
+      : 'Check desktop pairing, site access and the focused chat field.';
+    button.disabled = false;
+  });
+}
