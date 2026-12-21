@@ -24,6 +24,11 @@ tables:
       origin:    { type: TEXT, primary_key: true, note: "extension origin, or browser:<name> when headless" }
       label:     { type: TEXT, not_null: true, note: "Chrome / Firefox / Edge, for display" }
       paired_at: { type: INTEGER, not_null: true }
+  items_fts:
+    columns: [id UNINDEXED, title, url, provider, note, tags]
+    note: >
+      L0 FTS5 index. Same transaction as items and item_tags. Version key settings.fts.
+      Integrity compares indexed text, not row counts.
 
 workspace_document:
   items: [Item]

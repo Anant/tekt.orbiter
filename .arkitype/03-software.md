@@ -58,6 +58,12 @@ commands:
       The loopback MCP URL (`http://127.0.0.1:<port>/mcp`, no token) and the Streamable HTTP
       connection JSON. The token is only in `connection`, and only because Preferences copies it.
       The command does not write a file.
+  search_index:
+    args: { query: string, provider: string, scope: string, sort: string }
+    returns: "id[]"
+    behaviour: >
+      Find calls index::search. Folder matching stays on for the window. HTTP GET /search
+      and MCP index_search use the same function.
 
 events_emitted:
   open-launcher: shortcut or tray asked for the finder
