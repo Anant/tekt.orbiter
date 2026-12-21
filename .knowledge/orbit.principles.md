@@ -86,10 +86,17 @@ providers at once; storing audio, transcripts or screen frames; a voice-query hi
 
 ## 3. Local by default, and local stays sufficient
 
-Everything lives in the user's own app data. No account, no cloud, no telemetry. A remote server
-may be chosen later, but Orbiter without one is a complete product, not a trial.
+Everything lives in the user's own app data. A default install has no account, no cloud, and no
+telemetry. A remote server, an optional Orbiter account, or index sync may be chosen later, but
+Orbiter without them is a complete product, not a trial.
 
 *Why:* it is the reason to trust it, and it is the reason it works on a plane.
+
+*Decided:* 2026-12-21 (#229). An Orbiter account is optional and is never required for local-only
+use. Sync, when built, targets storage the user owns. The written record is
+[accounts.sync.md](accounts.sync.md).
+*Rules out:* an account gate on launch, save, find or organise; treating local-only as a trial;
+mandatory vendor cloud lock-in.
 
 ## 4. Loopback and a paired browser, nothing wider
 
@@ -100,7 +107,9 @@ browser-extension caller. A web page that discovers the port can do nothing.
 
 *Consequence:* this model does not survive being exposed to a network. A remote server is a
 different program with per-user credentials and TLS, not a flag on this one. See
-`.manage/issue.0014.shared-workspaces.md`.
+`.manage/issue.0014.shared-workspaces.md`. Optional sign-in and index sync do not widen this
+listener: OAuth uses a local loopback redirect, and sync talks from the desktop app to storage
+the user chose. See [accounts.sync.md](accounts.sync.md) (#229).
 
 ## 5. Orbiter does not act without being asked
 

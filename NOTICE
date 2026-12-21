@@ -125,6 +125,12 @@ THIRD_PARTY_LICENSES/Unicode-3.0.txt
 webpki-root-certs
 CDLA-Permissive-2.0. THIRD_PARTY_LICENSES/CDLA-Permissive-2.0.txt
 
+cpal 0.18 (Windows builds only; WASAPI microphone capture, #214)
+Copyright The CPAL contributors.
+https://github.com/RustAudio/cpal
+Apache-2.0. THIRD_PARTY_LICENSES/Apache-2.0.txt
+Used as a dependency, unmodified. Orbiter's capture adapter and resampler are written fresh.
+
 subtle, alloc-no-stdlib, alloc-stdlib
 BSD-3-Clause. THIRD_PARTY_LICENSES/subtle-BSD-3-Clause.txt
 

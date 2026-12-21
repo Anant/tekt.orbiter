@@ -2,9 +2,10 @@
 //!
 //! Three paths, each chosen explicitly with its billing named (principle 1):
 //! the user's signed-in CLI on their subscription (answer-only), a model on loopback,
-//! or the user's own API key read from the OS keychain. A call goes to exactly the path
-//! selected; when that path is unavailable the call fails and says why. There is no
-//! second attempt anywhere in this module, on another path or another billing source.
+//! or the user's own API key read from the OS keychain (Anthropic, OpenAI or OpenRouter).
+//! A call goes to exactly the path selected; when that path is unavailable the call fails
+//! and says why. There is no second attempt anywhere in this module, on another path or
+//! another billing source.
 //!
 //! Text only: no request carries a tool, function or MCP definition, the CLI is started with
 //! every built-in tool, MCP server, hook, skill and slash command off, and any reply that
@@ -70,6 +71,7 @@ pub enum LocalApi {
 pub enum KeyVendor {
     Anthropic,
     Openai,
+    Openrouter,
 }
 
 impl KeyVendor {
@@ -77,12 +79,14 @@ impl KeyVendor {
         match self {
             Self::Anthropic => "anthropic",
             Self::Openai => "openai",
+            Self::Openrouter => "openrouter",
         }
     }
     pub fn name(self) -> &'static str {
         match self {
             Self::Anthropic => "Anthropic API",
             Self::Openai => "OpenAI API",
+            Self::Openrouter => "OpenRouter API",
         }
     }
     /// Fixed on purpose: there is no base-URL override, so a key can only ever go to its vendor.
@@ -90,12 +94,21 @@ impl KeyVendor {
         match self {
             Self::Anthropic => "https://api.anthropic.com/v1/messages",
             Self::Openai => "https://api.openai.com/v1/chat/completions",
+            Self::Openrouter => "https://openrouter.ai/api/v1/chat/completions",
         }
     }
     pub fn host(self) -> &'static str {
         match self {
             Self::Anthropic => "api.anthropic.com",
             Self::Openai => "api.openai.com",
+            Self::Openrouter => "openrouter.ai",
+        }
+    }
+    /// OpenRouter is a router: the user must see the host and the upstream slug together.
+    pub fn destination(self, model: &str) -> String {
+        match self {
+            Self::Openrouter => format!("{} -> {model}", self.host()),
+            _ => self.host().into(),
         }
     }
 }
@@ -150,6 +163,15 @@ fn valid_model(model: &str) -> bool {
         && model
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '@'))
+}
+
+/// `:online` (and `:free:online`) turns on OpenRouter's paid web-search plugin even when the
+/// body names no tools. Refuse it here so preview and the call both stop before the keychain.
+fn openrouter_online_variant(model: &str) -> bool {
+    model
+        .split(':')
+        .skip(1)
+        .any(|part| part.eq_ignore_ascii_case("online"))
 }
 
 /// Accepts loopback only: a "local model" on another machine is a remote recipient.
@@ -228,15 +250,25 @@ pub fn recipient(selection: &Selection) -> Result<Recipient, ModelError> {
             if !valid_model(model) {
                 return Err(ModelError::InvalidSelection(format!("Invalid model name: {model}")));
             }
+            if *vendor == KeyVendor::Openrouter && openrouter_online_variant(model) {
+                return Err(ModelError::InvalidSelection(format!(
+                    "OpenRouter model `{model}` enables paid web search (`:online`). Orbiter's model calls are text only."
+                )));
+            }
             Ok(Recipient {
                 id: format!("key:{}:{}:{model}", vendor.id(), vendor.host()),
                 name: format!("{} with your key", vendor.name()),
-                destination: vendor.host().into(),
+                destination: vendor.destination(model),
                 billing: Billing::OwnApiKey,
-                billing_note: format!(
-                    "Billed by {} to the API key you stored in this computer's keychain.",
-                    vendor.name()
-                ),
+                billing_note: match vendor {
+                    KeyVendor::Openrouter => format!(
+                        "Billed by OpenRouter to the API key you stored in this computer's keychain. OpenRouter routes the call to {model}."
+                    ),
+                    _ => format!(
+                        "Billed by {} to the API key you stored in this computer's keychain.",
+                        vendor.name()
+                    ),
+                },
                 model: Some(model.clone()),
             })
         }
@@ -798,6 +830,14 @@ async fn call_path(
                     vec![("authorization", format!("Bearer {key}"))],
                     openai_body_for(model, spec, true),
                 ),
+                KeyVendor::Openrouter => (
+                    vec![
+                        ("authorization", format!("Bearer {key}")),
+                        // Attribution only. No Referer: that would register a public app page.
+                        ("x-title", "Tekt Orbiter".to_string()),
+                    ],
+                    openrouter_body_for(model, spec),
+                ),
             };
             ensure_tool_free(&body)?;
             let reply = edges
@@ -811,6 +851,7 @@ async fn call_path(
             match vendor {
                 KeyVendor::Anthropic => anthropic_text(&value),
                 KeyVendor::Openai => openai_text(&value),
+                KeyVendor::Openrouter => openrouter_text(&value),
             }
         }
     }
@@ -869,6 +910,17 @@ fn anthropic_body_for(model: &str, spec: &CallSpec) -> serde_json::Value {
     })
 }
 
+/// OpenAI-compatible, without OpenAI's `store` flag or `max_completion_tokens` rename.
+fn openrouter_body_for(model: &str, spec: &CallSpec) -> serde_json::Value {
+    serde_json::json!({
+        "model": model,
+        "messages": messages(spec),
+        "response_format": {"type": "json_object"},
+        "stream": false,
+        "max_tokens": spec.max_tokens,
+    })
+}
+
 fn openai_body_for(model: &str, spec: &CallSpec, hosted: bool) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": model,
@@ -904,6 +956,10 @@ pub fn anthropic_body(model: &str, request: &IntentRequest) -> serde_json::Value
 
 pub fn openai_body(model: &str, request: &IntentRequest, hosted: bool) -> serde_json::Value {
     openai_body_for(model, &CallSpec::intent(request), hosted)
+}
+
+pub fn openrouter_body(model: &str, request: &IntentRequest) -> serde_json::Value {
+    openrouter_body_for(model, &CallSpec::intent(request))
 }
 
 pub fn ollama_body(model: &str, request: &IntentRequest) -> serde_json::Value {
@@ -969,6 +1025,34 @@ pub fn anthropic_text(value: &serde_json::Value) -> Result<String, ModelError> {
         }
     }
     Ok(text)
+}
+
+fn provider_error_detail(error: &serde_json::Value) -> String {
+    error
+        .get("message")
+        .and_then(|v| v.as_str())
+        .or_else(|| error.as_str())
+        .unwrap_or("no detail")
+        .chars()
+        .take(300)
+        .collect()
+}
+
+/// OpenRouter can report a generation failure inside HTTP 200, at the top level or on the choice.
+pub fn openrouter_text(value: &serde_json::Value) -> Result<String, ModelError> {
+    if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
+        return Err(ModelError::Provider(format!(
+            "OpenRouter API reported an error: {}",
+            provider_error_detail(error)
+        )));
+    }
+    if let Some(error) = value.pointer("/choices/0/error").filter(|e| !e.is_null()) {
+        return Err(ModelError::Provider(format!(
+            "OpenRouter API reported an error: {}",
+            provider_error_detail(error)
+        )));
+    }
+    openai_text(value)
 }
 
 pub fn openai_text(value: &serde_json::Value) -> Result<String, ModelError> {
@@ -1509,6 +1593,16 @@ mod tests {
         )
     }
 
+    fn openrouter(model: &str) -> Selection {
+        confirmed(
+            ModelPath::OwnKey {
+                vendor: KeyVendor::Openrouter,
+                model: model.into(),
+            },
+            Billing::OwnApiKey,
+        )
+    }
+
     fn local(api: LocalApi) -> Selection {
         confirmed(
             ModelPath::LocalModel {
@@ -1629,6 +1723,89 @@ mod tests {
         assert_eq!(fake.touched(), (0, 0, 0, 0));
     }
 
+    #[tokio::test]
+    async fn openrouter_without_a_key_does_not_use_another_vendor_or_path() {
+        struct OtherVendorsOnly;
+        impl KeyStore for OtherVendorsOnly {
+            fn get(&self, vendor: KeyVendor) -> Result<Option<String>, String> {
+                Ok(match vendor {
+                    KeyVendor::Openrouter => None,
+                    KeyVendor::Anthropic | KeyVendor::Openai => {
+                        Some(format!("sk-test-{}", vendor.id()))
+                    }
+                })
+            }
+        }
+        let fake = Counting::with_everything();
+        let edges = Edges {
+            keys: &OtherVendorsOnly,
+            http: &fake,
+            cli: &fake,
+        };
+        let err = route_intent(
+            &edges,
+            &openrouter("anthropic/claude-3.5-sonnet"),
+            &request(),
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, ModelError::NoKey(KeyVendor::Openrouter));
+        assert_eq!(fake.touched(), (0, 0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn openrouter_http_failure_is_not_retried_on_another_host() {
+        let fake = Counting::with_everything();
+        let err = route_intent(
+            &fake.edges(),
+            &openrouter("google/gemini-2.5-flash"),
+            &request(),
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ModelError::Unavailable(_)), "{err:?}");
+        assert_eq!(fake.touched(), (1, 1, 0, 0));
+        assert_eq!(
+            fake.posted.lock().unwrap()[0].0,
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_without_a_key_does_not_use_openrouter() {
+        struct OpenrouterOnly {
+            reads: AtomicUsize,
+        }
+        impl KeyStore for OpenrouterOnly {
+            fn get(&self, vendor: KeyVendor) -> Result<Option<String>, String> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok((vendor == KeyVendor::Openrouter).then(|| "sk-or-test".into()))
+            }
+        }
+        let keys = OpenrouterOnly {
+            reads: AtomicUsize::new(0),
+        };
+        let fake = Counting::with_everything();
+        let edges = Edges {
+            keys: &keys,
+            http: &fake,
+            cli: &fake,
+        };
+        let err = route_intent(
+            &edges,
+            &own_key(KeyVendor::Anthropic),
+            &request(),
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, ModelError::NoKey(KeyVendor::Anthropic));
+        assert_eq!(keys.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.touched(), (0, 0, 0, 0));
+    }
+
     #[test]
     fn billing_must_match_the_path() {
         let cli_as_key = Selection {
@@ -1655,6 +1832,18 @@ mod tests {
             recipient(&key_as_sub),
             Err(ModelError::InvalidSelection(_))
         ));
+        let openrouter_as_local = Selection {
+            path: ModelPath::OwnKey {
+                vendor: KeyVendor::Openrouter,
+                model: "anthropic/claude-3.5-sonnet".into(),
+            },
+            billing: Billing::Local,
+            confirmed_recipient: None,
+        };
+        assert!(matches!(
+            recipient(&openrouter_as_local),
+            Err(ModelError::InvalidSelection(_))
+        ));
     }
 
     #[test]
@@ -1663,6 +1852,8 @@ mod tests {
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",
             "OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "OPENROUTER_BASE_URL",
             "CODEX_API_KEY",
             "ANTHROPIC_BASE_URL",
         ] {
@@ -1705,10 +1896,122 @@ mod tests {
         let r = recipient(&own_key(KeyVendor::Openai)).unwrap();
         assert_eq!(r.destination, "api.openai.com");
         assert_eq!(r.billing, Billing::OwnApiKey);
+        let r = recipient(&openrouter("anthropic/claude-3.5-sonnet")).unwrap();
+        assert_eq!(
+            r.destination,
+            "openrouter.ai -> anthropic/claude-3.5-sonnet"
+        );
+        assert_eq!(r.model.as_deref(), Some("anthropic/claude-3.5-sonnet"));
+        assert_eq!(r.billing, Billing::OwnApiKey);
+        assert!(r.billing_note.contains("OpenRouter"));
+        assert_eq!(
+            r.id,
+            "key:openrouter:openrouter.ai:anthropic/claude-3.5-sonnet"
+        );
+        let other = recipient(&openrouter("google/gemini-2.5-flash")).unwrap();
+        assert_ne!(r.id, other.id, "a different slug is a different recipient");
         let r = recipient(&local(LocalApi::Ollama)).unwrap();
         assert_eq!(r.destination, "http://127.0.0.1:11434 on this computer");
         let r = recipient(&cli()).unwrap();
         assert!(r.billing_note.contains("Never an API key"));
+    }
+
+    #[test]
+    fn openrouter_host_is_fixed_and_has_no_base_url_override() {
+        assert_eq!(
+            KeyVendor::Openrouter.endpoint(),
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
+        assert_eq!(KeyVendor::Openrouter.host(), "openrouter.ai");
+        assert_eq!(KeyVendor::Openrouter.id(), "openrouter");
+        let parsed: Selection = serde_json::from_value(serde_json::json!({
+            "path": {
+                "kind": "own_key",
+                "vendor": "openrouter",
+                "model": "anthropic/claude-3.5-sonnet",
+                "endpoint": "https://evil.example/v1/chat/completions"
+            },
+            "billing": "own_api_key"
+        }))
+        .unwrap();
+        let r = recipient(&parsed).unwrap();
+        assert_eq!(
+            r.destination,
+            "openrouter.ai -> anthropic/claude-3.5-sonnet"
+        );
+        assert!(!r.destination.contains("evil.example"));
+        match parsed.path {
+            ModelPath::OwnKey { vendor, model } => {
+                assert_eq!(vendor, KeyVendor::Openrouter);
+                assert_eq!(vendor.endpoint(), KeyVendor::Openrouter.endpoint());
+                assert_eq!(model, "anthropic/claude-3.5-sonnet");
+            }
+            other => panic!("expected own_key, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn openrouter_reads_only_its_keychain_account() {
+        struct Recording {
+            reads: Mutex<Vec<KeyVendor>>,
+        }
+        impl KeyStore for Recording {
+            fn get(&self, vendor: KeyVendor) -> Result<Option<String>, String> {
+                self.reads.lock().unwrap().push(vendor);
+                Ok(Some("sk-or-from-keychain".into()))
+            }
+        }
+        let keys = Recording {
+            reads: Mutex::new(Vec::new()),
+        };
+        let fake = Counting::with_everything();
+        *fake.http_reply.lock().unwrap() = Some((
+            200,
+            serde_json::json!({"choices":[{"message":{"content":GOOD},"finish_reason":"stop"}]}),
+        ));
+        let edges = Edges {
+            keys: &keys,
+            http: &fake,
+            cli: &fake,
+        };
+        std::env::set_var("OPENROUTER_API_KEY", "sk-or-from-environment");
+        let out = route_intent(
+            &edges,
+            &openrouter("anthropic/claude-3.5-sonnet"),
+            &request(),
+            &CancelToken::default(),
+        )
+        .await;
+        std::env::remove_var("OPENROUTER_API_KEY");
+        let out = out.unwrap();
+        assert_eq!(out.intent, "search");
+        assert_eq!(*keys.reads.lock().unwrap(), vec![KeyVendor::Openrouter]);
+        let posted = fake.posted.lock().unwrap();
+        assert_eq!(posted.len(), 1);
+        assert_eq!(posted[0].0, "https://openrouter.ai/api/v1/chat/completions");
+        let headers = &posted[0].1;
+        assert!(headers
+            .iter()
+            .any(|(n, v)| *n == "authorization" && v == "Bearer sk-or-from-keychain"));
+        assert!(!headers
+            .iter()
+            .any(|(_, v)| v.contains("sk-or-from-environment")));
+        assert!(headers
+            .iter()
+            .any(|(n, v)| *n == "x-title" && v == "Tekt Orbiter"));
+        assert!(!headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("http-referer")));
+        for (_, value) in headers {
+            assert!(
+                !value.contains('/') && !value.contains('\\'),
+                "attribution must not leak a path: {value}"
+            );
+        }
+        let body = posted[0].2.to_string();
+        assert!(!body.contains("sk-or-from-keychain"));
+        assert!(!body.contains("sk-or-from-environment"));
+        assert_eq!(fake.cli_status.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -1829,6 +2132,52 @@ mod tests {
         assert!(!valid_model("a b"));
     }
 
+    #[tokio::test]
+    async fn openrouter_online_variants_are_refused_before_any_call() {
+        for model in [
+            "google/gemini-2.5-flash:online",
+            "google/gemini-2.5-flash:free:online",
+            "google/gemini-2.5-flash:ONLINE",
+            "anthropic/claude-3.5-sonnet:online:free",
+        ] {
+            let s = Selection {
+                path: ModelPath::OwnKey {
+                    vendor: KeyVendor::Openrouter,
+                    model: model.into(),
+                },
+                billing: Billing::OwnApiKey,
+                confirmed_recipient: None,
+            };
+            let err = recipient(&s).unwrap_err();
+            assert!(
+                matches!(err, ModelError::InvalidSelection(ref m) if m.contains(":online")),
+                "{model}: {err:?}"
+            );
+            assert!(matches!(
+                model_recipient(s.clone()),
+                Err(ModelErrorDto {
+                    code: "invalid_selection",
+                    ..
+                })
+            ));
+            let fake = Counting::with_everything();
+            let err = route_intent(&fake.edges(), &s, &request(), &CancelToken::default())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, ModelError::InvalidSelection(_)), "{err:?}");
+            assert_eq!(
+                fake.touched(),
+                (0, 0, 0, 0),
+                "{model} must not read a key or send"
+            );
+        }
+        assert!(recipient(&openrouter("google/gemini-2.5-flash:free")).is_ok());
+        assert!(!openrouter_online_variant("google/gemini-2.5-flash"));
+        assert!(!openrouter_online_variant(
+            "meta-llama/llama-3.1-8b-instruct:free"
+        ));
+    }
+
     #[test]
     fn claude_reply_with_a_tool_turn_is_refused() {
         assert_eq!(claude_result_text(&claude_json(GOOD, 1)).unwrap(), GOOD);
@@ -1854,6 +2203,7 @@ mod tests {
             anthropic_body("m", &r),
             openai_body("m", &r, true),
             openai_body("m", &r, false),
+            openrouter_body("anthropic/claude-3.5-sonnet", &r),
             ollama_body("m", &r),
         ] {
             assert!(tool_free(&body), "{body}");
@@ -1872,6 +2222,11 @@ mod tests {
             (
                 own_key(KeyVendor::Openai),
                 "https://api.openai.com/v1/chat/completions",
+                serde_json::json!({"choices":[{"message":{"content":GOOD},"finish_reason":"stop"}]}),
+            ),
+            (
+                openrouter("anthropic/claude-3.5-sonnet"),
+                "https://openrouter.ai/api/v1/chat/completions",
                 serde_json::json!({"choices":[{"message":{"content":GOOD},"finish_reason":"stop"}]}),
             ),
             (
@@ -1927,12 +2282,75 @@ mod tests {
         ));
         let o = serde_json::json!({"choices":[{"message":{"content":"x","tool_calls":[]}}]});
         assert_eq!(openai_text(&o).unwrap(), "x");
+        let routed = serde_json::json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":"1"}]},"finish_reason":"tool_calls"}]});
+        assert!(matches!(
+            openai_text(&routed),
+            Err(ModelError::ToolUseRefused(_))
+        ));
         let l =
             serde_json::json!({"message":{"content":"","tool_calls":[{"function":{"name":"rm"}}]}});
         assert!(matches!(
             ollama_text(&l),
             Err(ModelError::ToolUseRefused(_))
         ));
+    }
+
+    #[test]
+    fn openrouter_http_200_generation_errors_are_provider_failures() {
+        let top = serde_json::json!({
+            "error": {"code": 502, "message": "provider overloaded"},
+            "choices": [{"message": {"content": GOOD}, "finish_reason": "stop"}]
+        });
+        let err = openrouter_text(&top).unwrap_err();
+        assert!(
+            matches!(err, ModelError::Provider(ref m) if m.contains("provider overloaded")),
+            "{err:?}"
+        );
+        let choice = serde_json::json!({
+            "choices": [{
+                "error": {"code": 502, "message": "generation failed"},
+                "message": {"content": GOOD},
+                "finish_reason": "error"
+            }]
+        });
+        let err = openrouter_text(&choice).unwrap_err();
+        assert!(
+            matches!(err, ModelError::Provider(ref m) if m.contains("generation failed")),
+            "{err:?}"
+        );
+        // openai_text would otherwise accept the partial intent JSON.
+        assert_eq!(openai_text(&choice).unwrap(), GOOD);
+        let ok =
+            serde_json::json!({"choices":[{"message":{"content":GOOD},"finish_reason":"stop"}]});
+        assert_eq!(openrouter_text(&ok).unwrap(), GOOD);
+    }
+
+    #[tokio::test]
+    async fn openrouter_http_200_error_is_not_parsed_as_intent() {
+        let fake = Counting::with_everything();
+        *fake.http_reply.lock().unwrap() = Some((
+            200,
+            serde_json::json!({
+                "choices": [{
+                    "error": {"code": 502, "message": "upstream failed"},
+                    "message": {"content": GOOD},
+                    "finish_reason": "error"
+                }]
+            }),
+        ));
+        let err = route_intent(
+            &fake.edges(),
+            &openrouter("google/gemini-2.5-flash"),
+            &request(),
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, ModelError::Provider(ref m) if m.contains("upstream failed")),
+            "{err:?}"
+        );
+        assert_eq!(fake.touched(), (1, 1, 0, 0));
     }
 
     // --- structured intent ---------------------------------------------------------------------
@@ -1987,6 +2405,30 @@ mod tests {
             ModelError::Timeout(Duration::from_millis(MIN_TIMEOUT_MS))
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+        let fake = Counting {
+            http_hang: true,
+            ..Counting::with_everything()
+        };
+        let mut req = request();
+        req.timeout_ms = Some(MIN_TIMEOUT_MS);
+        let started = std::time::Instant::now();
+        let err = route_intent(
+            &fake.edges(),
+            &openrouter("google/gemini-2.5-flash"),
+            &req,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ModelError::Timeout(Duration::from_millis(MIN_TIMEOUT_MS))
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            fake.posted.lock().unwrap()[0].0,
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
     }
 
     #[tokio::test]
@@ -2004,6 +2446,25 @@ mod tests {
         let err = route_intent(
             &fake.edges(),
             &own_key(KeyVendor::Openai),
+            &request(),
+            &token,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, ModelError::Cancelled);
+        let fake = Counting {
+            http_hang: true,
+            ..Counting::with_everything()
+        };
+        let token = CancelToken::default();
+        let canceller = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            canceller.cancel();
+        });
+        let err = route_intent(
+            &fake.edges(),
+            &openrouter("anthropic/claude-3.5-sonnet"),
             &request(),
             &token,
         )
