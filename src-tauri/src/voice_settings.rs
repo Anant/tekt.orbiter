@@ -4,14 +4,32 @@
 //! There is no silent fallback from one STT engine to another, or from one model path
 //! to another: an invalid selection becomes `None`, not a substitute.
 
-use crate::model_clients::{self, Selection};
+use crate::model_clients::{self, KeyVendor, ModelPath, Selection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const CONSENT_VERSION: u32 = 1;
 pub const DEFAULT_LOCAL_MODEL: &str = "moonshine-tiny-en";
 pub const DEFAULT_LANGUAGE: &str = "en";
+pub const VOICE_SETTINGS_KEY: &str = "voice";
+pub const MODEL_SETTINGS_KEY: &str = "models";
+/// Hosted STT recipient the user must confirm before a test or a live OpenAI call.
+pub const STT_OPENAI_RECIPIENT: &str = "stt:openai:api.openai.com";
 const LOCAL_MODELS: &[&str] = &["moonshine-tiny-en", "parakeet-tdt-0.6b"];
+const SECRET_FIELDS: &[&str] = &[
+    "api_key",
+    "apikey",
+    "apiKey",
+    "key",
+    "token",
+    "secret",
+    "password",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENROUTER_API_KEY",
+];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ConsentRecord {
@@ -177,6 +195,264 @@ pub fn sanitize_models(raw: Option<&Value>) -> ModelSettings {
     }
 }
 
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn consent_is_current(consent: &Option<ConsentRecord>) -> bool {
+    consent
+        .as_ref()
+        .is_some_and(|c| c.version == CONSENT_VERSION && c.at > 0)
+}
+
+fn features_need_consent(voice: &VoiceSettings) -> bool {
+    voice.enabled || voice.dictation || voice.guide || voice.stt.engine != SttEngine::None
+}
+
+/// Guide is vision only. A signed-in CLI cannot take a screen, and we do not substitute
+/// another path when that selection is refused.
+pub fn refuse_guide_cli(selection: &Selection) -> Result<(), String> {
+    if matches!(selection.path, ModelPath::SignedInCli { .. }) {
+        return Err(
+            "Guide does not use a signed-in CLI. Choose a local vision model or your own API key."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn walk_secrets(value: &Value) -> Result<(), String> {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if SECRET_FIELDS
+                    .iter()
+                    .any(|name| key.eq_ignore_ascii_case(name))
+                {
+                    return Err(format!(
+                        "API keys are not stored in settings ({key}). Put the key in the OS keychain."
+                    ));
+                }
+                walk_secrets(child)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items {
+                walk_secrets(item)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+pub fn reject_secrets(raw: &Value) -> Result<(), String> {
+    walk_secrets(raw)
+}
+
+fn read_setting(conn: &Connection, key: &str) -> Result<Option<Value>, String> {
+    crate::store::migrate(conn)?;
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()))
+}
+
+fn write_setting(conn: &Connection, key: &str, value: &Value) -> Result<(), String> {
+    crate::store::migrate(conn)?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value.to_string()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn keep_matching_confirmation(selection: &mut Option<Selection>) {
+    let Some(sel) = selection.as_mut() else {
+        return;
+    };
+    match model_clients::recipient(sel) {
+        Ok(recipient) if sel.confirmed_recipient.as_deref() == Some(recipient.id.as_str()) => {}
+        _ => sel.confirmed_recipient = None,
+    }
+}
+
+pub fn load_voice(conn: &Connection) -> Result<VoiceSettings, String> {
+    let mut voice = sanitize_voice(read_setting(conn, VOICE_SETTINGS_KEY)?.as_ref());
+    if !consent_is_current(&voice.consent) {
+        voice.consent = None;
+    }
+    if voice.stt.engine == SttEngine::OpenAi
+        && voice.stt.confirmed_recipient.as_deref() != Some(STT_OPENAI_RECIPIENT)
+    {
+        voice.stt.confirmed_recipient = None;
+    }
+    Ok(voice)
+}
+
+pub fn load_models(conn: &Connection) -> Result<ModelSettings, String> {
+    let mut models = sanitize_models(read_setting(conn, MODEL_SETTINGS_KEY)?.as_ref());
+    keep_matching_confirmation(&mut models.intent);
+    keep_matching_confirmation(&mut models.guide);
+    Ok(models)
+}
+
+/// Persist voice settings. Consent is copied from the stored native record; the window
+/// cannot grant it by writing a consent object. API keys are refused, never stored.
+pub fn save_voice(conn: &Connection, raw: &Value) -> Result<VoiceSettings, String> {
+    reject_secrets(raw)?;
+    let current = load_voice(conn)?;
+    let mut next = sanitize_voice(Some(raw));
+    next.consent = current.consent.clone();
+    if features_need_consent(&next) && !consent_is_current(&next.consent) {
+        return Err("Voice needs your consent before it can be turned on.".into());
+    }
+    if next.stt.engine == SttEngine::OpenAi
+        && next.stt.confirmed_recipient.as_deref() != Some(STT_OPENAI_RECIPIENT)
+    {
+        next.stt.confirmed_recipient = None;
+    }
+    if let Some(models) = raw.get("models") {
+        save_models(conn, models)?;
+    }
+    let value = serde_json::to_value(&next).map_err(|e| e.to_string())?;
+    write_setting(conn, VOICE_SETTINGS_KEY, &value)?;
+    Ok(next)
+}
+
+pub fn save_models(conn: &Connection, raw: &Value) -> Result<ModelSettings, String> {
+    reject_secrets(raw)?;
+    if let Some(guide) = raw.get("guide") {
+        if let Some(selection) = sanitize_selection(Some(guide)) {
+            refuse_guide_cli(&selection)?;
+        } else if guide
+            .get("path")
+            .and_then(|path| path.get("kind"))
+            .and_then(Value::as_str)
+            == Some("signed_in_cli")
+        {
+            return Err(
+                "Guide does not use a signed-in CLI. Choose a local vision model or your own API key."
+                    .into(),
+            );
+        }
+    }
+    let mut models = sanitize_models(Some(raw));
+    keep_matching_confirmation(&mut models.intent);
+    keep_matching_confirmation(&mut models.guide);
+    if let Some(guide) = &models.guide {
+        refuse_guide_cli(guide)?;
+    }
+    let value = serde_json::to_value(&models).map_err(|e| e.to_string())?;
+    write_setting(conn, MODEL_SETTINGS_KEY, &value)?;
+    Ok(models)
+}
+
+/// The microphone switch. Allowing records consent and turns voice on, still with no
+/// speech engine until the user picks one. Refusing clears consent and every voice feature.
+pub fn persist_microphone_choice(conn: &Connection, granted: bool) -> Result<(), String> {
+    if !granted {
+        set_consent(conn, false, now_ms())?;
+        return Ok(());
+    }
+    set_consent(conn, true, now_ms())?;
+    let mut voice = load_voice(conn)?;
+    voice.enabled = true;
+    let value = serde_json::to_value(&voice).map_err(|e| e.to_string())?;
+    save_voice(conn, &value)?;
+    Ok(())
+}
+
+/// The only path that may write a consent record. Granting does not turn voice on.
+pub fn set_consent(conn: &Connection, granted: bool, at: u64) -> Result<VoiceSettings, String> {
+    let mut voice = load_voice(conn)?;
+    if granted {
+        if at == 0 {
+            return Err("Consent needs a timestamp.".into());
+        }
+        voice.consent = Some(ConsentRecord {
+            version: CONSENT_VERSION,
+            at,
+        });
+    } else {
+        voice.consent = None;
+        voice.enabled = false;
+        voice.dictation = false;
+        voice.guide = false;
+        voice.stt.engine = SttEngine::None;
+    }
+    let value = serde_json::to_value(&voice).map_err(|e| e.to_string())?;
+    write_setting(conn, VOICE_SETTINGS_KEY, &value)?;
+    Ok(voice)
+}
+
+fn selection_uses_vendor(selection: &Selection, vendor: KeyVendor) -> bool {
+    matches!(&selection.path, ModelPath::OwnKey { vendor: chosen, .. } if *chosen == vendor)
+        || selection
+            .confirmed_recipient
+            .as_deref()
+            .is_some_and(|id| id.contains(vendor.id()))
+}
+
+/// Removing a key drops every confirmation that depended on it. The selection itself stays,
+/// so the next call asks again instead of treating the old yes as still valid.
+pub fn clear_confirmed_recipients(conn: &Connection, vendor: KeyVendor) -> Result<(), String> {
+    let mut models = load_models(conn)?;
+    let mut voice = load_voice(conn)?;
+    let mut models_changed = false;
+    for slot in [&mut models.intent, &mut models.guide] {
+        if let Some(selection) = slot.as_mut() {
+            if selection_uses_vendor(selection, vendor) && selection.confirmed_recipient.is_some() {
+                selection.confirmed_recipient = None;
+                models_changed = true;
+            }
+        }
+    }
+    let mut voice_changed = false;
+    if vendor == KeyVendor::Openai {
+        let names_openai = voice
+            .stt
+            .confirmed_recipient
+            .as_deref()
+            .is_some_and(|id| id.to_ascii_lowercase().contains("openai"));
+        if names_openai || voice.stt.engine == SttEngine::OpenAi {
+            if voice.stt.confirmed_recipient.is_some() {
+                voice.stt.confirmed_recipient = None;
+                voice_changed = true;
+            }
+        }
+    }
+    if models_changed {
+        let value = serde_json::to_value(&models).map_err(|e| e.to_string())?;
+        write_setting(conn, MODEL_SETTINGS_KEY, &value)?;
+    }
+    if voice_changed {
+        let value = serde_json::to_value(&voice).map_err(|e| e.to_string())?;
+        write_setting(conn, VOICE_SETTINGS_KEY, &value)?;
+    }
+    Ok(())
+}
+
+/// Delete the key, then clear confirmations that named that vendor. A failed delete
+/// leaves confirmations alone, because the key was not removed.
+pub fn forget_vendor_key(
+    conn: &Connection,
+    vendor: KeyVendor,
+    delete: impl FnOnce(KeyVendor) -> Result<(), String>,
+) -> Result<(), String> {
+    delete(vendor)?;
+    clear_confirmed_recipients(conn, vendor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +587,229 @@ mod tests {
             "billing": "local"
         })));
         assert!(dropped.is_none());
+    }
+
+    fn memory() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        crate::store::migrate(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn enabling_voice_without_native_consent_is_refused() {
+        let conn = memory();
+        let err = save_voice(
+            &conn,
+            &json!({
+                "enabled": true,
+                "consent": { "version": 1, "at": 1_700_000_000_000u64 },
+                "dictation": true,
+                "stt": { "engine": "openai" }
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("consent"), "{err}");
+        assert_eq!(load_voice(&conn).unwrap(), VoiceSettings::default());
+    }
+
+    #[test]
+    fn consent_is_granted_only_by_set_consent_and_does_not_turn_voice_on() {
+        let conn = memory();
+        let granted = set_consent(&conn, true, 1_700_000_000_000).unwrap();
+        assert!(consent_is_current(&granted.consent));
+        assert!(!granted.enabled);
+        let saved = save_voice(
+            &conn,
+            &json!({
+                "enabled": true,
+                "consent": { "version": 99, "at": 1 },
+                "dictation": true,
+                "stt": { "engine": "local", "local_model": "moonshine-tiny-en", "language": "en" }
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved.consent.unwrap().version, CONSENT_VERSION);
+        assert!(saved.enabled);
+        assert_eq!(saved.stt.engine, SttEngine::Local);
+        let revoked = set_consent(&conn, false, 1).unwrap();
+        assert!(revoked.consent.is_none());
+        assert!(!revoked.enabled);
+        assert!(!revoked.dictation);
+        assert_eq!(revoked.stt.engine, SttEngine::None);
+    }
+
+    #[test]
+    fn api_keys_are_refused_from_settings_and_env_is_not_read() {
+        let conn = memory();
+        std::env::set_var("OPENAI_API_KEY", "sk-from-environment");
+        std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-from-environment");
+        std::env::set_var("OPENROUTER_API_KEY", "sk-or-from-environment");
+        let err = save_voice(
+            &conn,
+            &json!({
+                "enabled": false,
+                "api_key": "sk-pasted",
+                "OPENAI_API_KEY": "sk-from-environment"
+            }),
+        )
+        .unwrap_err();
+        std::env::remove_var("OPENAI_API_KEY");
+        std::env::remove_var("ANTHROPIC_API_KEY");
+        std::env::remove_var("OPENROUTER_API_KEY");
+        assert!(err.contains("keychain"), "{err}");
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'voice'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(stored.is_none());
+    }
+
+    #[test]
+    fn guide_signed_in_cli_is_refused_and_not_rewritten() {
+        let conn = memory();
+        let err = save_models(
+            &conn,
+            &json!({
+                "intent": own_key(),
+                "guide": {
+                    "path": { "kind": "signed_in_cli", "provider": "claude-code" },
+                    "billing": "subscription"
+                }
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("signed-in CLI"), "{err}");
+        assert!(load_models(&conn).unwrap().guide.is_none());
+        assert!(load_models(&conn).unwrap().intent.is_none());
+    }
+
+    fn confirmed_own_key(vendor: KeyVendor, model: &str) -> Selection {
+        let mut selection = Selection {
+            path: ModelPath::OwnKey {
+                vendor,
+                model: model.into(),
+            },
+            billing: Billing::OwnApiKey,
+            confirmed_recipient: None,
+        };
+        selection.confirmed_recipient = Some(model_clients::recipient(&selection).unwrap().id);
+        selection
+    }
+
+    #[test]
+    fn deleting_a_key_clears_only_that_vendors_confirmations() {
+        let conn = memory();
+        let openai = confirmed_own_key(KeyVendor::Openai, "gpt-4.1-mini");
+        let anthropic = confirmed_own_key(KeyVendor::Anthropic, "claude-haiku");
+        save_models(
+            &conn,
+            &serde_json::to_value(ModelSettings {
+                intent: Some(openai),
+                guide: Some(anthropic.clone()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        set_consent(&conn, true, 1).unwrap();
+        save_voice(
+            &conn,
+            &json!({
+                "enabled": true,
+                "stt": {
+                    "engine": "openai",
+                    "confirmed_recipient": STT_OPENAI_RECIPIENT
+                }
+            }),
+        )
+        .unwrap();
+        let mut deleted = Vec::new();
+        forget_vendor_key(&conn, KeyVendor::Openai, |vendor| {
+            deleted.push(vendor);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(deleted, vec![KeyVendor::Openai]);
+        let models = load_models(&conn).unwrap();
+        assert!(models.intent.unwrap().confirmed_recipient.is_none());
+        assert_eq!(
+            models.guide.unwrap().confirmed_recipient,
+            anthropic.confirmed_recipient
+        );
+        assert!(load_voice(&conn).unwrap().stt.confirmed_recipient.is_none());
+        let err = forget_vendor_key(&conn, KeyVendor::Anthropic, |_| {
+            Err("The OS keychain refused the delete: locked".into())
+        })
+        .unwrap_err();
+        assert!(err.contains("keychain"), "{err}");
+        assert!(load_models(&conn)
+            .unwrap()
+            .guide
+            .unwrap()
+            .confirmed_recipient
+            .is_some());
+    }
+
+    #[test]
+    fn a_window_save_does_not_replace_voice_or_models() {
+        let conn = memory();
+        set_consent(&conn, true, 5).unwrap();
+        save_voice(
+            &conn,
+            &json!({
+                "enabled": true,
+                "dictation": true,
+                "stt": { "engine": "local", "local_model": "parakeet-tdt-0.6b" }
+            }),
+        )
+        .unwrap();
+        save_models(&conn, &json!({ "intent": null, "guide": null })).unwrap();
+        crate::store::save_window(
+            &conn,
+            &json!({
+                "items": [],
+                "settings": {
+                    "robot": false,
+                    "voice": { "enabled": false, "stt": { "engine": "openai" } },
+                    "models": {
+                        "intent": {
+                            "path": { "kind": "own_key", "vendor": "openai", "model": "gpt-4o" },
+                            "billing": "own_api_key"
+                        }
+                    }
+                }
+            }),
+            &[],
+        )
+        .unwrap();
+        let voice = load_voice(&conn).unwrap();
+        assert!(voice.enabled);
+        assert!(voice.dictation);
+        assert_eq!(voice.stt.engine, SttEngine::Local);
+        assert_eq!(voice.stt.local_model, "parakeet-tdt-0.6b");
+        assert!(load_models(&conn).unwrap().intent.is_none());
+        let settings = crate::store::load_settings(&conn).unwrap();
+        assert_eq!(settings["robot"], false);
+    }
+
+    #[test]
+    fn allowing_the_microphone_turns_voice_on_without_picking_an_engine() {
+        let conn = memory();
+        persist_microphone_choice(&conn, true).unwrap();
+        let voice = load_voice(&conn).unwrap();
+        assert!(voice.enabled);
+        assert!(consent_is_current(&voice.consent));
+        assert_eq!(voice.stt.engine, SttEngine::None);
+        assert!(!voice.dictation);
+        persist_microphone_choice(&conn, false).unwrap();
+        let voice = load_voice(&conn).unwrap();
+        assert!(!voice.enabled);
+        assert!(voice.consent.is_none());
+        assert_eq!(voice.stt.engine, SttEngine::None);
     }
 }

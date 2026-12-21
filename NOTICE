@@ -181,9 +181,24 @@ Apple system framework.
 Model weights
 -------------
 No speech-to-text model and no local model weights are bundled in this tree
-or in the current installers. THIRD_PARTY_LICENSES/model-weights.md records
-the rule for when weights are added. Whisper weights published by OpenAI
-are MIT; any other engine keeps the licence of the weights it loads.
+or in the current installers. A model is downloaded only when the user asks
+for that model. THIRD_PARTY_LICENSES/model-weights.md records the rule.
+
+Moonshine tiny English, quantized 2026-02-27
+Weight name sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.
+https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2
+English models are MIT. Copyright (c) 2025 Useful Sensors, Inc. (dba Moonshine AI).
+THIRD_PARTY_LICENSES/moonshine-tiny-en-LICENSE.txt
+
+Parakeet TDT 0.6b v3 int8
+Weight name sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8. NVIDIA trained the
+weights; sherpa-onnx exported them.
+https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2
+CC-BY-4.0. Copyright NVIDIA Corporation.
+THIRD_PARTY_LICENSES/CC-BY-4.0.txt
+
+Whisper weights published by OpenAI are MIT; any other engine keeps the
+licence of the weights it loads.
 
 Existing notices
 ----------------
@@ -216,3 +231,7 @@ THIRD_PARTY_LICENSES/ring-ISC.txt
 THIRD_PARTY_LICENSES/ring-BoringSSL.txt
 THIRD_PARTY_LICENSES/subtle-BSD-3-Clause.txt
 THIRD_PARTY_LICENSES/model-weights.md
+THIRD_PARTY_LICENSES/moonshine-tiny-en-LICENSE.txt
+THIRD_PARTY_LICENSES/CC-BY-4.0.txt
+THIRD_PARTY_LICENSES/bzip2-1.0.6.txt
+THIRD_PARTY_LICENSES/onnxruntime-MIT.txt

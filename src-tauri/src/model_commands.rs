@@ -1,7 +1,21 @@
-//! Voice, model-picker and disclosure commands. L0 registers the names and returns
-//! `unsupported` so later lanes can fill each command without renaming the IPC.
+//! Voice, model-picker and disclosure commands.
+//!
+//! Keys stay in the OS keychain. Settings never hold them, and `*_API_KEY` environment
+//! variables are never read. A missing path, key or confirmation stops and says so;
+//! nothing is retried on another engine, provider or billing source.
 
-use serde::Serialize;
+use crate::disclosure::{self, DisclosureLine};
+use crate::model_clients::{
+    self, check_guide, complete_multimodal, complete_text, list_models, synthetic_guide_screen,
+    CancelToken, Edges, KeyVendor, ModelError, ModelErrorDto, MultimodalRequest, OsKeychain,
+    ReqwestHttp, Selection, SystemCli, TextRequest, TEST_MAX_TOKENS,
+};
+use crate::stt::{openai, HostedStt};
+use crate::voice_settings::{self, ModelSettings, SttEngine, VoiceSettings, STT_OPENAI_RECIPIENT};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tauri::{Manager, State};
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported {
@@ -16,32 +30,843 @@ pub fn unsupported() -> Unsupported {
     }
 }
 
-#[tauri::command]
-pub fn voice_settings_get() -> Unsupported {
-    unsupported()
+fn real_edges() -> Edges<'static> {
+    Edges {
+        keys: &OsKeychain,
+        http: &ReqwestHttp,
+        cli: &SystemCli,
+    }
+}
+
+fn load_pair(db: &crate::Database) -> Result<(VoiceSettings, ModelSettings), String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    Ok((
+        voice_settings::load_voice(&conn)?,
+        voice_settings::load_models(&conn)?,
+    ))
 }
 
 #[tauri::command]
-pub fn voice_settings_save() -> Unsupported {
-    unsupported()
+pub fn voice_settings_get(db: State<crate::Database>) -> Result<VoiceSettings, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    voice_settings::load_voice(&conn)
 }
 
 #[tauri::command]
-pub fn voice_consent_set() -> Unsupported {
-    unsupported()
+pub fn voice_settings_save(
+    settings: Value,
+    db: State<crate::Database>,
+    app: tauri::AppHandle,
+) -> Result<VoiceSettings, String> {
+    let saved = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        voice_settings::save_voice(&conn, &settings)?
+    };
+    crate::voice_host::refresh_from_store(&app);
+    Ok(saved)
 }
 
 #[tauri::command]
-pub fn model_list() -> Unsupported {
-    unsupported()
+pub fn voice_consent_set(
+    granted: bool,
+    db: State<crate::Database>,
+    app: tauri::AppHandle,
+) -> Result<VoiceSettings, String> {
+    let saved = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        voice_settings::set_consent(&conn, granted, voice_settings::now_ms())?
+    };
+    crate::voice_host::refresh_from_store(&app);
+    if !granted {
+        if let Some(host) = app.try_state::<crate::voice_host::VoiceHost>() {
+            host.set_consent(crate::voice::consent::MicConsent::Denied);
+            host.disarm_kill_switch();
+        }
+    }
+    Ok(saved)
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct ModelList {
+    pub vendor: KeyVendor,
+    pub key_present: bool,
+    pub models: Vec<String>,
+    pub intent: Option<Selection>,
+    pub guide: Option<Selection>,
+}
+
+/// Lists one vendor's models. The window calls this only when the user clicks.
+/// There is no timer and no background poll. The key comes from the OS keychain.
+pub async fn run_model_list(
+    edges: &Edges<'_>,
+    vendor: KeyVendor,
+    models: &ModelSettings,
+) -> Result<ModelList, ModelError> {
+    let listed = list_models(edges, vendor).await?;
+    Ok(ModelList {
+        vendor,
+        key_present: true,
+        models: listed,
+        intent: models.intent.clone(),
+        guide: models.guide.clone(),
+    })
 }
 
 #[tauri::command]
-pub fn model_test() -> Unsupported {
-    unsupported()
+pub async fn model_list(
+    vendor: KeyVendor,
+    db: State<'_, crate::Database>,
+) -> Result<ModelList, ModelErrorDto> {
+    let models = {
+        let conn =
+            db.0.lock()
+                .map_err(|e| ModelErrorDto::from(ModelError::Unavailable(e.to_string())))?;
+        voice_settings::load_models(&conn)
+            .map_err(|e| ModelErrorDto::from(ModelError::Unavailable(e)))?
+    };
+    run_model_list(&real_edges(), vendor, &models)
+        .await
+        .map_err(Into::into)
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelTestKind {
+    Intent,
+    Guide,
+    Stt,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct ModelTestResult {
+    pub kind: String,
+    pub text: String,
+    pub recipient: String,
+}
+
+fn confirmed_selection(selection: &Selection) -> Result<model_clients::Recipient, ModelError> {
+    let recipient = model_clients::recipient(selection)?;
+    if selection.confirmed_recipient.as_deref() != Some(recipient.id.as_str()) {
+        return Err(ModelError::RecipientNotConfirmed(Box::new(recipient)));
+    }
+    Ok(recipient)
+}
+
+fn stt_recipient() -> model_clients::Recipient {
+    model_clients::Recipient {
+        id: STT_OPENAI_RECIPIENT.into(),
+        name: "OpenAI API with your key".into(),
+        destination: "api.openai.com".into(),
+        billing: model_clients::Billing::OwnApiKey,
+        billing_note: "Billed by OpenAI to the API key you stored in this computer's keychain."
+            .into(),
+        model: Some("gpt-transcribe".into()),
+    }
+}
+
+fn short_text(user: &str) -> TextRequest {
+    // Hosted OpenAI sets response_format json_object, which is refused unless a
+    // message says JSON. The prompt stays free of quotes so the CLI path accepts it.
+    TextRequest {
+        system: "Reply with only a JSON object.".into(),
+        user: user.into(),
+        timeout_ms: Some(8_000),
+        max_tokens: Some(TEST_MAX_TOKENS),
+    }
+}
+
+struct InFlightGuard<'a> {
+    flights: &'a model_clients::InFlight,
+    id: String,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.flights.end(&self.id);
+    }
+}
+
+fn track_test(flights: &model_clients::InFlight, token: CancelToken) -> InFlightGuard<'_> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = format!("model-test-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    flights.begin(id.clone(), token);
+    InFlightGuard { flights, id }
+}
+
+/// One short request on the saved path. Recipient confirmation is checked first.
+/// A failure returns; it is not retried and not sent down another path.
+pub async fn run_model_test(
+    kind: ModelTestKind,
+    voice: &VoiceSettings,
+    models: &ModelSettings,
+    edges: &Edges<'_>,
+    hosted: &dyn HostedStt,
+    cancel: &CancelToken,
+) -> Result<ModelTestResult, ModelError> {
+    match kind {
+        ModelTestKind::Intent => {
+            let selection = models.intent.as_ref().ok_or_else(|| {
+                ModelError::InvalidSelection("No voice-command model is selected.".into())
+            })?;
+            confirmed_selection(selection)?;
+            let response = complete_text(
+                edges,
+                selection,
+                &short_text("Reply with JSON {\"ok\":true}."),
+                cancel,
+            )
+            .await?;
+            Ok(ModelTestResult {
+                kind: "intent".into(),
+                text: response.text,
+                recipient: response.recipient,
+            })
+        }
+        ModelTestKind::Guide => {
+            let selection = models.guide.as_ref().ok_or_else(|| {
+                ModelError::InvalidSelection("No Guide model is selected.".into())
+            })?;
+            check_guide(selection)?;
+            confirmed_selection(selection)?;
+            let screen = synthetic_guide_screen()?;
+            let request = MultimodalRequest {
+                system: model_clients::GUIDE_SYSTEM_PROMPT.into(),
+                user: "Describe this image.".into(),
+                screen,
+                timeout_ms: Some(8_000),
+                max_tokens: Some(TEST_MAX_TOKENS),
+            };
+            let response = complete_multimodal(edges, selection, &request, cancel).await?;
+            Ok(ModelTestResult {
+                kind: "guide".into(),
+                text: response.text,
+                recipient: response.recipient,
+            })
+        }
+        ModelTestKind::Stt => {
+            if !voice_settings::consent_is_current(&voice.consent) {
+                return Err(ModelError::Unavailable(
+                    "Voice needs your consent before a speech-to-text test.".into(),
+                ));
+            }
+            match voice.stt.engine {
+                SttEngine::OpenAi => {}
+                SttEngine::Local => return Err(ModelError::Unsupported(
+                    "Speech-to-text is set to a local model. The hosted test is not a substitute."
+                        .into(),
+                )),
+                SttEngine::None => {
+                    return Err(ModelError::Unavailable(
+                        "No speech-to-text engine is selected.".into(),
+                    ))
+                }
+            }
+            let recipient = stt_recipient();
+            if voice.stt.confirmed_recipient.as_deref() != Some(STT_OPENAI_RECIPIENT) {
+                return Err(ModelError::RecipientNotConfirmed(Box::new(recipient)));
+            }
+            let key = edges
+                .keys
+                .get(KeyVendor::Openai)
+                .map_err(ModelError::Keychain)?
+                .filter(|key| !key.trim().is_empty())
+                .ok_or(ModelError::NoKey(KeyVendor::Openai))?;
+            let _ = key;
+            // One second of silence. The HostedStt seam owns the provider request; a failure
+            // is returned and is not retried on a local engine.
+            let silence = model_clients::stt_test_silence();
+            if silence.len() != model_clients::STT_TEST_SAMPLES
+                || silence.iter().any(|sample| *sample != 0)
+            {
+                return Err(ModelError::InvalidRequest(
+                    "The speech-to-text test must send one second of silence.".into(),
+                ));
+            }
+            hosted.test_call().map_err(ModelError::Unavailable)?;
+            Ok(ModelTestResult {
+                kind: "stt".into(),
+                text: String::new(),
+                recipient: recipient.id,
+            })
+        }
+    }
 }
 
 #[tauri::command]
-pub fn disclosure_lines() -> Unsupported {
-    unsupported()
+pub async fn model_test(
+    kind: ModelTestKind,
+    db: State<'_, crate::Database>,
+    inflight: State<'_, model_clients::InFlight>,
+) -> Result<ModelTestResult, ModelErrorDto> {
+    let (voice, models) =
+        load_pair(&db).map_err(|e| ModelErrorDto::from(ModelError::Unavailable(e)))?;
+    let token = CancelToken::default();
+    let _tracked = track_test(&inflight, token.clone());
+    let hosted = openai::hosted();
+    run_model_test(kind, &voice, &models, &real_edges(), &hosted, &token)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn disclosure_lines(db: State<crate::Database>) -> Result<Vec<DisclosureLine>, String> {
+    let (voice, models) = load_pair(&*db)?;
+    disclosure::lines(&voice, &models).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clients::{AuthState, Client};
+    use crate::model_clients::{
+        Billing, BoxFuture, Cli, Http, HttpReply, KeyStore, LocalApi, ModelError, ModelPath,
+    };
+    use crate::voice_settings::{ConsentRecord, SttSettings, CONSENT_VERSION};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    type Posted = (String, Vec<(&'static str, String)>, serde_json::Value);
+    type Got = (String, Vec<(&'static str, String)>);
+
+    #[derive(Default)]
+    struct Fake {
+        key_reads: AtomicUsize,
+        posts: AtomicUsize,
+        gets: AtomicUsize,
+        cli_status: AtomicUsize,
+        keys: Mutex<Vec<(KeyVendor, Option<String>)>>,
+        posted: Mutex<Vec<Posted>>,
+        got: Mutex<Vec<Got>>,
+        http_reply: Mutex<Option<(u16, serde_json::Value)>>,
+        fail_http: bool,
+    }
+
+    impl Fake {
+        fn with_key(vendor: KeyVendor, key: &str) -> Self {
+            Fake {
+                keys: Mutex::new(vec![(vendor, Some(key.into()))]),
+                ..Default::default()
+            }
+        }
+        fn edges(&self) -> Edges<'_> {
+            Edges {
+                keys: self,
+                http: self,
+                cli: self,
+            }
+        }
+    }
+
+    impl KeyStore for Fake {
+        fn get(&self, vendor: KeyVendor) -> Result<Option<String>, String> {
+            self.key_reads.fetch_add(1, Ordering::SeqCst);
+            Ok(self
+                .keys
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(chosen, _)| *chosen == vendor)
+                .and_then(|(_, key)| key.clone()))
+        }
+    }
+
+    impl Http for Fake {
+        fn post_json<'a>(
+            &'a self,
+            url: &'a str,
+            headers: Vec<(&'static str, String)>,
+            body: serde_json::Value,
+        ) -> BoxFuture<'a, Result<HttpReply, String>> {
+            self.posts.fetch_add(1, Ordering::SeqCst);
+            self.posted
+                .lock()
+                .unwrap()
+                .push((url.into(), headers, body));
+            Box::pin(async move {
+                if self.fail_http {
+                    return Err("connection refused".into());
+                }
+                match self.http_reply.lock().unwrap().clone() {
+                    Some((status, value)) => Ok(HttpReply {
+                        status,
+                        body: serde_json::to_vec(&value).unwrap(),
+                    }),
+                    None => Err("no reply".into()),
+                }
+            })
+        }
+        fn get_json<'a>(
+            &'a self,
+            url: &'a str,
+            headers: Vec<(&'static str, String)>,
+        ) -> BoxFuture<'a, Result<HttpReply, String>> {
+            self.gets.fetch_add(1, Ordering::SeqCst);
+            self.got.lock().unwrap().push((url.into(), headers));
+            Box::pin(async move {
+                if self.fail_http {
+                    return Err("connection refused".into());
+                }
+                match self.http_reply.lock().unwrap().clone() {
+                    Some((status, value)) => Ok(HttpReply {
+                        status,
+                        body: serde_json::to_vec(&value).unwrap(),
+                    }),
+                    None => Err("no reply".into()),
+                }
+            })
+        }
+    }
+
+    impl Cli for Fake {
+        fn status(&self, _client: Client) -> BoxFuture<'_, (Option<PathBuf>, AuthState)> {
+            self.cli_status.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                (
+                    Some(PathBuf::from("/fake/claude")),
+                    AuthState::Subscription {
+                        method: "claude.ai".into(),
+                    },
+                )
+            })
+        }
+        fn answer<'a>(
+            &'a self,
+            _exe: &'a Path,
+            _args: Vec<String>,
+            _stdin: String,
+        ) -> BoxFuture<'a, Result<String, ModelError>> {
+            Box::pin(async move { Err(ModelError::Provider("cli should not run".into())) })
+        }
+    }
+
+    struct FakeHosted {
+        calls: AtomicUsize,
+        fail: bool,
+    }
+
+    impl HostedStt for FakeHosted {
+        fn test_call(&self) -> Result<(), String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail {
+                Err("hosted speech-to-text failed".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn confirmed(path: ModelPath, billing: Billing) -> Selection {
+        let mut selection = Selection {
+            path,
+            billing,
+            confirmed_recipient: None,
+        };
+        selection.confirmed_recipient = Some(model_clients::recipient(&selection).unwrap().id);
+        selection
+    }
+
+    fn openai_intent() -> Selection {
+        confirmed(
+            ModelPath::OwnKey {
+                vendor: KeyVendor::Openai,
+                model: "gpt-4.1-mini".into(),
+            },
+            Billing::OwnApiKey,
+        )
+    }
+
+    fn consented_voice() -> VoiceSettings {
+        VoiceSettings {
+            enabled: true,
+            consent: Some(ConsentRecord {
+                version: CONSENT_VERSION,
+                at: 1,
+            }),
+            dictation: false,
+            guide: false,
+            stt: SttSettings {
+                engine: SttEngine::OpenAi,
+                local_model: "moonshine-tiny-en".into(),
+                language: "en".into(),
+                confirmed_recipient: Some(STT_OPENAI_RECIPIENT.into()),
+            },
+        }
+    }
+
+    fn token_cap(body: &serde_json::Value) -> u64 {
+        body.get("max_tokens")
+            .or_else(|| body.get("max_completion_tokens"))
+            .and_then(serde_json::Value::as_u64)
+            .or_else(|| {
+                body.pointer("/options/num_predict")
+                    .and_then(serde_json::Value::as_u64)
+            })
+            .unwrap_or(u64::MAX)
+    }
+
+    #[tokio::test]
+    async fn model_list_uses_the_keychain_key_once_and_ignores_the_environment() {
+        std::env::set_var("OPENAI_API_KEY", "sk-from-environment");
+        std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-from-environment");
+        std::env::set_var("OPENROUTER_API_KEY", "sk-or-from-environment");
+        let fake = Fake {
+            http_reply: Mutex::new(Some((
+                200,
+                serde_json::json!({ "data": [{ "id": "gpt-4.1-mini" }] }),
+            ))),
+            ..Fake::with_key(KeyVendor::Openai, "sk-from-keychain")
+        };
+        let listed = run_model_list(&fake.edges(), KeyVendor::Openai, &ModelSettings::default())
+            .await
+            .unwrap();
+        std::env::remove_var("OPENAI_API_KEY");
+        std::env::remove_var("ANTHROPIC_API_KEY");
+        std::env::remove_var("OPENROUTER_API_KEY");
+        assert_eq!(listed.models, vec!["gpt-4.1-mini"]);
+        assert_eq!(fake.gets.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+        let (url, headers) = fake.got.lock().unwrap()[0].clone();
+        assert_eq!(url, "https://api.openai.com/v1/models");
+        assert!(headers
+            .iter()
+            .any(|(_, value)| value == "Bearer sk-from-keychain"));
+        assert!(headers
+            .iter()
+            .all(|(_, value)| !value.contains("from-environment")));
+    }
+
+    #[tokio::test]
+    async fn model_list_without_a_key_does_not_fall_back_to_another_vendor_or_env() {
+        std::env::set_var("OPENAI_API_KEY", "sk-from-environment");
+        let fake = Fake::with_key(KeyVendor::Anthropic, "sk-ant-from-keychain");
+        let err = run_model_list(&fake.edges(), KeyVendor::Openai, &ModelSettings::default())
+            .await
+            .unwrap_err();
+        std::env::remove_var("OPENAI_API_KEY");
+        assert!(
+            matches!(err, ModelError::NoKey(KeyVendor::Openai)),
+            "{err:?}"
+        );
+        assert_eq!(fake.gets.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn model_list_failure_is_not_retried() {
+        let fake = Fake {
+            fail_http: true,
+            ..Fake::with_key(KeyVendor::Openai, "sk-from-keychain")
+        };
+        let err = run_model_list(&fake.edges(), KeyVendor::Openai, &ModelSettings::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ModelError::Unavailable(_)), "{err:?}");
+        assert_eq!(fake.gets.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn intent_test_requires_confirmation_and_caps_output_at_16_tokens() {
+        let fake = Fake {
+            http_reply: Mutex::new(Some((
+                200,
+                serde_json::json!({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}),
+            ))),
+            ..Fake::with_key(KeyVendor::Openai, "sk-from-keychain")
+        };
+        let mut unconfirmed = openai_intent();
+        unconfirmed.confirmed_recipient = None;
+        let models = ModelSettings {
+            intent: Some(unconfirmed),
+            guide: None,
+        };
+        let hosted = FakeHosted {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        };
+        let err = run_model_test(
+            ModelTestKind::Intent,
+            &consented_voice(),
+            &models,
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, ModelError::RecipientNotConfirmed(_)),
+            "{err:?}"
+        );
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.key_reads.load(Ordering::SeqCst), 0);
+
+        let models = ModelSettings {
+            intent: Some(openai_intent()),
+            guide: None,
+        };
+        let out = run_model_test(
+            ModelTestKind::Intent,
+            &consented_voice(),
+            &models,
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.text, "ok");
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 1);
+        let body = fake.posted.lock().unwrap()[0].2.clone();
+        assert!(token_cap(&body) <= 16, "{body}");
+        let messages = body["messages"].to_string();
+        assert!(
+            messages.to_ascii_lowercase().contains("json"),
+            "hosted json_object mode needs the word JSON in the messages: {messages}"
+        );
+        assert_eq!(hosted.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn intent_failure_is_not_retried_on_another_path() {
+        let fake = Fake {
+            fail_http: true,
+            ..Fake::with_key(KeyVendor::Openai, "sk-from-keychain")
+        };
+        let models = ModelSettings {
+            intent: Some(openai_intent()),
+            guide: Some(confirmed(
+                ModelPath::LocalModel {
+                    endpoint: "http://127.0.0.1:11434".into(),
+                    api: LocalApi::Ollama,
+                    model: "llava".into(),
+                },
+                Billing::Local,
+            )),
+        };
+        let hosted = FakeHosted {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        };
+        let err = run_model_test(
+            ModelTestKind::Intent,
+            &consented_voice(),
+            &models,
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ModelError::Unavailable(_)), "{err:?}");
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.cli_status.load(Ordering::SeqCst), 0);
+        let posted = fake.posted.lock().unwrap();
+        assert_eq!(posted.len(), 1);
+        assert_eq!(posted[0].0, "https://api.openai.com/v1/chat/completions");
+    }
+
+    #[tokio::test]
+    async fn guide_test_sends_a_synthetic_8x8_png_and_refuses_a_signed_in_cli() {
+        let fake = Fake {
+            http_reply: Mutex::new(Some((
+                200,
+                serde_json::json!({"choices":[{"message":{"content":"{\"summary\":\"ok\",\"lines\":[\"say \\\"ok\\\"\"]}"},"finish_reason":"stop"}]}),
+            ))),
+            ..Fake::with_key(KeyVendor::Openai, "sk-from-keychain")
+        };
+        let hosted = FakeHosted {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        };
+        let cli = ModelSettings {
+            intent: None,
+            guide: Some(confirmed(
+                ModelPath::SignedInCli {
+                    provider: "claude-code".into(),
+                    model: None,
+                },
+                Billing::Subscription,
+            )),
+        };
+        let err = run_model_test(
+            ModelTestKind::Guide,
+            &consented_voice(),
+            &cli,
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ModelError::Unsupported(_)), "{err:?}");
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.cli_status.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.key_reads.load(Ordering::SeqCst), 0);
+
+        let models = ModelSettings {
+            intent: None,
+            guide: Some(openai_intent()),
+        };
+        let out = run_model_test(
+            ModelTestKind::Guide,
+            &consented_voice(),
+            &models,
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.kind, "guide");
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 1);
+        let body = fake.posted.lock().unwrap()[0].2.clone();
+        let data_url = body["messages"][1]["content"][1]["image_url"]["url"]
+            .as_str()
+            .unwrap();
+        let b64 = data_url.split(',').nth(1).unwrap();
+        let bytes =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+        assert_eq!((width, height), (8, 8));
+        let screen = synthetic_guide_screen().unwrap();
+        assert_eq!(screen.permitted().app_id, "orbiter-synthetic");
+        assert_eq!(screen.permitted().width, 8);
+    }
+
+    #[tokio::test]
+    async fn stt_test_sends_silence_through_the_hosted_seam_once() {
+        let fake = Fake::with_key(KeyVendor::Openai, "sk-from-keychain");
+        let hosted = FakeHosted {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        };
+        let silence = model_clients::stt_test_silence();
+        assert_eq!(silence.len(), 16_000);
+        assert!(silence.iter().all(|sample| *sample == 0));
+        let out = run_model_test(
+            ModelTestKind::Stt,
+            &consented_voice(),
+            &ModelSettings::default(),
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.recipient, STT_OPENAI_RECIPIENT);
+        assert_eq!(hosted.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.cli_status.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stt_failure_does_not_fall_back_to_local_or_retry() {
+        let fake = Fake::with_key(KeyVendor::Openai, "sk-from-keychain");
+        let hosted = FakeHosted {
+            calls: AtomicUsize::new(0),
+            fail: true,
+        };
+        let err = run_model_test(
+            ModelTestKind::Stt,
+            &consented_voice(),
+            &ModelSettings::default(),
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ModelError::Unavailable(_)), "{err:?}");
+        assert_eq!(hosted.calls.load(Ordering::SeqCst), 1);
+
+        let mut local = consented_voice();
+        local.stt.engine = SttEngine::Local;
+        let hosted = FakeHosted {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        };
+        let err = run_model_test(
+            ModelTestKind::Stt,
+            &local,
+            &ModelSettings::default(),
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ModelError::Unsupported(_)), "{err:?}");
+        assert_eq!(hosted.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stt_test_without_consent_or_confirmation_calls_nothing() {
+        let fake = Fake::with_key(KeyVendor::Openai, "sk-from-keychain");
+        let hosted = FakeHosted {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        };
+        let mut voice = consented_voice();
+        voice.consent = None;
+        let err = run_model_test(
+            ModelTestKind::Stt,
+            &voice,
+            &ModelSettings::default(),
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ModelError::Unavailable(_)), "{err:?}");
+        assert_eq!(hosted.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.key_reads.load(Ordering::SeqCst), 0);
+
+        let mut voice = consented_voice();
+        voice.stt.confirmed_recipient = None;
+        let err = run_model_test(
+            ModelTestKind::Stt,
+            &voice,
+            &ModelSettings::default(),
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, ModelError::RecipientNotConfirmed(_)),
+            "{err:?}"
+        );
+        assert_eq!(hosted.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stt_test_does_not_read_an_environment_key() {
+        std::env::set_var("OPENAI_API_KEY", "sk-from-environment");
+        let fake = Fake::default();
+        let hosted = FakeHosted {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        };
+        let err = run_model_test(
+            ModelTestKind::Stt,
+            &consented_voice(),
+            &ModelSettings::default(),
+            &fake.edges(),
+            &hosted,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        std::env::remove_var("OPENAI_API_KEY");
+        assert!(
+            matches!(err, ModelError::NoKey(KeyVendor::Openai)),
+            "{err:?}"
+        );
+        assert_eq!(hosted.calls.load(Ordering::SeqCst), 0);
+    }
 }
