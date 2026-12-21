@@ -157,6 +157,37 @@ pub fn report() -> Capabilities {
         .unwrap_or_else(other_os)
 }
 
+/// The kill switch for this build. A platform whose adapter cannot arm still returns a switch
+/// that refuses, and stop then comes from the indicator.
+pub fn kill_switch() -> Box<dyn KillSwitch> {
+    windows::kill_switch()
+        .or_else(|| linux::kill_switch(linux::Session::current()))
+        .or_else(macos::kill_switch)
+        .unwrap_or_else(|| Box::new(UnavailableKillSwitch))
+}
+
+/// Opens no device. Used until a platform `AudioIn` lands; listening then fails with a named
+/// error instead of a silent zero.
+pub struct UnavailableAudio {
+    pub reason: AudioError,
+}
+
+impl AudioIn for UnavailableAudio {
+    fn open(&mut self) -> Result<Box<dyn AudioStream>, AudioError> {
+        Err(self.reason.clone())
+    }
+}
+
+struct UnavailableKillSwitch;
+
+impl KillSwitch for UnavailableKillSwitch {
+    fn arm(&mut self, _on_trip: Sink<KillTrip>) -> Result<(), KillSwitchError> {
+        Err(KillSwitchError::Unsupported)
+    }
+
+    fn disarm(&mut self) {}
+}
+
 fn other_os() -> Capabilities {
     let none = || {
         CapabilityStatus::unsupported(
