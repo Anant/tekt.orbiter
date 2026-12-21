@@ -36,5 +36,10 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "linux-
 libc = "0.2"
 x11rb = { version = "0.13", default-features = false, features = ["xtest", "record"] }
 
+# WASAPI microphone capture (#214). Windows only: on Linux cpal would pull in ALSA headers the
+# other adapters do not need yet.
+[target.'cfg(target_os = "windows")'.dependencies]
+cpal = "0.18"
+
 [dev-dependencies]
 semver = "1"
