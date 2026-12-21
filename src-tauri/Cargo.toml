@@ -54,7 +54,8 @@ stt-local = ["dep:sherpa-onnx"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-x11rb = { version = "0.13", default-features = false, features = ["xtest", "record"] }
+x11rb = { version = "0.13", default-features = false, features = ["xtest", "record", "xinput", "composite", "randr", "res"] }
+dbus = "0.9"
 
 [dev-dependencies]
 semver = "1"

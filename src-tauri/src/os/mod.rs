@@ -17,6 +17,7 @@ pub mod fake;
 pub mod linux;
 pub mod macos;
 pub mod pcm;
+pub mod platform;
 pub mod windows;
 
 use serde::{Deserialize, Serialize};
@@ -546,7 +547,7 @@ pub enum CaptureError {
     Backend(String),
 }
 
-/// Implemented on Windows (#225) behind `capture::AssistCapture`, which is the only way to reach
+/// Windows (#225) and Linux (#228) use `capture::AssistCapture`, the only way to reach
 /// a platform backend: it refuses everything until the user turns assist on, captures only the
 /// targets that session was granted, and fails closed on per-app exclusions. Nothing in Phase 1A
 /// may request screen-capture permission. `screen.rs` covers pointer placement and is unrelated.

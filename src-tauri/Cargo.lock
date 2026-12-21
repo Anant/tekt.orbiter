@@ -3053,6 +3053,7 @@ dependencies = [
  "base64 0.22.1",
  "bzip2 0.5.2",
  "cpal",
+ "dbus",
  "dunce",
  "freefall-gate",
  "freefall-lines",

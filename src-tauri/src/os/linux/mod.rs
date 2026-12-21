@@ -9,6 +9,17 @@
 //! design. All of those are reported as unavailable in `Capabilities` and return explicit
 //! `Unsupported` / `Unknowable` errors rather than failing silently.
 
+#[cfg(target_os = "linux")]
+mod atspi;
+#[cfg(target_os = "linux")]
+pub mod drive;
+#[cfg(target_os = "linux")]
+mod x11;
+#[cfg(target_os = "linux")]
+pub fn assist_capture(exclusions: super::capture::Exclusions) -> super::capture::AssistCapture {
+    super::capture::AssistCapture::new(Box::new(|| x11::open(Session::current())), exclusions)
+}
+
 pub mod audio;
 pub mod focus;
 pub mod hotkey;
@@ -53,7 +64,14 @@ impl Session {
 }
 
 pub fn report() -> Option<Capabilities> {
-    cfg!(target_os = "linux").then(|| capabilities(Session::current()))
+    cfg!(target_os = "linux").then(|| {
+        let session = Session::current();
+        let mut caps = capabilities(session);
+        if session == Session::X11 && std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
+            caps.capture = S::missing("no X11 display", "X11", "turn off assist");
+        }
+        caps
+    })
 }
 
 pub fn audio_in() -> Option<Box<dyn AudioIn>> {
@@ -92,7 +110,7 @@ pub fn capabilities(session: Session) -> Capabilities {
     );
     let capture = |backend| {
         S::unsupported(
-            "screen capture is Phase 1B",
+            "no trusted screen ownership or input observer without native X11",
             backend,
             "none needed in Phase 1A",
         )
@@ -129,7 +147,11 @@ pub fn capabilities(session: Session) -> Capabilities {
                 "XRecord, observing without a grab",
                 stop,
             ),
-            capture: capture("X11 GetImage / XComposite"),
+            capture: S::unknown(
+                "checked only when assist is enabled",
+                "X11 GetImage / XComposite",
+                "turn off assist",
+            ),
         },
         Session::Wayland => Capabilities {
             os: "linux",
@@ -236,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn x11_reports_runtime_checked_capabilities_and_phase_1b_capture_unsupported() {
+    fn x11_reports_runtime_checked_capabilities_including_lazy_capture() {
         let caps = capabilities(Session::X11);
         assert_eq!(caps.audio_in.state, CapabilityState::Unknown);
         assert_eq!(caps.hotkey.state, CapabilityState::Unknown);
@@ -244,7 +266,13 @@ mod tests {
         assert_eq!(caps.text_input.state, CapabilityState::Unknown);
         assert_eq!(caps.focus.state, CapabilityState::Unknown);
         assert_eq!(caps.kill_switch.state, CapabilityState::Unknown);
-        assert_eq!(caps.capture.state, CapabilityState::Unsupported);
+        assert_eq!(caps.capture.state, CapabilityState::Unknown);
+        for session in [Session::Wayland, Session::Unknown] {
+            assert_eq!(
+                capabilities(session).capture.state,
+                CapabilityState::Unsupported
+            );
+        }
     }
 
     #[test]
