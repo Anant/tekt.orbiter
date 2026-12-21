@@ -34,6 +34,9 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "linux-
 # MIT Freefall safety gate and command parser (#235), pinned to 67d3757.
 freefall-gate = { path = "vendor/freefall/gate" }
 freefall-lines = { path = "vendor/freefall/lines" }
+# In-memory PNG encoding for Phase 1B multimodal Guide context (#226); already in Cargo.lock.
+png = "0.18"
+base64 = "0.22"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
