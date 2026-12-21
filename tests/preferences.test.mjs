@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, otherClientGuidance, pairingLine, requiredOpenIds, resyncNotice, settingsSectionOrder, settingsTabKey, setupSection, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeDismissed } from '../src/preference-groups.mjs';
+import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, otherClientGuidance, pairingLine, requiredOpenIds, RESTORE_WARNING, restoreConfirm, resyncNotice, settingsSectionOrder, settingsTabKey, setupSection, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeDismissed } from '../src/preference-groups.mjs';
 import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure, withTimeout } from '../src/updates.mjs';
 
 const token = 'ab'.repeat(32);
@@ -358,4 +358,46 @@ test('the Pair setup step names each paired browser and keeps the Install and un
 
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
   assert.match(panel, /setupSteps\(\{[^}]*paired:\s*service\?\.paired/);
+});
+
+test('Restore asks in the panel and never calls window.confirm', () => {
+  assert.deepEqual(restoreConfirm(false, 'arm'), { armed: true, open: false });
+  assert.deepEqual(restoreConfirm(true, 'confirm'), { armed: false, open: true });
+  assert.deepEqual(restoreConfirm(true, 'cancel'), { armed: false, open: false });
+  assert.deepEqual(restoreConfirm(false, 'confirm'), { armed: false, open: false });
+  assert.deepEqual(restoreConfirm(false, 'cancel'), { armed: false, open: false });
+  assert.match(RESTORE_WARNING, /replaces local data/);
+
+  let armed = false;
+  let opened = 0;
+  const choose = action => {
+    const next = restoreConfirm(armed, action);
+    armed = next.armed;
+    if (next.open) opened += 1;
+  };
+  choose('arm');
+  assert.equal(opened, 0);
+  choose('cancel');
+  assert.equal(armed, false);
+  assert.equal(opened, 0);
+  choose('confirm');
+  assert.equal(opened, 0);
+  choose('arm');
+  choose('confirm');
+  assert.equal(armed, false);
+  assert.equal(opened, 1);
+
+  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  assert.equal(/\bwindow\.confirm\s*\(/.test(panel), false);
+  assert.match(panel, /if \(next\.open\) onImport\(\)/);
+  const sync = panel.slice(panel.indexOf("id === 'sync'"), panel.indexOf("id === 'appearance'"));
+  assert.match(sync, /chooseRestore\('arm'\)/);
+  assert.match(sync, /chooseRestore\('confirm'\)/);
+  assert.match(sync, /chooseRestore\('cancel'\)/);
+  assert.match(sync, />Confirm restore</);
+  assert.match(sync, />Cancel</);
+  assert.match(sync, /\{RESTORE_WARNING\}/);
+  assert.match(sync, /event\.key !== 'Escape'/);
+  assert.match(sync, /stopPropagation\(\)/);
+  assert.match(sync, /aria-describedby="restore-warning"/);
 });

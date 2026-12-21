@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
-import { ago, assistantFromReport, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, sectionTitle as title, setupSection, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, rememberDismissal, resyncNotice, settingsTabKey, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeClipboard, writeDismissed } from './preference-groups.mjs';
+import { ago, assistantFromReport, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, sectionTitle as title, setupSection, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, rememberDismissal, RESTORE_WARNING, restoreConfirm, resyncNotice, settingsTabKey, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeClipboard, writeDismissed } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, releaseChannel, releaseChannelLabel, updateChannel } from './updates.mjs';
 import { EXTENSION_INSTALL_HINT, fallbackDownloads, resolveExtensionDownloads } from './extension-downloads.mjs';
 import { ABOUT_LINES, BUILD_FRESH_NOTE, MODEL_WEIGHTS_NOTE, THIRD_PARTY_CREDITS } from './third-party.mjs';
@@ -100,6 +100,10 @@ export default function Preferences({
   const [dismissed, setDismissed] = useState(() => { try { return readDismissed(localStorage); } catch { return ''; } });
   const [revealed, setRevealed] = useState(false);
   const [liveIndex, setLiveIndex] = useState<IndexStatus | null>(null);
+  const [restoreArmed, setRestoreArmed] = useState(false);
+  const restoreRef = useRef<HTMLButtonElement>(null);
+  const confirmRestoreRef = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef<'confirm' | 'restore' | null>(null);
   const checkSeq = useRef(0);
   const noticeRef = useRef(onNotice);
   const refreshRef = useRef(onRefresh);
@@ -113,6 +117,12 @@ export default function Preferences({
     void resolveExtensionDownloads(channel).then(next => { if (!stop) setDownloads(next); });
     return () => { stop = true; };
   }, [channel]);
+  useEffect(() => {
+    const which = restoreFocus.current;
+    if (!which) return;
+    restoreFocus.current = null;
+    (which === 'confirm' ? confirmRestoreRef : restoreRef).current?.focus();
+  }, [restoreArmed]);
   const state = { native, ready, service: !!service, paired: !!service?.paired.length };
   const enabled = (id: string) => controlEnabled(id, state);
   const counted = liveIndex ?? index ?? countIndex(items);
@@ -268,6 +278,12 @@ export default function Preferences({
     }).finally(() => setRepairing(false));
   };
   const openInstall = () => { if (service) onOpen(`http://127.0.0.1:${service.port}/`); };
+  const chooseRestore = (action: 'arm' | 'confirm' | 'cancel') => {
+    const next = restoreConfirm(restoreArmed, action);
+    restoreFocus.current = next.armed ? 'confirm' : action === 'cancel' ? 'restore' : null;
+    setRestoreArmed(next.armed);
+    if (next.open) onImport();
+  };
   const pairControl = pairing > 0
     ? <button type="button" className="outline-button" disabled={!enabled('pair')} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>
     : <button type="button" className="outline-button" disabled={!enabled('pair')} onClick={() => { void invoke<number>('start_pairing').then(seconds => { onPairing(seconds); void Promise.resolve(onRefresh()).catch(() => {}); onNotice('Pairing is open for 60 seconds. Open Orbiter Link in your browser and choose Pair with Orbiter.'); }).catch(() => onNotice('Pairing could not be opened.')); }}>Pair a browser</button>;
@@ -336,11 +352,20 @@ export default function Preferences({
       <p className="pref-status" aria-live="polite">{native && indexError && !index ? 'The index could not be read.' : indexLine(counted)}</p>
       {!(native && indexError && !index) && <p className="pref-status">{native && indexError ? `${lastSyncLine(counted.last_import, now)} The latest read failed, so this may be stale.` : lastSyncLine(counted.last_import, now)}</p>}
       <p className="pref-note">Re-sync reads the index on this computer again. A new import from Claude, ChatGPT, Grok, Gemini, or Copilot runs in Orbiter Link.</p>
-      <div className="pref-actions">
+      <div className="pref-actions" onKeyDown={event => {
+        if (!restoreArmed || event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        chooseRestore('cancel');
+      }}>
         <button type="button" className="outline-button" disabled={!enabled('resync') || reading} aria-busy={reading} onClick={() => void resync()}>{reading ? 'Reading…' : 'Re-sync now'}</button>
         <button type="button" className="outline-button" onClick={onExport}>Backup</button>
-        <button type="button" className="outline-button" disabled={!enabled('restore')} onClick={() => { if (window.confirm('Choose a backup to restore?')) onImport(); }}>Restore</button>
+        {restoreArmed ? <>
+          <button ref={confirmRestoreRef} type="button" className="outline-button" aria-describedby="restore-warning" disabled={!enabled('restore')} onClick={() => chooseRestore('confirm')}>Confirm restore</button>
+          <button type="button" className="outline-button" onClick={() => chooseRestore('cancel')}>Cancel</button>
+        </> : <button ref={restoreRef} type="button" className="outline-button" disabled={!enabled('restore')} onClick={() => chooseRestore('arm')}>Restore</button>}
       </div>
+      {restoreArmed && <p id="restore-warning" className="pref-note" role="status">{RESTORE_WARNING}</p>}
     </>;
     if (id === 'appearance') return <>
       <div className="settings-note"><ShieldCheck size={20} /><p>Orbiter opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>

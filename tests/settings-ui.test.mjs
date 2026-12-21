@@ -68,3 +68,35 @@ test('Settings keeps the setup strip above the tabs and preserves the Voice and 
   assert.match(panel, /if \(id === 'ai-models'\) return <ModelsSection \/>/);
   assert.match(panel, /!open && <span className="settings-badge"/);
 });
+
+function matchesDragSkip(selector, node) {
+  const parts = selector.split(',').map(part => part.trim());
+  let current = node;
+  while (current) {
+    const hit = parts.some(part => part.startsWith('.')
+      ? current.classes?.includes(part.slice(1))
+      : current.tag === part);
+    if (hit) return true;
+    current = current.parent || null;
+  }
+  return false;
+}
+
+test('mousedown on a disclosure summary does not start a window drag', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const found = app.match(/className="panel" onMouseDown=\{e=>\{if\(native&&e\.button===0&&!\(e\.target as Element\)\.closest\('([^']+)'\)\)void getCurrentWindow\(\)\.startDragging\(\)/);
+  assert.ok(found, 'panel drag guard');
+  const selector = found[1];
+  const summary = { tag: 'summary', parent: { tag: 'details' } };
+  assert.equal(matchesDragSkip(selector, summary), true);
+  assert.equal(matchesDragSkip(selector, { tag: 'span', parent: summary }), true);
+  assert.equal(matchesDragSkip(selector, { tag: 'p', parent: { tag: 'div', classes: ['section-body'] } }), false);
+  for (const tag of ['button', 'a', 'input', 'select', 'textarea', 'label']) {
+    assert.equal(matchesDragSkip(selector, { tag }), true, tag);
+  }
+  assert.equal(matchesDragSkip(selector, { tag: 'div', classes: ['result-row'] }), true);
+  assert.equal(matchesDragSkip(selector, { tag: 'span', parent: { tag: 'div', classes: ['result-row'] } }), true);
+
+  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /<details><summary>Other clients<\/summary>/);
+});

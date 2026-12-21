@@ -505,6 +505,16 @@ export function setupMark(step) {
   return 'To do.';
 }
 
+/** Restore asks in the panel. The pinned Wry WKWebView does not implement
+ *  window.confirm and always returns false, so a native confirm never opens the picker. */
+export const RESTORE_WARNING = 'This replaces local data with the backup you choose.';
+
+export function restoreConfirm(armed, action) {
+  if (action === 'arm') return { armed: true, open: false };
+  if (action === 'confirm' && armed === true) return { armed: false, open: true };
+  return { armed: false, open: false };
+}
+
 export async function writeClipboard(text) {
   try {
     if (navigator.clipboard?.writeText) {
