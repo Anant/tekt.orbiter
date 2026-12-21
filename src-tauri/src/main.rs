@@ -11,6 +11,7 @@ mod mcp;
 mod os;
 mod paths;
 mod providers;
+mod ptt;
 mod renames;
 mod screen;
 mod service;
@@ -24,6 +25,7 @@ mod version;
 mod voice;
 mod workspace_api;
 
+use os::Hotkey;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +54,9 @@ struct Capabilities {
 }
 
 struct CapabilityState(Mutex<Capabilities>);
+
+struct PushToTalkHotkey(Mutex<Option<os::windows::PluginHotkey>>);
+struct PushToTalkId(Mutex<Option<os::HotkeyId>>);
 
 /// Whether Find on All is on screen. The webview sets this through `set_all_search_open`
 /// because a panel change does not blur the window. Hide and blur clear it too.
@@ -106,6 +111,107 @@ fn move_shortcut() -> Shortcut {
         Some(command_modifier() | Modifiers::ALT | Modifiers::SHIFT),
         Code::KeyM,
     )
+}
+
+#[derive(Serialize, Clone)]
+struct PushToTalkView {
+    chord: String,
+    mode: ptt::TalkMode,
+    effective_mode: ptt::TalkMode,
+    supports_release: bool,
+    registered: bool,
+    available: bool,
+}
+
+fn bind_push_to_talk(app: &tauri::AppHandle) -> Result<(), String> {
+    let db = app.state::<Database>();
+    let settings = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        ptt::load(&conn).map_err(|e| e.to_string())?
+    };
+    ptt::validate(&settings).map_err(|e| e.to_string())?;
+    let hotkey_state = app.state::<PushToTalkHotkey>();
+    let mut slot = hotkey_state.0.lock().map_err(|e| e.to_string())?;
+    let Some(hotkey) = slot.as_mut() else {
+        return Ok(());
+    };
+    if let Some(id) = app
+        .state::<PushToTalkId>()
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take()
+    {
+        hotkey.unregister(id);
+    }
+    let label = settings.chord.label();
+    let mode = settings.mode.effective(hotkey.supports_release());
+    let id = hotkey
+        .register(
+            &settings.chord,
+            Arc::new(move |event| {
+                eprintln!("Push-to-talk ({label}, {mode:?}): {:?}", event.edge);
+            }),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+    *app.state::<PushToTalkId>()
+        .0
+        .lock()
+        .map_err(|e| e.to_string())? = Some(id);
+    Ok(())
+}
+
+#[tauri::command]
+fn push_to_talk_settings(
+    db: State<Database>,
+    hotkey: State<PushToTalkHotkey>,
+    registered: State<PushToTalkId>,
+) -> Result<PushToTalkView, String> {
+    let settings = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        ptt::load(&conn).map_err(|e| e.to_string())?
+    };
+    let slot = hotkey.0.lock().map_err(|e| e.to_string())?;
+    let supports_release = slot.as_ref().is_some_and(|h| h.supports_release());
+    let available = slot.is_some();
+    let registered = registered.0.lock().map_err(|e| e.to_string())?.is_some();
+    Ok(PushToTalkView {
+        chord: settings.chord.label(),
+        mode: settings.mode,
+        effective_mode: settings.mode.effective(supports_release),
+        supports_release,
+        registered,
+        available,
+    })
+}
+
+#[tauri::command]
+fn set_push_to_talk_settings(
+    app: tauri::AppHandle,
+    db: State<Database>,
+    chord: String,
+    mode: String,
+) -> Result<PushToTalkView, String> {
+    let parsed = ptt::parse_chord(&chord).map_err(|e| e.to_string())?;
+    let mode = match mode.as_str() {
+        "hold" => ptt::TalkMode::Hold,
+        "toggle" => ptt::TalkMode::Toggle,
+        other => {
+            return Err(format!(
+                "the push-to-talk mode {other} is not hold or toggle"
+            ))
+        }
+    };
+    let settings = ptt::PushToTalkSettings {
+        chord: parsed,
+        mode,
+    };
+    {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        ptt::save(&conn, &settings).map_err(|e| e.to_string())?;
+    }
+    bind_push_to_talk(&app)?;
+    push_to_talk_settings(app.state(), app.state(), app.state())
 }
 
 fn linux_session() -> String {
@@ -884,7 +990,7 @@ fn desktop() {
                     if shortcut == &move_shortcut() {
                         eprintln!("Global shortcut ({MOVE_SHORTCUT_LABEL}): MovePill");
                         let _ = app.emit("move-pill", ());
-                    } else {
+                    } else if shortcut == &summon_shortcut() {
                         toggle(app);
                     }
                 })
@@ -941,6 +1047,13 @@ fn desktop() {
                 Ok(()) => caps.move_shortcut = true,
                 Err(error) => eprintln!("Move shortcut unavailable: {error}"),
             }
+            app.manage(PushToTalkHotkey(Mutex::new(os::windows::plugin_hotkey(
+                &app.handle().clone(),
+            ))));
+            app.manage(PushToTalkId(Mutex::new(None)));
+            if let Err(error) = bind_push_to_talk(app.handle()) {
+                eprintln!("Push-to-talk unavailable: {error}");
+            }
             let tray_built = match build_tray(app) {
                 Ok(()) => true,
                 Err(error) => {
@@ -980,7 +1093,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, update_manifest::fetch_update_manifest])
+        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

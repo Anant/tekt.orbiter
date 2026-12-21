@@ -58,6 +58,14 @@ commands:
       The loopback MCP URL (`http://127.0.0.1:<port>/mcp`, no token) and the Streamable HTTP
       connection JSON. The token is only in `connection`, and only because Preferences copies it.
       The command does not write a file.
+  push_to_talk_settings:
+    returns: "{ chord, mode, effective_mode, supports_release, registered, available }"
+    purpose: the saved push-to-talk chord and hold/toggle mode
+  set_push_to_talk_settings:
+    args: { chord: string, mode: "hold | toggle" }
+    behaviour: >
+      Validates the chord, refuses a clash with the summon, move, or in-window search shortcuts
+      by name, saves the settings, and re-registers the Windows hotkey when that adapter is present.
 
 events_emitted:
   open-launcher: shortcut or tray asked for the finder

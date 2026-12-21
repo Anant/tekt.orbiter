@@ -1,11 +1,13 @@
-//! Windows adapters. Skeleton for #209: the capability table is real, the adapters are not built
-//! yet, so every row says which Win32 mechanism will back it and what to use meanwhile.
+//! Windows adapters. The capability table is real. The hotkey adapter (#215) registers through
+//! `tauri-plugin-global-shortcut`; audio, insertion, focus and the kill switch are not built yet.
 //!
-//! Planned: WASAPI shared-mode capture resampled to 16 kHz mono; `RegisterHotKey` for the chord
-//! (key-down only) or a `WH_KEYBOARD_LL` hook when release is needed; the same hook, returning
-//! `CallNextHookEx` for every key, for the Esc-Esc kill switch; `SendInput` with
-//! `KEYEVENTF_UNICODE` for insertion, refused into elevated windows (UIPI); Windows Graphics
-//! Capture in Phase 1B.
+//! `RegisterHotKey` reports key-down. The plugin's Windows backend polls the key and reports
+//! key-up, so hold-to-talk can end on release. The Esc-Esc kill switch still needs a
+//! `WH_KEYBOARD_LL` hook that forwards every key. Capture stays Phase 1B.
+
+mod hotkey;
+
+pub use hotkey::{plugin_hotkey, PluginHotkey};
 
 use super::{Capabilities, CapabilityStatus as S};
 
@@ -19,14 +21,14 @@ pub fn capabilities() -> Capabilities {
         os: "windows",
         session: "native",
         audio_in: S::unsupported(NOT_YET, "WASAPI", "typed Find"),
-        hotkey: S::unsupported(
-            NOT_YET,
-            "RegisterHotKey",
+        hotkey: S::unknown(
+            "the Windows hotkey registers when Orbiter starts; this report is taken before that",
+            "tauri-plugin-global-shortcut (RegisterHotKey)",
             "the Orbiter window's own shortcut",
         ),
-        hotkey_release: S::unsupported(
-            NOT_YET,
-            "WH_KEYBOARD_LL",
+        hotkey_release: S::unknown(
+            "key-up is reported after RegisterHotKey by polling the key; this report is taken before registration",
+            "GetAsyncKeyState after RegisterHotKey",
             "press once to start listening, again to stop",
         ),
         text_input: S::unsupported(

@@ -52,6 +52,10 @@ shortcuts:
     corner with a small margin inside the work area. The pointer picks the screen; the focused
     window is the fallback when the pointer cannot be read. The chord is not rebindable — the
     summon chord is not either. It is not Ctrl/Cmd+Shift+Space, and not Cmd+Option+M.
+  push_to_talk: >
+    Default Ctrl + Alt + Space, hold to talk and release to send. Toggle is an explicit setting
+    and the fallback where key-up is not reported. The chord cannot clash with summon, move, or
+    the in-window search chords.
   in_window: >
     SITE PROFILE.window.search_shortcut focuses Find. Escape steps back one level:
     clear the search text, then hide the search (the panel closes and the pill stays),
