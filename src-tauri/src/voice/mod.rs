@@ -3,7 +3,8 @@
 //! they can be tested with fakes; the real STT engine and the UI arrive in W7-1.x.
 //!
 //! Fixed-phrase intent (`find`, `open`, `search … in <provider>`) lives in `intent` and makes no
-//! model call (#217).
+//! model call (#217). Optional AI classification of unresolved speech lives in `route` and runs
+//! only after the user opts in (#234). Default settings never call a model.
 //!
 //! This module names no desktop-shell type and no platform: it sees the microphone, the hotkey
 //! and the focused window only through `crate::os` traits.
@@ -13,6 +14,7 @@
 
 mod dictation;
 pub mod intent;
+pub mod route;
 
 pub use dictation::insert_dictation;
 #[allow(unused_imports)]

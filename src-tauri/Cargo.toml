@@ -32,9 +32,12 @@ tempfile = "3"
 # The user's own model key lives only in the OS keychain (#224): Keychain, Credential Manager, keyutils.
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+x11rb = { version = "0.13", default-features = false, features = ["xtest", "record"] }
+
 [dev-dependencies]
 semver = "1"
-tempfile = "3"
 
 # Windows-only adapters. cpal is WASAPI capture (#214); on Linux it would pull in ALSA headers
 # the other adapters do not need yet. The `windows` crate stays under os/windows/.
