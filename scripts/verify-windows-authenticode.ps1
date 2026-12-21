@@ -4,6 +4,11 @@
 # the unsigned main binary under target/release, so that loose file is not a
 # shipped artifact.
 # The updater .sig files are minisign and are verified later by the manifest job.
+# Tagged releases ship NSIS and MSI. The rolling dev prerelease ships NSIS only:
+# pass -RequireMsi:$false so a signed NSIS installer is enough.
+param(
+  [bool]$RequireMsi = $true
+)
 $ErrorActionPreference = 'Stop'
 
 $roots = @(
@@ -28,7 +33,7 @@ $msi = @($shipped | Where-Object { $_.Extension -eq '.msi' })
 if ($nsis.Count -eq 0) {
   throw 'Windows Artifact Signing verification found no NSIS installer.'
 }
-if ($msi.Count -eq 0) {
+if ($RequireMsi -and $msi.Count -eq 0) {
   throw 'Windows Artifact Signing verification found no MSI installer.'
 }
 

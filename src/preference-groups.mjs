@@ -69,6 +69,7 @@ export const groups = [
     id: 'advanced',
     title: 'Advanced',
     controls: [
+      { id: 'release-channel', label: 'Release channel' },
       { id: 'check-updates', label: 'Check now' },
     ],
   },
@@ -143,6 +144,7 @@ export function controlEnabled(id, state = {}) {
     case 'push-to-talk':
       return !!state.native && !!state.ready;
     case 'check-updates':
+    case 'release-channel':
       return native;
     case 'sync':
       // Kept so a leftover id cannot become a button. The panel does not render it.

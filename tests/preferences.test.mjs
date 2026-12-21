@@ -29,7 +29,7 @@ test('preferences follow setup order: pairing, connection, providers, sync, then
   assert.deepEqual(groups.find(group => group.id === 'pairing').controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing']);
   assert.deepEqual(groups.find(group => group.id === 'connection').controls.map(control => control.label), ['Check and repair', 'Copy connection JSON', 'Copy MCP URL']);
   assert.deepEqual(groups.find(group => group.id === 'sync').controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
-  assert.deepEqual(groups.find(group => group.id === 'advanced').controls.map(control => control.label), ['Check now']);
+  assert.deepEqual(groups.find(group => group.id === 'advanced').controls.map(control => control.label), ['Release channel', 'Check now']);
   assert.deepEqual(groups.find(group => group.id === 'behavior').controls.map(control => control.label), ['Move the pill', 'Push to talk', 'Default browser', 'Provider browser', 'Type into an open chat', 'Microphone']);
   assert.deepEqual(groups.find(group => group.id === 'appearance').controls.map(control => control.label), ['3D robot']);
   assert.equal(groups.some(group => group.controls.some(control => control.id === 'sync' || control.note === 'Coming soon')), false);
@@ -45,7 +45,7 @@ test('the panel has no dead Sync or Show Grok control', () => {
   assert.equal(panel.includes('aria-expanded'), true);
   assert.equal(panel.includes('settingsTabKey'), true);
   assert.equal(panel.includes('title(id)'), true);
-  for (const label of ['Re-sync now', 'Check now', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill', 'Push to talk', 'Default browser', 'Provider browser', 'Default browser for ', 'Type into an open chat', 'Microphone']) {
+  for (const label of ['Re-sync now', 'Check now', 'Release channel', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill', 'Push to talk', 'Default browser', 'Provider browser', 'Default browser for ', 'Type into an open chat', 'Microphone']) {
     assert.equal(panel.includes(label), true, label);
   }
   assert.equal(panel.includes('PILL_PLACES.map'), true);
@@ -68,6 +68,8 @@ test('sync cannot be activated, and the other controls follow the service', () =
   assert.equal(controlEnabled('resync', { ready: true }), true);
   assert.equal(controlEnabled('check-updates', { ready: true }), false);
   assert.equal(controlEnabled('check-updates', { native: true }), true);
+  assert.equal(controlEnabled('release-channel', { native: true }), true);
+  assert.equal(controlEnabled('release-channel', {}), false);
   assert.equal(controlEnabled('robot', {}), false);
   assert.equal(controlEnabled('robot', { ready: true }), true);
   assert.equal(controlEnabled('pill-place', {}), false);
