@@ -4,9 +4,17 @@
 //! Planned: WASAPI shared-mode capture resampled to 16 kHz mono; `RegisterHotKey` for the chord
 //! (key-down only) or a `WH_KEYBOARD_LL` hook when release is needed; the same hook, returning
 //! `CallNextHookEx` for every key, for the Esc-Esc kill switch; `SendInput` with
-//! `KEYEVENTF_UNICODE` for insertion, refused into elevated windows (UIPI); Windows Graphics
-//! Capture in Phase 1B.
+//! `KEYEVENTF_UNICODE` for insertion, refused into elevated windows (UIPI).
+//!
+//! Built (#225): Windows Graphics Capture for Phase 1B assist. `capture.rs` holds every decision
+//! and is compiled and tested on every OS; `wgc.rs` is the Win32 half and exists only on Windows.
+//! Both are reached only through `assist_capture`, whose gate opens nothing until assist is on.
 
+pub mod capture;
+#[cfg(target_os = "windows")]
+mod wgc;
+
+use super::capture::{AssistCapture, Exclusions, OpenSource};
 use super::{Capabilities, CapabilityStatus as S};
 
 pub fn report() -> Option<Capabilities> {
@@ -40,10 +48,57 @@ pub fn capabilities() -> Capabilities {
             "WH_KEYBOARD_LL, forwarding every key",
             "the stop hotkey or the indicator",
         ),
-        capture: S::unsupported(
-            "screen capture is Phase 1B",
+        // Built, but deliberately not probed: checking WGC here would touch the capture API before
+        // the user turned assist on. Phase 1A therefore reports it unknown, never available.
+        capture: S::unknown(
+            "screen capture is Phase 1B assist; Windows is checked only when you turn assist on",
             "Windows Graphics Capture",
             "none needed in Phase 1A",
         ),
+    }
+}
+
+/// Windows capture behind the assist gate. Building it asks Windows for nothing; the backend is
+/// opened by `AssistCapture::enable_assist` and by nothing else.
+pub fn assist_capture(exclusions: Exclusions) -> AssistCapture {
+    AssistCapture::new(opener(), exclusions)
+}
+
+#[cfg(target_os = "windows")]
+fn opener() -> OpenSource {
+    Box::new(|| Ok(Box::new(wgc::WgcSource::open()?) as Box<dyn super::capture::CaptureSource>))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn opener() -> OpenSource {
+    Box::new(|| Err(super::CaptureError::Unsupported))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::os::{Capture, CaptureError, CaptureTarget};
+
+    #[test]
+    fn the_capability_report_never_claims_or_probes_capture() {
+        let caps = capabilities();
+        assert_eq!(caps.capture.state, crate::os::CapabilityState::Unknown);
+        assert!(caps.capture.reason.contains("assist"));
+    }
+
+    #[test]
+    fn windows_capture_is_off_until_assist_and_off_windows_cannot_be_enabled() {
+        let ex = Exclusions::default();
+        ex.set(Vec::<String>::new());
+        let mut cap = assist_capture(ex);
+        cap.permit(CaptureTarget::Display(0));
+        assert_eq!(
+            cap.capture(&CaptureTarget::Display(0)),
+            Err(CaptureError::AssistOff)
+        );
+        if !cfg!(target_os = "windows") {
+            assert_eq!(cap.enable_assist(), Err(CaptureError::Unsupported));
+            assert!(!cap.assist_enabled());
+        }
     }
 }

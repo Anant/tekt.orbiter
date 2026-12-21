@@ -17,7 +17,7 @@ export const THIRD_PARTY_CREDITS = [
   { name: 'Tauri', license: 'Apache-2.0 OR MIT', detail: 'Tauri Apps Contributors' },
   { name: 'SQLite', license: 'Public domain', detail: 'Bundled through rusqlite' },
   { name: 'WebKitGTK, WebView2, WKWebView', license: 'Platform webview', detail: 'Linux uses WebKitGTK under LGPL-2.1-or-later' },
-  { name: 'Freefall MIT primitives', license: 'MIT', detail: 'freefall-gate and freefall-lines, reserved for Phase 1B if reused' },
+  { name: 'Freefall MIT primitives', license: 'MIT', detail: 'Freefall contributors; Windows screen capture (Phase 1B assist) is adapted from Freefall at 67d3757' },
 ];
 
 export const MODEL_WEIGHTS_NOTE = 'No speech-to-text or local model weights are bundled in this build. When weights are added, About and NOTICE will name their licenses.';

@@ -2669,6 +2669,7 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "url",
+ "windows",
 ]
 
 [[package]]
