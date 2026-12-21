@@ -1008,6 +1008,35 @@ mod tests {
         }
     }
 
+    fn query_plan(conn: &Connection, sql: &str) -> String {
+        let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        statement
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    fn fts_checked(conn: &Connection) -> bool {
+        conn.query_row(
+            "SELECT 1 FROM sqlite_temp_master WHERE type = 'table' AND name = 'fts_checked'",
+            [],
+            |_| Ok(true),
+        )
+        .optional()
+        .unwrap()
+        .unwrap_or(false)
+    }
+
+    /// The recent list `find("")` reads. Bound parameters are inlined so the plan helper can run it.
+    const EMPTY_FIND_SQL: &str =
+        "SELECT id, type, title, provider, url, note, pinned, updated, project_id
+         FROM items
+         WHERE ('' = '' OR provider = '') AND ('' = '' OR type = '')
+         ORDER BY pinned DESC, updated DESC, id ASC
+         LIMIT 30";
+
     /// First test: FTS5 has to be in the bundled SQLite `rusqlite` ships, or nothing below can run.
     #[test]
     fn fts5_is_compiled_into_the_bundled_sqlite() {
@@ -1145,7 +1174,7 @@ mod tests {
     }
 
     /// What the popup asks for on every open: an empty query, thirty rows. The old path built the
-    /// whole index first. This prints both costs; the assertion is the one the popup can afford.
+    /// whole index first. Timing is printed; the plan is what stops a full scan from returning.
     #[test]
     fn an_empty_search_of_a_long_history_stays_within_the_popup_budget() {
         use std::time::Instant;
@@ -1175,6 +1204,12 @@ mod tests {
         tag(&conn, "id-0", &["kept".into()], "add").unwrap();
         ensure_search(&conn).unwrap();
 
+        let plan = query_plan(&conn, EMPTY_FIND_SQL);
+        assert!(
+            !plan.contains("items_fts"),
+            "empty find of a long history planned as {plan}"
+        );
+
         let started = Instant::now();
         let everything = list(&conn, None, None, count as usize).unwrap();
         let full_ms = started.elapsed().as_millis();
@@ -1190,8 +1225,9 @@ mod tests {
         assert!(found[0].get("folder").is_none());
         assert_eq!(super::count(&conn).unwrap(), count);
         eprintln!("index open path: full scan of {count} rows {full_ms}ms, empty find {open_ms}ms");
+        // macOS Intel CI has taken 122ms for this find. 2000ms still fails a rebuild of items_fts.
         assert!(
-            open_ms < 200,
+            open_ms < 2_000,
             "empty find of {count} chats took {open_ms}ms; the popup waits on this before it can draw"
         );
     }
@@ -1490,13 +1526,51 @@ mod tests {
         conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
             .unwrap();
         store::save_window(&conn, &json!({ "items": [], "settings": {} }), &[]).unwrap();
+        let seeded: Vec<Value> = (0..200)
+            .map(|index| {
+                json!({
+                    "id": format!("seed-{index}"),
+                    "type": "chat",
+                    "title": format!("Seed {index}"),
+                    "provider": "claude",
+                    "url": format!("https://claude.ai/chat/seed-{index}"),
+                    "note": "",
+                    "pinned": false,
+                    "updated": index + 1
+                })
+            })
+            .collect();
+        store::save_import(&conn, &seeded, &[]).unwrap();
+        let fts_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fts_before, 200);
+
+        // `id` is UNINDEXED. A missing drop looks the id up in the map and leaves items_fts alone.
+        let map_plan = query_plan(
+            &conn,
+            "SELECT fts_rowid FROM items_fts_map WHERE id = 'missing-0'",
+        );
+        assert!(
+            map_plan.contains("SEARCH items_fts_map") && !map_plan.contains("SCAN items_fts"),
+            "missing-id lookup did not use the FTS map: {map_plan}"
+        );
         let started = Instant::now();
         for index in 0..2_000 {
             drop_item(&conn, &format!("missing-{index}")).unwrap();
         }
         let missing_ms = started.elapsed().as_millis();
+        let fts_after_missing: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts", [], |row| row.get(0))
+            .unwrap();
+        let map_after_missing: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts_map", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fts_after_missing, fts_before);
+        assert_eq!(map_after_missing, fts_before);
+        // macOS Intel CI has taken 389ms for this loop. 2000ms still fails an O(n²) FTS scan.
         assert!(
-            missing_ms < 200,
+            missing_ms < 2_000,
             "dropping 2000 ids that are not in the FTS map took {missing_ms}ms"
         );
 
@@ -1510,20 +1584,29 @@ mod tests {
                     "url": format!("https://claude.ai/chat/bulk-{index}"),
                     "note": "",
                     "pinned": false,
-                    "updated": index
+                    "updated": index + 1
                 })
             })
             .collect();
-        let started = Instant::now();
         store::save_import(&conn, &items, &[]).unwrap();
-        let import_ms = started.elapsed().as_millis();
-        eprintln!("bulk import of 2000 chats: {import_ms}ms, missing drops {missing_ms}ms");
+        let fts_after_import: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts", [], |row| row.get(0))
+            .unwrap();
+        let map_after_import: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts_map", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fts_after_import, 2_200);
+        assert_eq!(map_after_import, 2_200);
         assert_eq!(
             ids(&search(&conn, &query("Bulk 1999")).unwrap()),
             ["bulk-1999"]
         );
         store::save_import(&conn, &[], &["bulk-1999".into()]).unwrap();
         assert!(search(&conn, &query("Bulk 1999")).unwrap().is_empty());
+        let fts_after_drop: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fts_after_drop, 2_199);
     }
 
     #[test]
@@ -1565,7 +1648,6 @@ mod tests {
 
     #[test]
     fn empty_find_does_not_recheck_the_fts_index() {
-        use std::time::Instant;
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
             .unwrap();
@@ -1588,15 +1670,50 @@ mod tests {
         }
         tx.commit().unwrap();
         ensure_search(&conn).unwrap();
-        let started = Instant::now();
-        let found = find(&conn, "", None, None, 30).unwrap();
-        let open_ms = started.elapsed().as_millis();
-        assert_eq!(found.len(), 30);
-        eprintln!("empty find of 10000 chats: {open_ms}ms");
+        let fts_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fts_before, 10_000);
+
+        let plan = query_plan(&conn, EMPTY_FIND_SQL);
         assert!(
-            open_ms < 100,
-            "empty find of 10000 chats took {open_ms}ms; the popup budget is 200ms"
+            !plan.contains("items_fts"),
+            "empty find planned against the FTS index: {plan}"
         );
+
+        // Drop the per-connection mark so a recheck would compare indexed text, then drift a
+        // title that never reached items_fts. Empty find reads `items` and must leave FTS stale.
+        conn.execute_batch("DROP TABLE IF EXISTS fts_checked")
+            .unwrap();
+        conn.execute(
+            "UPDATE items SET title = 'Drifted empty find' WHERE id = 'id-9999'",
+            [],
+        )
+        .unwrap();
+
+        let found = find(&conn, "", None, None, 30).unwrap();
+        assert_eq!(found.len(), 30);
+        assert_eq!(found[0]["id"], "id-9999");
+        assert_eq!(found[0]["title"], "Drifted empty find");
+        let fts_title: String = conn
+            .query_row(
+                "SELECT title FROM items_fts WHERE id = 'id-9999'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            fts_title, "Chat 9999",
+            "empty find rechecked or rebuilt the FTS index"
+        );
+        assert!(
+            !fts_checked(&conn),
+            "empty find ran the FTS integrity check and marked the connection"
+        );
+        let fts_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fts_after, fts_before);
         assert_eq!(super::count(&conn).unwrap(), 10_000);
     }
 

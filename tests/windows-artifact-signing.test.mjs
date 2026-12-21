@@ -121,8 +121,12 @@ test('the Windows sign script refuses a missing file and names the empty variabl
   assert.match(verify, /updater \.sig/);
   assert.match(verify, /bundle\/nsis/);
   assert.match(verify, /bundle\/msi/);
+  assert.match(verify, /RequireMsi/);
+  assert.match(verify, /if \(\$RequireMsi -and \$msi\.Count -eq 0\)/);
   assert.doesNotMatch(verify, /orbit\.exe/);
   assert.doesNotMatch(verify, /target\/release'/);
+  const dev = readFileSync(new URL('../.github/workflows/dev-release.yml', import.meta.url), 'utf8');
+  assert.match(dev, /verify-windows-authenticode\.ps1 -RequireMsi:\$false/);
 });
 
 test('configure writes GitHub output for the unsigned path', async () => {

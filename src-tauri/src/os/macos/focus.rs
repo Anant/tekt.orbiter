@@ -149,6 +149,9 @@ mod ax {
             app_id,
             pid: pid as u32,
             window,
+            // Accessibility names the application and window, not a control id we can compare.
+            control: 0,
+            element: 0,
         })
     }
 }

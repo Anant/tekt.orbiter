@@ -1,7 +1,8 @@
+import { build } from 'vite';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { auditSourceManifest, chromiumManifest, packageExtension } from '../scripts/package-extension.mjs';
@@ -59,15 +60,21 @@ test('a deflated zip round-trips names, text, and bytes', () => {
   assert.throws(() => writeZip([{ name: '../secret', data: 'no' }]), /relative path/);
 });
 
-test('store zips drop Firefox keys and the Firefox zip keeps them', () => {
+test('store zips drop Firefox keys and the Firefox zip keeps them', async () => {
   const outDir = mkdtempSync(join(tmpdir(), 'orbiter-link-pkg-'));
+  const extensionDir = join(outDir, 'unpacked');
+  await build({
+    configFile: join(repo, 'vite.extension.config.ts'),
+    build: { outDir: extensionDir },
+    logLevel: 'error',
+  });
   const keeper = join(outDir, 'Orbiter_0.3.0_amd64.tar.gz');
   writeFileSync(keeper, 'installer-bytes');
   const before = readFileSync(manifestPath);
-  const built = packageExtension({ root: repo, outDir });
+  const built = packageExtension({ root: repo, outDir, extensionDir });
   assert.equal(readFileSync(keeper, 'utf8'), 'installer-bytes');
   writeFileSync(built.firefoxZip, 'stale-archive');
-  packageExtension({ root: repo, outDir });
+  packageExtension({ root: repo, outDir, extensionDir });
   assert.equal(readFileSync(keeper, 'utf8'), 'installer-bytes');
   assert.equal(zipFiles(built.firefoxZip).has('manifest.json'), true);
   assert.equal(readFileSync(manifestPath).equals(before), true);
@@ -82,6 +89,34 @@ test('store zips drop Firefox keys and the Firefox zip keeps them', () => {
   const notice = readFileSync(new URL('../NOTICE', import.meta.url), 'utf8');
   for (const zip of [built.firefoxZip, built.chromeZip, built.edgeZip]) {
     const names = [...zipFiles(zip).keys()];
+    const files = zipFiles(zip);
+    assert.ok(!files.has('popup.js'));
+    const visited = new Set();
+    function checkModule(name) {
+      if (visited.has(name)) return;
+      visited.add(name);
+      const source = readFileSync(join(repo, 'browser-extension', name));
+      assert.deepEqual(files.get(name), source, name);
+      for (const [, specifier] of source.toString().matchAll(/from ['"](\.[^'"]+\.js)['"]/g)) {
+        checkModule(posix.join(posix.dirname(name), specifier));
+      }
+    }
+    checkModule('background.js');
+    const popup = files.get('popup.html').toString();
+    assert.match(popup, /src="\.\/assets\/popup-.*\.js"/);
+    for (const [name, bytes] of files) {
+      if (name.endsWith('.html')) {
+        assert.doesNotMatch(bytes.toString(), /https?:\/\/|<script\b(?![^>]*\bsrc=)|\son\w+=/i);
+        for (const [, ref] of bytes.toString().matchAll(/(?:href|src)="\.\/([^"]+)"/g)) assert.ok(files.has(ref), ref);
+      }
+      if (name.endsWith('.css')) assert.doesNotMatch(bytes.toString(), /https?:\/\/|@import/i);
+      if (name.endsWith('.js')) assert.doesNotMatch(bytes.toString(), /\beval\s*\(|new Function\s*\(/);
+    }
+    for (const font of ['dm-sans', 'manrope']) {
+      const path = names.find(name => name.startsWith('assets/' + font) && name.endsWith('.woff2'));
+      assert.equal(files.get(path)?.toString('ascii', 0, 4), 'wOF2');
+      assert.ok(names.some(name => name.endsWith('.css') && files.get(name).toString().includes(path.slice(7))));
+    }
     assert.equal(names.includes('manifest.json'), true);
     assert.equal(names.includes('LICENSE'), true);
     assert.equal(names.includes('NOTICE'), true);

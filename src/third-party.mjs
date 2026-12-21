@@ -17,9 +17,11 @@ export const THIRD_PARTY_CREDITS = [
   { name: 'Tauri', license: 'Apache-2.0 OR MIT', detail: 'Tauri Apps Contributors' },
   { name: 'SQLite', license: 'Public domain', detail: 'Bundled through rusqlite' },
   { name: 'WebKitGTK, WebView2, WKWebView', license: 'Platform webview', detail: 'Linux uses WebKitGTK under LGPL-2.1-or-later' },
-  { name: 'Freefall MIT primitives', license: 'MIT', detail: 'freefall-gate, freefall-lines and freefall-pycompat from walidboulanouar/freefall at 67d3757' },
+  { name: 'Freefall MIT primitives', license: 'MIT', detail: 'freefall-gate, freefall-lines and freefall-pycompat from walidboulanouar/freefall at 67d3757; Windows screen capture (Phase 1B assist) is adapted from the same commit' },
+  { name: 'sherpa-onnx 2.0.4', license: 'Apache-2.0', detail: 'Local speech recognition, statically linked with ONNX Runtime (MIT)' },
+  { name: 'bzip2', license: 'bzip2-1.0.6', detail: 'Unpacks local speech-model archives. libbz2-rs-sys is on the cargo-deny graph and is not part of the sherpa-onnx static library' },
 ];
 
-export const MODEL_WEIGHTS_NOTE = 'No speech-to-text or local model weights are bundled in this build. When weights are added, About and NOTICE will name their licenses.';
+export const MODEL_WEIGHTS_NOTE = 'No speech model weights are bundled. Moonshine tiny English (MIT, Useful Sensors) and Parakeet TDT 0.6b v3 (CC-BY-4.0, NVIDIA) download only when you install that model.';
 
 export const BUILD_FRESH_NOTE = 'Audio and speech-to-text are built in this repository. No third-party application code is copied for that layer.';

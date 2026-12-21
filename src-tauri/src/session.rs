@@ -10,7 +10,7 @@
 //!
 //! OS-neutral: this file names no platform and no Tauri type.
 
-// The contracts land before their first caller (W7-1.x); until then only the tests use them.
+// Host wiring uses the controller; a few helpers are still reached from tests first.
 #![allow(dead_code)]
 
 use crate::os::FocusTarget;
@@ -407,6 +407,12 @@ impl<R> Worker<R> {
     }
 }
 
+impl crate::os::CancelFlag for CancelToken {
+    fn is_cancelled(&self) -> bool {
+        CancelToken::is_cancelled(self)
+    }
+}
+
 /// A poisoned lock here means a worker panicked mid-bookkeeping; the state is still a plain value,
 /// and refusing to stop because of it would break principle 9.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -423,6 +429,8 @@ mod tests {
             app_id: app.into(),
             pid: 7,
             window,
+            control: 0,
+            element: 0,
         }
     }
 
@@ -463,8 +471,9 @@ mod tests {
 
         let started = Instant::now();
         c.stop(StopReason::KillSwitch);
+        // Workers wait 60s. 2s still fails a stop that joined them, and a loaded CI runner can pass.
         assert!(
-            started.elapsed() < Duration::from_millis(100),
+            started.elapsed() < Duration::from_secs(2),
             "stop waited behind a worker"
         );
         for w in &workers {

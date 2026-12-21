@@ -84,11 +84,22 @@ project_detail_actions: [Add related chat, Open project, Open coding tool (code 
 find_and_projects:
   apps_filter: >
     The provider chips (Apps) sit under the saved list, so chats, projects, and bots are the
-    first rows. The list scrolls; the chips stay at the bottom of the panel.
+    first rows. The list shrinks and scrolls; the chips stay at the bottom of the panel, on
+    screen in the default open layout, including the 330×430 floor. On the compact layout the
+    chips stay on one row and scroll sideways.
 resize_affordance: >
   No decorations, and the window is resizable. Edges and corners draw a grip. The bottom-right
   corner is the clear one. A grip calls startResizeDragging. The footprint pass still owns
   open and close, and layoutOf stays on the footprint width.
+voice:
+  consent: >
+    First run asks before any microphone use. The mic is off by default. Allow and Not now are
+    both unfocused. Not now leaves the mic off. Screen capture is not mentioned as a request
+    and is not prompted.
+  indicator: while the microphone is open, a visible indicator says Listening. The overlay names
+    Working or Inserting after the mic closes. Stop on the overlay cancels the session.
+  kill_switch: Esc Esc stops listening and dictation. A single Esc still steps the window and
+    still reaches other applications.
 pair_badge: >
   While no browser is paired, and only after the service has answered, the robot carries a red
   Pair bubble. It stays off the pill so the actions stay clickable. It opens Settings on Pairing.
@@ -111,6 +122,11 @@ preferences:
     title: Connection
     note: "Check and repair writes Claude Desktop only, after a timestamped backup. Other clients are copy-only."
     controls: [Check and repair, Copy connection JSON, Copy MCP URL]
+  - id: ai-models
+    tab: Setup
+    title: AI Models
+    note: "L0 placeholder. After Agents / MCP. Separate Voice commands (default Off / keywords only) and Guide (default Off; vision only; signed-in CLI refused). API keys for Anthropic, OpenAI and OpenRouter live in the OS keychain. Lane A2 fills the controls. #284 will move this section onto the Connect tab."
+    controls: []
   - id: providers
     tab: Work
     title: Providers
@@ -125,11 +141,16 @@ preferences:
     title: Appearance
     controls: [3D robot]
     note: "What Orbiter does, and the robot."
+  - id: voice
+    tab: More
+    title: Voice
+    note: "L0 placeholder, at most 6 rows once filled. Enable voice, consent, microphone, push to talk, dictation, Guide. Everything off by default. Lane A2 fills the controls. #284 will place this between Pill & Robot and Opening Chats on the Preferences tab."
+    controls: []
   - id: behavior
     tab: More
     title: Behavior
-    controls: [Move the pill, Default browser, Provider browser]
-    note: "The shortcuts, where the move shortcut puts the pill, and which browser opens web chats and links. System default, or a paired browser (its kind, shown with the rename) or an installed browser. No profile. Each provider can override that choice (Same as the default, System default, or a named browser). Precedence is the provider, then the global choice, then the system default. A choice that is unpaired, forgotten, or not installed opens in the system default, and the status says so."
+    controls: [Move the pill, Push to talk, Default browser, Provider browser, Type into an open chat, Microphone]
+    note: "The shortcuts, where the move shortcut puts the pill, the push-to-talk chord, and which browser opens web chats and links. System default, or a paired browser (its kind, shown with the rename) or an installed browser. No profile. Each provider can override that choice (Same as the default, System default, or a named browser). Precedence is the provider, then the global choice, then the system default. A choice that is unpaired, forgotten, or not installed opens in the system default, and the status says so. The microphone is off until the user allows it."
   - id: advanced
     tab: More
     title: Advanced
@@ -164,6 +185,10 @@ robot:
 ```
 
 ## Browser extension popup
+
+The built popup loads shared tokens from `src/ui/tokens.css` and local DM Sans and Manrope
+font faces. The existing popup keeps its Segoe UI stack. New lists can use `.ui-result-row`
+for transparent rows with a faint divider or add `.ui-result-row--borderless` to remove it.
 
 ```yaml
 controls:

@@ -78,4 +78,10 @@ fn prerelease_and_tag_order_matches_the_updater() {
     assert!(cmp("0.3.0-alpha.7", "0.3.0-alpha.6.dev") > 0);
     assert!(cmp("0.3.0", "0.3.0-alpha.6.dev") > 0);
     assert!(cmp("0.3.0-alpha.6", "0.3.0-alpha.3") > 0);
+
+    // A rolling dev prerelease is monotonic, newer than the alphas of the same core, older than stable.
+    assert!(cmp("0.3.0-dev.10", "0.3.0-dev.9") > 0);
+    assert!(cmp("0.3.0-dev.2", "0.3.0-dev.1") > 0);
+    assert!(cmp("0.3.0-dev.1", "0.3.0-alpha.6") > 0);
+    assert!(cmp("0.3.0", "0.3.0-dev.99") > 0);
 }

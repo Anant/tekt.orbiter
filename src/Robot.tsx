@@ -3,14 +3,22 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { advanceGlance, chestLamp, REST_YAW, robotPose } from './glance.mjs';
+import { advanceGlance, REST_YAW, robotPose, voiceLamp, voiceTint } from './glance.mjs';
 import { buildMascot } from './mascot.mjs';
 
-export default function Robot({ active = false }: { active?: boolean }) {
+type Voice = { phase: string; color?: string | null };
+
+/** `voice` is the shared push-to-talk state and `level` its smoothed 0..1 meter, read per frame
+ *  so 30 Hz readings never re-render this component (#276). */
+export default function Robot({ active = false, voice, level }: { active?: boolean; voice?: Voice; level?: { current: number } }) {
   const host = useRef<HTMLDivElement>(null);
   const activeRef = useRef(active);
+  const voiceRef = useRef(voice);
+  const levelRef = useRef(level);
   const [failed, setFailed] = useState(false);
   activeRef.current = active;
+  voiceRef.current = voice;
+  levelRef.current = level;
   useEffect(() => {
     const container = host.current!;
     let renderer: THREE.WebGLRenderer;
@@ -39,7 +47,8 @@ export default function Robot({ active = false }: { active?: boolean }) {
       const key = new THREE.DirectionalLight(0xfff8f0, 3.1); key.position.set(-3.2, 5.4, 4.2); scene.add(key);
       const fill = new THREE.DirectionalLight(0xd5e4f2, 1.05); fill.position.set(4.2, 1.8, 2.6); scene.add(fill);
       const rim = new THREE.DirectionalLight(0x8ef3e4, 1.7); rim.position.set(2.2, 2.4, -3.4); scene.add(rim);
-      const { robot, head, lamp, lampLight, materials } = buildMascot(THREE);
+      const { robot, head, lamp, lampLight, cyan, materials } = buildMascot(THREE);
+      let tint = '';
       scene.add(robot);
       const frameCamera = () => {
         robot.updateMatrixWorld(true);
@@ -80,9 +89,13 @@ export default function Robot({ active = false }: { active?: boolean }) {
         const pose = robotPose(headPhase, now, reduced);
         robot.rotation.y = pose.body;
         head.rotation.y = pose.head;
-        const glow = chestLamp(activeRef.current);
+        const voice = voiceRef.current;
+        const live = voice && { phase: voice.phase, color: voice.color, level: levelRef.current?.current ?? 0 };
+        const glow = voiceLamp(activeRef.current, live, now, reduced);
         lamp.emissiveIntensity = glow.emissive;
         lampLight.intensity = glow.light;
+        const next = voiceTint(live);
+        if (next !== tint) { tint = next; cyan.color.set(next); }
         renderer.render(scene, camera);
       };
       animate();

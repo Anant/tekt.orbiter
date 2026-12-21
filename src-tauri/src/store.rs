@@ -444,6 +444,13 @@ fn write_settings(conn: &Connection, settings: &Value) -> Result<(), String> {
         if key == "storage" {
             continue;
         }
+        // Voice and model rows are written by their own commands. A workspace snapshot
+        // that has not seen a consent or a key confirmation must not put the old copy back.
+        if key == crate::voice_settings::VOICE_SETTINGS_KEY
+            || key == crate::voice_settings::MODEL_SETTINGS_KEY
+        {
+            continue;
+        }
         conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

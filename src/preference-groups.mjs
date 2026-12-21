@@ -5,12 +5,10 @@
  *  runs in Orbiter Link, because those lists are read in the signed-in browser. Re-sync
  *  re-reads the index on this computer. It does not pretend to scan a provider. */
 
-/** Setup first: pairing and the connection, then the providers and the index, then the rest.
- *  The panel shows these as a tabbed accordion (`settingsTabs`), one section open at a time. */
 export const groups = [
   {
     id: 'pairing',
-    title: 'Connect',
+    title: 'Connect / Pair Browser',
     controls: [
       { id: 'install-link', label: 'Install Orbiter Link' },
       { id: 'pair', label: 'Pair a browser' },
@@ -19,12 +17,17 @@ export const groups = [
   },
   {
     id: 'connection',
-    title: 'Connection',
+    title: 'Connect with Agent / MCP',
     controls: [
       { id: 'connect-claude', label: 'Check and repair' },
       { id: 'copy-connection', label: 'Copy connection JSON' },
       { id: 'copy-url', label: 'Copy MCP URL' },
     ],
+  },
+  {
+    id: 'ai-models',
+    title: 'AI Models',
+    controls: [],
   },
   {
     id: 'providers',
@@ -48,17 +51,24 @@ export const groups = [
   },
   {
     id: 'appearance',
-    title: 'Appearance',
+    title: 'Pill & Robot',
     controls: [
       { id: 'robot', label: '3D robot' },
+      { id: 'pill-place', label: 'Move the pill' },
+    ],
+  },
+  {
+    id: 'voice',
+    title: 'Voice',
+    controls: [
+      { id: 'microphone', label: 'Microphone' },
+      { id: 'push-to-talk', label: 'Push to talk' },
     ],
   },
   {
     id: 'behavior',
-    title: 'Behavior',
+    title: 'Opening Chats',
     controls: [
-      { id: 'pill-place', label: 'Move the pill' },
-      { id: 'push-to-talk', label: 'Push to talk' },
       { id: 'default-browser', label: 'Default browser' },
       { id: 'provider-browser', label: 'Provider browser' },
       { id: 'insert-draft', label: 'Type into an open chat' },
@@ -66,45 +76,56 @@ export const groups = [
   },
   {
     id: 'advanced',
-    title: 'Advanced',
+    title: 'Updates & About',
     controls: [
+      { id: 'release-channel', label: 'Release channel' },
       { id: 'check-updates', label: 'Check now' },
     ],
   },
-  {
-    id: 'about',
-    title: 'About',
-    controls: [],
-  },
 ];
 
-/** Three tabs fit the open panel. The sections inside stay in setup order. */
+// Keep the full connection names for consumers outside the tabbed view.
+export function sectionTitle(id) {
+  if (id === 'pairing') return 'Pair Browser';
+  if (id === 'connection') return 'Agents / MCP';
+  return groups.find(group => group.id === id)?.title ?? id;
+}
+
 export const settingsTabs = [
-  { id: 'setup', title: 'Setup', sections: ['pairing', 'connection'] },
-  { id: 'work', title: 'Work', sections: ['providers', 'sync'] },
-  { id: 'more', title: 'More', sections: ['appearance', 'behavior', 'advanced', 'about'] },
+  { id: 'work', title: 'Work', sections: ['sync', 'providers'], initial: 'providers' },
+  { id: 'preferences', title: 'Preferences', sections: ['appearance', 'voice', 'behavior', 'advanced'], initial: 'appearance' },
+  { id: 'connect', title: 'Connect', sections: ['pairing', 'connection', 'ai-models'], initial: 'pairing' },
 ];
 
 export function settingsSectionOrder() {
-  return settingsTabs.flatMap(tab => tab.sections.map(id => groups.find(group => group.id === id)?.title ?? id));
+  return settingsTabs.flatMap(tab => tab.sections.map(sectionTitle));
 }
 
-/** Where a section lives. Unknown ids do not move the panel. */
-export function focusSettings(sectionId) {
-  for (const tab of settingsTabs) {
-    if (tab.sections.includes(sectionId)) return { tab: tab.id, section: sectionId };
-  }
-  return null;
+export function focusSettings(target) {
+  const id = typeof target === 'string' ? target : target?.section;
+  const section = id === 'about' ? 'advanced' : id;
+  const owner = settingsTabs.find(tab => tab.sections.includes(section));
+  if (owner) return { tab: owner.id, section };
+  const saved = target?.tab;
+  const tab = saved === 'setup' ? 'connect' : saved === 'more' ? 'preferences' : saved;
+  const match = settingsTabs.find(item => item.id === tab);
+  return match ? { tab, section: match.initial } : null;
 }
 
-export function defaultSettingsFocus() {
-  const tab = settingsTabs[0];
-  return { tab: tab.id, section: tab.sections[0] };
+export function defaultSettingsFocus(steps = []) {
+  return requiredOpenIds(steps).length
+    ? { tab: 'connect', section: 'pairing' }
+    : { tab: 'work', section: 'providers' };
 }
 
-/** Arrow keys move the Settings tabs. Only the selected tab is in the tab order. */
-export function settingsTabKey(currentId, key) {
-  const ids = settingsTabs.map(tab => tab.id);
+export function setupSection(id) {
+  if (id === 'assistant') return 'connection';
+  if (id === 'import') return 'sync';
+  return 'pairing';
+}
+
+// Two-argument callers use the original tab ids and order. The panel passes its visible order.
+export function settingsTabKey(currentId, key, ids = ['setup', 'work', 'more']) {
   const index = ids.indexOf(currentId);
   if (index < 0) return null;
   if (key === 'ArrowRight' || key === 'ArrowDown') return ids[(index + 1) % ids.length];
@@ -142,6 +163,7 @@ export function controlEnabled(id, state = {}) {
     case 'push-to-talk':
       return !!state.native && !!state.ready;
     case 'check-updates':
+    case 'release-channel':
       return native;
     case 'sync':
       // Kept so a leftover id cannot become a button. The panel does not render it.
@@ -481,6 +503,16 @@ export function setupMark(step) {
   if (step?.done === true) return 'Done.';
   if (step?.done == null) return 'Not checked.';
   return 'To do.';
+}
+
+/** Restore asks in the panel. The pinned Wry WKWebView does not implement
+ *  window.confirm and always returns false, so a native confirm never opens the picker. */
+export const RESTORE_WARNING = 'This replaces local data with the backup you choose.';
+
+export function restoreConfirm(armed, action) {
+  if (action === 'arm') return { armed: true, open: false };
+  if (action === 'confirm' && armed === true) return { armed: false, open: true };
+  return { armed: false, open: false };
 }
 
 export async function writeClipboard(text) {

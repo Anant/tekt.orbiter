@@ -1,6 +1,6 @@
-//! Voice search and dictation (Phase 1A, R8 and R9). Placeholder for #209: the push-to-talk flow
-//! and the dictation insert path are wired against the `os` traits and the session controller so
-//! they can be tested with fakes; the real STT engine and the UI arrive in W7-1.x.
+//! Voice search and dictation (Phase 1A, R8 and R9). The push-to-talk flow and the dictation
+//! insert path are wired against the `os` traits and the session controller. Consent lives here
+//! so the microphone cannot open without it.
 //!
 //! Fixed-phrase intent (`find`, `open`, `search … in <provider>`) lives in `intent` and makes no
 //! model call (#217). Optional AI classification of unresolved speech lives in `route` and runs
@@ -9,18 +9,28 @@
 //! This module names no desktop-shell type and no platform: it sees the microphone, the hotkey
 //! and the focused window only through `crate::os` traits.
 
-// The contracts land before their first caller (W7-1.x); until then only the tests use them.
+// Host wiring lands in `voice_host`; some helpers are still reached from tests first.
 #![allow(dead_code)]
 
+pub mod consent;
+pub mod cpal_audio;
+mod dictation;
 pub mod intent;
+pub mod os;
 pub mod route;
 
-use crate::os::{AudioError, AudioIn, Edge, Focus, FocusError, InsertError, InsertText, TextInput};
+pub use dictation::insert_dictation;
+#[allow(unused_imports)]
+pub use dictation::{Dictation, DictationStep};
+#[allow(unused_imports)]
+pub use os::{default_audio, Audio};
+
+use crate::os::{AudioError, AudioIn, Edge, InsertError};
 use crate::ptt::TalkMode;
 use crate::session::{
     CancelToken, Controller, FocusCheck, Outcome, Phase, Session, SessionKind, StopReason, Worker,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,8 +55,11 @@ pub enum VoiceError {
     Stt(SttError),
     Insert(InsertError),
     Focus(FocusCheck),
-    /// Another session holds the controller.
+    /// Another session holds the controller. A press during transcription is only this.
     Busy,
+    /// The capture worker did not start. The session is already stopped with the cause.
+    /// Not [`Busy`]: the controller was free, and this failure must stay visible.
+    Spawn(String),
     /// Stopped by the user before a result; nothing is applied.
     Stopped,
     /// The microphone did not close when asked; the session has been stopped regardless.
@@ -62,6 +75,9 @@ struct Recording {
     session: Session,
     end_of_utterance: Arc<AtomicBool>,
     capture: Worker<Result<Vec<i16>, AudioError>>,
+    /// The engine chosen when listening started. A later settings change must not
+    /// send this recording to a different recipient.
+    stt: Arc<dyn Transcriber>,
 }
 
 /// What one hotkey edge did.
@@ -69,6 +85,43 @@ pub enum Step {
     Listening(Session),
     Transcribing(Utterance),
     Ignored,
+}
+
+/// Quietest level the meter reports. Silence and an empty frame read as this, not as -inf.
+pub const SILENCE_DBFS: f32 = -100.0;
+
+/// RMS of one frame in dBFS, for the listening glow (#276). The samples themselves stay in the
+/// capture worker.
+pub fn frame_dbfs(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return SILENCE_DBFS;
+    }
+    let sum: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
+    let rms = (sum / samples.len() as f64).sqrt() / 32_768.0;
+    if rms <= 0.0 {
+        return SILENCE_DBFS;
+    }
+    ((20.0 * rms.log10()) as f32).max(SILENCE_DBFS)
+}
+
+/// The latest frame's level, shared with whoever paints it. Stored as f32 bits.
+#[derive(Clone)]
+pub struct Meter(Arc<AtomicU32>);
+
+impl Default for Meter {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU32::new(SILENCE_DBFS.to_bits())))
+    }
+}
+
+impl Meter {
+    pub fn dbfs(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    fn set(&self, dbfs: f32) {
+        self.0.store(dbfs.to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// An utterance being transcribed.
@@ -79,6 +132,17 @@ pub struct Utterance {
 }
 
 impl Utterance {
+    /// The recognised text without ending the session. Dispatch still has to see a live
+    /// session so a cancel or a focus check can refuse the result.
+    pub fn take(&self, timeout: Duration) -> Result<Option<String>, VoiceError> {
+        match self.stt.join(timeout) {
+            Outcome::Done(Ok(text)) => Ok(Some(text)),
+            Outcome::Done(Err(e)) => Err(VoiceError::Stt(e)),
+            Outcome::Cancelled => Err(VoiceError::Stopped),
+            Outcome::Pending => Ok(None),
+        }
+    }
+
     /// The recognised text, or why there is none. Ends the session either way, except on
     /// `Ok(None)` (still running at the deadline).
     pub fn wait(&self, timeout: Duration) -> Result<Option<String>, VoiceError> {
@@ -106,6 +170,7 @@ pub struct PushToTalk {
     stt: Arc<dyn Transcriber>,
     toggle: bool,
     recording: Option<Recording>,
+    meter: Meter,
 }
 
 impl PushToTalk {
@@ -131,7 +196,17 @@ impl PushToTalk {
             stt,
             toggle: mode.effective(supports_release) == TalkMode::Toggle,
             recording: None,
+            meter: Meter::default(),
         }
+    }
+
+    pub fn meter(&self) -> Meter {
+        self.meter.clone()
+    }
+
+    /// The next capture uses this engine. A recording already open keeps the engine it started with.
+    pub fn set_transcriber(&mut self, stt: Arc<dyn Transcriber>) {
+        self.stt = stt;
     }
 
     pub fn on_hotkey(&mut self, edge: Edge) -> Result<Step, VoiceError> {
@@ -167,6 +242,8 @@ impl PushToTalk {
         };
         let end_of_utterance = Arc::new(AtomicBool::new(false));
         let end = end_of_utterance.clone();
+        let meter = self.meter.clone();
+        meter.set(SILENCE_DBFS);
         let capture = self
             .controller
             .spawn(&session, move |cancel: &CancelToken| {
@@ -177,7 +254,10 @@ impl PushToTalk {
                     let ending = end.load(Ordering::SeqCst);
                     let wait = if ending { Duration::ZERO } else { FRAME_POLL };
                     match stream.next_frame(wait) {
-                        Ok(Some(frame)) => samples.extend_from_slice(&frame.samples),
+                        Ok(Some(frame)) => {
+                            meter.set(frame_dbfs(&frame.samples));
+                            samples.extend_from_slice(&frame.samples);
+                        }
                         Ok(None) if ending => break,
                         Ok(None) => {}
                         Err(AudioError::Closed) => break,
@@ -185,6 +265,7 @@ impl PushToTalk {
                     }
                 }
                 drop(stream);
+                meter.set(SILENCE_DBFS);
                 Ok(samples)
             });
         let capture = match capture {
@@ -194,13 +275,17 @@ impl PushToTalk {
                     &session,
                     StopReason::Failed(format!("capture worker: {e:?}")),
                 );
-                return Err(VoiceError::Busy);
+                // A failed spawn is this session's own failure. Busy is only "another
+                // session still holds the controller", so a later transcript can drop a
+                // press that was refused while it was still running.
+                return Err(VoiceError::Spawn(format!("{e:?}")));
             }
         };
         self.recording = Some(Recording {
             session: session.clone(),
             end_of_utterance,
             capture,
+            stt: self.stt.clone(),
         });
         Ok(Step::Listening(session))
     }
@@ -229,7 +314,7 @@ impl PushToTalk {
             }
         };
         self.controller.set_phase(&rec.session, Phase::Working);
-        let stt = self.stt.clone();
+        let stt = rec.stt;
         let worker = self
             .controller
             .spawn(&rec.session, move |cancel: &CancelToken| {
@@ -244,33 +329,13 @@ impl PushToTalk {
     }
 }
 
-/// Inserts dictated text into the window the session was bound to, after checking focus has not
-/// moved. Line breaks are refused, not translated: R9 never submits.
-pub fn insert_dictation(
-    controller: &Controller,
-    session: &Session,
-    focus: &dyn Focus,
-    input: &mut dyn TextInput,
-    text: &str,
-) -> Result<(), VoiceError> {
-    let text = InsertText::new(text).map_err(VoiceError::Insert)?;
-    let now = focus.current().map_err(|e| match e {
-        FocusError::NoTarget | FocusError::Unknowable | FocusError::Backend(_) => {
-            VoiceError::Insert(InsertError::FocusMoved)
-        }
-    })?;
-    let target = controller
-        .revalidate_focus(session, &now)
-        .map_err(VoiceError::Focus)?;
-    controller.set_phase(session, Phase::Inserting);
-    input.insert(&target, &text).map_err(VoiceError::Insert)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::os::fake::{FakeAudioIn, FakeFocus, FakeHotkey, FakeKillSwitch, FakeTextInput};
-    use crate::os::{Chord, FocusTarget, Hotkey, HotkeyEvent, KillSwitch, ObservedKey};
+    use crate::os::{
+        Chord, Focus, FocusTarget, Hotkey, HotkeyEvent, InsertError, KillSwitch, ObservedKey,
+    };
     use std::sync::mpsc;
     use std::time::Instant;
 
@@ -320,6 +385,16 @@ mod tests {
             )
             .unwrap();
         (hk, id, rx)
+    }
+
+    #[test]
+    fn the_meter_reads_frame_loudness_in_dbfs() {
+        assert_eq!(frame_dbfs(&[]), SILENCE_DBFS);
+        assert_eq!(frame_dbfs(&[0; 160]), SILENCE_DBFS);
+        let full = frame_dbfs(&[i16::MAX, i16::MIN, i16::MAX, i16::MIN]);
+        assert!(full > -0.1 && full <= 0.0, "{full}");
+        let tenth = frame_dbfs(&[3277, -3277, 3277, -3277]);
+        assert!((tenth + 20.0).abs() < 0.1, "{tenth}");
     }
 
     fn drive(ptt: &mut PushToTalk, rx: &mpsc::Receiver<HotkeyEvent>) -> Vec<Step> {
@@ -574,6 +649,8 @@ mod tests {
             app_id: "code".into(),
             pid: 1,
             window: 10,
+            control: 20,
+            element: 30,
         };
         focus.set(Some(editor.clone()));
 

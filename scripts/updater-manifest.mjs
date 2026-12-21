@@ -7,13 +7,16 @@ import { Buffer } from 'node:buffer';
 
 export const UPDATE_PLATFORMS = ['linux-x86_64', 'windows-x86_64', 'darwin-aarch64', 'darwin-x86_64'];
 
+/** Dev prereleases skip the Intel Mac build. Tagged releases still require darwin-x86_64. */
+export const DEV_UPDATE_PLATFORMS = UPDATE_PLATFORMS.filter(platform => platform !== 'darwin-x86_64');
+
 /** MSI wants major.minor.patch.build. `0.3.0-alpha.3` becomes `0.3.0.3`. A `.dev` follow uses the tag's build. */
 export function wixVersion(version) {
   const bare = String(version).split('+')[0].replace(/\.dev$/, '').replace(/-dev$/, '');
   const [core, pre] = bare.split('-');
   if (!/^\d+\.\d+\.\d+$/.test(core)) throw Error(`Not a major.minor.patch version: ${version}`);
   if (!pre) return `${core}.0`;
-  const match = /^(?:alpha|beta|rc)\.(\d+)$/.exec(pre);
+  const match = /^(?:alpha|beta|rc|dev)\.(\d+)$/.exec(pre);
   if (!match) throw Error(`No MSI build number for ${version}. Use a numeric prerelease such as alpha.3.`);
   return `${core}.${match[1]}`;
 }
@@ -73,14 +76,21 @@ export function releaseAssetUrl(repo, tag, filename) {
  * the architecture in the name Tauri wrote, and a file downloaded from the release is
  * already the upload name.
  */
-export function releaseAssetName(filePath, filename) {
+export function releaseAssetName(filePath, filename, version = '') {
   const name = String(filename).endsWith('.sig') ? String(filename).slice(0, -'.sig'.length) : String(filename);
   if (!name.endsWith('.app.tar.gz')) return name;
-  if (/_(?:aarch64|x64)\.app\.tar\.gz$/.test(name)) return name;
+  if (/_\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?_(?:aarch64|x64)\.app\.tar\.gz$/.test(name)) return name;
+  if (/_(?:aarch64|x64)\.app\.tar\.gz$/.test(name) && !version) return name;
   const platform = platformOf(String(filePath).endsWith('.sig') ? filePath : `${filePath}.sig`);
   const arch = MACOS_UPLOAD_ARCH[platform];
   if (!arch) throw Error(`${name} has no Mac architecture in its path, so its release asset name is unknown.`);
-  return `${name.slice(0, -'.app.tar.gz'.length)}_${arch}.app.tar.gz`;
+  const stem = name.replace(/_(?:aarch64|x64)\.app\.tar\.gz$/, '').replace(/\.app\.tar\.gz$/, '');
+  return version ? `${stem}_${version}_${arch}.app.tar.gz` : `${stem}_${arch}.app.tar.gz`;
+}
+
+/** Dev-channel Mac updater archives carry the version so a new upload cannot replace the live one. */
+export function versionedMacUpdaterName(filename, version) {
+  return releaseAssetName(filename, filename, version);
 }
 
 function releaseAssetFilename(url) {
@@ -100,6 +110,7 @@ function releaseAssetFilename(url) {
  */
 export function fragmentFromSignatures({ version, tag, repo, files }) {
   const platforms = {};
+  const assetVersion = tag === 'dev-latest' ? version : '';
   for (const file of files) {
     const platform = platformOf(file.path);
     if (!platform) continue;
@@ -107,15 +118,15 @@ export function fragmentFromSignatures({ version, tag, repo, files }) {
     if (!file.bytes?.length) throw Error(`${platform} signature is empty.`);
     platforms[platform] = {
       signature: signatureField(file.bytes),
-      url: releaseAssetUrl(repo, tag, releaseAssetName(file.path, file.name)),
+      url: releaseAssetUrl(repo, tag, releaseAssetName(file.path, file.name, assetVersion)),
     };
   }
   if (!Object.keys(platforms).length) throw Error('This build produced no updater signature.');
   return { version, platforms };
 }
 
-/** Every platform, one version, and the Orbiter Link version a person still has to load by hand. */
-export function assembleManifest(fragments, { extensionVersion, pubDate, notes }) {
+/** Every required platform, one version, and the Orbiter Link version a person still has to load by hand. */
+export function assembleManifest(fragments, { extensionVersion, pubDate, notes, platforms: required = UPDATE_PLATFORMS }) {
   const platforms = {};
   let version = '';
   for (const fragment of fragments) {
@@ -132,11 +143,14 @@ export function assembleManifest(fragments, { extensionVersion, pubDate, notes }
         if (!filename.endsWith(expected)) {
           throw Error(`${platform} names ${filename}. The release asset for that Mac ends with ${expected}.`);
         }
+        if (entry.url.includes('/download/dev-latest/') && !filename.includes(`_${version}_`)) {
+          throw Error(`${platform} names ${filename}. A dev-latest Mac updater archive must carry ${version} so a later upload cannot replace it.`);
+        }
       }
       platforms[platform] = { signature: entry.signature, url: entry.url };
     }
   }
-  for (const platform of UPDATE_PLATFORMS) {
+  for (const platform of required) {
     if (!platforms[platform]) throw Error(`The update manifest is missing ${platform}.`);
   }
   if (!extensionVersion) throw Error('The update manifest has no Orbiter Link version.');

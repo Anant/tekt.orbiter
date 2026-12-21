@@ -3,7 +3,7 @@
 //! mode" or a headless CI smoke run can drive the real controller with them.
 
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -172,19 +172,65 @@ impl Focus for FakeFocus {
     }
 }
 
-/// Records what would have been typed, and where.
+/// Records what would have been typed, and where. Optionally watches a `FakeFocus` and a
+/// password flag so dictation tests can refuse a secure field or a moved target.
 #[derive(Clone, Default)]
-pub struct FakeTextInput(Arc<Mutex<Vec<(FocusTarget, String)>>>);
+pub struct FakeTextInput {
+    inserted: Arc<Mutex<Vec<(FocusTarget, String)>>>,
+    focus: Option<FakeFocus>,
+    password: Arc<Mutex<bool>>,
+    enter: Arc<Mutex<bool>>,
+}
 
 impl FakeTextInput {
+    pub fn watching(focus: FakeFocus) -> Self {
+        Self {
+            focus: Some(focus),
+            ..Self::default()
+        }
+    }
+
     pub fn inserted(&self) -> Vec<(FocusTarget, String)> {
-        self.0.lock().unwrap().clone()
+        self.inserted.lock().unwrap().clone()
+    }
+
+    pub fn set_password(&self, password: bool) {
+        *self.password.lock().unwrap() = password;
+    }
+
+    /// True if anything asked this fake to submit. The insert path has no such method, so this
+    /// stays false unless a test itself sets it.
+    pub fn pressed_enter(&self) -> bool {
+        *self.enter.lock().unwrap()
     }
 }
 
 impl TextInput for FakeTextInput {
-    fn insert(&mut self, target: &FocusTarget, text: &InsertText) -> Result<(), InsertError> {
-        self.0
+    fn insert(
+        &mut self,
+        target: &FocusTarget,
+        text: &InsertText,
+        cancel: &dyn crate::os::CancelFlag,
+    ) -> Result<(), InsertError> {
+        if cancel.is_cancelled() {
+            return Err(InsertError::Cancelled);
+        }
+        if *self.password.lock().unwrap() {
+            return Err(InsertError::Refused(
+                "the focused field is a password or secure field".into(),
+            ));
+        }
+        if let Some(focus) = &self.focus {
+            match focus.current() {
+                Ok(now) if now == *target => {}
+                _ => return Err(InsertError::FocusMoved),
+            }
+        }
+        if text.as_str().contains('\n') || text.as_str().contains('\r') {
+            *self.enter.lock().unwrap() = true;
+            return Err(InsertError::WouldSubmit);
+        }
+        self.inserted
             .lock()
             .unwrap()
             .push((target.clone(), text.as_str().to_string()));
@@ -192,8 +238,8 @@ impl TextInput for FakeTextInput {
     }
 }
 
-/// Returns a solid frame. Exists so Phase 1B code has something to test against; nothing in
-/// Phase 1A constructs it.
+/// Returns a solid frame, ungated. For code downstream of capture; `FakeCaptureSource` is the one
+/// that exercises the gates. Nothing in Phase 1A constructs either.
 pub struct FakeCapture {
     pub width: u32,
     pub height: u32,
@@ -207,6 +253,126 @@ impl Capture for FakeCapture {
             height: self.height,
             bgra: vec![0x80; len],
         })
+    }
+}
+
+/// A scripted capture backend for `capture::AssistCapture`. Counts how often it was opened (each
+/// open is where a real backend could prompt), how many backends are alive, and how many grabs
+/// reached it, so a test can prove the OS was never asked.
+#[derive(Clone)]
+pub struct FakeCaptureSource(Arc<Mutex<FakeCaptureState>>);
+
+type GrabHook = Box<dyn FnMut() + Send>;
+
+struct FakeCaptureState {
+    owners: Vec<capture::AppIdentity>,
+    owners_after_grab: Option<Vec<capture::AppIdentity>>,
+    open_error: Option<CaptureError>,
+    owners_error: Option<CaptureError>,
+    grab_result: Result<CaptureFrame, CaptureError>,
+    during_grab: Option<GrabHook>,
+    grabbed: bool,
+    opens: usize,
+    grabs: usize,
+    live: usize,
+}
+
+impl FakeCaptureSource {
+    pub fn new(owners: Vec<capture::AppIdentity>) -> Self {
+        Self(Arc::new(Mutex::new(FakeCaptureState {
+            owners,
+            owners_after_grab: None,
+            open_error: None,
+            owners_error: None,
+            grab_result: Ok(CaptureFrame {
+                width: 2,
+                height: 2,
+                bgra: vec![0x80; 16],
+            }),
+            during_grab: None,
+            grabbed: false,
+            opens: 0,
+            grabs: 0,
+            live: 0,
+        })))
+    }
+
+    /// What `AssistCapture`'s opener calls.
+    pub fn open(&self) -> Result<Box<dyn capture::CaptureSource>, CaptureError> {
+        let mut s = self.0.lock().unwrap();
+        s.opens += 1;
+        if let Some(e) = &s.open_error {
+            return Err(e.clone());
+        }
+        s.live += 1;
+        Ok(Box::new(FakeOpenSource(self.clone())))
+    }
+
+    pub fn opens(&self) -> usize {
+        self.0.lock().unwrap().opens
+    }
+    pub fn grabs(&self) -> usize {
+        self.0.lock().unwrap().grabs
+    }
+    pub fn live(&self) -> usize {
+        self.0.lock().unwrap().live
+    }
+    pub fn fail_open(&self, e: CaptureError) {
+        self.0.lock().unwrap().open_error = Some(e);
+    }
+    pub fn fail_owners(&self, e: CaptureError) {
+        self.0.lock().unwrap().owners_error = Some(e);
+    }
+    pub fn fail_grab(&self, e: CaptureError) {
+        self.0.lock().unwrap().grab_result = Err(e);
+    }
+    pub fn grab_frame(&self, f: CaptureFrame) {
+        self.0.lock().unwrap().grab_result = Ok(f);
+    }
+    /// Owners as read after the grab, standing in for a window that changed while it was taken.
+    pub fn owners_after_grab(&self, owners: Vec<capture::AppIdentity>) {
+        self.0.lock().unwrap().owners_after_grab = Some(owners);
+    }
+    /// Runs inside the grab, outside the lock.
+    pub fn during_grab(&self, f: impl FnMut() + Send + 'static) {
+        self.0.lock().unwrap().during_grab = Some(Box::new(f));
+    }
+}
+
+struct FakeOpenSource(FakeCaptureSource);
+
+impl capture::CaptureSource for FakeOpenSource {
+    fn owners(
+        &mut self,
+        _target: &CaptureTarget,
+    ) -> Result<Vec<capture::AppIdentity>, CaptureError> {
+        let s = self.0 .0.lock().unwrap();
+        if let Some(e) = &s.owners_error {
+            return Err(e.clone());
+        }
+        Ok(match (&s.owners_after_grab, s.grabbed) {
+            (Some(after), true) => after.clone(),
+            _ => s.owners.clone(),
+        })
+    }
+
+    fn grab(&mut self, _target: &CaptureTarget) -> Result<CaptureFrame, CaptureError> {
+        let hook = {
+            let mut s = self.0 .0.lock().unwrap();
+            s.grabs += 1;
+            s.grabbed = true;
+            s.during_grab.take()
+        };
+        if let Some(mut hook) = hook {
+            hook();
+        }
+        self.0 .0.lock().unwrap().grab_result.clone()
+    }
+}
+
+impl Drop for FakeOpenSource {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap().live -= 1;
     }
 }
 
@@ -276,5 +442,85 @@ impl KillSwitch for FakeKillSwitch {
 
     fn disarm(&mut self) {
         self.state.lock().unwrap().on_trip = None;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+/// Records Guide cues. Never opens a window, never takes a click, never captures the screen.
+#[derive(Clone, Default)]
+pub struct FakeGuideOverlay {
+    state: Arc<Mutex<FakeOverlayState>>,
+}
+
+#[derive(Default)]
+struct FakeOverlayState {
+    excluded: Vec<String>,
+    visible: bool,
+    cue: Option<GuideCue>,
+    shown: Vec<GuideCue>,
+}
+
+impl FakeGuideOverlay {
+    pub fn shown(&self) -> Vec<GuideCue> {
+        self.state.lock().unwrap().shown.clone()
+    }
+}
+
+impl GuideOverlay for FakeGuideOverlay {
+    fn set_excluded(&mut self, apps: &[String]) {
+        let mut s = self.state.lock().unwrap();
+        s.excluded = apps.to_vec();
+        if s.cue
+            .as_ref()
+            .is_some_and(|c| s.excluded.iter().any(|a| a == &c.app_id))
+        {
+            s.visible = false;
+            s.cue = None;
+        }
+    }
+
+    fn show(&mut self, cue: &GuideCue, permitted: &PermittedCapture) -> Result<(), OverlayError> {
+        let excluded: HashSet<String> = self
+            .state
+            .lock()
+            .unwrap()
+            .excluded
+            .iter()
+            .cloned()
+            .collect();
+        validate_guide_cue(cue, permitted, &excluded)?;
+        let mut s = self.state.lock().unwrap();
+        s.visible = true;
+        s.cue = Some(cue.clone());
+        s.shown.push(cue.clone());
+        Ok(())
+    }
+
+    fn hide(&mut self) {
+        let mut s = self.state.lock().unwrap();
+        s.visible = false;
+        s.cue = None;
+    }
+
+    fn is_visible(&self) -> bool {
+        self.state.lock().unwrap().visible
+    }
+
+    fn is_click_through(&self) -> bool {
+        true
+    }
+
+    fn native_window_created(&self) -> bool {
+        false
+    }
+
+    fn dismiss_on_kill_switch(&mut self, kill: &mut dyn KillSwitch) -> Result<(), KillSwitchError> {
+        let state = self.state.clone();
+        kill.arm(Arc::new(move |_| {
+            let mut s = state.lock().unwrap();
+            s.visible = false;
+            s.cue = None;
+        }))
     }
 }

@@ -40,8 +40,11 @@ pub const NO_INTENT: &str = "none";
 const SYSTEM_PROMPT: &str = "You classify one voice command for a desktop launcher. You have no tools and must not ask for any. Reply with only a JSON object with the keys intent, query and confidence. intent is exactly one of the allowed intents listed by the user, or none. query is the search text or argument taken from the command, or an empty string. confidence is a number from 0 to 1.";
 /// Planning prompt: single-line, no quotes and no `%`, same CLI constraint as `SYSTEM_PROMPT`.
 pub const PLAN_SYSTEM_PROMPT: &str = "You propose a plan for a desktop assistant. You have no tools and must not ask for any. Reply with only a JSON object with the keys summary and lines. summary is a short sentence. lines is an array of command strings, one command per item. Never claim that an action already ran.";
+/// Guide prompt: single-line, no quotes and no `%`. Points and explains only; never acts.
+pub const GUIDE_SYSTEM_PROMPT: &str = "You are a desktop guide that only points and explains on screen. You have no tools and must never act, click, type, press keys or run commands. Reply with only a JSON object with the keys summary and lines. summary is a short sentence. lines is an array of non-acting guide command strings such as say, point X Y label, or box X Y W H label within the shown screenshot.";
 const MAX_PLAN_CHARS: usize = 8_000;
 const MAX_PLAN_OUTPUT_TOKENS: u32 = 1_024;
+const MAX_IMAGE_BASE64_BYTES: usize = 8 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------------------------
 // Selection, billing and recipient
@@ -102,6 +105,15 @@ impl KeyVendor {
             Self::Anthropic => "api.anthropic.com",
             Self::Openai => "api.openai.com",
             Self::Openrouter => "openrouter.ai",
+        }
+    }
+    /// Fixed models list. There is no base-URL override, same as the call endpoints.
+    pub fn models_endpoint(self) -> &'static str {
+        match self {
+            // One page, the API maximum. A second page would be another request.
+            Self::Anthropic => "https://api.anthropic.com/v1/models?limit=1000",
+            Self::Openai => "https://api.openai.com/v1/models",
+            Self::Openrouter => "https://openrouter.ai/api/v1/models",
         }
     }
     /// OpenRouter is a router: the user must see the host and the upstream slug together.
@@ -281,6 +293,116 @@ pub fn recipient(selection: &Selection) -> Result<Recipient, ModelError> {
             }
         ))),
     }
+}
+
+/// Guide is vision only. A signed-in CLI cannot take a screen, and this refusal does
+/// not fall through to a key or a local model.
+pub fn check_guide(selection: &Selection) -> Result<(), ModelError> {
+    check_supported(selection)?;
+    if matches!(selection.path, ModelPath::SignedInCli { .. }) {
+        return Err(ModelError::Unsupported(
+            "Guide does not use a signed-in CLI. Choose a local vision model or your own API key."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+pub const GUIDE_TEST_EDGE: u32 = 8;
+pub const TEST_MAX_TOKENS: u32 = 16;
+pub const STT_TEST_SAMPLES: usize = 16_000;
+
+/// One second of 16 kHz silence. The hosted STT test sends this and nothing from the microphone.
+pub fn stt_test_silence() -> Vec<i16> {
+    vec![0; STT_TEST_SAMPLES]
+}
+
+/// An 8×8 PNG generated in memory. Guide's test never captures the screen.
+pub fn synthetic_guide_png_base64() -> Result<String, ModelError> {
+    let mut rgba = vec![0u8; (GUIDE_TEST_EDGE * GUIDE_TEST_EDGE * 4) as usize];
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.copy_from_slice(&[32, 96, 160, 255]);
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, GUIDE_TEST_EDGE, GUIDE_TEST_EDGE);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| {
+            ModelError::Unavailable(format!("Could not build the Guide test image: {e}"))
+        })?;
+        writer.write_image_data(&rgba).map_err(|e| {
+            ModelError::Unavailable(format!("Could not build the Guide test image: {e}"))
+        })?;
+    }
+    Ok(base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        out,
+    ))
+}
+
+pub fn synthetic_guide_screen() -> Result<PermittedScreenContext, ModelError> {
+    PermittedScreenContext::new(
+        crate::os::PermittedCapture {
+            target: crate::os::CaptureTarget::Window(0),
+            app_id: "orbiter-synthetic".into(),
+            origin_x: 0,
+            origin_y: 0,
+            width: GUIDE_TEST_EDGE,
+            height: GUIDE_TEST_EDGE,
+        },
+        ImageMediaType::Png,
+        synthetic_guide_png_base64()?,
+    )
+}
+
+fn auth_headers(vendor: KeyVendor, key: String) -> Vec<(&'static str, String)> {
+    match vendor {
+        KeyVendor::Anthropic => vec![
+            ("x-api-key", key),
+            ("anthropic-version", "2023-06-01".into()),
+        ],
+        KeyVendor::Openai => vec![("authorization", format!("Bearer {key}"))],
+        KeyVendor::Openrouter => vec![
+            ("authorization", format!("Bearer {key}")),
+            ("x-title", "Tekt Orbiter".into()),
+        ],
+    }
+}
+
+/// One GET of this vendor's model list, using the keychain key. No retry, no other vendor.
+pub async fn list_models(edges: &Edges<'_>, vendor: KeyVendor) -> Result<Vec<String>, ModelError> {
+    let key = edges
+        .keys
+        .get(vendor)
+        .map_err(ModelError::Keychain)?
+        .filter(|key| !key.trim().is_empty())
+        .ok_or(ModelError::NoKey(vendor))?;
+    let reply = edges
+        .http
+        .get_json(vendor.models_endpoint(), auth_headers(vendor, key))
+        .await
+        .map_err(|e| {
+            ModelError::Unavailable(format!("{} could not be reached: {e}", vendor.host()))
+        })?;
+    let value = json_reply(&reply, vendor.name())?;
+    let Some(data) = value.get("data").and_then(serde_json::Value::as_array) else {
+        return Err(ModelError::BadResponse(format!(
+            "The model list from {} did not include data.",
+            vendor.name()
+        )));
+    };
+    let mut models = Vec::new();
+    for item in data {
+        let Some(id) = item.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
+            continue;
+        }
+        models.push(id.to_string());
+    }
+    Ok(models)
 }
 
 /// Whether the selected provider can be driven answer-only. No model integration is
@@ -574,6 +696,15 @@ pub struct HttpReply {
     pub body: Vec<u8>,
 }
 
+/// One multipart field. Hosted STT (Lane C3) sends audio this way; L0 only opens the seam.
+#[derive(Clone, Debug)]
+pub struct MultipartPart {
+    pub name: String,
+    pub filename: Option<String>,
+    pub mime: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
 pub trait Http: Send + Sync {
     fn post_json<'a>(
         &'a self,
@@ -581,6 +712,23 @@ pub trait Http: Send + Sync {
         headers: Vec<(&'static str, String)>,
         body: serde_json::Value,
     ) -> BoxFuture<'a, Result<HttpReply, String>>;
+
+    fn post_multipart<'a>(
+        &'a self,
+        _url: &'a str,
+        _headers: Vec<(&'static str, String)>,
+        _parts: Vec<MultipartPart>,
+    ) -> BoxFuture<'a, Result<HttpReply, String>> {
+        Box::pin(async { Err("unsupported".into()) })
+    }
+
+    fn get_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _headers: Vec<(&'static str, String)>,
+    ) -> BoxFuture<'a, Result<HttpReply, String>> {
+        Box::pin(async { Err("unsupported".into()) })
+    }
 }
 
 pub trait Cli: Send + Sync {
@@ -604,11 +752,18 @@ pub struct Edges<'a> {
 // ---------------------------------------------------------------------------------------------
 // The call
 
-/// One answer-only turn: a system prompt, a user message, and a token cap.
+/// One answer-only turn: a system prompt, a user message, optional permitted screen image, and a token cap.
 struct CallSpec {
     system: String,
     user: String,
+    image: Option<ImageSpec>,
     max_tokens: u32,
+}
+
+#[derive(Clone)]
+struct ImageSpec {
+    media_type: ImageMediaType,
+    data_base64: String,
 }
 
 impl CallSpec {
@@ -616,7 +771,193 @@ impl CallSpec {
         Self {
             system: SYSTEM_PROMPT.into(),
             user: request.user_message(),
+            image: None,
             max_tokens: MAX_OUTPUT_TOKENS,
+        }
+    }
+}
+
+/// Supported image encodings for in-memory multimodal screen context (Phase 1B, #226).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageMediaType {
+    Png,
+    Jpeg,
+}
+
+impl ImageMediaType {
+    pub fn as_mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+        }
+    }
+}
+
+/// In-memory screen context bound to one `PermittedCapture`.
+///
+/// Carries no `Serialize` and its `Debug` prints only target metadata and byte length, never the
+/// encoded pixels, so screen content cannot reach logs (principle 2).
+#[derive(Clone, PartialEq, Eq)]
+pub struct PermittedScreenContext {
+    permitted: crate::os::PermittedCapture,
+    media_type: ImageMediaType,
+    data_base64: String,
+}
+
+impl std::fmt::Debug for PermittedScreenContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "PermittedScreenContext {{ app_id: {:?}, {}x{}, {}, {} base64 bytes }}",
+            self.permitted.app_id,
+            self.permitted.width,
+            self.permitted.height,
+            self.media_type.as_mime(),
+            self.data_base64.len()
+        )
+    }
+}
+
+impl PermittedScreenContext {
+    pub fn new(
+        permitted: crate::os::PermittedCapture,
+        media_type: ImageMediaType,
+        data_base64: String,
+    ) -> Result<Self, ModelError> {
+        let ctx = Self {
+            permitted,
+            media_type,
+            data_base64,
+        };
+        ctx.validate()?;
+        Ok(ctx)
+    }
+
+    pub fn permitted(&self) -> &crate::os::PermittedCapture {
+        &self.permitted
+    }
+
+    pub fn media_type(&self) -> ImageMediaType {
+        self.media_type
+    }
+
+    pub fn data_base64(&self) -> &str {
+        &self.data_base64
+    }
+
+    pub fn validate(&self) -> Result<(), ModelError> {
+        if self.permitted.app_id.trim().is_empty() {
+            return Err(ModelError::InvalidRequest(
+                "Screen context must name a permitted application.".into(),
+            ));
+        }
+        if self.permitted.width == 0 || self.permitted.height == 0 {
+            return Err(ModelError::InvalidRequest(
+                "Screen context must have non-zero dimensions.".into(),
+            ));
+        }
+        if self.data_base64.is_empty() {
+            return Err(ModelError::InvalidRequest(
+                "Screen context image is empty.".into(),
+            ));
+        }
+        if self.data_base64.len() > MAX_IMAGE_BASE64_BYTES {
+            return Err(ModelError::InvalidRequest(format!(
+                "Screen context image exceeds {MAX_IMAGE_BASE64_BYTES} base64 bytes."
+            )));
+        }
+        if !self
+            .data_base64
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            return Err(ModelError::InvalidRequest(
+                "Screen context image is not valid base64.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Fails closed if the exclusion list is unloaded, unreadable, or excludes this target's app.
+    pub fn check_exclusions(
+        &self,
+        exclusions: &crate::os::capture::Exclusions,
+    ) -> Result<(), ModelError> {
+        let owner = crate::os::capture::AppIdentity {
+            app_id: self.permitted.app_id.clone(),
+            pid: 0,
+        };
+        exclusions.check(&[owner]).map_err(|e| {
+            ModelError::InvalidRequest(format!("Screen context refused by exclusions: {e:?}"))
+        })
+    }
+}
+
+/// One multimodal completion with permitted screen context (Phase 1B, #226).
+/// Same recipient confirmation, same fixed hosts, same tool-free enforcement, no silent fallback.
+#[derive(Clone, Debug)]
+pub struct MultimodalRequest {
+    pub system: String,
+    pub user: String,
+    pub screen: PermittedScreenContext,
+    pub timeout_ms: Option<u64>,
+    pub max_tokens: Option<u32>,
+}
+
+impl MultimodalRequest {
+    pub fn guide(user: impl Into<String>, screen: PermittedScreenContext) -> Self {
+        Self {
+            system: GUIDE_SYSTEM_PROMPT.into(),
+            user: user.into(),
+            screen,
+            timeout_ms: None,
+            max_tokens: Some(MAX_PLAN_OUTPUT_TOKENS),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ModelError> {
+        let text = self.user.trim();
+        if text.is_empty() {
+            return Err(ModelError::InvalidRequest("Nothing to send.".into()));
+        }
+        if text.chars().count() > MAX_PLAN_CHARS {
+            return Err(ModelError::InvalidRequest(format!(
+                "The request is longer than {MAX_PLAN_CHARS} characters."
+            )));
+        }
+        if self.system.trim().is_empty() {
+            return Err(ModelError::InvalidRequest(
+                "A system prompt is required.".into(),
+            ));
+        }
+        if self.system.contains('"') || self.system.contains('%') || self.system.contains('\n') {
+            return Err(ModelError::InvalidRequest(
+                "The system prompt must be one line without quotes or %.".into(),
+            ));
+        }
+        self.screen.validate()
+    }
+
+    pub fn timeout(&self) -> Duration {
+        Duration::from_millis(
+            self.timeout_ms
+                .unwrap_or(DEFAULT_TIMEOUT_MS)
+                .clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+        )
+    }
+
+    fn spec(&self) -> CallSpec {
+        CallSpec {
+            system: self.system.clone(),
+            user: self.user.trim().to_string(),
+            image: Some(ImageSpec {
+                media_type: self.screen.media_type,
+                data_base64: self.screen.data_base64.clone(),
+            }),
+            max_tokens: self
+                .max_tokens
+                .unwrap_or(MAX_PLAN_OUTPUT_TOKENS)
+                .clamp(16, MAX_PLAN_OUTPUT_TOKENS),
         }
     }
 }
@@ -675,6 +1016,7 @@ impl TextRequest {
         CallSpec {
             system: self.system.clone(),
             user: self.user.trim().to_string(),
+            image: None,
             max_tokens: self
                 .max_tokens
                 .unwrap_or(MAX_PLAN_OUTPUT_TOKENS)
@@ -738,6 +1080,34 @@ pub async fn complete_text(
     })
 }
 
+/// Completes one multimodal request with permitted screen context through the selected path.
+/// Sends only the permitted target's context, carries no tools, and never falls back to another
+/// path or billing source.
+pub async fn complete_multimodal(
+    edges: &Edges<'_>,
+    selection: &Selection,
+    request: &MultimodalRequest,
+    cancel: &CancelToken,
+) -> Result<TextResponse, ModelError> {
+    let recipient = recipient(selection)?;
+    check_supported(selection)?;
+    if selection.confirmed_recipient.as_deref() != Some(recipient.id.as_str()) {
+        return Err(ModelError::RecipientNotConfirmed(Box::new(recipient)));
+    }
+    request.validate()?;
+    let timeout = request.timeout();
+    let text = bounded(
+        call_path(edges, selection, &request.spec()),
+        timeout,
+        cancel,
+    )
+    .await?;
+    Ok(TextResponse {
+        text,
+        recipient: recipient.id,
+    })
+}
+
 async fn call_path(
     edges: &Edges<'_>,
     selection: &Selection,
@@ -745,6 +1115,11 @@ async fn call_path(
 ) -> Result<String, ModelError> {
     match &selection.path {
         ModelPath::SignedInCli { provider, model } => {
+            if spec.image.is_some() {
+                return Err(ModelError::Unsupported(
+                    "Signed-in CLI cannot accept in-memory screen context while tools are disabled. Choose a local vision model or your own API key.".into(),
+                ));
+            }
             let client = Client::from_provider(provider).ok_or_else(|| {
                 ModelError::InvalidSelection(format!("Unknown CLI provider: {provider}"))
             })?;
@@ -895,18 +1270,48 @@ fn json_reply(reply: &HttpReply, who: &str) -> Result<serde_json::Value, ModelEr
 // Request bodies. None of them names a tool, function or MCP server; `tool_free` checks that.
 
 fn messages(spec: &CallSpec) -> serde_json::Value {
-    serde_json::json!([
-        {"role": "system", "content": spec.system},
-        {"role": "user", "content": spec.user},
-    ])
+    match &spec.image {
+        None => serde_json::json!([
+            {"role": "system", "content": spec.system},
+            {"role": "user", "content": spec.user},
+        ]),
+        Some(img) => {
+            let data_url = format!(
+                "data:{};base64,{}",
+                img.media_type.as_mime(),
+                img.data_base64
+            );
+            serde_json::json!([
+                {"role": "system", "content": spec.system},
+                {"role": "user", "content": [
+                    {"type": "text", "text": spec.user},
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ]},
+            ])
+        }
+    }
 }
 
 fn anthropic_body_for(model: &str, spec: &CallSpec) -> serde_json::Value {
+    let user_content = match &spec.image {
+        None => serde_json::Value::String(spec.user.clone()),
+        Some(img) => serde_json::json!([
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": img.media_type.as_mime(),
+                    "data": img.data_base64,
+                }
+            },
+            {"type": "text", "text": spec.user},
+        ]),
+    };
     serde_json::json!({
         "model": model,
         "max_tokens": spec.max_tokens,
         "system": spec.system,
-        "messages": [{"role": "user", "content": spec.user}],
+        "messages": [{"role": "user", "content": user_content}],
     })
 }
 
@@ -918,6 +1323,12 @@ fn openrouter_body_for(model: &str, spec: &CallSpec) -> serde_json::Value {
         "response_format": {"type": "json_object"},
         "stream": false,
         "max_tokens": spec.max_tokens,
+        // OpenRouter must not silently retry on another upstream the user did not confirm.
+        "provider": {
+            "allow_fallbacks": false,
+            "require_parameters": true,
+            "data_collection": "deny",
+        },
     })
 }
 
@@ -941,9 +1352,20 @@ fn openai_body_for(model: &str, spec: &CallSpec, hosted: bool) -> serde_json::Va
 }
 
 fn ollama_body_for(model: &str, spec: &CallSpec) -> serde_json::Value {
+    let user_message = match &spec.image {
+        None => serde_json::json!({"role": "user", "content": spec.user}),
+        Some(img) => serde_json::json!({
+            "role": "user",
+            "content": spec.user,
+            "images": [img.data_base64],
+        }),
+    };
     serde_json::json!({
         "model": model,
-        "messages": messages(spec),
+        "messages": [
+            {"role": "system", "content": spec.system},
+            user_message,
+        ],
         "format": "json",
         "stream": false,
         "options": {"num_predict": spec.max_tokens},
@@ -1341,6 +1763,80 @@ impl Http for ReqwestHttp {
             Ok(HttpReply { status, body })
         })
     }
+
+    fn post_multipart<'a>(
+        &'a self,
+        url: &'a str,
+        headers: Vec<(&'static str, String)>,
+        parts: Vec<MultipartPart>,
+    ) -> BoxFuture<'a, Result<HttpReply, String>> {
+        Box::pin(async move {
+            if rustls::crypto::CryptoProvider::get_default().is_none() {
+                #[allow(deprecated)]
+                let _ = rustls::crypto::ring::default_provider().install_default();
+            }
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_millis(MAX_TIMEOUT_MS + 1_000))
+                .user_agent(format!("Orbiter/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let mut form = reqwest::multipart::Form::new();
+            for part in parts {
+                let mut field = reqwest::multipart::Part::bytes(part.bytes);
+                if let Some(filename) = part.filename {
+                    field = field.file_name(filename);
+                }
+                if let Some(mime) = part.mime {
+                    field = field.mime_str(&mime).map_err(|e| e.to_string())?;
+                }
+                form = form.part(part.name, field);
+            }
+            let mut req = client.post(url).multipart(form);
+            for (name, value) in headers {
+                req = req.header(name, value);
+            }
+            let resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+            let status = resp.status().as_u16();
+            let body = resp
+                .bytes()
+                .await
+                .map_err(|e| e.without_url().to_string())?
+                .to_vec();
+            Ok(HttpReply { status, body })
+        })
+    }
+
+    fn get_json<'a>(
+        &'a self,
+        url: &'a str,
+        headers: Vec<(&'static str, String)>,
+    ) -> BoxFuture<'a, Result<HttpReply, String>> {
+        Box::pin(async move {
+            if rustls::crypto::CryptoProvider::get_default().is_none() {
+                #[allow(deprecated)]
+                let _ = rustls::crypto::ring::default_provider().install_default();
+            }
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_millis(MAX_TIMEOUT_MS + 1_000))
+                .user_agent(format!("Orbiter/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let mut req = client.get(url);
+            for (name, value) in headers {
+                req = req.header(name, value);
+            }
+            let resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+            let status = resp.status().as_u16();
+            let body = resp
+                .bytes()
+                .await
+                .map_err(|e| e.without_url().to_string())?
+                .to_vec();
+            Ok(HttpReply { status, body })
+        })
+    }
 }
 
 pub struct SystemCli;
@@ -1378,6 +1874,26 @@ impl Cli for SystemCli {
 
 #[derive(Default)]
 pub struct InFlight(std::sync::Mutex<std::collections::HashMap<String, CancelToken>>);
+
+impl InFlight {
+    pub fn begin(&self, id: String, token: CancelToken) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, token);
+    }
+
+    pub fn end(&self, id: &str) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    }
+
+    /// Stop always wins: cancel every in-flight model call without waiting for it to finish.
+    pub fn cancel_all(&self) {
+        for token in self.0.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            token.cancel();
+        }
+    }
+}
 
 #[tauri::command]
 pub fn model_recipient(selection: Selection) -> Result<Recipient, ModelErrorDto> {
@@ -1441,8 +1957,20 @@ pub fn model_key_present(vendor: KeyVendor) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn model_key_delete(vendor: KeyVendor) -> Result<(), String> {
-    OsKeychain::delete(vendor).map_err(|e| format!("The OS keychain refused the delete: {e}"))
+pub fn model_key_delete(
+    vendor: KeyVendor,
+    db: tauri::State<'_, crate::Database>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    // The keychain can block on an unlock prompt. The workspace lock is taken only after
+    // the delete succeeds, so a prompt does not stall every other settings command.
+    OsKeychain::delete(vendor).map_err(|e| format!("The OS keychain refused the delete: {e}"))?;
+    {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        crate::voice_settings::clear_confirmed_recipients(&conn, vendor)?;
+    }
+    crate::voice_host::refresh_from_store(&app);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2591,5 +3119,294 @@ mod tests {
         assert!(args.iter().any(|a| a == PLAN_SYSTEM_PROMPT));
         assert!(stdin.contains("find search"));
         assert!(!args.iter().any(|a| a.contains("find search")));
+    }
+
+    fn permitted_screen() -> PermittedScreenContext {
+        PermittedScreenContext::new(
+            crate::os::PermittedCapture {
+                target: crate::os::CaptureTarget::Window(42),
+                app_id: "notepad.exe".into(),
+                origin_x: 100,
+                origin_y: 200,
+                width: 800,
+                height: 600,
+            },
+            ImageMediaType::Png,
+            "iVBORw0KGgo=".into(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn multimodal_sends_permitted_context_tool_free_across_http_paths() {
+        let guide_reply = r#"{"summary":"Point to Search","lines":["point 10 20 \"Search\""]}"#;
+
+        // Anthropic
+        let fake = Counting::with_everything();
+        *fake.http_reply.lock().unwrap() = Some((
+            200,
+            serde_json::json!({"content":[{"type":"text","text":guide_reply}]}),
+        ));
+        let req = MultimodalRequest::guide("Where is search?", permitted_screen());
+        let res = complete_multimodal(
+            &fake.edges(),
+            &own_key(KeyVendor::Anthropic),
+            &req,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.text, guide_reply);
+        assert_eq!(fake.touched(), (1, 1, 0, 0));
+        let (url, _, body) = fake.posted.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(url, "https://api.anthropic.com/v1/messages");
+        assert!(tool_free(&body));
+        assert_eq!(body["messages"][0]["content"][0]["type"], "image");
+        assert_eq!(
+            body["messages"][0]["content"][0]["source"]["media_type"],
+            "image/png"
+        );
+        assert_eq!(
+            body["messages"][0]["content"][0]["source"]["data"],
+            "iVBORw0KGgo="
+        );
+
+        // OpenAI hosted
+        let fake = Counting::with_everything();
+        *fake.http_reply.lock().unwrap() = Some((
+            200,
+            serde_json::json!({"choices":[{"message":{"content":guide_reply}}]}),
+        ));
+        let res = complete_multimodal(
+            &fake.edges(),
+            &own_key(KeyVendor::Openai),
+            &req,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.text, guide_reply);
+        let (url, _, body) = fake.posted.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(url, "https://api.openai.com/v1/chat/completions");
+        assert!(tool_free(&body));
+        assert_eq!(
+            body["messages"][1]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw0KGgo="
+        );
+
+        // OpenRouter
+        let fake = Counting::with_everything();
+        *fake.http_reply.lock().unwrap() = Some((
+            200,
+            serde_json::json!({"choices":[{"message":{"content":guide_reply}}]}),
+        ));
+        let res = complete_multimodal(
+            &fake.edges(),
+            &openrouter("anthropic/claude-3.5-sonnet"),
+            &req,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.text, guide_reply);
+        let (url, _, body) = fake.posted.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(url, "https://openrouter.ai/api/v1/chat/completions");
+        assert!(tool_free(&body));
+        assert_eq!(
+            body["messages"][1]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw0KGgo="
+        );
+
+        // Ollama local: reads no key, starts no CLI
+        let fake = Counting::with_everything();
+        *fake.http_reply.lock().unwrap() =
+            Some((200, serde_json::json!({"message":{"content":guide_reply}})));
+        let res = complete_multimodal(
+            &fake.edges(),
+            &local(LocalApi::Ollama),
+            &req,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.text, guide_reply);
+        assert_eq!(fake.touched(), (0, 1, 0, 0));
+        let (url, _, body) = fake.posted.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(url, "http://127.0.0.1:11434/api/chat");
+        assert!(tool_free(&body));
+        assert_eq!(body["messages"][1]["images"][0], "iVBORw0KGgo=");
+
+        // OpenAI-compatible local: reads no key, starts no CLI
+        let fake = Counting::with_everything();
+        *fake.http_reply.lock().unwrap() = Some((
+            200,
+            serde_json::json!({"choices":[{"message":{"content":guide_reply}}]}),
+        ));
+        let res = complete_multimodal(
+            &fake.edges(),
+            &local(LocalApi::OpenaiCompatible),
+            &req,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.text, guide_reply);
+        assert_eq!(fake.touched(), (0, 1, 0, 0));
+        let (url, _, body) = fake.posted.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(url, "http://127.0.0.1:11434/v1/chat/completions");
+        assert!(tool_free(&body));
+        assert_eq!(
+            body["messages"][1]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw0KGgo="
+        );
+    }
+
+    #[tokio::test]
+    async fn multimodal_refuses_cli_without_fallback_or_touching_keys() {
+        let fake = Counting::with_everything();
+        let req = MultimodalRequest::guide("Where is search?", permitted_screen());
+        let err = complete_multimodal(&fake.edges(), &cli(), &req, &CancelToken::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ModelError::Unsupported(_)), "{err:?}");
+        assert_eq!(fake.touched(), (0, 0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn multimodal_refuses_unconfirmed_recipient_and_invalid_screen_context() {
+        let fake = Counting::with_everything();
+        let mut unconfirmed = local(LocalApi::Ollama);
+        unconfirmed.confirmed_recipient = None;
+        let req = MultimodalRequest::guide("Where is search?", permitted_screen());
+        let err = complete_multimodal(&fake.edges(), &unconfirmed, &req, &CancelToken::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ModelError::RecipientNotConfirmed(_)));
+        assert_eq!(fake.touched(), (0, 0, 0, 0));
+
+        // Empty app_id fails closed
+        let empty_app = PermittedScreenContext::new(
+            crate::os::PermittedCapture {
+                target: crate::os::CaptureTarget::Window(42),
+                app_id: "".into(),
+                origin_x: 0,
+                origin_y: 0,
+                width: 100,
+                height: 100,
+            },
+            ImageMediaType::Png,
+            "iVBORw0KGgo=".into(),
+        );
+        assert!(matches!(empty_app, Err(ModelError::InvalidRequest(_))));
+
+        // Zero dimensions fail closed
+        let zero_dims = PermittedScreenContext::new(
+            crate::os::PermittedCapture {
+                target: crate::os::CaptureTarget::Window(42),
+                app_id: "notepad.exe".into(),
+                origin_x: 0,
+                origin_y: 0,
+                width: 0,
+                height: 100,
+            },
+            ImageMediaType::Png,
+            "iVBORw0KGgo=".into(),
+        );
+        assert!(matches!(zero_dims, Err(ModelError::InvalidRequest(_))));
+
+        // Invalid base64 fails closed
+        let bad_b64 = PermittedScreenContext::new(
+            crate::os::PermittedCapture {
+                target: crate::os::CaptureTarget::Window(42),
+                app_id: "notepad.exe".into(),
+                origin_x: 0,
+                origin_y: 0,
+                width: 100,
+                height: 100,
+            },
+            ImageMediaType::Png,
+            "not valid base64!!".into(),
+        );
+        assert!(matches!(bad_b64, Err(ModelError::InvalidRequest(_))));
+
+        // Exclusions check fails closed when unloaded or excluded
+        let screen = permitted_screen();
+        let unloaded = crate::os::capture::Exclusions::default();
+        assert!(matches!(
+            screen.check_exclusions(&unloaded),
+            Err(ModelError::InvalidRequest(_))
+        ));
+        let excluded = crate::os::capture::Exclusions::default();
+        excluded.set(["notepad.exe"]);
+        assert!(matches!(
+            screen.check_exclusions(&excluded),
+            Err(ModelError::InvalidRequest(_))
+        ));
+        let allowed = crate::os::capture::Exclusions::default();
+        allowed.set(["1password.exe"]);
+        assert!(screen.check_exclusions(&allowed).is_ok());
+    }
+
+    #[tokio::test]
+    async fn multimodal_refuses_tool_calls_in_replies() {
+        let req = MultimodalRequest::guide("Where is search?", permitted_screen());
+
+        let fake = Counting::with_everything();
+        *fake.http_reply.lock().unwrap() = Some((
+            200,
+            serde_json::json!({
+                "stop_reason": "tool_use",
+                "content": [{"type": "tool_use", "name": "bash", "input": {}}]
+            }),
+        ));
+        let err = complete_multimodal(
+            &fake.edges(),
+            &own_key(KeyVendor::Anthropic),
+            &req,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ModelError::ToolUseRefused(_)), "{err:?}");
+
+        let fake = Counting::with_everything();
+        *fake.http_reply.lock().unwrap() = Some((
+            200,
+            serde_json::json!({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {"content": null, "tool_calls": [{"id": "1"}]}
+                }]
+            }),
+        ));
+        let err = complete_multimodal(
+            &fake.edges(),
+            &own_key(KeyVendor::Openai),
+            &req,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ModelError::ToolUseRefused(_)), "{err:?}");
+    }
+
+    #[test]
+    fn permitted_screen_context_debug_prints_no_image_data() {
+        let ctx = permitted_screen();
+        assert_eq!(ctx.media_type(), ImageMediaType::Png);
+        assert_eq!(ctx.data_base64(), "iVBORw0KGgo=");
+        let dbg = format!("{ctx:?}");
+        assert!(dbg.contains("notepad.exe"), "{dbg}");
+        assert!(dbg.contains("800x600"), "{dbg}");
+        assert!(!dbg.contains("iVBORw0KGgo="), "{dbg}");
+
+        let jpeg = PermittedScreenContext::new(
+            ctx.permitted().clone(),
+            ImageMediaType::Jpeg,
+            "/9j/4AAQ".into(),
+        )
+        .unwrap();
+        assert_eq!(jpeg.media_type(), ImageMediaType::Jpeg);
+        assert_eq!(jpeg.media_type().as_mime(), "image/jpeg");
     }
 }

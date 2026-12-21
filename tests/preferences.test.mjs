@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, otherClientGuidance, pairingLine, requiredOpenIds, resyncNotice, settingsSectionOrder, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeDismissed } from '../src/preference-groups.mjs';
+import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, otherClientGuidance, pairingLine, requiredOpenIds, RESTORE_WARNING, restoreConfirm, resyncNotice, settingsSectionOrder, settingsTabKey, setupSection, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeDismissed } from '../src/preference-groups.mjs';
 import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure, withTimeout } from '../src/updates.mjs';
 
 const token = 'ab'.repeat(32);
@@ -13,25 +13,30 @@ const connection = JSON.stringify({
 }, null, 2);
 const link = { url, connection };
 
-test('preferences follow setup order: pairing, connection, providers, sync, then the rest', () => {
-  assert.deepEqual(settingsSectionOrder(), ['Connect', 'Connection', 'Providers', 'Sync', 'Appearance', 'Behavior', 'Advanced', 'About']);
-  assert.deepEqual(settingsTabs.map(tab => tab.title), ['Setup', 'Work', 'More']);
-  assert.deepEqual(settingsTabs.map(tab => tab.sections), [
-    ['pairing', 'connection'],
-    ['providers', 'sync'],
-    ['appearance', 'behavior', 'advanced', 'about'],
-  ]);
-  assert.deepEqual(defaultSettingsFocus(), { tab: 'setup', section: 'pairing' });
-  assert.deepEqual(focusSettings('pairing'), { tab: 'setup', section: 'pairing' });
+test('settings order, keyboard navigation and saved destinations', () => {
+  assert.deepEqual(settingsSectionOrder(), ['Sync', 'Providers', 'Pill & Robot', 'Voice', 'Opening Chats', 'Updates & About', 'Pair Browser', 'Agents / MCP', 'AI Models']);
+  assert.deepEqual(settingsTabs.map(tab => tab.title), ['Work', 'Preferences', 'Connect']);
+  const ids = settingsTabs.map(tab => tab.id);
+  assert.equal(settingsTabKey('work', 'ArrowLeft', ids), 'connect');
+  assert.equal(settingsTabKey('work', 'ArrowRight', ids), 'preferences');
+  assert.equal(settingsTabKey('appearance', 'ArrowUp', settingsTabs[1].sections), 'advanced');
+  assert.deepEqual(defaultSettingsFocus(), { tab: 'work', section: 'providers' });
+  assert.deepEqual(defaultSettingsFocus(setupSteps({})), { tab: 'connect', section: 'pairing' });
+  assert.deepEqual(defaultSettingsFocus(setupSteps({native:true, service:true, paired:true, chats:1})), defaultSettingsFocus());
+  assert.deepEqual(focusSettings({tab:'more'}), {tab:'preferences', section:'appearance'});
+  assert.deepEqual(focusSettings({tab:'setup'}), focusSettings('pairing'));
+  assert.deepEqual(focusSettings('about'), {tab:'preferences', section:'advanced'});
+  assert.deepEqual(setupSteps({}).map(step => setupSection(step.id)), ['pairing', 'pairing', 'sync', 'connection']);
   assert.equal(focusSettings('nope'), null);
   const providers = groups.find(group => group.id === 'providers');
   assert.deepEqual(providers.controls.map(control => control.label), ['Claude', 'ChatGPT', 'Grok', 'Gemini', 'Copilot']);
   assert.deepEqual(groups.find(group => group.id === 'pairing').controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing']);
   assert.deepEqual(groups.find(group => group.id === 'connection').controls.map(control => control.label), ['Check and repair', 'Copy connection JSON', 'Copy MCP URL']);
   assert.deepEqual(groups.find(group => group.id === 'sync').controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
-  assert.deepEqual(groups.find(group => group.id === 'advanced').controls.map(control => control.label), ['Check now']);
-  assert.deepEqual(groups.find(group => group.id === 'behavior').controls.map(control => control.label), ['Move the pill', 'Push to talk', 'Default browser', 'Provider browser', 'Type into an open chat']);
-  assert.deepEqual(groups.find(group => group.id === 'appearance').controls.map(control => control.label), ['3D robot']);
+  assert.deepEqual(groups.find(group => group.id === 'advanced').controls.map(control => control.label), ['Release channel', 'Check now']);
+  assert.deepEqual(groups.find(group => group.id === 'behavior').controls.map(control => control.label), ['Default browser', 'Provider browser', 'Type into an open chat']);
+  assert.deepEqual(groups.find(group => group.id === 'appearance').controls.map(control => control.label), ['3D robot', 'Move the pill']);
+  assert.deepEqual(groups.find(group => group.id === 'voice').controls.map(control => control.label), ['Microphone', 'Push to talk']);
   assert.equal(groups.some(group => group.controls.some(control => control.id === 'sync' || control.note === 'Coming soon')), false);
 });
 
@@ -45,7 +50,7 @@ test('the panel has no dead Sync or Show Grok control', () => {
   assert.equal(panel.includes('aria-expanded'), true);
   assert.equal(panel.includes('settingsTabKey'), true);
   assert.equal(panel.includes('title(id)'), true);
-  for (const label of ['Re-sync now', 'Check now', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill', 'Default browser', 'Provider browser', 'Default browser for ', 'Type into an open chat']) {
+  for (const label of ['Re-sync now', 'Check now', 'Release channel', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill', 'Push to talk', 'Default browser', 'Provider browser', 'Default browser for ', 'Type into an open chat', 'Microphone']) {
     assert.equal(panel.includes(label), true, label);
   }
   assert.equal(panel.includes('PILL_PLACES.map'), true);
@@ -68,6 +73,8 @@ test('sync cannot be activated, and the other controls follow the service', () =
   assert.equal(controlEnabled('resync', { ready: true }), true);
   assert.equal(controlEnabled('check-updates', { ready: true }), false);
   assert.equal(controlEnabled('check-updates', { native: true }), true);
+  assert.equal(controlEnabled('release-channel', { native: true }), true);
+  assert.equal(controlEnabled('release-channel', {}), false);
   assert.equal(controlEnabled('robot', {}), false);
   assert.equal(controlEnabled('robot', { ready: true }), true);
   assert.equal(controlEnabled('pill-place', {}), false);
@@ -202,7 +209,7 @@ test('first-run setup follows pairing and the index, and the panel shows it', ()
   assert.equal(panel.includes('settledDismissal'), true);
   assert.equal(panel.includes('check_claude_desktop'), true);
   assert.equal(panel.includes("invoke<ClaudeReport>('connect_claude_desktop')"), true);
-  assert.equal(panel.includes('does not block Orbiter'), true);
+  assert.ok(panel.indexOf('First-run checklist') < panel.indexOf('role="tablist"'));
   assert.equal(/[0-9a-fA-F]{64}/.test(panel), false);
 });
 
@@ -351,4 +358,46 @@ test('the Pair setup step names each paired browser and keeps the Install and un
 
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
   assert.match(panel, /setupSteps\(\{[^}]*paired:\s*service\?\.paired/);
+});
+
+test('Restore asks in the panel and never calls window.confirm', () => {
+  assert.deepEqual(restoreConfirm(false, 'arm'), { armed: true, open: false });
+  assert.deepEqual(restoreConfirm(true, 'confirm'), { armed: false, open: true });
+  assert.deepEqual(restoreConfirm(true, 'cancel'), { armed: false, open: false });
+  assert.deepEqual(restoreConfirm(false, 'confirm'), { armed: false, open: false });
+  assert.deepEqual(restoreConfirm(false, 'cancel'), { armed: false, open: false });
+  assert.match(RESTORE_WARNING, /replaces local data/);
+
+  let armed = false;
+  let opened = 0;
+  const choose = action => {
+    const next = restoreConfirm(armed, action);
+    armed = next.armed;
+    if (next.open) opened += 1;
+  };
+  choose('arm');
+  assert.equal(opened, 0);
+  choose('cancel');
+  assert.equal(armed, false);
+  assert.equal(opened, 0);
+  choose('confirm');
+  assert.equal(opened, 0);
+  choose('arm');
+  choose('confirm');
+  assert.equal(armed, false);
+  assert.equal(opened, 1);
+
+  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  assert.equal(/\bwindow\.confirm\s*\(/.test(panel), false);
+  assert.match(panel, /if \(next\.open\) onImport\(\)/);
+  const sync = panel.slice(panel.indexOf("id === 'sync'"), panel.indexOf("id === 'appearance'"));
+  assert.match(sync, /chooseRestore\('arm'\)/);
+  assert.match(sync, /chooseRestore\('confirm'\)/);
+  assert.match(sync, /chooseRestore\('cancel'\)/);
+  assert.match(sync, />Confirm restore</);
+  assert.match(sync, />Cancel</);
+  assert.match(sync, /\{RESTORE_WARNING\}/);
+  assert.match(sync, /event\.key !== 'Escape'/);
+  assert.match(sync, /stopPropagation\(\)/);
+  assert.match(sync, /aria-describedby="restore-warning"/);
 });

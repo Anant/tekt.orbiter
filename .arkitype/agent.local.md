@@ -81,11 +81,25 @@ verification_status:
       account `openrouter`, recipient `openrouter.ai -> provider/model`, no fallback to another
       vendor or path, tool-free bodies, timeout and cancel, rejection of `:online` variants, and
       HTTP 200 generation errors. No live OpenRouter call was made
+    - Guide mode (#226): multimodal model client extension (`complete_multimodal`,
+      `PermittedScreenContext`), in-memory BGRA-to-PNG encoding (`assist/frame_encode.rs`),
+      multimodal planner (`assist::plan_with_screen`), and Guide client (`assist/guide.rs`)
+      verified with unit and integration tests on Linux (including refusal of all 15 Freefall
+      acting verbs even if a plan bypasses the planner, fail-closed capture/exclusion checks with
+      zero model calls, tool-free HTTP bodies across Anthropic/OpenAI/OpenRouter/Ollama/local
+      OpenAI-compatible, CLI multimodal refusal without fallback, and `GuideOverlay` click-through
+      pointing + Esc-Esc dismissal). No live multimodal API or Windows WGC frame was run
   static_analysis_only:
     - the in-page scripting.executeScript fallback, which has never run in a browser here
     - the Firefox host-permission prompt
     - Pair a browser as clicked from the UI — the logic is unit-tested, the button is not
     - the project detail view, its Open project button, and the 3D robot toggle as rendered
+    - Windows screen capture (#225, 2026-12-21, cloud Linux container, no Windows machine):
+      os/windows/wgc.rs was type-checked and clippy-clean for x86_64-pc-windows-msvc only; it has
+      never taken a frame. Unobserved: a real WGC frame, the yellow capture border, the dual-GPU
+      adapter choice on a hybrid laptop, the all-zero-frame symptom it maps to GpuMismatch, and
+      Windows 10's minimized-window behaviour. The gate, exclusion and error-mapping logic is
+      unit-tested on Linux and runs in the windows-latest CI job.
     - model clients against a real model: no CLI, local model, Anthropic, OpenAI or OpenRouter
       key was called; the Claude Code flags were read from `claude --help` 2.1.353, not exercised
     - the OS keychain on macOS and Windows; only compiled on Linux

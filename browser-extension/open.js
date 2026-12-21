@@ -270,3 +270,12 @@ export async function refreshBridge(env, shell, paint) {
   ]);
   return timings;
 }
+
+// Only a confirmed insertion consumes the submitted draft. The user can keep
+// typing while the worker waits for the companion and the target tab.
+export async function sendVoiceRequest(runtime, type, port, field) {
+  const text = type === 'voice-insert' ? field.value : undefined;
+  const ok = await runtime.sendMessage({ type, port, text }).catch(() => false);
+  if (ok && type === 'voice-insert' && field.value === text) field.value = '';
+  return ok;
+}

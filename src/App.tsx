@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { Search, Plus, Folder, ArrowUpRight, Pin, Trash2, X, Settings as SettingsIcon, Command, ChevronRight, MessageSquare, ShieldCheck, Minimize2, Terminal, ArrowLeft, Bot } from 'lucide-react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, LogicalPosition, LogicalSize, PhysicalPosition, primaryMonitor } from '@tauri-apps/api/window';
@@ -9,7 +9,8 @@ import ProviderMark from './provider-mark';
 import { footprint, keptClosed, restoreAt } from './footprint.mjs';
 import { nextHome, nextSettingsFrame } from './settings-frame.mjs';
 import { RESIZE_GRIPS, resizeDirection } from './resize-grips.mjs';
-import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, pairBadgeVisible } from './pair-badge.mjs';
+import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, pairBadgeTarget, pairBadgeVisible } from './pair-badge.mjs';
+import { frameHeightAfterResize, nativeFrameHeight, panelMounted, shellHeight } from './native-frame.mjs';
 import { anchorOf, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from './placement.mjs';
 import { dismissEscape, escapeStep, filterWantsFocus, findShortcut, focusFilter, searchScopeShortcut } from './focus.mjs';
 import { allSearchOpen } from './summon-state.mjs';
@@ -21,9 +22,11 @@ import './first-run.css';
 import { defaultBrowserOptions, keptDefaultBrowser, launchStatus, openFailure, openingBrowser, withProviderBrowser } from './default-browser.mjs';
 import { sourceMap } from './source-browser.mjs';
 import BrowserMark from './browser-mark';
-import { loadData, saveData, openDestination, emptyData, sanitizeData, type Data } from './storage';
+import { loadData, saveData, openDestination, emptyData, sanitizeData, watchWorkspace, type Data } from './storage';
 import Preferences from './Preferences';
-import { APP_CHECK_MS, APP_VERSION, UPDATE_ENDPOINT, UPDATE_INTERVAL_MS, UpdateFeedError, UpdateTimeoutError, explicitUpdateFailure, extensionOffer, fetchUpdateManifest, isUpdateTimeout, timeoutMessage, updateFailure, withTimeout } from './updates.mjs';
+import { consentOf, useVoice, VoiceRig } from './VoiceChrome';
+import { watchVoiceWorkspace } from './settings/voice-preview';
+import { APP_CHECK_MS, APP_VERSION, UPDATE_INTERVAL_MS, UpdateFeedError, UpdateTimeoutError, explicitUpdateFailure, extensionOffer, fetchUpdateManifest, isUpdateTimeout, releaseChannel, timeoutMessage, updateEndpoint, updateFailure, withTimeout } from './updates.mjs';
 import type { Item } from './types';
 
 // Loaded only when the robot is on, so Three.js is never fetched or parsed when it is off.
@@ -61,11 +64,13 @@ type IndexStatus = { chats: number; projects: number; last_import: number | null
 
 export default function App() {
   const [data,setData]=useState<Data>(emptyData);
+  const voice=useVoice({consent:consentOf(data.settings),onConsent:next=>setData(current=>current.settings.microphoneConsent===next?current:{...current,settings:{...current.settings,microphoneConsent:next}})});
   const [ready,setReady]=useState(false);
   const [view,setView]=useState<View>('new');
   const [query,setQuery]=useState('');
   const [launchPrompt,setLaunchPrompt]=useState('');
   const [filter,setFilter]=useState('all');
+  const voiceProvider=useRef<string|null>(null);
   const [scope,setScope]=useState<'all'|'chat'|'project'|'bot'>('all');
   const [expanded,setExpanded]=useState(false);
   // Escape closes the panel first and leaves the pill up; the next press sets `pillHidden`.
@@ -116,6 +121,10 @@ export default function App() {
   const pairNonce=useRef(0);
   // Window sizes and layout come from src/footprint.mjs, chosen per monitor by the sizing pass.
   const [layout,setLayout]=useState<'normal'|'compact'|'tiny'>('normal');
+  // 100vh can stay at the collapsed height after setSize, which leaves the open panel as a sliver.
+  const [nativeHeight,setNativeHeight]=useState<number|null>(null);
+  const askedHeight=useRef<number|null>(null);
+  const [frameHeights,setFrameHeights]=useState({collapsed:0,open:0,settings:0});
   // Launch puts the closed window back where it was, and the closed width is per monitor, so the
   // remembered top-left only means the same robot once the first sizing pass has run.
   const sizedOnce=useRef<{done:Promise<void>;resolve:()=>void}|null>(null);
@@ -131,6 +140,7 @@ export default function App() {
   /** Entries deleted here since the last successful save; everything else in storage is kept. */
   const removedIds=useRef<string[]>([]);
   const dataRef=useRef(data); dataRef.current=data;
+  const openVoiceUrl=useRef<(url:string)=>void>(()=>{});
   const capsRef=useRef(caps); capsRef.current=caps;
   const hostOs=()=>capsRef.current?.os??(mac?'macos':/Win/i.test(navigator.platform||'')?'windows':'linux');
   const readyRef=useRef(ready); readyRef.current=ready;
@@ -187,6 +197,17 @@ export default function App() {
     target?.scrollIntoView({block:'nearest'});
   },[menu?.id,menu?.openIn]);
   useEffect(()=>{loadData().then(value=>{setData(value);setReady(true);}).catch(()=>{setLoadingError(true);setNotice('Could not read saved data. Reload to try again; saving is paused.');});},[]);
+  useEffect(()=>watchVoiceWorkspace((voice,models)=>setData(current=>{
+    if(JSON.stringify(current.settings.voice)===JSON.stringify(voice)&&JSON.stringify(current.settings.models)===JSON.stringify(models))return current;
+    return {...current,settings:{...current.settings,voice,models}};
+  })),[]);
+  useEffect(()=>{
+    if(!ready)return;
+    return watchWorkspace(change=>{
+      if(!change.settings)return;
+      setData(current=>sanitizeData({items:current.items,settings:{...current.settings,...change.settings}}));
+    });
+  },[ready]);
   useEffect(()=>{
     if(!ready) return;
     // The freshest state is saved, not the one captured when this effect was queued, so a save
@@ -256,6 +277,16 @@ export default function App() {
     setPillHidden(false);
   },[expanded]);
   const settingsOpen=expanded&&view==='settings';
+  // Paint the open height in the same turn as the expand. The sizing pass is async, and a
+  // collapsed shell height leaves the new panel as a sliver until that pass finishes.
+  useLayoutEffect(()=>{
+    if(!native)return;
+    const heights=frameHeights;
+    const target=!expanded?heights.collapsed:settingsOpen?(heights.settings||heights.open):heights.open;
+    if(!target)return;
+    askedHeight.current=target;
+    setNativeHeight(target);
+  },[expanded,settingsOpen,frameHeights]);
   useEffect(()=>{
     if(!native)return;
     // A newer pass invalidates this one. Strict mode runs the effect twice; the first must not
@@ -291,9 +322,13 @@ export default function App() {
           wasExpanded:fromExpanded,
         });
         settingsFrame.current=frame.session;
+        setFrameHeights(current=>{
+          const next={collapsed:fit.collapsed.height,open:fit.open.height,settings:(frame.size??fit.open).height};
+          return current.collapsed===next.collapsed&&current.open===next.open&&current.settings===next.settings?current:next;
+        });
         const chosen=!expanded?fit.collapsed:(frame.size??fit.open);
         const {width,height}=chosen;
-        if(!m||!area){if(!stale())await w.setSize(new LogicalSize(width,height));return;}
+        if(!m||!area){if(!stale()){const frameHeight=nativeFrameHeight(height,null);askedHeight.current=frameHeight;setNativeHeight(frameHeight);await w.setSize(new LogicalSize(width,height));}return;}
         const a=m.workArea,left=a.position.x/s,top=a.position.y/s;
         const stageHeight=fit.stage;
         const reach=(document.querySelector<HTMLElement>('.robot-button')?.offsetWidth||width)*ROBOT_REACH;
@@ -320,6 +355,9 @@ export default function App() {
         placed.current={above:next.above,shift:next.shift};
         setPlacement({...placed.current,pill:Math.max(-limit,Math.min(next.shift,limit))});
         lastSet.current={x:next.x,y:next.y};lastSize.current={w:width,h:next.height};
+        // Apply the asked height before the window finishes growing, so the panel is not laid out
+        // against the collapsed viewport.
+        if(!stale()){const frameHeight=nativeFrameHeight(next.height,null);askedHeight.current=frameHeight;setNativeHeight(frameHeight);}
         if(settled||stale())return;
         if(sized){if(!positioned)await w.setPosition(new LogicalPosition(next.x,next.y));}
         // The window manager keeps a window inside the screen by the size it last saw, so a window that
@@ -346,6 +384,18 @@ export default function App() {
       finally{if(!stale())panelOpen.current=expanded;sizedOnce.current?.resolve();}
     })();
   },[expanded,data.settings.robot,settle,settingsOpen]);
+  useEffect(()=>{
+    if(!native)return;
+    // A grip drag changes the window without a sizing pass. The shell follows the inner height,
+    // unless that height is still the collapsed viewport after an open was asked for.
+    const sync=()=>{
+      const next=frameHeightAfterResize({asked:askedHeight.current,inner:window.innerHeight,expanded:expandedRef.current});
+      if(next)setNativeHeight(next);
+    };
+    sync();
+    window.addEventListener('resize',sync);
+    return()=>window.removeEventListener('resize',sync);
+  },[]);
   useEffect(()=>{
     if(!native)return;
     // After the user drags a closed robot, re-check whether its pill still fits below it. Moves this
@@ -541,7 +591,19 @@ export default function App() {
   useEffect(()=>{
     if(!native)return;
     const subscription=listen('open-launcher',()=>{setExpanded(true);setView('find');setScope('all');setProject(null);setTimeout(()=>focusFilter(searchRef.current),60);});
-    return()=>{void subscription.then(unlisten=>unlisten());};
+    const found=listen<{query?:string;provider?:string|null}>('voice-find',event=>{
+      const provider=event.payload.provider||null;
+      voiceProvider.current=provider;
+      setQuery(event.payload.query||'');
+      setFilter(provider||'all');
+      setScope('all');setExpanded(true);setProject(null);setView('find');
+      setTimeout(()=>focusFilter(searchRef.current),60);
+    });
+    const opened=listen<{url?:string}>('voice-open',event=>{
+      const url=event.payload.url||'';
+      if(url)openVoiceUrl.current(url);
+    });
+    return()=>{void subscription.then(unlisten=>unlisten());void found.then(unlisten=>unlisten());void opened.then(unlisten=>unlisten());};
   },[]);
   useEffect(()=>{
     if(!native)return;
@@ -620,8 +682,10 @@ export default function App() {
     };
     try{
       let manifest:unknown;
+      const channel=releaseChannel(dataRef.current.settings.updateChannel,version);
+      const endpoint=updateEndpoint(channel);
       try{
-        manifest=await withTimeout(()=>fetchUpdateManifest(UPDATE_ENDPOINT,{invokeImpl:invoke,timeoutMs:APP_CHECK_MS}),APP_CHECK_MS);
+        manifest=await withTimeout(()=>fetchUpdateManifest(endpoint,{invokeImpl:invoke,timeoutMs:APP_CHECK_MS}),APP_CHECK_MS);
       }catch(error){
         report(error);
         return;
@@ -632,13 +696,15 @@ export default function App() {
       else if(link&&link!==declinedExtension.current)setExtensionNotice(link);
       else if(!link)setExtensionNotice('');
       try{
-        const {check}=await import('@tauri-apps/plugin-updater');
-        const update=await withTimeout(()=>check({timeout:APP_CHECK_MS}),APP_CHECK_MS);
+        const {Update}=await import('@tauri-apps/plugin-updater');
+        const metadata=await withTimeout(()=>invoke<{rid:number;currentVersion:string;version:string;date?:string;body?:string;rawJson:Record<string,unknown>}|null>('check_channel_update',{channel,timeoutMs:APP_CHECK_MS}),APP_CHECK_MS);
         if(updatesStopped.current)return;
         setUpdateError('');setCheckNote('');
-        if(update){
+        if(metadata){
+          const update=new Update(metadata);
           setAvailableUpdate(update.version);
           if(asked||update.version!==declinedUpdate.current)setUpdateOffer(update.version);
+          await update.close().catch(()=>{});
         }else{
           setAvailableUpdate('');setUpdateOffer('');
         }
@@ -655,7 +721,7 @@ export default function App() {
     void checkRef.current(false);
     const timer=window.setInterval(()=>void checkRef.current(false),UPDATE_INTERVAL_MS);
     return()=>{updatesStopped.current=true;window.clearInterval(timer);};
-  },[]);
+  },[data.settings.updateChannel,version]);
   useEffect(()=>{
     if(!native)return;
     void import('@tauri-apps/api/app').then(mod=>mod.getVersion()).then(value=>{if(value)setVersion(value);}).catch(()=>{});
@@ -670,10 +736,12 @@ export default function App() {
   const installUpdate=async()=>{
     setUpdating(true);setUpdateError('');
     try{
-      const {check}=await import('@tauri-apps/plugin-updater');
+      const {Update}=await import('@tauri-apps/plugin-updater');
       const {relaunch}=await import('@tauri-apps/plugin-process');
-      const update=await withTimeout(()=>check({timeout:APP_CHECK_MS}),APP_CHECK_MS);
-      if(!update){setUpdateOffer('');return;}
+      const channel=releaseChannel(dataRef.current.settings.updateChannel,version);
+      const metadata=await withTimeout(()=>invoke<{rid:number;currentVersion:string;version:string;date?:string;body?:string;rawJson:Record<string,unknown>}|null>('check_channel_update',{channel,timeoutMs:APP_CHECK_MS}),APP_CHECK_MS);
+      if(!metadata){setUpdateOffer('');return;}
+      const update=new Update(metadata);
       await update.downloadAndInstall();
       await relaunch();
     }catch(error){
@@ -735,9 +803,19 @@ export default function App() {
     const timer=window.setTimeout(()=>focusFilter(searchRef.current),0);
     return()=>window.clearTimeout(timer);
   },[expanded,view,project,modal,remove]);
+  const filterSeen=useRef(new Set<string>());
   useEffect(()=>{
-    if(filter==='all')return;
-    if(!filterApps(data.settings, data.items).some(provider=>provider.id===filter))setFilter('all');
+    const visible=new Set(filterApps(data.settings, data.items).map(provider=>provider.id));
+    if(filter!=='all'&&!visible.has(filter)){
+      // A voice search may name a provider that is off and has no rows. Keep that
+      // filter until a later deletion removes the last row that put it in the list.
+      const keepVoice=voiceProvider.current===filter&&!filterSeen.current.has(filter);
+      if(!keepVoice){
+        if(voiceProvider.current===filter)voiceProvider.current=null;
+        setFilter('all');
+      }
+    }
+    filterSeen.current=visible;
   },[filter,data.settings,data.items]);
   const openChosen=async(url:string,browser:string)=>{
     // The saved name is launched every time. Detection runs then, so a browser
@@ -780,6 +858,14 @@ export default function App() {
     if(!opened)return;
     updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
     if(decision.report)setNotice(decision.report);
+  };
+  openVoiceUrl.current=(url)=>{
+    const item=dataRef.current.items.find(row=>row.url===url);
+    void (async()=>{
+      if(await openLink(url,item?.provider||'') && item && item.type!=='project'){
+        updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
+      }
+    })();
   };
   const launchPrimed=async(provider:{id:string;url:string})=>{
     const decision=decidePrime({provider:provider.id,url:provider.url,prompt:launchPrompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
@@ -834,7 +920,7 @@ export default function App() {
   };
   const sort=chatSort(data.settings.chatSort);
   const showPair=pairBadgeVisible({known:serviceKnown,clients:service?.paired});
-  const askPair=(event:ReactMouseEvent)=>{event.preventDefault();event.stopPropagation();pairNonce.current+=1;setSettingsFocus({section:PAIR_BADGE_SECTION,nonce:pairNonce.current});navigate('settings');};
+  const askPair=(event:ReactMouseEvent)=>{event.preventDefault();event.stopPropagation();const next=pairBadgeTarget();pairNonce.current+=1;setSettingsFocus({section:next.section,nonce:pairNonce.current});setView(next.view as View);setExpanded(next.expanded);setProject(null);setFilter('all');setSettle(n=>n+1);};
   const asked=splitFindPrompt(query);
   const localResults:Item[]=searchItems(data.items,asked.query,filter,view==='find'||view==='projects'?scope:'all',sort);
   useEffect(()=>{
@@ -869,19 +955,20 @@ export default function App() {
     {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} <button type="button" className="text-button" disabled={checking||updating} onClick={()=>void (updateOffer?installUpdate():checkRef.current(true))}>Retry</button> <button type="button" className="text-button" onClick={()=>setUpdateError('')}>Dismiss</button> </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button type="button" className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button type="button" className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>{extensionNotice.startsWith('unknown/invalid')?<>Orbiter Link version is {extensionNotice}. The update feed's extensionVersion could not be read. </>:<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. </>}<button type="button" className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
     {notice&&<div className="toast" role="status"><span>{notice}{fallback&&<> <button type="button" className="text-button" onClick={()=>{void tryOpen(fallback);setNotice('');setFallback('');}}>Open web version <ArrowUpRight size={12}/></button></>}</span><button type="button" className="icon-button" aria-label="Dismiss message" onClick={()=>{setNotice('');setFallback('');}}><X size={14}/></button></div>}
   </>;
-  return <div className={`${native?`app native${layout==='normal'?'':layout==='tiny'?' compact tiny':' compact'}`:'app browser'}${data.settings.robot?'':' flat'}`}>
+  const paintedHeight=native?shellHeight({expanded,settings:settingsOpen,nativeHeight,collapsed:frameHeights.collapsed,open:frameHeights.open,settingsHeight:frameHeights.settings}):null;
+  return <div className={`${native?`app native${layout==='normal'?'':layout==='tiny'?' compact tiny':' compact'}`:'app browser'}${data.settings.robot?'':' flat'}`} style={paintedHeight?{'--native-frame-height':`${paintedHeight}px`} as CSSProperties:undefined}>
     {native&&<div className="resize-grips">{RESIZE_GRIPS.map(grip=><button key={grip.edge} type="button" className={`resize-grip edge-${grip.edge}${grip.corner?' is-corner':''}`} aria-label={grip.label} title={grip.label} onMouseDown={event=>{if(event.button!==0)return;event.preventDefault();event.stopPropagation();startResize(grip.direction);}}/>)}</div>}
     {!native&&<><header className="page-header"><a className="brand" href="#"><span className="brand-symbol">◉</span> Orbiter<span className="version">EARLY BUILD 01</span></a><span className="header-caption">Your AI workspace, within reach.</span><button className="outline-button" onClick={()=>navigate('settings')}><SettingsIcon size={15}/> Preferences</button></header><aside className="intro"><div className="eyebrow"><span/> DESKTOP COMPANION</div><h1>A small robot. <br/>A doorway to <br/><em>all your work.</em></h1><p>Start a conversation, pick up a thread,<br/>or return to your next big idea.</p><div className="intro-rule"/><div className="principles"><span><ShieldCheck size={16}/> Your accounts. Your subscriptions.</span><span><Folder size={16}/> Chats and projects, together.</span><span><Command size={16}/> One shortcut away.</span></div><div className="preview-label"><span className="status-dot"/> Interactive browser preview <small>The floating companion runs in the desktop app.</small></div></aside></>}
-    <main className={`companion ${expanded?'expanded':'collapsed'}${pillHeld?' pill-held':''}${pillHidden?' pill-hidden':''}${placement.above?' above':''}`} style={{'--shift':`${placement.shift}px`,'--pill-shift':`${placement.pill}px`} as CSSProperties} onMouseEnter={event=>{const from=event.relatedTarget;if(from instanceof Node&&event.currentTarget.contains(from))return;setPillHidden(false);}}>
-      <div className="robot-stage" data-tauri-drag-region><div className="robot-halo"/><button className="robot-button" aria-label={expanded?'Collapse companion':'Open companion'} title={native?`Click to open or close.${caps?.tray?' Double-click to hide in the tray.':''} Drag to move.`:undefined} onMouseDown={e=>{if(native&&e.button===0)drag.current={x:e.screenX,y:e.screenY,moved:false};}} onMouseMove={e=>{const d=drag.current;if(!d||d.moved||Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)<5)return;d.moved=true;void getCurrentWindow().startDragging();}} onClick={e=>{const d=drag.current;drag.current=null;if(d?.moved)return;const tray=native&&!!caps?.tray;window.clearTimeout(clickTimer.current);if(tray&&e.detail>1){void getCurrentWindow().hide();return;}if(expanded){setExpanded(false);return;}clickTimer.current=window.setTimeout(()=>setExpanded(true),tray?DOUBLE_CLICK_MS:0);}}>{data.settings.robot?<Suspense fallback={<span className="robot-glyph" aria-hidden="true">◉</span>}><Robot active={expanded}/></Suspense>:<span className="robot-glyph" aria-hidden="true">◉</span>}</button><span className="robot-caption"><span/> ORBITER / 360</span>{showPair&&<button type="button" className="pair-badge pair-badge-bot" aria-label="Pair Orbiter Link" onMouseDown={event=>event.stopPropagation()} onClick={askPair}>{PAIR_BADGE_LABEL}</button>}</div>
-      <nav className={`pill ${expanded?'open':''}`} aria-label="Companion actions">{([['new','New chat',Plus],['find','Find',Search],['projects','Projects',Folder]] as const).map(([id,label,Icon])=><button key={id} aria-label={label} className={view===id&&expanded?'selected':''} onClick={()=>view===id&&expanded&&!project?setExpanded(false):navigate(id)}><Icon size={17}/><span>{label}</span></button>)}</nav>
-      {expanded&&<section className="panel" onMouseDown={e=>{if(native&&e.button===0&&!(e.target as Element).closest('button,a,input,select,textarea,label,.result-row'))void getCurrentWindow().startDragging();}}>
+    <main className={`companion ${expanded?'expanded':'collapsed'}${pillHeld?' pill-held':''}${pillHidden?' pill-hidden':''}${placement.above?' above':''}${voice.view.phase==='idle'?'':' voice-live'}`} {...voice.attrs} style={{...voice.attrs.style,'--shift':`${placement.shift}px`,'--pill-shift':`${placement.pill}px`} as CSSProperties} onMouseEnter={event=>{const from=event.relatedTarget;if(from instanceof Node&&event.currentTarget.contains(from))return;setPillHidden(false);}}>
+      <div className="robot-stage" data-tauri-drag-region data-surface={data.settings.robot?'robot':'circle'}><div className="robot-halo"/><VoiceRig view={voice.view}/><button className="robot-button" aria-label={expanded?'Collapse companion':'Open companion'} title={native?`Click to open or close.${caps?.tray?' Double-click to hide in the tray.':''} Drag to move.`:undefined} onMouseDown={e=>{if(native&&e.button===0)drag.current={x:e.screenX,y:e.screenY,moved:false};}} onMouseMove={e=>{const d=drag.current;if(!d||d.moved||Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)<5)return;d.moved=true;void getCurrentWindow().startDragging();}} onClick={e=>{const d=drag.current;drag.current=null;if(d?.moved)return;const tray=native&&!!caps?.tray;window.clearTimeout(clickTimer.current);if(tray&&e.detail>1){void getCurrentWindow().hide();return;}if(expanded){setExpanded(false);return;}clickTimer.current=window.setTimeout(()=>setExpanded(true),tray?DOUBLE_CLICK_MS:0);}}>{data.settings.robot?<Suspense fallback={<span className="robot-glyph" aria-hidden="true">◉</span>}><Robot active={expanded} voice={voice.view} level={voice.level}/></Suspense>:<span className="robot-glyph" aria-hidden="true">◉</span>}</button><span className="robot-caption"><span/> ORBITER / 360</span>{showPair&&<button type="button" className="pair-badge pair-badge-bot" aria-label="Pair Orbiter Link" onMouseDown={event=>event.stopPropagation()} onClick={askPair}>{PAIR_BADGE_LABEL}</button>}</div>
+      <nav className={`pill ${expanded?'open':''}`} aria-label="Companion actions">{([['new','New chat',Plus],['find','Find',Search],['projects','Projects',Folder]] as const).map(([id,label,Icon])=><button key={id} aria-label={label} className={view===id&&expanded?'selected':''} onClick={()=>view===id&&expanded&&!project?setExpanded(false):navigate(id)}><Icon size={17}/><span>{label}</span></button>)}{voice.mic}{voice.voiceLine}</nav>
+      {panelMounted(expanded)&&<section className="panel" onMouseDown={e=>{if(native&&e.button===0&&!(e.target as Element).closest('button,a,input,select,textarea,label,summary,.result-row'))void getCurrentWindow().startDragging();}}>
         <div className="panel-heading"><div><div className="eyebrow">{project?'PROJECT SPACE':view==='settings'?'MAKE IT YOURS':view==='new'?'PICK YOUR NEXT CONVERSATION':'PICK UP WHERE YOU LEFT OFF'}</div><h2>{project?project.title:view==='new'?'Where shall we begin?':view==='find'?'Find your work.':view==='projects'?'Your project spaces.':'Preferences.'}</h2></div><button className="icon-button" aria-label="Collapse panel" onClick={()=>setExpanded(false)}><Minimize2 size={17}/></button></div>
         <div className="panel-body">
         {!ready&&<div className="inline-error">{loadingError?'Saved data could not be loaded. Reload before making changes.':'Loading your workspace…'}</div>}
         {project?<div className="project-detail"><button className="text-button" onClick={()=>setProject(null)}><ArrowLeft size={14}/> All projects</button><p>{project.note||'A home for related chats and coding work.'}</p>{project.folder&&<div className="folder-path"><Folder size={16}/><span>{project.folder}</span>{native&&<button className="icon-button" aria-label="Open project folder" onClick={()=>void invoke('open_folder',{folder:project.folder}).catch(()=>setNotice('Could not open this folder.'))}><ArrowUpRight size={15}/></button>}</div>}<div className="project-actions"><button className="primary-button" onClick={()=>showAdd('chat')} disabled={!ready}><Plus size={15}/> Add related chat</button>{project.url&&<button className="outline-button" onClick={()=>void openLink(project.url,project.provider)}><ArrowUpRight size={15}/> Open {isBot(project)?'bot':'project'}</button>}{['codex','claude-code'].includes(project.provider)&&<button className="outline-button" disabled={busy} onClick={()=>void launchCode(project.provider,project.folder)}><Terminal size={15}/> Open coding tool</button>}</div><div className="section-label">RELATED CHATS <span>{linked.length}</span></div><div className="results">{linked.map(item=><SavedRow item={item} source={sources[item.id]} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!linked.length&&<div className="empty compact-empty">No chats linked yet. Add a chat to keep this project together.</div>}</div></div>
-        :view==='new'?(()=>{const cue=firstRunCue(data.items.length,ready);const start=cue.paths.find(path=>path.id==='start');const bring=cue.paths.find(path=>path.id==='import');return <><p className="panel-description">Choose a tool. Continue with your own signed-in account.</p><label className="launch-prompt">Prompt for the new chat <span className="muted">(optional, not sent)</span><textarea aria-label="Prompt for the new chat" maxLength={4000} rows={3} value={launchPrompt} placeholder="Typed into the composer. Line breaks stay. You still press Enter there." onChange={event=>setLaunchPrompt(event.target.value)}/></label>{cue.ready&&<div className="first-run" role="status" aria-live="polite">{cue.empty&&start&&bring?<><p className="first-run-status"><strong>{cue.status}</strong></p><div className="first-run-paths"><button type="button" className="primary-button" title="Choose a tool below." onClick={()=>{document.querySelector('.provider-grid')?.scrollIntoView({block:'nearest'});(document.querySelector('.provider-grid .provider-launch') as HTMLButtonElement|null)?.focus();}}>{start.label}</button><button type="button" className="outline-button" title="Opens Settings, then Connect." onClick={()=>{pairNonce.current+=1;setSettingsFocus({section:bring.section,nonce:pairNonce.current});navigate('settings');}}>{bring.label}</button></div></>:<button type="button" className="text-button first-run-find" onClick={()=>navigate('find')}>{cue.findLabel}</button>}</div>}<div className="provider-grid">{shown.map(provider=><div className={`provider-card${provider.id===chosen?' is-default':''}`} key={provider.id}><button className="provider-launch" onClick={()=>void launchPrimed(provider)}><ProviderMark id={provider.id}/><span><strong>{provider.name}</strong><small>{provider.id===chosen?'Default · new conversation':'New conversation'}</small></span><ArrowUpRight size={16}/></button>{provider.kind==='code'&&<button className="local-launch" disabled={busy} onClick={()=>void launchCode(provider.id,'')}><Terminal size={12}/> {native?'Open local terminal':'Local tool · desktop app'}</button>}</div>)}</div>{cue.ready&&!cue.empty&&<div className="save-callout"><span><MessageSquare size={19}/><span><strong>Already have a conversation?</strong><small>Save its link so you can find it again.</small></span></span><button className="icon-button" aria-label="Save a chat link" disabled={!ready} onClick={()=>showAdd('chat')}><Plus size={19}/></button></div>}<div className="account-note"><ShieldCheck size={14}/> No API keys. Provider usage limits still apply.</div></>;})()
-        :view==='settings'?<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onInsertDraft={()=>setData(d=>({...d,settings:{...d.settings,insertDraft:d.settings.insertDraft!==true}}))} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} installed={installedBrowsers} installedKnown={installedKnown} onBrowser={browser=>setData(d=>{const next=keptDefaultBrowser(browser);return d.settings.defaultBrowser===next?d:{...d,settings:{...d.settings,defaultBrowser:next}};})} onProviderBrowser={(provider,browser)=>setData(d=>{const next=withProviderBrowser(d.settings.providerBrowsers,provider,browser);return JSON.stringify(next)===JSON.stringify(d.settings.providerBrowsers)?d:{...d,settings:{...d.settings,providerBrowsers:next}};})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>
+        :view==='new'?(()=>{const cue=firstRunCue(data.items.length,ready);const start=cue.paths.find(path=>path.id==='start');const bring=cue.paths.find(path=>path.id==='import');return <><p className="panel-description">Choose a tool. Continue with your own signed-in account.</p><label className="launch-prompt">Prompt for the new chat <span className="muted">(optional, not sent)</span><textarea aria-label="Prompt for the new chat" maxLength={4000} rows={3} value={launchPrompt} placeholder="Typed into the composer. Line breaks stay. You still press Enter there." onChange={event=>setLaunchPrompt(event.target.value)}/></label>{cue.ready&&<div className="first-run" role="status" aria-live="polite">{cue.empty&&start&&bring?<><p className="first-run-status"><strong>{cue.status}</strong></p><div className="first-run-paths"><button type="button" className="primary-button" title="Choose a tool below." onClick={()=>{document.querySelector('.provider-grid')?.scrollIntoView({block:'nearest'});(document.querySelector('.provider-grid .provider-launch') as HTMLButtonElement|null)?.focus();}}>{start.label}</button><button type="button" className="outline-button" title="Opens Settings, then Connect / Pair Browser." onClick={()=>{pairNonce.current+=1;setSettingsFocus({section:bring.section,nonce:pairNonce.current});navigate('settings');}}>{bring.label}</button></div></>:<button type="button" className="text-button first-run-find" onClick={()=>navigate('find')}>{cue.findLabel}</button>}</div>}<div className="provider-grid">{shown.map(provider=><div className={`provider-card${provider.id===chosen?' is-default':''}`} key={provider.id}><button className="provider-launch" onClick={()=>void launchPrimed(provider)}><ProviderMark id={provider.id}/><span><strong>{provider.name}</strong><small>{provider.id===chosen?'Default · new conversation':'New conversation'}</small></span><ArrowUpRight size={16}/></button>{provider.kind==='code'&&<button className="local-launch" disabled={busy} onClick={()=>void launchCode(provider.id,'')}><Terminal size={12}/> {native?'Open local terminal':'Local tool · desktop app'}</button>}</div>)}</div>{cue.ready&&!cue.empty&&<div className="save-callout"><span><MessageSquare size={19}/><span><strong>Already have a conversation?</strong><small>Save its link so you can find it again.</small></span></span><button className="icon-button" aria-label="Save a chat link" disabled={!ready} onClick={()=>showAdd('chat')}><Plus size={19}/></button></div>}<div className="account-note"><ShieldCheck size={14}/> No API keys. Provider usage limits still apply.</div></>;})()
+        :view==='settings'?<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onInsertDraft={()=>setData(d=>({...d,settings:{...d.settings,insertDraft:d.settings.insertDraft!==true}}))} onMicrophone={granted=>{const next=granted?'granted':'denied';setData(d=>({...d,settings:{...d.settings,microphoneConsent:next}}));if(native)void invoke('set_microphone_consent',{granted}).catch(()=>{});}} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} installed={installedBrowsers} installedKnown={installedKnown} onBrowser={browser=>setData(d=>{const next=keptDefaultBrowser(browser);return d.settings.defaultBrowser===next?d:{...d,settings:{...d.settings,defaultBrowser:next}};})} onProviderBrowser={(provider,browser)=>setData(d=>{const next=withProviderBrowser(d.settings.providerBrowsers,provider,browser);return JSON.stringify(next)===JSON.stringify(d.settings.providerBrowsers)?d:{...d,settings:{...d.settings,providerBrowsers:next}};})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onReleaseChannel={channel=>setData(d=>d.settings.updateChannel===channel?d:{...d,settings:{...d.settings,updateChannel:channel}})} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>
         :<><div className="search-box"><Search size={18}/><textarea ref={searchRef} rows={1} aria-label="Search saved chats, projects, and bots" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats, then > and a prompt':scope==='bot'?'Search bots…':'Search, then > and a prompt'} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={event=>{if(event.key==='Escape'){onEscapeRef.current(event.nativeEvent);return;}if(event.key!=='Enter'||event.shiftKey||event.altKey||event.ctrlKey||event.metaKey||event.nativeEvent.isComposing)return;event.preventDefault();if(asked.prompt&&results[0])void openItem(results[0], asked.prompt);}}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div>{asked.prompt&&<p className="prime-hint" role="status">The text after &gt; is typed into the chat, not sent. Enter uses the first result. Shift+Enter adds a line.</p>}<div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P'],['bot','Bots',mac?'⌘⇧B':'Ctrl Shift B']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="scope-switch" role="group" aria-label="Sort chats">{([['recent','Recent','Most recently updated first'],['alpha','Alphabetical','Alphabetical by title']] as const).map(([id,label,hint])=><button key={id} type="button" className={sort===id?'active':''} aria-pressed={sort===id} title={hint} onClick={()=>setData(d=>d.settings.chatSort===id?d:{...d,settings:{...d.settings,chatSort:id}})}>{label}</button>)}</div><div className="section-label">{query?'RESULTS':scope==='project'?'PROJECTS':scope==='chat'?'CHATS':scope==='bot'?'BOTS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} source={sources[item.id]} key={item.id} onOpen={item=>void openItem(item, asked.prompt)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:scope==='bot'?<Bot size={26}/>:<Search size={26}/>}</span><strong>{query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':scope==='bot'?'Room for the bots you use.':'Your work starts here.'}</strong><p>{emptyDetail(view,Boolean(query)||filter!=='all',scope)}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="panel-tail"><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div><div className="apps-section"><div className="section-label">APPS</div><div className="filters" role="group" aria-label="Apps"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{filters.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}><ProviderMark id={p.id} size={12}/>{p.name}</button>)}</div></div></div></>}
         </div>
         {hasToast&&<div className="panel-toasts">{toasts}</div>}
@@ -890,6 +977,7 @@ export default function App() {
       {!expanded&&hasToast&&<div className="toast-stack">{toasts}</div>}
       {menu&&(()=>{const item=data.items.find(entry=>entry.id===menu.id);if(!item)return null;const options=defaultBrowserOptions({paired:service?.paired??[],installed:installedBrowsers,selected:data.settings.defaultBrowser});const actions=menuActions(item,{openIn:!!menu.openIn,options,native});const box=menuBox(actions.length,window.innerHeight);return <div ref={menuPopup} className="row-menu" role="menu" style={{left:menu.x,top:menu.y,maxHeight:box.height}} onMouseDown={event=>event.stopPropagation()} onBlur={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;closeRowMenu(false);}} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeRowMenu(true);return;}if(event.key==='Tab'){event.preventDefault();const opener=menuOpener.current;closeRowMenu(false);const tabbables=[...document.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])')].filter(el=>el.tabIndex>=0&&!el.hidden);(tabNeighbor(opener,tabbables,event.shiftKey)||opener)?.focus();return;}const buttons=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];const active=buttons.indexOf(document.activeElement as HTMLButtonElement);if(event.key==='ArrowRight'&&actions[active]?.id==='open-in'){event.preventDefault();toggleOpenIn(item);return;}if(event.key==='ArrowLeft'&&menu.openIn){event.preventDefault();toggleOpenIn(item);return;}const index=nextMenuIndex(actions,active,event.key);if(index===null)return;event.preventDefault();buttons[index]?.focus({preventScroll:true});buttons[index]?.scrollIntoView({block:'nearest'});}}>{actions.map(action=><button key={action.id} type="button" role="menuitem" tabIndex={-1} disabled={!!action.disabled} title={action.title||undefined} data-choice={action.choice?'' :undefined} data-open-in={action.id==='open-in'?'' :undefined} className={action.choice?'is-choice':undefined} onClick={()=>{if(action.id==='open-in'){toggleOpenIn(item);return;}closeRowMenu(true);if(action.id==='copy-name'||action.id==='copy-link'){void writeClipboard(action.text||'').then(()=>setNotice('Copied.')).catch(()=>setNotice('Could not copy that.'));}else if(action.id==='open'){void openLink(item.url,item.provider);}else if(action.choice){void openLink(item.url,item.provider,action.browser||'');}else if(action.id==='pin'){updateItems(items=>items.map(entry=>entry.id===item.id?{...entry,pinned:!entry.pinned}:entry));}}}>{action.label}</button>)}</div>;})()}
     </main>
+    {voice.consentDialog}
     {!native&&<footer className="page-footer"><span>Built to stay out of your way.</span><span>LOCAL FIRST <span>·</span> SUBSCRIPTION FRIENDLY</span></footer>}
     <input ref={importRef} hidden type="file" accept="application/json,.json" onChange={e=>{const file=e.target.files?.[0];if(file)void importData(file);}}/>
     {modal&&<div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-header"><h2 id="modal-title">{modal==='chat'?'Save a conversation':'Create a project'}</h2><button className="icon-button" aria-label="Close dialog" onClick={()=>setModal(null)}><X size={19}/></button></div><form onSubmit={submit}><label>Name<input autoFocus required maxLength={120} value={draft.title} placeholder={modal==='chat'?'e.g. Robot camera design':'e.g. Mini bot firmware'} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><label>{modal==='project'?'Preferred tool':'Service'}<select value={draft.provider} onChange={e=>setDraft({...draft,provider:e.target.value})}>{shown.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>{modal==='chat'?<><label>Conversation link<input required type="url" value={draft.url} placeholder="https://…" onChange={e=>setDraft({...draft,url:e.target.value})}/></label><label>Project<select value={draft.projectId} onChange={e=>setDraft({...draft,projectId:e.target.value})}><option value="">No project</option>{data.items.filter(i=>i.type==='project').map(i=><option key={i.id} value={i.id}>{i.title}</option>)}</select></label></>:<label>Local folder <span className="muted">(optional)</span><div className="folder-input"><input value={draft.folder} placeholder={caps?.os==='windows'?'C:\\Projects\\my-robot':caps?.os==='macos'?'/Users/you/Projects/my-robot':'/home/you/projects/my-robot'} onChange={e=>setDraft({...draft,folder:e.target.value})}/>{native&&<button type="button" className="icon-button" aria-label="Choose folder" onClick={()=>void chooseFolder()}><Folder size={18}/></button>}</div></label>}<label>Note <span className="muted">(optional)</span><input maxLength={240} value={draft.note} placeholder="A little context for later" onChange={e=>setDraft({...draft,note:e.target.value})}/></label>{error&&<p className="inline-error" role="alert">{error}</p>}<div className="form-actions"><button type="button" className="outline-button" onClick={()=>setModal(null)}>Cancel</button><button className="primary-button" type="submit">{modal==='chat'?'Save chat':'Create project'}<ChevronRight size={15}/></button></div></form></section></div>}

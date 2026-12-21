@@ -1,0 +1,65 @@
+body {
+  margin: 0;
+  background: var(--canvas, #10171c);
+  color: #deeaed;
+  font: 15px/1.5 var(--font-body, sans-serif);
+  --accent: var(--cyan, #9be6d5);
+  --quiet: var(--muted, #8d9da6);
+}
+main { max-width: 680px; margin: 6vh 20px 12vh clamp(20px, 12vw, 180px); }
+h1 { font: 700 21px var(--font-heading, sans-serif); letter-spacing: -.04em; }
+.field {
+  position: sticky;
+  top: 8px;
+  background: var(--panel, #182126);
+  border: 1px solid #40545c;
+  border-radius: 24px;
+  overflow: hidden;
+}
+.field:focus-within { border-color: var(--accent); }
+textarea, #mirror {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 12px 20px;
+  border: none;
+  font: 16px/24px var(--font-body, sans-serif);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  scrollbar-width: none;
+}
+#mirror { position: absolute; inset: 0; pointer-events: none; }
+textarea {
+  position: relative;
+  resize: none;
+  outline: none;
+  background: transparent;
+  color: transparent;
+  caret-color: white;
+}
+textarea::placeholder, #count, small { color: var(--quiet); }
+#cue, #mirror span, a, button { color: var(--accent); }
+#cue, #report, #count, button { font-size: 13px; }
+#cue:not(:empty), #report:not(:empty) { margin-top: 10px; }
+#count { margin: 18px 0 26px; }
+article.ui-result-row { display: block; margin-bottom: 32px; overflow-wrap: anywhere; }
+.source { display: flex; align-items: center; gap: 7px; font-size: 13px; white-space: nowrap; }
+small { overflow: hidden; text-overflow: ellipsis; font-size: inherit; }
+h2 { margin: 4px 0; font: 500 21px/1.35 var(--font-heading, sans-serif); }
+a { text-decoration: none; }
+a:hover, .selected a, button:hover { text-decoration: underline; text-underline-offset: 4px; }
+article p {
+  margin: 0;
+  color: #bac9ce;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+mark { background: transparent; color: #fff; font-weight: 700; }
+button { padding: 5px 0; border: none; background: none; cursor: pointer; }
+@media (forced-colors: active) {
+  #mirror { display: none; }
+  textarea { color: CanvasText; }
+}

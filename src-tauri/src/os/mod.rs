@@ -12,6 +12,7 @@
 // The contracts land before their first caller (W7-1.x); until then only the tests use them.
 #![allow(dead_code)]
 
+pub mod capture;
 pub mod fake;
 pub mod linux;
 pub mod macos;
@@ -19,6 +20,7 @@ pub mod pcm;
 pub mod windows;
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -155,6 +157,51 @@ pub fn report() -> Capabilities {
         .unwrap_or_else(other_os)
 }
 
+/// The focused window, when this build has a reader. `None` is not a guess at the target.
+pub fn focus() -> Option<Box<dyn Focus>> {
+    windows::focus()
+        .or_else(|| linux::focus(linux::Session::current()))
+        .or_else(macos::focus)
+}
+
+/// Text insertion for this build. `None` means dictation cannot type, and it does not paste.
+pub fn text_input() -> Option<Box<dyn TextInput>> {
+    windows::text_input()
+        .or_else(|| linux::text_input(linux::Session::current()))
+        .or_else(macos::text_input)
+}
+
+/// The kill switch for this build. A platform whose adapter cannot arm still returns a switch
+/// that refuses, and stop then comes from the indicator.
+pub fn kill_switch() -> Box<dyn KillSwitch> {
+    windows::kill_switch()
+        .or_else(|| linux::kill_switch(linux::Session::current()))
+        .or_else(macos::kill_switch)
+        .unwrap_or_else(|| Box::new(UnavailableKillSwitch))
+}
+
+/// Opens no device. Used until a platform `AudioIn` lands; listening then fails with a named
+/// error instead of a silent zero.
+pub struct UnavailableAudio {
+    pub reason: AudioError,
+}
+
+impl AudioIn for UnavailableAudio {
+    fn open(&mut self) -> Result<Box<dyn AudioStream>, AudioError> {
+        Err(self.reason.clone())
+    }
+}
+
+struct UnavailableKillSwitch;
+
+impl KillSwitch for UnavailableKillSwitch {
+    fn arm(&mut self, _on_trip: Sink<KillTrip>) -> Result<(), KillSwitchError> {
+        Err(KillSwitchError::Unsupported)
+    }
+
+    fn disarm(&mut self) {}
+}
+
 fn other_os() -> Capabilities {
     let none = || {
         CapabilityStatus::unsupported(
@@ -242,6 +289,10 @@ pub struct Chord {
 
 impl Chord {
     pub fn label(&self) -> String {
+        self.label_parts().join(" + ")
+    }
+
+    pub fn label_parts(&self) -> Vec<&str> {
         let mut parts = Vec::new();
         if self.ctrl {
             parts.push("Ctrl");
@@ -256,7 +307,7 @@ impl Chord {
             parts.push("Meta");
         }
         parts.push(self.code.as_str());
-        parts.join(" + ")
+        parts
     }
 }
 
@@ -329,8 +380,9 @@ pub trait Hotkey: Send {
 // ---------------------------------------------------------------------------------------------
 // Focus
 
-/// The window text will go into, captured when dictation starts and checked again before every
-/// insertion. Deliberately carries no window title: titles hold message and document text.
+/// The window and focused control text will go into, captured when dictation starts and checked
+/// again before every insertion. Deliberately carries no window title: titles hold message and
+/// document text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FocusTarget {
     /// Bundle id on macOS, executable file name on Windows, `WM_CLASS` or app id on Linux.
@@ -338,6 +390,14 @@ pub struct FocusTarget {
     pub pid: u32,
     /// The platform's window handle, opaque outside the adapter.
     pub window: u64,
+    /// The focused control inside `window`. `0` when the platform cannot name one; a later
+    /// non-zero value that differs is still a focus move, so tabbing into a password field
+    /// cannot keep the original binding.
+    pub control: u64,
+    /// UI Automation runtime-id hash for the focused element. Browser DOM fields share one
+    /// native HWND, so this is what moves when the caret tabs to another box on the same page.
+    /// `0` only for a classic Win32 `Edit`, whose `control` HWND is identity enough.
+    pub element: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -396,12 +456,30 @@ pub enum InsertError {
     PermissionDenied,
     Unsupported,
     Backend(String),
+    /// Stop won. Insertion must not continue, and must not report success.
+    Cancelled,
+}
+
+/// Checked before every inserted unit so a stop can interrupt a long dictation (principle 9).
+pub trait CancelFlag: Send {
+    fn is_cancelled(&self) -> bool;
+}
+
+impl CancelFlag for std::sync::atomic::AtomicBool {
+    fn is_cancelled(&self) -> bool {
+        self.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// Inserts text into the focused application. Phase 1 is insertion only: there is deliberately no
 /// method for key presses, shortcuts or a send action, so none can be added without a new trait.
 pub trait TextInput: Send {
-    fn insert(&mut self, target: &FocusTarget, text: &InsertText) -> Result<(), InsertError>;
+    fn insert(
+        &mut self,
+        target: &FocusTarget,
+        text: &InsertText,
+        cancel: &dyn CancelFlag,
+    ) -> Result<(), InsertError>;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -410,32 +488,244 @@ pub trait TextInput: Send {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureTarget {
     Window(u64),
-    /// Index into the platform's monitor list.
+    /// Index into the platform's monitor list, from 0, the primary monitor first.
     Display(u32),
 }
 
 /// Tightly packed 8-bit BGRA, top row first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Lives in memory only: no `Serialize`, and `Debug` prints the size, never the pixels, so a frame
+/// that reaches a log line leaves nothing of the screen in it. Nothing writes one to disk, the
+/// workspace or sync; `os::tests::capture_frames_never_reach_disk_or_logs` holds that.
+#[derive(Clone, PartialEq, Eq)]
 pub struct CaptureFrame {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
 }
 
+impl fmt::Debug for CaptureFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "CaptureFrame {{ {}x{}, {} bytes }}",
+            self.width,
+            self.height,
+            self.bgra.len()
+        )
+    }
+}
+
+/// Every way a capture can fail. A failure is always one of these and never a frame: not an older
+/// frame, not a blank one, not the whole display in place of a window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureError {
+    /// Assist is off. Nothing reached the OS capture API, so nothing asked for permission
+    /// (principle 8: no screen-capture prompt outside Phase 1B assist).
+    AssistOff,
+    /// The target was not granted to this assist session.
+    NotPermitted,
     PermissionDenied,
+    /// The frame would show this excluded application.
     Excluded(String),
+    /// Whether the frame would show an excluded application could not be decided, so nothing was
+    /// captured.
+    ExclusionUnknown(String),
     TargetGone,
+    /// The OS capture API is not available here: Windows Graphics Capture before Windows 10 1903,
+    /// in session 0, without a display driver, or off by policy.
+    ApiUnavailable(String),
+    /// Windows 10 composes no frames for a minimized window or while the desktop is locked.
+    Background(String),
+    /// The capture ran on a GPU other than the one driving the display (hybrid, dual-GPU laptops),
+    /// or the GPU was switched or reset during it.
+    GpuMismatch(String),
+    /// No frame arrived in time, or it came back malformed.
+    NoFrame(String),
     Unsupported,
     Backend(String),
 }
 
-/// Defined now so Phase 1B has a shape to fill; no platform implements it in Phase 1A, and nothing
-/// in Phase 1A may request screen-capture permission. `screen.rs` already covers pointer
-/// placement and is unrelated.
+/// Implemented on Windows (#225) behind `capture::AssistCapture`, which is the only way to reach
+/// a platform backend: it refuses everything until the user turns assist on, captures only the
+/// targets that session was granted, and fails closed on per-app exclusions. Nothing in Phase 1A
+/// may request screen-capture permission. `screen.rs` covers pointer placement and is unrelated.
 pub trait Capture: Send {
     fn capture(&mut self, target: &CaptureTarget) -> Result<CaptureFrame, CaptureError>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Guide pointer overlay (Phase 1B)
+
+/// Proof that a capture of this target was permitted. The overlay refuses a highlight that is
+/// not tied to one of these: Guide never points at something it was not allowed to see, and
+/// never at an excluded application (principle 8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermittedCapture {
+    pub target: CaptureTarget,
+    /// Executable file name on Windows. Empty is refused: an unnamed app cannot be checked
+    /// against the exclusion list.
+    pub app_id: String,
+    /// Top-left of the captured area in screen coordinates (physical pixels on Windows).
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Screen rectangle to highlight. `width == 0 && height == 0` is a point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuideHighlight {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One Guide cue: where to point, what to say, and which capture the target came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuideCue {
+    pub highlight: GuideHighlight,
+    pub explanation: String,
+    pub capture: CaptureTarget,
+    pub app_id: String,
+}
+
+/// Longest explanation the overlay will draw. Guide is a short label, not a document.
+pub const GUIDE_EXPLANATION_MAX: usize = 200;
+/// Largest highlight edge accepted, in pixels. Anything bigger is a bad target, not a screen.
+pub const GUIDE_HIGHLIGHT_MAX: u32 = 16_384;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OverlayError {
+    InvalidTarget(&'static str),
+    /// The user excluded this application (principle 8).
+    Excluded(String),
+    /// The cue is not tied to the permitted capture Guide just took.
+    NotPermitted,
+    Unsupported,
+    Backend(String),
+}
+
+/// Shared checks every overlay runs before it draws. Fail closed: a cue that cannot be tied to
+/// the permitted capture, or whose app cannot be named, is refused.
+pub fn validate_guide_cue(
+    cue: &GuideCue,
+    permitted: &PermittedCapture,
+    excluded: &HashSet<String>,
+) -> Result<(), OverlayError> {
+    if permitted.app_id.is_empty() || cue.app_id.is_empty() {
+        return Err(OverlayError::InvalidTarget(
+            "a Guide target must name the application it came from",
+        ));
+    }
+    if permitted.width == 0 || permitted.height == 0 {
+        return Err(OverlayError::InvalidTarget(
+            "the permitted capture has no size",
+        ));
+    }
+    if cue.capture != permitted.target || cue.app_id != permitted.app_id {
+        return Err(OverlayError::NotPermitted);
+    }
+    if excluded.contains(&cue.app_id) {
+        return Err(OverlayError::Excluded(cue.app_id.clone()));
+    }
+    let explanation = cue.explanation.trim();
+    if explanation.is_empty() {
+        return Err(OverlayError::InvalidTarget("the explanation is empty"));
+    }
+    if explanation.chars().count() > GUIDE_EXPLANATION_MAX {
+        return Err(OverlayError::InvalidTarget(
+            "the explanation is longer than a short label",
+        ));
+    }
+    if explanation.chars().any(|c| c.is_control()) {
+        return Err(OverlayError::InvalidTarget(
+            "the explanation contains a control character",
+        ));
+    }
+    let h = cue.highlight;
+    if (h.width == 0) != (h.height == 0) {
+        return Err(OverlayError::InvalidTarget(
+            "a highlight is a rectangle or a point, not a line",
+        ));
+    }
+    if h.width > GUIDE_HIGHLIGHT_MAX || h.height > GUIDE_HIGHLIGHT_MAX {
+        return Err(OverlayError::InvalidTarget(
+            "the highlight is larger than a screen",
+        ));
+    }
+    if !highlight_overlaps_capture(&h, permitted) {
+        return Err(OverlayError::InvalidTarget(
+            "the highlight is outside the permitted capture",
+        ));
+    }
+    Ok(())
+}
+
+fn highlight_overlaps_capture(h: &GuideHighlight, p: &PermittedCapture) -> bool {
+    let (hx, hy, hw, hh) = if h.width == 0 && h.height == 0 {
+        (h.x, h.y, 1, 1)
+    } else {
+        match (i32::try_from(h.width), i32::try_from(h.height)) {
+            (Ok(w), Ok(hgt)) => (h.x, h.y, w, hgt),
+            _ => return false,
+        }
+    };
+    let right = p.origin_x.saturating_add(p.width as i32);
+    let bottom = p.origin_y.saturating_add(p.height as i32);
+    hx < right
+        && hy < bottom
+        && hx.saturating_add(hw) > p.origin_x
+        && hy.saturating_add(hh) > p.origin_y
+}
+
+/// Click-through highlight for Guide mode. Show and hide only: there is no method that clicks,
+/// types or captures, so none can be added without a new trait. The overlay is created when
+/// Guide first shows a cue, never at process start.
+pub trait GuideOverlay: Send {
+    fn set_excluded(&mut self, apps: &[String]);
+    fn show(&mut self, cue: &GuideCue, permitted: &PermittedCapture) -> Result<(), OverlayError>;
+    fn hide(&mut self);
+    fn is_visible(&self) -> bool;
+    /// Always true: the overlay never takes clicks or keys from the app underneath.
+    fn is_click_through(&self) -> bool;
+    /// True once a native window exists. False until the first successful `show`.
+    fn native_window_created(&self) -> bool;
+    /// Arms `kill` so Esc-Esc hides the overlay immediately. The hook still forwards every key.
+    fn dismiss_on_kill_switch(&mut self, kill: &mut dyn KillSwitch) -> Result<(), KillSwitchError>;
+}
+
+/// The overlay for the OS this binary was built for. Off Windows this is a stub that refuses
+/// `show` with `Unsupported`; Linux and macOS overlays are later issues.
+pub fn guide_overlay() -> Box<dyn GuideOverlay> {
+    windows::guide_overlay()
+        .or_else(linux::guide_overlay)
+        .or_else(macos::guide_overlay)
+        .unwrap_or_else(|| Box::new(UnsupportedGuideOverlay))
+}
+
+/// Stand-in used off Windows, and in tests that only need the refusal.
+pub struct UnsupportedGuideOverlay;
+
+impl GuideOverlay for UnsupportedGuideOverlay {
+    fn set_excluded(&mut self, _apps: &[String]) {}
+    fn show(&mut self, _cue: &GuideCue, _permitted: &PermittedCapture) -> Result<(), OverlayError> {
+        Err(OverlayError::Unsupported)
+    }
+    fn hide(&mut self) {}
+    fn is_visible(&self) -> bool {
+        false
+    }
+    fn is_click_through(&self) -> bool {
+        true
+    }
+    fn native_window_created(&self) -> bool {
+        false
+    }
+    fn dismiss_on_kill_switch(&mut self, kill: &mut dyn KillSwitch) -> Result<(), KillSwitchError> {
+        kill.arm(Arc::new(|_| {}))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -563,6 +853,7 @@ display_via_debug!(
     FocusError,
     InsertError,
     CaptureError,
+    OverlayError,
     KillSwitchError
 );
 
@@ -635,6 +926,132 @@ mod tests {
         assert_eq!(run(&seq), vec![100, 300]);
     }
 
+    fn permitted(app: &str) -> PermittedCapture {
+        PermittedCapture {
+            target: CaptureTarget::Window(1),
+            app_id: app.into(),
+            origin_x: 100,
+            origin_y: 80,
+            width: 400,
+            height: 300,
+        }
+    }
+
+    fn cue(app: &str, x: i32, y: i32, w: u32, h: u32, explanation: &str) -> GuideCue {
+        GuideCue {
+            highlight: GuideHighlight {
+                x,
+                y,
+                width: w,
+                height: h,
+            },
+            explanation: explanation.into(),
+            capture: CaptureTarget::Window(1),
+            app_id: app.into(),
+        }
+    }
+
+    #[test]
+    fn a_valid_guide_cue_is_accepted() {
+        let excluded = HashSet::new();
+        assert_eq!(
+            validate_guide_cue(
+                &cue("code.exe", 120, 90, 40, 20, "Click Save"),
+                &permitted("code.exe"),
+                &excluded
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_guide_cue(
+                &cue("code.exe", 150, 110, 0, 0, "This button"),
+                &permitted("code.exe"),
+                &excluded
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_guide_cue_must_be_tied_to_the_permitted_capture() {
+        let excluded = HashSet::new();
+        let mut other = cue("code.exe", 120, 90, 40, 20, "Save");
+        other.capture = CaptureTarget::Window(2);
+        assert_eq!(
+            validate_guide_cue(&other, &permitted("code.exe"), &excluded),
+            Err(OverlayError::NotPermitted)
+        );
+        assert_eq!(
+            validate_guide_cue(
+                &cue("notepad.exe", 120, 90, 40, 20, "Save"),
+                &permitted("code.exe"),
+                &excluded
+            ),
+            Err(OverlayError::NotPermitted)
+        );
+    }
+
+    #[test]
+    fn an_excluded_app_is_never_highlighted() {
+        let mut excluded = HashSet::new();
+        excluded.insert("1password.exe".into());
+        assert_eq!(
+            validate_guide_cue(
+                &cue("1password.exe", 120, 90, 40, 20, "Vault"),
+                &permitted("1password.exe"),
+                &excluded
+            ),
+            Err(OverlayError::Excluded("1password.exe".into()))
+        );
+    }
+
+    #[test]
+    fn an_unnamed_or_empty_or_off_capture_target_is_refused() {
+        let excluded = HashSet::new();
+        let mut unnamed = permitted("code.exe");
+        unnamed.app_id.clear();
+        assert!(matches!(
+            validate_guide_cue(
+                &cue("code.exe", 120, 90, 40, 20, "Save"),
+                &unnamed,
+                &excluded
+            ),
+            Err(OverlayError::InvalidTarget(_))
+        ));
+        assert!(matches!(
+            validate_guide_cue(
+                &cue("code.exe", 120, 90, 40, 20, "   "),
+                &permitted("code.exe"),
+                &excluded
+            ),
+            Err(OverlayError::InvalidTarget(_))
+        ));
+        assert!(matches!(
+            validate_guide_cue(
+                &cue("code.exe", 120, 90, 40, 20, "line\nbreak"),
+                &permitted("code.exe"),
+                &excluded
+            ),
+            Err(OverlayError::InvalidTarget(_))
+        ));
+        assert!(matches!(
+            validate_guide_cue(
+                &cue("code.exe", 0, 0, 40, 20, "Save"),
+                &permitted("code.exe"),
+                &excluded
+            ),
+            Err(OverlayError::InvalidTarget(_))
+        ));
+        assert!(matches!(
+            validate_guide_cue(
+                &cue("code.exe", 120, 90, 40, 0, "Save"),
+                &permitted("code.exe"),
+                &excluded
+            ),
+            Err(OverlayError::InvalidTarget(_))
+        ));
+    }
+
     #[test]
     fn a_held_key_yields_one_press_and_one_release() {
         let mut gate = EdgeGate::default();
@@ -688,13 +1105,32 @@ mod tests {
                     caps.os
                 );
             }
-            assert_eq!(
-                caps.capture.state,
-                CapabilityState::Unsupported,
-                "{}: capture is 1B",
+            // Phase 1A reports capture without probing it, so nothing can claim it works.
+            assert!(
+                matches!(
+                    caps.capture.state,
+                    CapabilityState::Unsupported | CapabilityState::Unknown
+                ),
+                "{}: capture is 1B and never probed by the report",
                 caps.os
             );
         }
+    }
+
+    #[test]
+    fn the_overlay_is_not_created_until_guide_asks() {
+        let overlay = guide_overlay();
+        assert!(!overlay.native_window_created());
+        assert!(!overlay.is_visible());
+        assert!(overlay.is_click_through());
+        let main = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs"),
+        )
+        .unwrap();
+        assert!(
+            !main.contains("guide_overlay") && !main.contains("GuideOverlay"),
+            "startup must not create the Guide overlay"
+        );
     }
 
     #[test]
@@ -708,7 +1144,53 @@ mod tests {
         let caps = report();
         assert_eq!(caps.os, std::env::consts::OS);
         let json = serde_json::to_value(&caps).unwrap();
-        assert_eq!(json["capture"]["state"], "unsupported");
+        assert_ne!(json["capture"]["state"], "available");
+    }
+
+    /// Frames stay in memory (#225): outside `os/`, no file that names a frame may also touch the
+    /// filesystem, serialize, or print; inside `os/`, the files that make frames do none of it.
+    #[test]
+    fn capture_frames_never_reach_disk_or_logs() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src.clone()];
+        let mut checked = 0;
+        while let Some(p) = stack.pop() {
+            if p.is_dir() {
+                stack.extend(std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            if p.extension().is_none_or(|e| e != "rs") || p.ends_with("os/mod.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap();
+            let code = text.split("#[cfg(test)]").next().unwrap();
+            if !code.contains("CaptureFrame") {
+                continue;
+            }
+            checked += 1;
+            for bad in [
+                "std::fs",
+                "File::",
+                "OpenOptions",
+                "Serialize",
+                "serde_json",
+                "println!",
+                "eprintln!",
+                "dbg!",
+                "log::",
+                "tauri",
+            ] {
+                assert!(
+                    !code.contains(bad),
+                    "{} names CaptureFrame and {bad}",
+                    p.display()
+                );
+            }
+        }
+        assert!(
+            checked >= 3,
+            "expected the capture files to be scanned, saw {checked}"
+        );
     }
 
     fn assert_audio_in_contract(audio: &mut dyn AudioIn) {
@@ -748,6 +1230,7 @@ mod tests {
                 HotkeyError::Unsupported
                 | HotkeyError::PermissionDenied
                 | HotkeyError::Conflict
+                | HotkeyError::Reserved { .. }
                 | HotkeyError::Invalid(_)
                 | HotkeyError::Backend(_),
             ) => {}
@@ -759,16 +1242,20 @@ mod tests {
             app_id: "orbiter-test".into(),
             pid: 0,
             window: 0,
+            control: 0,
+            element: 0,
         };
         let text = InsertText::new("hello").unwrap();
-        match ti.insert(&target, &text) {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        match ti.insert(&target, &text, &cancel) {
             Ok(())
             | Err(
                 InsertError::Unsupported
                 | InsertError::PermissionDenied
                 | InsertError::FocusMoved
                 | InsertError::Refused(_)
-                | InsertError::Backend(_),
+                | InsertError::Backend(_)
+                | InsertError::Cancelled,
             ) => {}
             Err(other) => panic!("unexpected insert error for valid InsertText: {other:?}"),
         }
@@ -878,7 +1365,7 @@ mod tests {
                 assert!(!text.contains(bad), "{} has {bad}", path.display());
             }
         }
-        let shared = ["mod.rs", "fake.rs", "pcm.rs"].map(|f| src.join("os").join(f));
+        let shared = ["mod.rs", "fake.rs", "capture.rs", "pcm.rs"].map(|f| src.join("os").join(f));
         for path in shared
             .iter()
             .chain(std::iter::once(&src.join("session.rs")))
