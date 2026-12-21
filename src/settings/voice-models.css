@@ -1,0 +1,24 @@
+.vm { font-size: 12px; line-height: 1.5; }
+.vm .setting.vm-picker, .vm details.setting { display: block; }
+.vm summary { cursor: pointer; font-weight: 500; }
+.vm summary span { float: right; color: var(--cyan); }
+.vm .vm-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vm details .vm-line, .vm .vm-line + .vm-line, .vm p { margin-top: 12px; }
+.vm .vm-vendor + .vm-vendor { border-top: 1px solid var(--line); margin-top: 14px; }
+.vm select, .vm input[type=text], .vm input[type=password] {
+  min-width: 0; max-width: 60%; color: #d7e6e3; background: #10171c;
+  border: 1px solid #ffffff24; border-radius: 7px; padding: 7px; font-size: 11px;
+}
+.vm input[type=text], .vm input[type=password] { flex: 1; user-select: text; }
+.vm input, .vm progress { accent-color: var(--cyan); }
+.vm progress { display: block; width: 100%; margin-top: 6px; }
+.vm .outline-button, .vm .primary-button { padding: 6px 10px; font-size: 11px; }
+.vm .vm-route, .vm small button, .vm [role=status] { color: var(--cyan); font-size: 11px; }
+.vm small button { padding: 0; text-decoration: underline; }
+.vm button:disabled { cursor: not-allowed; }
+.vm dialog { color: inherit; }
+.vm dialog::backdrop { background: #070e14ba; }
+.vm .vm-vendor > div { margin-top: 8px; }
+.vm .setting.vm-debug { display: block; }
+.vm .vm-debug > div { background: #10171c; padding: 10px; border-radius: 7px; overflow-wrap: anywhere; }
+.vm .vm-debug pre { max-height: 180px; overflow: auto; white-space: pre-wrap; user-select: text; font-size: 11px; }

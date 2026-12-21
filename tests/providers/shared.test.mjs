@@ -1,3 +1,4 @@
+import { MARKS as sharedMarks } from '../../browser-extension/providers/marks.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -51,10 +52,9 @@ test('an app that is off is not scanned, and a missing choice scans every app', 
 });
 
 test('provider marks and the unindexed line stay in step with the desktop', () => {
-  const desktop = readFileSync(new URL('../../src/provider-mark.tsx', import.meta.url), 'utf8');
+  assert.equal(MARKS, sharedMarks);
   for (const provider of NEW_CHATS) assert.equal(typeof MARKS[provider.id], 'string');
   assert.equal(typeof MARKS['grok-bot'], 'string');
-  for (const path of Object.values(MARKS)) assert.ok(desktop.includes(path), path);
   assert.doesNotMatch(NOT_INDEXED, /Grok bots/);
   assert.match(NOT_INDEXED, /Project Coordinator/);
   assert.doesNotMatch(NOT_INDEXED, /Claude bots/);

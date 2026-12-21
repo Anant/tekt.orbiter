@@ -110,13 +110,40 @@ commands:
   model_key_set:    { args: { vendor, key }, behaviour: "store the user's own key in the OS keychain only; never returned" }
   model_key_present: { args: { vendor }, returns: bool }
   model_key_delete: { args: { vendor } }
+  voice_settings_get: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 returns VoiceSettings." }
+  voice_settings_save: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 persists VoiceSettings." }
+  voice_consent_set: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 records voice consent." }
+  model_list: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 lists model paths and key presence." }
+  model_test: { returns: "{ code: unsupported, message }", purpose: "L0 stub. One short request on the chosen path; never a fallback." }
+  disclosure_lines: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 returns disclosure::lines()." }
+  stt_models: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C2 lists src-tauri/stt-models.json." }
+  stt_model_download: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Download only after explicit consent." }
+  stt_model_cancel: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Cancel an in-flight model download." }
+  stt_model_remove: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Remove a downloaded local model." }
   voice_status:     { returns: "consent, listening, phase, kill_switch, snapshot", purpose: "what the voice session is doing" }
   voice_stop:       { behaviour: "cancels every worker of the live session and returns at once. Does not wait on STT, search or a model." }
   set_microphone_consent: { args: { granted }, behaviour: "records the user's microphone consent. The mic stays closed until granted. Turning it off stops any live session." }
   voice_ptt:        { args: { pressed }, behaviour: "push-to-talk. Refused until microphone consent is granted. A missing adapter is a named error." }
 
-# Phase 1A local STT choice for #216 (pending integration behind voice::Transcriber)
-# See research/local-stt.md for whisper-rs, model consent and cancellation.
+# Phase 1A local STT for #216: sherpa-onnx behind cargo feature stt-local.
+# Rahul's lock supersedes the earlier whisper-rs pick from #272.
+# voice::Transcriber (&[i16]) stays the only STT trait. select_transcriber returns
+# exactly the saved engine: none, SherpaStt for an installed local model, or
+# OpenAiStt with the keychain key and a confirmed recipient. A missing model,
+# a build without stt-local, a missing key, or an unconfirmed recipient fails
+# loudly. No silent fallback between engines.
+# Hosted STT is OpenAI gpt-transcribe with the user's own key only.
+# See research/local-stt.md.
+
+voice_settings_contract:
+  defaults: "enabled false, engine none, intent none, guide none. Zero model calls on a fresh install."
+  voice: "{ enabled, consent: { version, at } | null, dictation, guide, stt: { engine: none|local|openai, local_model, language, confirmed_recipient } }"
+  models: "{ intent: Selection | null, guide: Selection | null } using model_clients::Selection as-is"
+  keys: "OS keychain service orbiter.model-key. *_API_KEY environment variables are never read."
+  fallback: "none. A missing engine, provider, or key stops and says so."
+  openrouter: "provider.allow_fallbacks false, require_parameters true, data_collection deny"
+  disclosure: "src-tauri/src/disclosure.rs writes every <what> → <where> line. L0 lines() is empty."
+  local_models: "moonshine-tiny-en default English; parakeet-tdt-0.6b larger/multilingual. Downloaded only on consent. url and sha256 pinned in Lane C2."
 
 voice_intent_routing:
   default: grammar only; zero model calls

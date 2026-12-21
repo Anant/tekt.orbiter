@@ -24,8 +24,9 @@ dunce = "1"
 tiny_http = { version = "0.12", default-features = false }
 tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.4.0"
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "multipart", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+ring = "0.17"
 tokio = { version = "1", features = ["process", "time", "sync", "macros", "io-util", "rt"] }
 # Each answer-only CLI turn runs in an empty throwaway directory (#224).
 tempfile = "3"
@@ -37,6 +38,19 @@ freefall-lines = { path = "vendor/freefall/lines" }
 # In-memory PNG encoding for Phase 1B multimodal Guide context (#226); already in Cargo.lock.
 png = "0.18"
 base64 = "0.22"
+# Local STT model archives (#210, #216): hash, then unpack tar.bz2 after consent.
+sha2 = "0.10"
+tar = "0.4"
+bzip2 = "0.5"
+# Prebuilt static sherpa-onnx 2.0.4. `stt-local` links it; `--no-default-features`
+# leaves it out. libbz2-rs-sys keeps the `bzip2-1.0.6` licence, allowed in deny.toml.
+sherpa-onnx = { version = "2.0.4", optional = true }
+# OS microphone capture (#214). Linux links ALSA, so that job needs libasound2-dev.
+cpal = "0.18"
+
+[features]
+default = ["stt-local"]
+stt-local = ["dep:sherpa-onnx"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
@@ -44,11 +58,6 @@ x11rb = { version = "0.13", default-features = false, features = ["xtest", "reco
 
 [dev-dependencies]
 semver = "1"
-
-# WASAPI microphone capture (#214). Windows only: on Linux cpal would pull in ALSA headers the
-# other adapters do not need yet.
-[target.'cfg(target_os = "windows")'.dependencies]
-cpal = "0.18"
 
 # Microsoft's projection of the Windows API, pinned to the version tauri already locks.
 # Capture (#225) and dictation insert (#218) share this crate; only the features each path uses.

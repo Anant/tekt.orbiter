@@ -7,9 +7,70 @@ import { keptDefaultBrowser, keptProviderBrowsers } from './default-browser.mjs'
 import { keptConsent } from './voice-ui.mjs';
 import { keptReleaseChannel } from './updates.mjs';
 import { PORTS, canonical, previewCaption, sourceCaption, stickBackend, watchChanges } from './workspace.mjs';
+import type { ModelSettings, Selection, SttEngine, VoiceSettings } from './settings/voice-contract';
 export type Data = { items: Item[]; settings: Settings };
 const fresh = appSettings(undefined);
-export const emptyData: Data = { items: [], settings: { grok: fresh.grok, compact: false, robot: true, insertDraft: false, microphoneConsent: 'unset', apps: fresh.apps, defaultApp: '', pillPlace: 'cursor', chatSort: 'recent', defaultBrowser: '', providerBrowsers: {} } };
+const defaultVoice = (): VoiceSettings => ({ enabled: false, consent: null, dictation: false, guide: false, stt: { engine: 'none', local_model: 'moonshine-tiny-en', language: 'en', confirmed_recipient: null } });
+const defaultModels = (): ModelSettings => ({ intent: null, guide: null });
+export const emptyData: Data = { items: [], settings: { grok: fresh.grok, compact: false, robot: true, insertDraft: false, microphoneConsent: 'unset', apps: fresh.apps, defaultApp: '', pillPlace: 'cursor', chatSort: 'recent', defaultBrowser: '', providerBrowsers: {}, voice: defaultVoice(), models: defaultModels() } };
+function keptText(raw: unknown, max: number): string | null {
+  if (typeof raw !== 'string') return null;
+  const text = raw.trim();
+  if (!text || text.length > max) return null;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) < 32) return null;
+  return text;
+}
+function keptVoice(raw: unknown): VoiceSettings {
+  const next = defaultVoice();
+  if (!raw || typeof raw !== 'object') return next;
+  const value = raw as Record<string, unknown>;
+  next.enabled = value.enabled === true;
+  next.dictation = value.dictation === true;
+  next.guide = value.guide === true;
+  const consent = value.consent && typeof value.consent === 'object' ? value.consent as Record<string, unknown> : null;
+  if (consent && Number.isInteger(consent.version) && (consent.version as number) > 0 && (consent.version as number) <= 0xffff_ffff && Number.isInteger(consent.at) && (consent.at as number) > 0) next.consent = { version: consent.version as number, at: consent.at as number };
+  const stt = value.stt && typeof value.stt === 'object' ? value.stt as Record<string, unknown> : null;
+  if (stt) {
+    next.stt.engine = (['none', 'local', 'openai'] as SttEngine[]).includes(stt.engine as SttEngine) ? stt.engine as SttEngine : 'none';
+    next.stt.local_model = stt.local_model === 'parakeet-tdt-0.6b' ? 'parakeet-tdt-0.6b' : 'moonshine-tiny-en';
+    const language = keptText(stt.language, 16);
+    if (language && /^[A-Za-z0-9_-]+$/.test(language)) next.stt.language = language;
+    next.stt.confirmed_recipient = keptText(stt.confirmed_recipient, 200);
+  }
+  return next;
+}
+function keptSelection(raw: unknown): Selection | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const path = value.path && typeof value.path === 'object' ? value.path as Record<string, unknown> : null;
+  const billing = value.billing;
+  if (!path || (billing !== 'subscription' && billing !== 'local' && billing !== 'own_api_key')) return null;
+  if (path.kind === 'signed_in_cli' && billing === 'subscription' && typeof path.provider === 'string' && path.provider) {
+    if (path.model != null && path.model !== '') {
+      if (typeof path.model !== 'string' || !path.model.length || path.model.length > 100 || path.model.startsWith('-') || !/^[A-Za-z0-9._:/@-]+$/.test(path.model)) return null;
+      return { path: { kind: 'signed_in_cli', provider: path.provider, model: path.model }, billing, confirmed_recipient: keptText(value.confirmed_recipient, 200) };
+    }
+    return { path: { kind: 'signed_in_cli', provider: path.provider }, billing, confirmed_recipient: keptText(value.confirmed_recipient, 200) };
+  }
+  if (path.kind === 'own_key' && billing === 'own_api_key' && (path.vendor === 'anthropic' || path.vendor === 'openai' || path.vendor === 'openrouter') && typeof path.model === 'string') {
+    return { path: { kind: 'own_key', vendor: path.vendor, model: path.model }, billing, confirmed_recipient: keptText(value.confirmed_recipient, 200) };
+  }
+  if (path.kind === 'local_model' && billing === 'local' && (path.api === 'ollama' || path.api === 'openai_compatible') && typeof path.endpoint === 'string' && typeof path.model === 'string') {
+    try {
+      const url = new URL(path.endpoint);
+      const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      if ((url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password && (host === 'localhost' || host === '127.0.0.1' || host === '::1')) {
+        return { path: { kind: 'local_model', endpoint: path.endpoint, api: path.api, model: path.model }, billing, confirmed_recipient: keptText(value.confirmed_recipient, 200) };
+      }
+    } catch { /* A local model that is not on this computer is dropped, never rewritten. */ }
+  }
+  return null;
+}
+function keptModels(raw: unknown): ModelSettings {
+  if (!raw || typeof raw !== 'object') return defaultModels();
+  const value = raw as Record<string, unknown>;
+  return { intent: keptSelection(value.intent), guide: keptSelection(value.guide) };
+}
 export function sanitizeData(raw: unknown): Data {
   if (!raw || typeof raw !== 'object') return emptyData;
   const data = raw as Partial<Data>;
@@ -27,7 +88,7 @@ export function sanitizeData(raw: unknown): Data {
   const choice = appSettings(data.settings);
   const place = pillPlace(data.settings?.pillPlace) as PillPlace;
   const updateChannel = keptReleaseChannel(data.settings?.updateChannel);
-  return { items, settings: { grok: choice.grok, compact: data.settings?.compact === true, robot: data.settings?.robot !== false, insertDraft: data.settings?.insertDraft === true, microphoneConsent: keptConsent(data.settings?.microphoneConsent), apps: choice.apps, defaultApp: choice.defaultApp, pillPlace: place, chatSort: chatSort(data.settings?.chatSort), defaultBrowser: keptDefaultBrowser(data.settings?.defaultBrowser), providerBrowsers: keptProviderBrowsers(data.settings?.providerBrowsers), ...(updateChannel ? { updateChannel } : {}), ...(Number.isFinite(windowX) && Number.isFinite(windowY) ? { windowX, windowY } : {}), ...(Number.isFinite(windowPhysicalX) && Number.isFinite(windowPhysicalY) ? { windowPhysicalX, windowPhysicalY } : {}) } };
+  return { items, settings: { grok: choice.grok, compact: data.settings?.compact === true, robot: data.settings?.robot !== false, insertDraft: data.settings?.insertDraft === true, microphoneConsent: keptConsent(data.settings?.microphoneConsent), apps: choice.apps, defaultApp: choice.defaultApp, pillPlace: place, chatSort: chatSort(data.settings?.chatSort), defaultBrowser: keptDefaultBrowser(data.settings?.defaultBrowser), providerBrowsers: keptProviderBrowsers(data.settings?.providerBrowsers), voice: keptVoice(data.settings?.voice), models: keptModels(data.settings?.models), ...(updateChannel ? { updateChannel } : {}), ...(Number.isFinite(windowX) && Number.isFinite(windowY) ? { windowX, windowY } : {}), ...(Number.isFinite(windowPhysicalX) && Number.isFinite(windowPhysicalY) ? { windowPhysicalX, windowPhysicalY } : {}) } };
 }
 
 /** Where this page reads and writes. Chosen once; a later save does not switch stores. */

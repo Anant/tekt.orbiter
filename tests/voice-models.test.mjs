@@ -1,0 +1,224 @@
+import assert from 'node:assert/strict';
+import test, { after } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
+
+const server = await createServer({
+  configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+  optimizeDeps: { noDiscovery: true }, esbuild: { jsx: 'automatic' },
+});
+after(() => server.close());
+const load = name => server.ssrLoadModule('/src/settings/' + name);
+const { default: Voice } = await load('VoiceSection.tsx');
+const { default: Models, submitKey } = await load('ModelsSection.tsx');
+const { preview, choices, allowsGuide } = await load('voice-preview.ts');
+const render = component => renderToStaticMarkup(createElement(component));
+const voice = () => render(Voice);
+const models = () => render(Models);
+
+test('six rows, explicit consent, persistent grant across toggles and revoke', async () => {
+  const html = voice();
+  assert.equal(html.match(/class="setting"/g).length, 6);
+  assert.match(html, /<dialog.*Allow the microphone\?.*Cancel.*Allow microphone/);
+  assert.doesNotMatch(html, /Consent given/);
+  await preview.save({ enabled: true });
+  assert.equal(preview.voice.enabled, false);
+  await preview.consent(true);
+  assert.equal(preview.voice.enabled, true);
+  const date = new Date(preview.voice.consent.at).toLocaleDateString();
+  assert.ok(voice().includes('Consent given ' + date));
+  await preview.save({ enabled: false });
+  assert.match(voice(), /Revoke/);
+  await preview.save({ enabled: true, dictation: true });
+  preview.setInput({ push: true });
+  await preview.consent(false);
+  assert.equal(preview.voice.enabled, false);
+  assert.equal(preview.voice.dictation, false);
+  assert.equal(preview.input.push, false);
+  assert.equal(preview.voice.consent, null);
+  assert.doesNotMatch(voice(), /Revoke/);
+});
+
+test('off defaults, explicit downloads, cancellation and removal never switch engines', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  assert.equal(preview.voice.stt.engine, 'none');
+  assert.equal(preview.voice.stt.local_model, 'moonshine-tiny-en');
+  const id = 'parakeet-tdt-0.6b';
+  await preview.save({ stt: { ...preview.voice.stt, engine: 'local', local_model: id } });
+  assert.equal(preview.progress.size, 0);
+  assert.match(voice(), /Moonshine tiny.*MB.*MIT.*Download.*Parakeet.*MB.*CC BY.*Download/);
+  preview.download(id);
+  t.mock.timers.tick(250);
+  assert.match(voice(), /5%.*<progress.*Cancel/);
+  preview.discard(id);
+  t.mock.timers.tick(6000);
+  assert.equal(preview.progress.size, 0);
+  preview.download(id);
+  for (let i = 0; i < 20; i++) t.mock.timers.tick(250);
+  assert.match(voice(), /Installed.*Remove/);
+  preview.discard(id);
+  assert.equal(preview.voice.stt.local_model, id);
+  assert.equal(preview.voice.stt.engine, 'local');
+  assert.doesNotMatch(voice(), /Installed/);
+});
+
+test('Guide requires confirmation and excludes even CLI entries marked vision capable', async () => {
+  const [intent, guide] = [...models().matchAll(/<select.*?<\/select>/g)].map(match => match[0]);
+  assert.match(intent, /selected="">Off \/ keywords only.*Signed-in CLI.*Local.*my key/);
+  assert.match(guide, /selected="">Off</);
+  assert.doesNotMatch(guide, /CLI/);
+  assert.equal(allowsGuide({ ...choices[0], vision: true }), false);
+  assert.equal(allowsGuide({ ...choices[1], vision: false }), false);
+  await preview.select('guide', choices[0]);
+  await preview.save({ guide: true });
+  assert.equal(preview.voice.guide, false);
+  assert.match(voice(), /aria-label="Guide mode \(Beta\)"[^>]*disabled/);
+  await preview.select('guide', choices[1]);
+  assert.equal(preview.guideReady(), true);
+  await preview.save({ guide: true });
+  assert.equal(preview.voice.guide, true);
+  await preview.select('guide', null);
+  assert.equal(preview.voice.guide, false);
+  assert.equal(preview.selected.intent, null);
+});
+
+test('write-only keys clear synchronously, test fails closed without a key', async () => {
+  const choice = choices.find(c => c.selection.path.vendor === 'openai');
+  await preview.select('intent', choice);
+  assert.match(models(), /Test \(sends one short request\)/);
+  assert.match(preview.model_test('intent'), /Failed/);
+  assert.equal(models().match(/type="password"/g).length, 3);
+  assert.equal(models().match(/Not set/g).length, 3);
+  for (const value of ['dummy-secret', 'another-secret']) {
+    const input = { value };
+    submitKey(input, secret => {
+      assert.equal(input.value, '');
+      assert.equal(secret, value);
+      preview.setKey('openai', secret);
+    });
+    assert.match(models(), /Saved in keychain.*Replace.*Remove/);
+    assert.ok(!models().includes(value));
+    assert.equal(preview.model_test('intent'), 'Passed');
+  }
+  preview.setKey('openai', null);
+  assert.match(preview.model_test('intent'), /Failed/);
+  assert.equal(preview.selected.intent, choice);
+  assert.doesNotMatch(models(), /Saved in keychain/);
+});
+
+test('both sections render only disclosure_lines, including an empty response', t => {
+  const lines = t.mock.method(preview, 'disclosure_lines', () => ['Example → Destination']);
+  for (const html of [voice(), models()]) {
+    assert.match(html, /Example → Destination/);
+    assert.doesNotMatch(html, /Audio →|Voice commands →/);
+  }
+  lines.mock.mockImplementation(() => []);
+  assert.doesNotMatch(voice() + models(), /→/);
+});
+
+const { createModelTools, formatModelError } = await load('voice-preview.ts');
+
+test('Freefall defaults stay first and explicit additions preserve saved models', async () => {
+  assert.deepEqual(choices.slice(1).map(c => c.selection.path.model), [
+    'qwen3-vl:4b-instruct', 'qwen2.5vl', 'anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5',
+    'anthropic/claude-opus-5.5', 'openai/gpt-5.6-luna', 'google/gemini-3.8-flash', 'x-ai/grok-4.7',
+    'deepseek/deepseek-v4.1-flash-1214', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini',
+    'claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5',
+  ]);
+  assert.doesNotMatch(JSON.stringify(choices), /gpt-4o|llava/i);
+  const calls = [];
+  const tools = createModelTools(new Set(['openrouter']), () => {}, async (...args) => {
+    calls.push(args);
+    return { models: ['x-ai/grok-4.7', 'new/id', 'new/id', 'bad:ONLINE:free'], key_present: true, key: 'hidden' };
+  });
+  const saved = tools.restore({ path: { kind: 'own_key', vendor: 'openrouter', model: 'saved/id' } });
+  assert.equal(tools.addCustom('openai', 'missing-key'), false);
+  assert.equal(tools.addCustom('openrouter', 'bad:online'), false);
+  assert.equal(tools.addCustom('openrouter', '-bad'), false);
+  assert.equal(tools.addCustom('openrouter', 'custom/id'), true);
+  assert.deepEqual(calls, []);
+  await tools.model_list('openrouter');
+  assert.deepEqual(calls, [['model_list', { vendor: 'openrouter' }]]);
+  assert.deepEqual(tools.options.slice(0, choices.length), choices);
+  assert.equal(tools.options[choices.length], saved);
+  assert.deepEqual(tools.options.slice(choices.length).map(c => c.selection.path.model),
+    ['saved/id', 'custom/id', 'new/id']);
+  assert.doesNotMatch(JSON.stringify(tools.calls), /hidden/);
+});
+
+test('model errors and opt-in diagnostics omit credentials and provider output', async t => {
+  assert.equal(formatModelError({ code: 'no_key', message: 'Missing key' }), 'no_key · Missing key');
+  assert.equal(formatModelError(new Error('Offline')), 'Offline');
+  assert.equal(formatModelError('Offline'), 'Offline');
+  assert.doesNotMatch(formatModelError({}), /object Object/);
+  const tools = createModelTools(new Set(), () => {}, async command => {
+    if (command === 'model_test') throw { code: 'provider', message: 'Rejected sk-private', secret: 'hidden' };
+    throw { message: 'Offline', recipient: { key: 'hidden' } };
+  });
+  await tools.model_test('intent');
+  await tools.model_list('openai');
+  const previous = preview.calls;
+  preview.calls = tools.calls;
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  t.after(() => {
+    preview.calls = previous;
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+    else delete globalThis.localStorage;
+  });
+  let enabled = false;
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => String(enabled && key === 'orbiter.settings.debugMode'),
+  } });
+  assert.doesNotMatch(models(), /Sanitized JSON/);
+  enabled = true;
+  const html = models();
+  assert.match(html, /Debug mode.*checked/);
+  assert.match(html, /model_test · intent · error · \d+ ms.*provider.*redacted/);
+  assert.match(html, /model_list · openai · error.*Offline/);
+  assert.doesNotMatch(html + JSON.stringify(tools.calls), /sk-private|hidden|object Object/);
+});
+
+test('saved vendor exposes the load action and custom choices in both menus', async () => {
+  await preview.setKey('openrouter', 'dummy');
+  assert.match(models(), /Load live models.*OpenRouter custom model ID/);
+  assert.equal(preview.addCustom('openrouter', 'vendor/custom-vision'), true);
+  assert.equal(models().match(/vendor\/custom-vision/g).length, 2);
+  await preview.setKey('openrouter', null);
+  assert.doesNotMatch(models(), /Load live models/);
+  const tools = createModelTools(new Set(), () => {}, async () => ({
+    kind: 'guide', text: 'private provider reply', key: 'hidden',
+  }));
+  assert.equal(await tools.model_test('guide'), 'Passed');
+  assert.equal(tools.calls.model_test.status, 'ok');
+  assert.doesNotMatch(JSON.stringify(tools.calls), /private|hidden/);
+});
+
+test('cleared or mismatched confirmations keep the saved option inactive until reconfirmed', () => {
+  const tools = createModelTools(new Set(), () => {});
+  const saved = { path: { kind: 'own_key', vendor: 'openai', model: 'custom-model' }, billing: 'own_api_key' };
+  assert.equal(tools.restoreConfirmed({ ...saved, confirmed_recipient: null }), null);
+  const option = tools.options.at(-1);
+  assert.deepEqual(option.selection, saved);
+  assert.equal(tools.restoreConfirmed({ ...saved, confirmed_recipient: 'key:openai:api.openai.com:other' }), null);
+  assert.equal(tools.restoreConfirmed({ ...saved, confirmed_recipient: 'key:openai:api.openai.com:custom-model' }), option);
+  assert.equal(tools.options.length, choices.length + 1);
+});
+
+test('live discovery excludes non-chat IDs and Guide requires a known vision family', async () => {
+  const excluded = ['whisper-1', 'tts-1', 'text-embedding-3-small', 'omni-moderation-latest', 'dall-e-3',
+    'gpt-image-1', 'gpt-4o-transcribe', 'gpt-5-realtime', 'sora-2', 'babbage-002', 'davinci-002', 'gpt-5:batch'];
+  const tools = createModelTools(new Set(['openai']), () => {}, async () => ({
+    models: [...excluded, 'o1-mini', 'gpt-5-preview'], key_present: true,
+  }));
+  await tools.model_list('openai');
+  assert.ok(tools.addCustom('openai', 'custom-text-model'));
+  const voiceIds = tools.options.map(c => c.selection.path.model);
+  const guideIds = tools.options.filter(allowsGuide).map(c => c.selection.path.model);
+  for (const id of excluded) assert.ok(!voiceIds.includes(id), id);
+  for (const id of ['o1-mini', 'custom-text-model', 'deepseek/deepseek-v4.1-flash-1214']) {
+    assert.ok(voiceIds.includes(id), id);
+    assert.ok(!guideIds.includes(id), id);
+  }
+  assert.ok(guideIds.includes('gpt-5-preview'));
+});

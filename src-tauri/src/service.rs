@@ -38,6 +38,7 @@ pub struct Service {
     pub port: u16,
     token: Mutex<String>,
     pair_until: Mutex<Option<Instant>>,
+    voice: bridge::Bridge,
 }
 
 #[derive(Serialize, Clone)]
@@ -161,14 +162,146 @@ pub fn start(app: &AppHandle, token: String) -> Result<Arc<Service>, String> {
         port,
         token: Mutex::new(token),
         pair_until: Mutex::new(None),
+        voice: Default::default(),
     });
     let handle = app.clone();
     let shared = service.clone();
+    serve(
+        Arc::new(server),
+        service.clone(),
+        move |request, generation| respond(&handle, &shared, request, generation),
+    )?;
+    Ok(service)
+}
+
+const LANE_CAPACITY: usize = 32;
+
+const RESPONSE_WORKERS: usize = 4;
+const RESPONSE_CAPACITY: usize = 8;
+
+struct ResponseWorker {
+    tx: std::sync::mpsc::SyncSender<(Request, Reply)>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
+    peer: Option<std::net::SocketAddr>,
+}
+
+/// Keep stop and overload writes separate. A pipelined connection should wait
+/// on only one writer, leaving other writers free for independent clients.
+struct Responders(Vec<ResponseWorker>);
+
+impl Responders {
+    fn start(name: &str) -> Result<Self, String> {
+        let mut workers = Vec::new();
+        for i in 0..RESPONSE_WORKERS {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(Request, Reply)>(RESPONSE_CAPACITY);
+            let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let outstanding = pending.clone();
+            std::thread::Builder::new()
+                .name(format!("{name}-{i}"))
+                .spawn(move || {
+                    for (request, reply) in rx {
+                        let _ = request.respond(reply);
+                        outstanding.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            workers.push(ResponseWorker {
+                tx,
+                pending,
+                peer: None,
+            });
+        }
+        Ok(Self(workers))
+    }
+
+    fn submit(&mut self, request: Request, reply: Reply) {
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::mpsc::TrySendError::{Disconnected, Full};
+        let peer = request.remote_addr().copied();
+        let worker = self
+            .0
+            .iter_mut()
+            .min_by_key(|worker| {
+                let n = worker.pending.load(Relaxed);
+                if n > 0 && worker.peer == peer {
+                    0
+                } else {
+                    n + 1
+                }
+            })
+            .expect("fixed response pool");
+        worker.peer = peer;
+        worker.pending.fetch_add(1, Relaxed);
+        if let Err(Full((request, _)) | Disconnected((request, _))) =
+            worker.tx.try_send((request, reply))
+        {
+            worker.pending.fetch_sub(1, Relaxed);
+            // Preserve the request's position in the HTTP/1.1 pipeline. Dropping
+            // the writer would let the next reply masquerade as this one.
+            // tiny_http filters Connection from Response::add_header, so write
+            // the terminal response directly, only at the pool's hard limit.
+            use std::io::Write;
+            let mut writer = request.into_writer();
+            let _ = writer.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n",
+            ).and_then(|()| writer.flush());
+        }
+    }
+}
+
+fn serve(
+    server: Arc<Server>,
+    service: Arc<Service>,
+    respond: impl Fn(&mut Request, u64) -> Reply + Send + Clone + 'static,
+) -> Result<(), String> {
+    // Keep body reads, native dialogs and index work off the accept and stop paths.
+    let lane = |name: &str, mut writers: Option<Responders>| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(LANE_CAPACITY);
+        let respond = respond.clone();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                for (mut request, generation) in rx {
+                    let reply = respond(&mut request, generation);
+                    if let Some(pool) = &mut writers {
+                        pool.submit(request, reply);
+                    } else {
+                        let _ = request.respond(reply);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(tx)
+    };
+    let ordinary = lane("orbit-index", None)?;
+    let pairing = lane("orbit-pair", None)?;
+    let voice = lane("orbit-voice", None)?;
+    let stop = lane("orbit-stop", Some(Responders::start("orbit-stop-write")?))?;
+    let mut reject = Responders::start("orbit-reject")?;
     std::thread::Builder::new()
         .name("orbit-service".into())
         .spawn(move || loop {
             match server.recv() {
-                Ok(request) => respond(&handle, &shared, request),
+                Ok(request) => {
+                    let path = request.url().split('?').next().unwrap_or_default();
+                    let lane = match path {
+                        "/pair" => &pairing,
+                        "/voice/stop"
+                            if matches!(request.method(), Method::Post | Method::Options) =>
+                        {
+                            &stop
+                        }
+                        p if p.starts_with("/voice/") => &voice,
+                        _ => &ordinary,
+                    };
+                    // A queued listen or intent must not restart a stopped session.
+                    let generation = service.voice.generation();
+                    if let Err(failure) = lane.try_send((request, generation)) {
+                        use std::sync::mpsc::TrySendError::{Disconnected, Full};
+                        let (Full((request, _)) | Disconnected((request, _))) = failure;
+                        reject.submit(request, error(503, "Service busy.", None));
+                    }
+                }
                 Err(error) => {
                     eprintln!("Companion service stopped: {error}");
                     break;
@@ -176,7 +309,7 @@ pub fn start(app: &AppHandle, token: String) -> Result<Arc<Service>, String> {
             }
         })
         .map_err(|e| e.to_string())?;
-    Ok(service)
+    Ok(())
 }
 
 pub fn open_pairing(service: &Service) -> u64 {
@@ -321,6 +454,9 @@ pub fn rotate_token(app: &AppHandle) -> Result<(), String> {
     drop(db);
     if let Some(guard) = token_guard.as_mut() {
         **guard = token;
+        if let Some(service) = service.as_ref() {
+            service.voice.revoke(app);
+        }
     }
     Ok(())
 }
@@ -434,7 +570,12 @@ fn now_ms() -> i64 {
         .unwrap_or_default()
 }
 
-fn respond(app: &AppHandle, service: &Service, mut request: Request) {
+fn respond(
+    app: &AppHandle,
+    service: &Arc<Service>,
+    request: &mut Request,
+    generation: u64,
+) -> Reply {
     let method = request.method().clone();
     let raw_url = request.url().to_string();
     let (path, query) = match raw_url.split_once('?') {
@@ -455,7 +596,12 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
     let allowed = caller.cors().map(str::to_string);
     let origin = allowed.as_deref();
 
-    let reply = if method == Method::Options {
+    if method == Method::Options
+        && path.starts_with("/voice/")
+        && !service.voice.preflight(request, service.port)
+    {
+        error(403, "Voice pairing required.", None)
+    } else if method == Method::Options {
         Response::from_string(String::new())
             .with_status_code(204)
             .with_header(header(
@@ -465,7 +611,7 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
             .with_header(header("Access-Control-Allow-Methods", "GET, POST, OPTIONS"))
             .with_header(header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, Accept",
+                "Authorization, Content-Type, Accept, X-Orbiter-Nonce",
             ))
             .with_header(header("Access-Control-Max-Age", "600"))
             .with_header(header("Vary", "Origin"))
@@ -490,8 +636,7 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                 Caller::Web => Ok(()),
             };
             if let Err(fail) = noted {
-                let _ = request.respond(error(fail.status, &fail.message, origin));
-                return;
+                return error(fail.status, &fail.message, origin);
             }
         }
         match route {
@@ -513,6 +658,10 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                     .to_string(),
                 origin,
             ),
+            Route::Pair if form_value(&query, "voice") == "1" => {
+                bridge::pair(app, service, request, &caller, agent.as_deref(), &query)
+            }
+            Route::Pair if method == Method::Post => error(400, "Voice pairing required.", origin),
             Route::Pair => match caller {
                 Caller::Web => error(403, "A web page cannot pair with Orbiter.", None),
                 _ if pairing_seconds(service) == 0 => error(
@@ -557,24 +706,9 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                     }
                 }
             }
-            Route::VoiceStatus => voice_reply(
-                app,
-                service,
-                &caller,
-                authorization.as_deref(),
-                host.as_deref(),
-                origin,
-                false,
-            ),
-            Route::VoiceStop => voice_reply(
-                app,
-                service,
-                &caller,
-                authorization.as_deref(),
-                host.as_deref(),
-                origin,
-                true,
-            ),
+            Route::VoiceStatus | Route::VoiceStop | Route::Voice(_) => {
+                bridge::reply(app, service, route, request, generation)
+            }
             Route::Apps => {
                 if !loopback_host(host.as_deref()) {
                     error(403, "Orbiter only answers on 127.0.0.1.", None)
@@ -593,13 +727,13 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                 _ if !authorized(service, authorization.as_deref()) => {
                     error(401, "Pair this browser with Orbiter first.", origin)
                 }
-                _ => save_chats(app, &mut request, origin),
+                _ => save_chats(app, request, origin),
             },
             Route::McpGet | Route::McpPost => {
                 let state: State<Database> = app.state();
                 // Auth takes the token lock. Rotation takes that lock and then the database,
                 // so the database is acquired only after auth has released the token.
-                respond_mcp(service, &state.0, &mut request)
+                respond_mcp(service, &state.0, request)
             }
             Route::Renames => match gate(
                 &caller,
@@ -619,7 +753,7 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                 origin,
             ) {
                 Err(reply) => reply,
-                Ok(()) => claim_rename(app, &mut request, origin),
+                Ok(()) => claim_rename(app, request, origin),
             },
             Route::RenamesResult => match gate(
                 &caller,
@@ -629,53 +763,726 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                 origin,
             ) {
                 Err(reply) => reply,
-                Ok(()) => report_rename(app, &mut request, origin),
+                Ok(()) => report_rename(app, request, origin),
             },
             Route::Missing => error(404, "Not found.", origin),
         }
-    };
-    let _ = request.respond(reply);
+    }
 }
 
-/// Stop never waits on STT, search or a model call: those run on session workers, and this
-/// handler only snapshots or cancels. The companion thread still handles one request at a time,
-/// so a long call must not run here.
-fn voice_reply(
-    app: &AppHandle,
-    service: &Service,
-    caller: &Caller,
-    authorization: Option<&str>,
-    host: Option<&str>,
-    origin: Option<&str>,
-    stop: bool,
-) -> Reply {
-    if !loopback_host(host) {
-        return error(
-            403,
-            "Orbiter only answers voice control on 127.0.0.1.",
-            None,
-        );
+mod bridge {
+    use super::*;
+    use crate::session::{Controller, Phase, Session, SessionKind, StopReason};
+    use crate::voice::intent::{self, CurrentIndex};
+    use crate::voice_host::{window_link, VoiceHost};
+    use serde::Deserialize;
+    use serde_json::{json, Value};
+
+    // v1 uses one command per session. GET /voice/commands is a snapshot.
+    // Claim with {version, session_id, command_id} before acting, then POST
+    // the same fields plus ok to /result. A lost response is never retried.
+    const TTL: Duration = Duration::from_secs(10);
+    const GRACE: Duration = Duration::from_millis(800);
+    const LISTEN: Duration = Duration::from_secs(15);
+
+    pub(super) enum Action {
+        Intent,
+        Listen,
+        Events,
+        Commands,
+        Claim,
+        Result,
     }
-    match caller {
-        Caller::Web => error(403, "A web page cannot control Orbiter voice.", None),
-        _ if !authorized(service, authorization) => {
-            error(401, "Pair this browser with Orbiter first.", origin)
+
+    #[derive(Default)]
+    pub(super) struct Bridge {
+        state: Mutex<StateData>,
+        // Acquire before state. Only desktop dispatch, stop and revocation use
+        // this gate, so polling, inference and the listener never wait on launch.
+        launch: Mutex<()>,
+    }
+
+    struct Grant {
+        origin: String,
+        bearer: String,
+        response_key: String,
+    }
+
+    #[derive(Default)]
+    struct StateData {
+        grant: Option<Grant>,
+        generation: u64,
+        command: Option<Command>,
+        listening: Option<u64>,
+    }
+
+    impl Bridge {
+        pub(super) fn preflight(&self, request: &Request, port: u16) -> bool {
+            identity(request, port).is_some_and(|origin| {
+                self.lock()
+                    .grant
+                    .as_ref()
+                    .is_some_and(|grant| grant.origin == origin)
+            })
         }
-        _ => {
-            let Some(voice) = app.try_state::<crate::voice_host::VoiceHost>() else {
-                return error(503, "The voice controller is not running.", origin);
+        pub(super) fn generation(&self) -> u64 {
+            self.lock().generation
+        }
+        fn lock(&self) -> std::sync::MutexGuard<'_, StateData> {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+        fn launch_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+            self.launch.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        pub(super) fn revoke(&self, app: &AppHandle) {
+            let _launch = self.launch_guard();
+            let mut state = self.lock();
+            state.grant = None;
+            state.generation += 1;
+            if let Some(host) = app.try_state::<VoiceHost>() {
+                if let Some(cmd) = state.command.take() {
+                    host.controller.end(&cmd.session, StopReason::UserInput);
+                }
+                if state
+                    .listening
+                    .take()
+                    .is_some_and(|id| listening(&host, id))
+                {
+                    host.stop(StopReason::UserInput);
+                }
+            }
+        }
+    }
+
+    fn confirm(message: String) -> bool {
+        rfd::MessageDialog::new()
+            .set_title("Orbiter voice")
+            .set_description(message)
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes
+    }
+
+    fn unique<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
+        let mut values = request.headers().iter().filter(|h| h.field.equiv(name));
+        let value = values.next()?.value.as_str();
+        values.next().is_none().then_some(value)
+    }
+
+    fn identity(request: &Request, port: u16) -> Option<&str> {
+        let origin = unique(request, "Origin")?;
+        (is_extension_origin(origin)
+            && unique(request, "Host") == Some(format!("{BIND_HOST}:{port}").as_str())
+            && request.remote_addr()?.ip().is_loopback())
+        .then_some(origin)
+    }
+
+    // POST /pair?voice=1 (legacy GET), only inside the native pairing window. The voice bearer is
+    // process-local, bound to one extension and independent of the shared index token.
+    pub(super) fn pair(
+        app: &AppHandle,
+        service: &Service,
+        request: &Request,
+        caller: &Caller,
+        agent: Option<&str>,
+        query: &str,
+    ) -> Reply {
+        let Some(origin) = identity(request, service.port) else {
+            return error(403, "Extension required.", None);
+        };
+        let prompt = format!(
+            "Allow {origin} to control voice, search and receive browser commands? \
+             Orbiter may open unclaimed service links on the desktop after 800 ms. \
+             This replaces any previous voice pairing. Listening requires separate approval."
+        );
+        if pairing_seconds(service) == 0 || !confirm(prompt) {
+            return error(403, "Voice pairing denied.", Some(origin));
+        }
+        let token = service.token.lock().unwrap_or_else(PoisonError::into_inner);
+        if pairing_seconds(service) == 0 {
+            return error(403, "Pairing closed.", Some(origin));
+        }
+        if let Err(fail) = remember_paired(app, caller, agent, query) {
+            return error(fail.status, &fail.message, Some(origin));
+        }
+        let Ok((secret, response_key)) = Connection::open_in_memory().and_then(|db| {
+            db.query_row(
+                "SELECT lower(hex(randomblob(32))), lower(hex(randomblob(32)))",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+        }) else {
+            return error(503, "Voice pairing unavailable.", Some(origin));
+        };
+        service.voice.revoke(app);
+        service.voice.lock().grant = Some(Grant {
+            origin: origin.to_owned(),
+            bearer: secret.clone(),
+            response_key: response_key.clone(),
+        });
+        json(
+            200,
+            json!({"token":*token,"voice_token":secret,"response_key":response_key,"version":1})
+                .to_string(),
+            Some(origin),
+        )
+    }
+
+    #[derive(Serialize, Deserialize, Clone)]
+    #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+    enum Payload {
+        #[serde(rename = "open_item", alias = "open")]
+        Open {
+            url: String,
+        },
+        #[serde(rename = "focus_item", alias = "focus")]
+        Focus {
+            url: String,
+        },
+        ShowResults {
+            ids: Vec<String>,
+        },
+        // The requesting extension retains the text under this opaque reference.
+        // Neither a transcript nor a submit flag can enter the queue.
+        InsertText {
+            ref_id: u64,
+        },
+    }
+
+    impl Payload {
+        fn desktop_url(&self) -> Option<&str> {
+            match self {
+                Self::Open { url } | Self::Focus { url } => Some(url),
+                Self::InsertText { .. } | Self::ShowResults { .. } => None,
+            }
+        }
+        fn valid(&self) -> bool {
+            if let Self::ShowResults { ids } = self {
+                return ids.len() <= intent::HIT_LIMIT
+                    && ids.iter().all(|id| {
+                        !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)
+                    });
+            }
+            self.desktop_url().is_none_or(|url| {
+                url.len() <= 2048
+                    && url.trim() == url
+                    && !url.chars().any(char::is_control)
+                    && providers::validate_official_url(url).is_ok()
+            })
+        }
+    }
+
+    #[derive(PartialEq, Eq, Debug, Clone, Copy)]
+    enum Owner {
+        Extension,
+        Desktop,
+    }
+
+    struct Command {
+        session: Session,
+        created: Instant,
+        payload: Payload,
+        owner: Option<Owner>,
+    }
+
+    impl Command {
+        fn live(&self, id: u64, now: Instant) -> bool {
+            self.session.id.0 == id
+                && !self.session.token.is_cancelled()
+                && now.duration_since(self.created) < TTL
+        }
+        fn wire(&self) -> Value {
+            let id = self.session.id.0;
+            json!({
+                "version":1, "session_id":id, "command_id":id,
+                "payload":self.payload, "submit":false,
+                "expires_in_ms":TTL.saturating_sub(self.created.elapsed()).as_millis()
+            })
+        }
+        // Called only under Bridge's lock. Ownership is terminal even on lost replies.
+        fn claim(&mut self, id: u64, owner: Owner, now: Instant) -> bool {
+            if !self.live(id, now) || self.owner.is_some() {
+                return false;
+            }
+            if owner == Owner::Desktop
+                && (now.duration_since(self.created) < GRACE
+                    || self.payload.desktop_url().is_none())
+            {
+                return false;
+            }
+            self.owner = Some(owner);
+            true
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Receipt {
+        version: u8,
+        session_id: u64,
+        command_id: u64,
+        ok: Option<bool>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Intent {
+        version: u8,
+        text: Option<String>,
+        command: Option<Payload>,
+    }
+
+    fn body<T: serde::de::DeserializeOwned>(request: &mut Request) -> Option<T> {
+        let len = request.body_length().filter(|n| *n > 0 && *n <= 8192)?;
+        let mut bytes = vec![0; len];
+        request.as_reader().read_exact(&mut bytes).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    // If stop wins, the command is gone. If launch wins, stop cannot acknowledge
+    // cancellation until the OS dispatch has returned. Never hold state across I/O.
+    fn launch_desktop(
+        bridge: &Bridge,
+        id: u64,
+        open: impl FnOnce(String) -> Result<(), String>,
+    ) -> Option<StopReason> {
+        let _launch = bridge.launch_guard();
+        let url = {
+            let mut state = bridge.lock();
+            let cmd = state.command.as_mut()?;
+            if !cmd.claim(id, Owner::Desktop, Instant::now()) {
+                return None;
+            }
+            cmd.payload.desktop_url()?.to_owned()
+        };
+        Some(match open(url) {
+            Ok(()) => StopReason::Finished,
+            Err(_) => StopReason::Failed("Desktop open failed.".into()),
+        })
+    }
+
+    fn enqueue(
+        service: Arc<Service>,
+        controller: Controller,
+        session: Session,
+        payload: Payload,
+        generation: u64,
+    ) -> Result<Value, u16> {
+        if !payload.valid() {
+            return Err(400);
+        }
+        let cmd = Command {
+            session: session.clone(),
+            created: Instant::now(),
+            payload,
+            owner: None,
+        };
+        let id = session.id.0;
+        let mut state = service.voice.lock();
+        if state.generation != generation || !controller.is_live(&session) {
+            return Err(410);
+        }
+        state.command = Some(cmd);
+        drop(state);
+        let worker_controller = controller.clone();
+        let current = session.clone();
+        controller
+            .spawn(&session, move |cancel| {
+                if cancel.wait(GRACE).is_err() {
+                    return;
+                }
+                let reason =
+                    if let Some(reason) = launch_desktop(&service.voice, id, crate::open_url) {
+                        reason
+                    } else {
+                        let remaining = {
+                            let state = service.voice.lock();
+                            let Some(cmd) = state.command.as_ref().filter(|c| c.session.id.0 == id)
+                            else {
+                                return;
+                            };
+                            TTL.saturating_sub(cmd.created.elapsed())
+                        };
+                        if cancel.wait(remaining).is_err() {
+                            return;
+                        }
+                        StopReason::Failed("Command expired.".into())
+                    };
+                let mut state = service.voice.lock();
+                if state.command.as_ref().is_some_and(|c| c.session.id.0 == id) {
+                    state.command = None;
+                    worker_controller.end(&current, reason);
+                }
+            })
+            .map_err(|_| 503u16)?;
+        Ok(json!({"version":1,"session_id":id,"command_id":id}))
+    }
+
+    fn intent_reply(
+        app: &AppHandle,
+        service: &Arc<Service>,
+        controller: &Controller,
+        generation: u64,
+        input: Intent,
+    ) -> Result<(u16, Value), u16> {
+        let kind = match &input.command {
+            Some(Payload::InsertText { .. }) => SessionKind::Dictation,
+            _ => SessionKind::VoiceSearch,
+        };
+        let session = {
+            let state = service.voice.lock();
+            if state.generation != generation {
+                return Err(410);
+            }
+            controller.begin(kind).map_err(|_| 409u16)?
+        };
+        controller.set_phase(&session, Phase::Working);
+        let resolve = || {
+            let payload = match (input.command, input.text) {
+                (Some(command), None) => command,
+                (None, Some(text)) if text.len() <= 2048 && !text.trim().is_empty() => {
+                    let handle = app.clone();
+                    let worker = controller
+                        .spawn(&session, move |cancel| {
+                            let db = handle.state::<Database>();
+                            let conn = db.0.try_lock().ok()?;
+                            cancel.check().ok()?;
+                            Some(intent::resolve(&text, &CurrentIndex { conn: &conn }))
+                        })
+                        .map_err(|_| 503u16)?;
+                    use crate::session::Outcome;
+                    match worker.join(Duration::from_secs(2)) {
+                        Outcome::Done(Some(intent::Outcome::Open { hit })) => {
+                            Payload::Open { url: hit.url }
+                        }
+                        Outcome::Done(Some(intent::Outcome::Search { hits, .. })) => {
+                            Payload::ShowResults {
+                                ids: hits
+                                    .into_iter()
+                                    .take(intent::HIT_LIMIT)
+                                    .map(|hit| hit.id)
+                                    .collect(),
+                            }
+                        }
+                        Outcome::Done(Some(intent::Outcome::ZeroHits { .. })) => {
+                            Payload::ShowResults { ids: vec![] }
+                        }
+                        Outcome::Cancelled => return Err(410),
+                        Outcome::Pending
+                        | Outcome::Done(None)
+                        | Outcome::Done(Some(intent::Outcome::IndexError { .. })) => {
+                            return Err(503)
+                        }
+                        _ => return Err(422),
+                    }
+                }
+                _ => return Err(400),
             };
-            if stop {
-                voice.stop(crate::session::StopReason::Hotkey);
+            enqueue(
+                service.clone(),
+                controller.clone(),
+                session.clone(),
+                payload,
+                generation,
+            )
+            .map(|value| (202, value))
+        };
+        let result = resolve();
+        if result.is_err() {
+            controller.end(&session, StopReason::Failed("Voice intent failed.".into()));
+        }
+        result
+    }
+
+    fn authorize_listen(
+        bridge: &Bridge,
+        host: &VoiceHost,
+        generation: u64,
+        confirm: impl FnOnce() -> bool,
+    ) -> Result<(), u16> {
+        if host.controller.snapshot().active.is_some() {
+            return Err(409);
+        }
+        if !host.consent().allows_mic() || !confirm() || !host.consent().allows_mic() {
+            return Err(403);
+        }
+        // A native prompt can outlive the pairing or a concurrent stop.
+        if bridge.generation() != generation {
+            return Err(410);
+        }
+        if host.controller.snapshot().active.is_some() {
+            return Err(409);
+        }
+        Ok(())
+    }
+
+    fn listen(
+        app: &AppHandle,
+        service: &Arc<Service>,
+        host: &VoiceHost,
+        origin: &str,
+        generation: u64,
+    ) -> Result<(u16, Value), u16> {
+        authorize_listen(&service.voice, host, generation, || {
+            confirm(format!(
+                "Allow {origin} to start the microphone now for up to 15 seconds?"
+            ))
+        })?;
+        let link = window_link(app);
+        let start = Instant::now();
+        let status = host.edge(crate::os::Edge::Pressed, &link).map_err(|_| {
+            if host.controller.snapshot().active.is_some() {
+                409u16
+            } else {
+                503u16
+            }
+        })?;
+        let id = status.session.filter(|_| status.listening).ok_or(410u16)?;
+        {
+            let mut state = service.voice.lock();
+            if state.generation != generation {
+                if listening(host, id) {
+                    host.stop(StopReason::UserInput);
+                }
+                return Err(410);
+            }
+            state.listening = Some(id);
+        }
+        let handle = app.clone();
+        let shared = service.clone();
+        if std::thread::Builder::new()
+            .name("orbit-listen-cap".into())
+            .spawn(move || {
+                let host = handle.state::<VoiceHost>();
+                while listening(&host, id) && start.elapsed() < LISTEN {
+                    std::thread::sleep(
+                        Duration::from_millis(50).min(LISTEN.saturating_sub(start.elapsed())),
+                    );
+                }
+                let mut state = shared.voice.lock();
+                if state.listening == Some(id) {
+                    state.listening = None;
+                    if listening(&host, id) {
+                        host.stop(StopReason::Indicator);
+                        drop(state);
+                        window_link(&handle).status(host.status());
+                    }
+                }
+            })
+            .is_err()
+        {
+            if listening(host, id) {
+                host.stop(StopReason::Indicator);
+            }
+            return Err(503);
+        }
+        link.status(host.status());
+        Ok((202, json!({"version":1,"session_id":id})))
+    }
+
+    fn listening(host: &VoiceHost, id: u64) -> bool {
+        matches!(host.controller.snapshot().active,Some((sid,_,Phase::Listening)) if sid.0==id)
+    }
+
+    fn authenticate(bridge: &Bridge, request: &Request, port: u16) -> Result<(u64, String), u16> {
+        let origin = identity(request, port).ok_or(403u16)?;
+        let bearer = presented_bearer(unique(request, "Authorization")).ok_or(401u16)?;
+        let state = bridge.lock();
+        let grant = state
+            .grant
+            .as_ref()
+            .filter(|g| g.origin == origin)
+            .ok_or(403u16)?;
+        if !token_matches(grant.bearer.as_bytes(), bearer.as_bytes()) {
+            return Err(401);
+        }
+        Ok((state.generation, grant.response_key.clone()))
+    }
+
+    // The bearer goes over loopback on every request. Only the pairing response
+    // shares this independent key. Bind the exact JSON to a fresh client challenge.
+    fn response_proof(key: &str, path: &str, nonce: &str, body: &str) -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use ring::hmac;
+        let key = hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes());
+        let message = format!("{path}\n{nonce}\n{body}");
+        STANDARD.encode(hmac::sign(&key, message.as_bytes()).as_ref())
+    }
+
+    fn stop(bridge: &Bridge, host: &VoiceHost, generation: u64) -> Result<(u16, Value), u16> {
+        let _launch = bridge.launch_guard();
+        let mut state = bridge.lock();
+        if state.generation != generation {
+            return Err(410);
+        }
+        state.generation += 1;
+        state.command = None;
+        state.listening = None;
+        let id = host.stop(StopReason::Hotkey);
+        Ok((200, json!({"version":1,"stopped":true,"session_id":id})))
+    }
+
+    fn receipt(
+        bridge: &Bridge,
+        controller: &Controller,
+        generation: u64,
+        input: Receipt,
+        claim: bool,
+    ) -> Result<(u16, Value), u16> {
+        if input.version != 1 || input.session_id != input.command_id || claim == input.ok.is_some()
+        {
+            return Err(400);
+        }
+        let mut state = bridge.lock();
+        if state.generation != generation {
+            return Err(410);
+        }
+        let cmd = state.command.as_mut().ok_or(410u16)?;
+        let now = Instant::now();
+        if claim {
+            if !cmd.claim(input.session_id, Owner::Extension, now) {
+                return Err(410);
+            }
+            return Ok((200, cmd.wire()));
+        }
+        if !cmd.live(input.session_id, now) || cmd.owner != Some(Owner::Extension) {
+            return Err(410);
+        }
+        let reason = if input.ok == Some(true) {
+            StopReason::Finished
+        } else {
+            StopReason::Failed("Browser command failed.".into())
+        };
+        controller.end(&cmd.session, reason);
+        state.command = None;
+        Ok((200, json!({"ok":true})))
+    }
+
+    #[cfg(test)]
+    mod tests;
+
+    fn dispatch(
+        app: &AppHandle,
+        service: &Arc<Service>,
+        route: Route,
+        request: &mut Request,
+        origin: &str,
+        generation: u64,
+    ) -> Result<(u16, Value), u16> {
+        let host = app.try_state::<VoiceHost>().ok_or(503u16)?;
+        match route {
+            Route::VoiceStop => {
+                let stopped = stop(&service.voice, &host, generation)?;
                 if let Some(models) = app.try_state::<crate::model_clients::InFlight>() {
                     models.cancel_all();
                 }
+                window_link(app).status(host.status());
+                Ok(stopped)
             }
-            json(
-                200,
-                serde_json::to_string(&voice.status()).unwrap_or_else(|_| "{}".into()),
+            Route::VoiceStatus => {
+                let status = crate::voice_host::without_speech(host.status());
+                let mut value = serde_json::to_value(status).map_err(|_| 503u16)?;
+                value["version"] = json!(1);
+                value["session_id"] = value["session"].clone();
+                Ok((200, value))
+            }
+            Route::Voice(Action::Events) => {
+                let snapshot = crate::voice_host::without_speech(host.status()).snapshot;
+                let event = json!({
+                    "version":1,
+                    "session_id":snapshot.active.map(|a|a.0),
+                    "phase":snapshot.active.map(|a|a.2),
+                    "listening":snapshot.active.is_some_and(|a|a.2==Phase::Listening),
+                    "last_session_id":snapshot.last_stop.as_ref().map(|a|a.0),
+                    "last_stop":snapshot.last_stop.map(|(_,reason)|reason),
+                });
+                Ok((200, json!({"version":1,"events":[event]})))
+            }
+            Route::Voice(Action::Listen) => listen(app, service, &host, origin, generation),
+            Route::Voice(Action::Intent) => {
+                let input: Intent = body(request).ok_or(400u16)?;
+                if input.version != 1 {
+                    return Err(400);
+                }
+                intent_reply(app, service, &host.controller, generation, input)
+            }
+            Route::Voice(Action::Commands) => {
+                let state = service.voice.lock();
+                if state.generation != generation {
+                    return Err(410);
+                }
+                let commands: Vec<_> = state
+                    .command
+                    .iter()
+                    .filter(|c| c.live(c.session.id.0, Instant::now()) && c.owner.is_none())
+                    .map(Command::wire)
+                    .collect();
+                Ok((200, json!({"version":1,"commands":commands})))
+            }
+            Route::Voice(Action::Claim | Action::Result) => {
+                let input: Receipt = body(request).ok_or(400u16)?;
+                receipt(
+                    &service.voice,
+                    &host.controller,
+                    generation,
+                    input,
+                    matches!(route, Route::Voice(Action::Claim)),
+                )
+            }
+            _ => Err(404),
+        }
+    }
+
+    pub(super) fn reply(
+        app: &AppHandle,
+        service: &Arc<Service>,
+        route: Route,
+        request: &mut Request,
+        queued: u64,
+    ) -> Reply {
+        let origin = identity(request, service.port).map(str::to_owned);
+        let origin = origin.as_deref();
+        let result =
+            authenticate(&service.voice, request, service.port).and_then(|(generation, key)| {
+                if queued != generation && !matches!(route, Route::VoiceStop) {
+                    return Err(410);
+                }
+                dispatch(
+                    app,
+                    service,
+                    route,
+                    request,
+                    origin.unwrap_or_default(),
+                    generation,
+                )
+                .map(|(status, value)| (status, value, key))
+            });
+        match result {
+            Ok((status, value, key)) => {
+                let body = value.to_string();
+                let Some(nonce) = unique(request, "X-Orbiter-Nonce") else {
+                    return json(status, body, origin);
+                };
+                let path = request.url().split('?').next().unwrap_or_default();
+                let proof = response_proof(&key, path, nonce, &body);
+                json(status, body, origin)
+                    .with_header(header("X-Orbiter-Proof", &proof))
+                    .with_header(header("Access-Control-Expose-Headers", "X-Orbiter-Proof"))
+            }
+            Err(status) => error(
+                status,
+                match status {
+                    400 => "Invalid voice v1 request.",
+                    401 => "Voice bearer required.",
+                    403 => "Voice permission denied.",
+                    409 => "Voice is busy.",
+                    410 => "Voice session or command no longer available.",
+                    422 => "Unresolved voice intent.",
+                    _ => "Voice service unavailable.",
+                },
                 origin,
-            )
+            ),
         }
     }
 }
@@ -694,6 +1501,7 @@ enum Route {
     RenamesResult,
     VoiceStatus,
     VoiceStop,
+    Voice(bridge::Action),
     Missing,
 }
 
@@ -701,7 +1509,7 @@ fn route_for(method: &Method, path: &str) -> Route {
     match (method, path) {
         (Method::Get, "/") | (Method::Get, "") => Route::Page,
         (Method::Get, "/health") => Route::Health,
-        (Method::Get, "/pair") => Route::Pair,
+        (Method::Get | Method::Post, "/pair") => Route::Pair,
         (Method::Post, "/chats") => Route::Chats,
         (Method::Get, "/search") => Route::Search,
         (Method::Get, "/apps") => Route::Apps,
@@ -712,6 +1520,12 @@ fn route_for(method: &Method, path: &str) -> Route {
         (Method::Post, "/renames/result") => Route::RenamesResult,
         (Method::Get, "/voice/status") => Route::VoiceStatus,
         (Method::Post, "/voice/stop") => Route::VoiceStop,
+        (Method::Post, "/voice/intent") => Route::Voice(bridge::Action::Intent),
+        (Method::Post, "/voice/listen") => Route::Voice(bridge::Action::Listen),
+        (Method::Get, "/voice/events") => Route::Voice(bridge::Action::Events),
+        (Method::Get | Method::Post, "/voice/commands") => Route::Voice(bridge::Action::Commands),
+        (Method::Post, "/voice/commands/claim") => Route::Voice(bridge::Action::Claim),
+        (Method::Post, "/voice/commands/result") => Route::Voice(bridge::Action::Result),
         _ => Route::Missing,
     }
 }
@@ -2001,6 +2815,7 @@ mod tests {
             port: 0,
             token: Mutex::new("a".repeat(64)),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
         };
         assert!(authorized(
             &service,
@@ -2025,6 +2840,7 @@ mod tests {
             port: 0,
             token: Mutex::new(String::new()),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
         };
         assert_eq!(pairing_seconds(&service), 0);
         assert_eq!(open_pairing(&service), PAIRING_WINDOW.as_secs());
@@ -2575,6 +3391,7 @@ mod tests {
             port: 0,
             token: Mutex::new("a".repeat(64)),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
         };
         let token = format!("Bearer {}", "a".repeat(64));
         assert!(gate(
@@ -2611,6 +3428,7 @@ mod tests {
             port: 41479,
             token: Mutex::new(token.clone()),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
         };
         let link = mcp_link(&service).expect("link");
         assert_eq!(link.url, "http://127.0.0.1:41479/mcp");
@@ -2628,6 +3446,7 @@ mod tests {
             port: 41479,
             token: Mutex::new("not-a-token".into()),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
         };
         assert!(mcp_link(&broken).is_err());
     }
@@ -2662,6 +3481,7 @@ mod tests {
             port: 41479,
             token: Mutex::new(token.clone()),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
         };
         let server = tiny_http::Server::http(format!("{BIND_HOST}:0")).expect("bind");
         let bound = server.server_addr().to_ip().expect("loopback address");
@@ -2851,6 +3671,7 @@ mod tests {
             port: 41479,
             token: Mutex::new(token.clone()),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
         };
         let server = tiny_http::Server::http(format!("{BIND_HOST}:0")).expect("bind");
         let port = server.server_addr().to_ip().expect("loopback").port();
