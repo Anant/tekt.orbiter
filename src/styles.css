@@ -78,6 +78,9 @@ html:has(.native),body:has(.native){overflow:hidden}
 .preference-group{margin-top:var(--space-5);padding-top:var(--space-4);border-top:1px solid var(--line)}.preference-group:first-child{margin-top:0;padding-top:0;border-top:0}.preference-group h3{font-family:'Manrope',sans-serif;font-size:13px;font-weight:500;letter-spacing:-.2px;color:#d5e4e2;margin:0}.pref-status{font-size:12px;line-height:1.5;color:#d7e6e3;margin:var(--space-2) 0 0}.pref-note{font-size:10px;line-height:1.6;color:#81979f;margin:var(--space-2) 0 0}.pref-url{font-family:ui-monospace,monospace;font-size:11px;line-height:1.5;color:#b7ddd2;margin:var(--space-1) 0 0;word-break:break-all}.pref-actions{display:flex;flex-wrap:wrap;gap:var(--space-2);margin:var(--space-3) 0 0}.preferences{padding-bottom:var(--space-4)}
 .outline-button:disabled{cursor:not-allowed}
 .browser-names{flex-wrap:wrap;align-items:flex-start;gap:var(--space-2)}
+.extension-downloads{flex-wrap:wrap;align-items:flex-start;gap:var(--space-2)}
+.extension-downloads>span{flex:1 1 220px;min-width:0}
+.extension-downloads .pref-actions{margin:0}
 .browser-names>div{display:flex;flex-direction:column;gap:var(--space-2);flex:1 1 180px;min-width:0}
 .browser-names form{display:flex;gap:var(--space-2);align-items:center}
 .browser-names label{display:flex;flex-direction:column;gap:var(--space-1);flex:1;min-width:0}
