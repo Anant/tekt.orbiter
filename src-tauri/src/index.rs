@@ -1008,6 +1008,16 @@ mod tests {
         }
     }
 
+    fn query_plan(conn: &Connection, sql: &str) -> String {
+        let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        statement
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
     /// First test: FTS5 has to be in the bundled SQLite `rusqlite` ships, or nothing below can run.
     #[test]
     fn fts5_is_compiled_into_the_bundled_sqlite() {
@@ -1490,13 +1500,52 @@ mod tests {
         conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
             .unwrap();
         store::save_window(&conn, &json!({ "items": [], "settings": {} }), &[]).unwrap();
+        let seeded: Vec<Value> = (0..200)
+            .map(|index| {
+                json!({
+                    "id": format!("seed-{index}"),
+                    "type": "chat",
+                    "title": format!("Seed {index}"),
+                    "provider": "claude",
+                    "url": format!("https://claude.ai/chat/seed-{index}"),
+                    "note": "",
+                    "pinned": false,
+                    "updated": index
+                })
+            })
+            .collect();
+        store::save_import(&conn, &seeded, &[]).unwrap();
+        let fts_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fts_before, 200);
+
+        // `id` is UNINDEXED. A missing drop looks the id up in the map and leaves items_fts alone.
+        let map_plan = query_plan(
+            &conn,
+            "SELECT fts_rowid FROM items_fts_map WHERE id = 'missing-0'",
+        );
+        assert!(
+            map_plan.contains("SEARCH items_fts_map") && !map_plan.contains("SCAN items_fts"),
+            "missing-id lookup did not use the FTS map: {map_plan}"
+        );
         let started = Instant::now();
         for index in 0..2_000 {
             drop_item(&conn, &format!("missing-{index}")).unwrap();
         }
         let missing_ms = started.elapsed().as_millis();
+        let fts_after_missing: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts", [], |row| row.get(0))
+            .unwrap();
+        let map_after_missing: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts_map", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fts_after_missing, fts_before);
+        assert_eq!(map_after_missing, fts_before);
+        // Shared macos-15-intel runners have taken 256–412ms for this loop. 2000ms still
+        // fails an O(n²) FTS scan, and the query plan above is the actual non-scan check.
         assert!(
-            missing_ms < 200,
+            missing_ms < 2_000,
             "dropping 2000 ids that are not in the FTS map took {missing_ms}ms"
         );
 
@@ -1514,16 +1563,25 @@ mod tests {
                 })
             })
             .collect();
-        let started = Instant::now();
         store::save_import(&conn, &items, &[]).unwrap();
-        let import_ms = started.elapsed().as_millis();
-        eprintln!("bulk import of 2000 chats: {import_ms}ms, missing drops {missing_ms}ms");
+        let fts_after_import: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts", [], |row| row.get(0))
+            .unwrap();
+        let map_after_import: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts_map", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fts_after_import, 2_200);
+        assert_eq!(map_after_import, 2_200);
         assert_eq!(
             ids(&search(&conn, &query("Bulk 1999")).unwrap()),
             ["bulk-1999"]
         );
         store::save_import(&conn, &[], &["bulk-1999".into()]).unwrap();
         assert!(search(&conn, &query("Bulk 1999")).unwrap().is_empty());
+        let fts_after_drop: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items_fts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fts_after_drop, 2_199);
     }
 
     #[test]

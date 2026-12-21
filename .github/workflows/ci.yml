@@ -2,8 +2,14 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - '.arkitype/**'
   push:
     branches: [main, dev]
+    paths-ignore:
+      - '**/*.md'
+      - '.arkitype/**'
   workflow_dispatch:
 
 concurrency:
