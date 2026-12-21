@@ -99,6 +99,9 @@ commands:
   set_microphone_consent: { args: { granted }, behaviour: "records the user's microphone consent. The mic stays closed until granted. Turning it off stops any live session." }
   voice_ptt:        { args: { pressed }, behaviour: "push-to-talk. Refused until microphone consent is granted. A missing adapter is a named error." }
 
+# Phase 1A local STT choice for #216 (pending integration behind voice::Transcriber)
+# See research/local-stt.md for whisper-rs, model consent and cancellation.
+
 voice_intent_routing:
   default: grammar only; zero model calls
   opt_in: >
