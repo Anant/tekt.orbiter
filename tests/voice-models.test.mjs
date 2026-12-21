@@ -119,7 +119,7 @@ test('both sections render only disclosure_lines, including an empty response', 
 
 const { createModelTools, formatModelError } = await load('voice-preview.ts');
 
-test('Freefall defaults stay first and both pickers accept explicit live and custom additions', async () => {
+test('Freefall defaults stay first and explicit additions preserve saved models', async () => {
   assert.deepEqual(choices.slice(1).map(c => c.selection.path.model), [
     'qwen3-vl:4b-instruct', 'qwen2.5vl', 'anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5',
     'anthropic/claude-opus-5.5', 'openai/gpt-5.6-luna', 'google/gemini-3.8-flash', 'x-ai/grok-4.7',
@@ -142,7 +142,7 @@ test('Freefall defaults stay first and both pickers accept explicit live and cus
   assert.deepEqual(calls, [['model_list', { vendor: 'openrouter' }]]);
   assert.deepEqual(tools.options.slice(0, choices.length), choices);
   assert.equal(tools.options[choices.length], saved);
-  assert.deepEqual(tools.options.slice(choices.length).filter(allowsGuide).map(c => c.selection.path.model),
+  assert.deepEqual(tools.options.slice(choices.length).map(c => c.selection.path.model),
     ['saved/id', 'custom/id', 'new/id']);
   assert.doesNotMatch(JSON.stringify(tools.calls), /hidden/);
 });
@@ -182,8 +182,8 @@ test('model errors and opt-in diagnostics omit credentials and provider output',
 test('saved vendor exposes the load action and custom choices in both menus', async () => {
   await preview.setKey('openrouter', 'dummy');
   assert.match(models(), /Load live models.*OpenRouter custom model ID/);
-  assert.equal(preview.addCustom('openrouter', 'vendor/custom'), true);
-  assert.equal(models().match(/vendor\/custom/g).length, 2);
+  assert.equal(preview.addCustom('openrouter', 'vendor/custom-vision'), true);
+  assert.equal(models().match(/vendor\/custom-vision/g).length, 2);
   await preview.setKey('openrouter', null);
   assert.doesNotMatch(models(), /Load live models/);
   const tools = createModelTools(new Set(), () => {}, async () => ({
@@ -192,4 +192,33 @@ test('saved vendor exposes the load action and custom choices in both menus', as
   assert.equal(await tools.model_test('guide'), 'Passed');
   assert.equal(tools.calls.model_test.status, 'ok');
   assert.doesNotMatch(JSON.stringify(tools.calls), /private|hidden/);
+});
+
+test('cleared or mismatched confirmations keep the saved option inactive until reconfirmed', () => {
+  const tools = createModelTools(new Set(), () => {});
+  const saved = { path: { kind: 'own_key', vendor: 'openai', model: 'custom-model' }, billing: 'own_api_key' };
+  assert.equal(tools.restoreConfirmed({ ...saved, confirmed_recipient: null }), null);
+  const option = tools.options.at(-1);
+  assert.deepEqual(option.selection, saved);
+  assert.equal(tools.restoreConfirmed({ ...saved, confirmed_recipient: 'key:openai:api.openai.com:other' }), null);
+  assert.equal(tools.restoreConfirmed({ ...saved, confirmed_recipient: 'key:openai:api.openai.com:custom-model' }), option);
+  assert.equal(tools.options.length, choices.length + 1);
+});
+
+test('live discovery excludes non-chat IDs and Guide requires a known vision family', async () => {
+  const excluded = ['whisper-1', 'tts-1', 'text-embedding-3-small', 'omni-moderation-latest', 'dall-e-3',
+    'gpt-image-1', 'gpt-4o-transcribe', 'gpt-5-realtime', 'sora-2', 'babbage-002', 'davinci-002', 'gpt-5:batch'];
+  const tools = createModelTools(new Set(['openai']), () => {}, async () => ({
+    models: [...excluded, 'o1-mini', 'gpt-5-preview'], key_present: true,
+  }));
+  await tools.model_list('openai');
+  assert.ok(tools.addCustom('openai', 'custom-text-model'));
+  const voiceIds = tools.options.map(c => c.selection.path.model);
+  const guideIds = tools.options.filter(allowsGuide).map(c => c.selection.path.model);
+  for (const id of excluded) assert.ok(!voiceIds.includes(id), id);
+  for (const id of ['o1-mini', 'custom-text-model', 'deepseek/deepseek-v4.1-flash-1214']) {
+    assert.ok(voiceIds.includes(id), id);
+    assert.ok(!guideIds.includes(id), id);
+  }
+  assert.ok(guideIds.includes('gpt-5-preview'));
 });

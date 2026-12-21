@@ -27,7 +27,7 @@ function VendorModels({ vendor }: { vendor: KeyVendor }) {
         return;
       }
       input.value = '';
-      setStatus('Available in both model menus');
+      setStatus('Model added to compatible menus');
     }}>
       <input type="text" name="model" required maxLength={100} autoComplete="off" spellCheck={false}
         aria-label={vendors[vendor] + ' custom model ID'} placeholder="Custom model ID" />

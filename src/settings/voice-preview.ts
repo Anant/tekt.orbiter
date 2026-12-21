@@ -11,8 +11,15 @@ export const vendors = { anthropic: 'Anthropic', openai: 'OpenAI', openrouter: '
 export const engines = { none: 'Off', local: 'This device', openai: 'OpenAI (with my key)' };
 
 export type Choice = { label: string; recipient: string; vision: boolean; selection: Selection };
+const nonChat = /(?:^|[-_/:.])(?:whisper|tts|embeddings?|moderation|dall-e|gpt-image|transcribe|realtime|sora|babbage|davinci)(?=$|[-_/:.])|:batch(?:$|:)/i;
+
+function supportsVision(model: string) {
+  const name = model.split('/').pop() ?? '';
+  return !nonChat.test(model) && /^(?:claude-|gpt-[56]|gpt-4\.1|gemini-|grok-|qwen3-vl|qwen2\.5vl|llama3\.2-vision|gemma3)|-vl|vision/i.test(name);
+}
+
 const keyed = (vendor: KeyVendor, model: string): Choice => ({
-  label: vendors[vendor] + ' · ' + model + ' (my key)', recipient: vendors[vendor], vision: true,
+  label: vendors[vendor] + ' · ' + model + ' (my key)', recipient: vendors[vendor], vision: supportsVision(model),
   selection: { path: { kind: 'own_key', vendor, model }, billing: 'own_api_key' },
 });
 export const choices: Choice[] = [
@@ -96,9 +103,14 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
     if (!id) return null;
     const existing = options.find(item => recipientId(item.selection) === id);
     if (existing) return existing;
-    const choice = { selection, label: 'Saved · ' + id, recipient: id, vision: path.kind === 'local_model' };
+    const choice = { selection, label: 'Saved · ' + id, recipient: id, vision: path.kind === 'local_model' && supportsVision(path.model) };
     options.push(choice);
     return choice;
+  }
+
+  function restoreConfirmed(selection: Selection | null) {
+    const choice = selection ? restore(selection) : null;
+    return choice && selection?.confirmed_recipient === recipientId(choice.selection) ? choice : null;
   }
 
   function addCustom(vendor: KeyVendor, model: string) {
@@ -112,7 +124,7 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
     const start = Date.now();
     try {
       const list = await request<{ models: string[]; key_present: boolean }>('model_list', { vendor });
-      const models = [...new Set(list.models)].filter(id => typeof id === 'string' && add(vendor, id));
+      const models = [...new Set(list.models)].filter(id => typeof id === 'string' && !nonChat.test(id) && add(vendor, id));
       calls.model_list = { vendor, status: 'ok', elapsedMs: Date.now() - start,
         payload: { vendor, key_present: list.key_present === true, models: models.map(safeText) } };
       publish();
@@ -138,7 +150,7 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
       return 'Failed · ' + formatModelError(error);
     }
   }
-  return { options, calls, restore, addCustom, model_list, model_test };
+  return { options, calls, restore, restoreConfirmed, addCustom, model_list, model_test };
 }
 
 type WorkspaceListener = (voice: VoiceSettings, models: ModelSettings) => void;
@@ -287,8 +299,8 @@ function createNativePreview() {
   function rememberModels(next: ModelSettings) {
     models = next;
     (['intent', 'guide'] as const).forEach(task => {
-      const selection = next[task];
-      selected[task] = selection ? tools.restore(selection) : null;
+      const choice = tools.restoreConfirmed(next[task]);
+      selected[task] = task === 'guide' && choice && !allowsGuide(choice) ? null : choice;
     });
   }
   async function reloadLines() {
@@ -445,8 +457,18 @@ function createNativePreview() {
     publish();
   }
   async function setKey(vendor: KeyVendor, secret: string | null) {
-    if (secret === null) await invoke('model_key_delete', { vendor });
-    else if (secret.trim()) await invoke('model_key_set', { vendor, key: secret.trim() });
+    if (secret === null) {
+      await invoke('model_key_delete', { vendor });
+      // Mirror the backend before committing settings back to the workspace.
+      const next = { ...models };
+      for (const task of ['intent', 'guide'] as const) {
+        const selection = next[task];
+        if (selection?.path.kind === 'own_key' && selection.path.vendor === vendor) {
+          next[task] = { ...selection, confirmed_recipient: null };
+        }
+      }
+      rememberModels(next);
+    } else if (secret.trim()) await invoke('model_key_set', { vendor, key: secret.trim() });
     const present = secret !== null && await invoke<boolean>('model_key_present', { vendor }).catch(() => false);
     if (present) keys.add(vendor);
     else keys.delete(vendor);
