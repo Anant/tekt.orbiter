@@ -73,11 +73,18 @@ verification_status:
     - the pairing token surviving a browser restart: the extension was reinstalled as a temporary
       add-on and reported "Connected to Orbit" with no pairing step, because Firefox keeps the
       extension's UUID, its granted origins and its storage.local against the extension id
+    - model clients (#224): 24 unit tests in model_clients.rs, run on Linux. Counting fakes show a
+      failed path reads no key, sends no HTTP and starts no CLI; a fake `claude` script shows the
+      child gets the text on stdin, an empty working directory and no ANTHROPIC_API_KEY, and is
+      killed on timeout and on cancel before it finishes
   static_analysis_only:
     - the in-page scripting.executeScript fallback, which has never run in a browser here
     - the Firefox host-permission prompt
     - Pair a browser as clicked from the UI — the logic is unit-tested, the button is not
     - the project detail view, its Open project button, and the 3D robot toggle as rendered
+    - model clients against a real model: no CLI, local model or API key was called; the Claude
+      Code flags were read from `claude --help` 2.1.353, not exercised
+    - the OS keychain on macOS and Windows; only compiled on Linux
   not_implemented:
     - Grok has no import scanner
     - full conversation-history search, local coding-session enumeration

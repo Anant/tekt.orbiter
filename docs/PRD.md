@@ -70,6 +70,7 @@ Leading indicators: completion of new-chat, save/find, and project-reopen tasks;
 - Live extension synchronization, additional distributions/architectures, and optional GrokBot integration after an official integration path is verified. Windows/macOS support must not be deferred to this tier.
 - An in-companion AI chat surface only if a provider officially permits the intended subscription integration. This is not a prerequisite for the launcher.
 - Content indexing L1 (request/reply text, opt-in per provider, local, encrypted when synced) and L2 (model-made compacted chats) in v0.6, in a separate table and full-text index. Phase 1 indexes L0 only: titles, names, URLs, notes and tags. See the #62 decision record in [`.knowledge/content.indexing.md`](../.knowledge/content.indexing.md) (#206). That record is the metadata boundary #211 FTS5 search depends on.
+- Optional Orbiter accounts and index sync to storage the user owns. Local-only stays a complete product; an account is never required. See the #229 decision record in [`.knowledge/accounts.sync.md`](../.knowledge/accounts.sync.md). Sign-in is identity-only (#230, #232); Phase 2 sync is L0 to user-owned storage (#231), with client-side encryption for any future L1/L2 copy.
 
 ### W7: voice, dictation and gated assist
 
@@ -85,7 +86,7 @@ Leading indicators: completion of new-chat, save/find, and project-reopen tasks;
 - Automatic access to every historical conversation: the initial index contains saved/imported metadata, not all provider history.
 - Scraping private service APIs, copying authentication cookies/tokens, or using a subscription credential as an unofficial model API key.
 - Autonomous cross-service prompt dispatch, automatic message sending (including submitting a composer after dictation or insertion), and webcam capture.
-- Cloud sync, team features, billing, telemetry, and model calls on a default install or through an Orbiter-owned key.
+- Cloud sync, team features, billing, telemetry, and model calls on a default install or through an Orbiter-owned key. Optional accounts and user-owned sync, if built later, stay off that default path; see [`.knowledge/accounts.sync.md`](../.knowledge/accounts.sync.md) (#229).
 
 *Decided:* 2026-12-20 (#205): voice input and screen recording are removed from the non-goals; voice is Phase 1A and screen capture is gated Phase 1B. Webcam capture, autonomous dispatch and automatic sending stay ruled out.
 

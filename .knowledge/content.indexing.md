@@ -60,7 +60,8 @@ Tiers used by the #158 parity notes map onto this plan as:
 **L1** is the text of requests and replies. It is off until the user turns it on for
 **one named provider**. Turning it on for ChatGPT is not turning it on for Claude.
 The text stays on this machine. If a later sync path copies it, that copy is
-encrypted.
+encrypted on the client before it leaves; see [accounts.sync.md](accounts.sync.md)
+(#229).
 
 **L2** is a model-made compacted chat. It needs L2 consent **and** a model path from
 principle 1. A default install still makes zero model calls.
@@ -127,4 +128,6 @@ the index starts keeping conversation bodies:
 - [#211](https://github.com/Anant/tekt.orbiter/issues/211) — FTS5 search over the L0
   metadata boundary set here.
 - [orbit.principles.md](orbit.principles.md) principle 2
+- [accounts.sync.md](accounts.sync.md) — optional sync; L1/L2 copies encrypted
+  on the client (#229)
 - [docs/PRD.md](../docs/PRD.md) §5 P2

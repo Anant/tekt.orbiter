@@ -153,6 +153,8 @@ has observed yet.
   L1/L2 are deferred to v0.6 as opt-in, not ruled out —
   `.knowledge/orbit.principles.md` principle 2, `.knowledge/content.indexing.md`
   (#62, #206). #211 FTS5 search indexes L0 only.
+- An Orbiter account as a requirement for local use. Local-only stays complete —
+  `.knowledge/orbit.principles.md` principles 3 and 4, `.knowledge/accounts.sync.md` (#229).
 - API keys, ever. Principle 1.
 - Submitting a prompt on the user's behalf. Principle 5.
 - Becoming a shared-memory / RAG vault for ChatGPT and Claude (Konotree's lane). See the
