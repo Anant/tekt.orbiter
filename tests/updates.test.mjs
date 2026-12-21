@@ -1,10 +1,10 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   APP_CHECK_MS,
@@ -1031,6 +1031,8 @@ test('the dev updater feed never writes the stable updater release or Latest', (
   assert.doesNotMatch(workflow, /gh release upload updater /);
   assert.match(workflow, /updater-dev\/latest\.json/);
   assert.match(workflow, /needs\.prepare\.outputs\.proceed == 'true'/);
+  assert.doesNotMatch(workflow, /stdio: ["']inherit["']/);
+  assert.match(workflow, /stdio: \["ignore", "ignore", "inherit"\]/);
   const pruneAt = workflow.indexOf('prune-dev-release-assets.mjs');
   const publishAt = workflow.indexOf('publish-dev-updater-feed.mjs');
   assert.ok(publishAt > 0 && pruneAt > publishAt, 'old assets are removed only after the feed is published');
@@ -1046,6 +1048,50 @@ test('an older or equal dev stamp cannot replace the live feed', () => {
   assert.equal(devReleaseAction('0.3.0-dev.12', '0.3.0-dev.11'), 'publish');
   assert.equal(devReleaseAction('0.3.0-dev.12', '0.3.0-dev.12'), 'skip');
   assert.equal(devReleaseAction('0.3.0-dev.11', '0.3.0-dev.12'), 'skip');
+});
+
+test('the dev release gate prints only publish or skip, even when gh dumps a release summary', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-dev-gate-'));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const fakeGh = `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const args = process.argv.slice(2);
+if (args.includes('--json')) {
+  process.stdout.write(JSON.stringify({ assets: [{ name: 'latest.json' }] }));
+  process.exit(0);
+}
+if (args[1] === 'download') {
+  const dir = args[args.indexOf('--dir') + 1];
+  writeFileSync(join(dir, 'latest.json'), JSON.stringify({ version: process.env.FAKE_FEED_VERSION }) + '\\n');
+  process.exit(0);
+}
+process.stdout.write('title:\\tOrbiter dev update manifest\\nstate:\\topen\\n--\\nthis summary must not pollute stdout\\n');
+`;
+  if (process.platform === 'win32') {
+    writeFileSync(join(bin, 'gh.mjs'), fakeGh.replace(/^#!.*\n/, ''));
+    writeFileSync(join(bin, 'gh.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0gh.mjs" %*\r\n`);
+  } else {
+    const gh = join(bin, 'gh');
+    writeFileSync(gh, fakeGh);
+    chmodSync(gh, 0o755);
+  }
+  const script = fileURLToPath(new URL('../scripts/dev-release-gate.mjs', import.meta.url));
+  const run = candidate => spawnSync(process.execPath, [script, candidate], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, FAKE_FEED_VERSION: '0.3.0-dev.1' },
+  });
+  const published = run('0.3.0-dev.13');
+  assert.equal(published.status, 0, published.stderr);
+  assert.equal(published.stdout, 'publish\n');
+  assert.match(published.stderr, /Publishing 0\.3\.0-dev\.13 over 0\.3\.0-dev\.1\./);
+  const skipped = run('0.3.0-dev.1');
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.equal(skipped.stdout, 'skip\n');
+  const gate = readFileSync(script, 'utf8');
+  assert.match(gate, /stdio: \['ignore', 'ignore', 'inherit'\]/);
+  assert.doesNotMatch(gate, /stdio: 'inherit'/);
 });
 
 test('dev-latest Mac updater archives carry the version so a new upload cannot replace the live one', () => {

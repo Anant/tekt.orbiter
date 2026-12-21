@@ -17,7 +17,8 @@ function ghCli(args) {
   if (args.includes('--json')) {
     return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   }
-  execFileSync('gh', args, { stdio: 'inherit' });
+  // The workflow captures stdout; a release summary on stdout would hide publish/skip.
+  execFileSync('gh', args, { stdio: ['ignore', 'ignore', 'inherit'] });
   return 0;
 }
 
