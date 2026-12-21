@@ -153,7 +153,7 @@ export function sanitizeVoiceSettings(raw: unknown): VoiceSettings {
   };
 }
 
-function validModel(model: string): boolean {
+export function validModel(model: string): boolean {
   return model.length > 0 && model.length <= 100 && !model.startsWith('-') && /^[A-Za-z0-9._:/@-]+$/.test(model);
 }
 
