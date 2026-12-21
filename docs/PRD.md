@@ -69,7 +69,7 @@ Leading indicators: completion of new-chat, save/find, and project-reopen tasks;
 
 - Live extension synchronization, additional distributions/architectures, and optional GrokBot integration after an official integration path is verified. Windows/macOS support must not be deferred to this tier.
 - An in-companion AI chat surface only if a provider officially permits the intended subscription integration. This is not a prerequisite for the launcher.
-- Content indexing L1 (request/reply text, opt-in per provider, local, encrypted when synced) and L2 (model-made compacted chats) in v0.6, in a separate table and full-text index. Phase 1 indexes L0 only: titles, names, URLs, notes and tags. See the #62 decision record (#206).
+- Content indexing L1 (request/reply text, opt-in per provider, local, encrypted when synced) and L2 (model-made compacted chats) in v0.6, in a separate table and full-text index. Phase 1 indexes L0 only: titles, names, URLs, notes and tags. See the #62 decision record in [`.knowledge/content.indexing.md`](../.knowledge/content.indexing.md) (#206). That record is the metadata boundary #211 FTS5 search depends on.
 
 ### W7: voice, dictation and gated assist
 
@@ -195,7 +195,7 @@ Import the existing prototype's unversioned `{ items, settings }` format as a do
 
 ### R8. Voice search (Phase 1A)
 
-A push-to-talk hotkey starts listening; releasing it, or the stop command, ends it. Speech is recognised locally by default and the text runs the R4 search over the L0 index (titles, names, URLs, notes, tags). Optional LLM intent routing may interpret the query only if the user turned it on (§7). Audio and the recognised text are not persisted, logged or synced. While the microphone is open a visible indicator shows it. A missing microphone, permission or STT engine is reported with a recovery action, and typed Find keeps working.
+A push-to-talk hotkey starts listening; releasing it, or the stop command, ends it. Speech is recognised locally by default and the text runs the R4 search over the L0 index (titles, names, URLs, notes, tags). See `.knowledge/content.indexing.md` (#62, #206); #211 FTS5 search uses that same L0 boundary. Optional LLM intent routing may interpret the query only if the user turned it on (§7). Audio and the recognised text are not persisted, logged or synced. While the microphone is open a visible indicator shows it. A missing microphone, permission or STT engine is reported with a recovery action, and typed Find keeps working.
 
 ### R9. Dictation (Phase 1A)
 

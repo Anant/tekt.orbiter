@@ -43,6 +43,11 @@ Item:
   projectId: { type: string, optional: true, note: "chats only; must name an existing project or is dropped" }
 ```
 
+Phase 1 stores L0 only: titles, names, URLs, notes and tags. There is no column or JSON
+field for provider conversation bodies (T2). L1/L2, if built in v0.6, go in a separate
+table and FTS index. See `.knowledge/content.indexing.md` (#62, #206). #211 FTS5 search
+indexes this L0 set.
+
 ## Validation on read
 
 Every load passes through a sanitizer that drops anything malformed rather than trusting the file:

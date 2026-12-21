@@ -149,8 +149,10 @@ has observed yet.
 
 ## Not planned, deliberately
 
-- Message content, ever. The index holds titles, links and the user's own notes —
-  `.knowledge/orbit.principles.md`, principle 2.
+- Message content in Phase 1. L0 holds titles, names, URLs, notes and tags.
+  L1/L2 are deferred to v0.6 as opt-in, not ruled out —
+  `.knowledge/orbit.principles.md` principle 2, `.knowledge/content.indexing.md`
+  (#62, #206). #211 FTS5 search indexes L0 only.
 - API keys, ever. Principle 1.
 - Submitting a prompt on the user's behalf. Principle 5.
 - Becoming a shared-memory / RAG vault for ChatGPT and Claude (Konotree's lane). See the
