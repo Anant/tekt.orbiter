@@ -1,11 +1,19 @@
-//! Windows adapters. The capability table is real. The hotkey adapter (#215) registers through
-//! `tauri-plugin-global-shortcut`; audio, insertion, focus and the kill switch are not built yet.
+//! Windows adapters. The capability table is real; rows whose adapter is not built yet say which
+//! Win32 mechanism will back it and what to use meanwhile.
 //!
-//! `RegisterHotKey` reports key-down. The plugin's Windows backend polls the key and reports
-//! key-up, so hold-to-talk can end on release. The Esc-Esc kill switch still needs a
-//! `WH_KEYBOARD_LL` hook that forwards every key. Capture stays Phase 1B.
+//! Built: `AudioIn` over WASAPI shared-mode capture, resampled to 16 kHz mono (`audio`, #214).
+//! The hotkey adapter (#215) registers through `tauri-plugin-global-shortcut`. `RegisterHotKey`
+//! reports key-down; the plugin's Windows backend polls the key and reports key-up, so
+//! hold-to-talk can end on release.
+//!
+//! Planned: the Esc-Esc kill switch as a `WH_KEYBOARD_LL` hook that forwards every key;
+//! `SendInput` with `KEYEVENTF_UNICODE` for insertion, refused into elevated windows (UIPI);
+//! Windows Graphics Capture in Phase 1B.
 
+pub mod audio;
 mod hotkey;
+#[cfg(target_os = "windows")]
+mod wasapi;
 
 pub use hotkey::{plugin_hotkey, PluginHotkey};
 
@@ -20,7 +28,7 @@ pub fn capabilities() -> Capabilities {
     Capabilities {
         os: "windows",
         session: "native",
-        audio_in: S::unsupported(NOT_YET, "WASAPI", "typed Find"),
+        audio_in: audio::status_unprobed(),
         hotkey: S::unknown(
             "the Windows hotkey registers when Orbiter starts; this report is taken before that",
             "tauri-plugin-global-shortcut (RegisterHotKey)",

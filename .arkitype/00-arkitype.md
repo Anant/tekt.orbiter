@@ -86,6 +86,8 @@ SITE PROFILE:
     planned: >
       A chosen remote server, with other people's workspaces joinable. Nothing about the current
       build assumes it. See .manage/issue.0014.shared-workspaces.md
+      An optional Orbiter account and index sync to user-owned storage are later choices;
+      local-only stays complete. See .knowledge/accounts.sync.md (#229)
 ```
 
 ## Open decisions
