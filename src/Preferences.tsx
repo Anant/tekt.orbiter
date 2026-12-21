@@ -3,7 +3,7 @@ import { ChevronDown, ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
 import { ago, assistantFromReport, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, rememberDismissal, resyncNotice, settingsTabKey, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeClipboard, writeDismissed } from './preference-groups.mjs';
-import { BUNDLED_EXTENSION_VERSION, channelLabel, updateChannel } from './updates.mjs';
+import { BUNDLED_EXTENSION_VERSION, channelLabel, releaseChannel, releaseChannelLabel, updateChannel } from './updates.mjs';
 import { ABOUT_LINES, BUILD_FRESH_NOTE, MODEL_WEIGHTS_NOTE, THIRD_PARTY_CREDITS } from './third-party.mjs';
 import { changeApp, LAUNCH_IDS, providers } from './providers.mjs';
 import { PILL_PLACES, pillPlace } from './placement.mjs';
@@ -24,7 +24,7 @@ type SettingsFocus = { section: string; nonce: number } | null;
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
   version, availableUpdate, updateError, checkNote, checking, checkedAt, updating, focus,
-  installed, installedKnown, onToggle, onInsertDraft, onApps, onPlace, onBrowser, onProviderBrowser, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
+  installed, installedKnown, onToggle, onInsertDraft, onApps, onPlace, onBrowser, onProviderBrowser, onReleaseChannel, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
 }: {
   native: boolean;
   ready: boolean;
@@ -62,6 +62,7 @@ export default function Preferences({
   onResync: () => Promise<IndexStatus | null>;
   onCheck: () => void;
   onInstall: () => void;
+  onReleaseChannel: (channel: 'stable' | 'dev') => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const [ptt, setPtt] = useState<PushToTalkView | null>(null);
@@ -362,6 +363,8 @@ export default function Preferences({
     return <>
       <p className="pref-status">Orbiter {version}</p>
       <p className="pref-status">Channel: {channelLabel(updateChannel(version))}</p>
+      <label className="choice-row"><span>Release channel</span><select aria-label="Release channel" value={releaseChannel(settings.updateChannel, version)} disabled={!enabled('release-channel')} onChange={event => onReleaseChannel(event.target.value === 'dev' ? 'dev' : 'stable')}><option value="stable">{releaseChannelLabel('stable')}</option><option value="dev">{releaseChannelLabel('dev')}</option></select></label>
+      <p className="pref-note">Stable reads the tagged-release feed. Dev reads the rolling prerelease from every merge to dev. Install and restart updates in place. The NSIS installer is what Windows updates; MSI does not.</p>
       <p className="pref-status">Orbiter Link {BUNDLED_EXTENSION_VERSION} is bundled with this app.</p>
       {checkStatus && <p className="pref-status" aria-live="polite">{checkStatus}</p>}
       <div className="pref-actions">
