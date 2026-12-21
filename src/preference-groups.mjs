@@ -58,6 +58,7 @@ export const groups = [
     title: 'Behavior',
     controls: [
       { id: 'pill-place', label: 'Move the pill' },
+      { id: 'push-to-talk', label: 'Push to talk' },
       { id: 'default-browser', label: 'Default browser' },
       { id: 'provider-browser', label: 'Provider browser' },
       { id: 'insert-draft', label: 'Type into an open chat' },
@@ -139,6 +140,8 @@ export function controlEnabled(id, state = {}) {
     case 'provider-browser':
     case 'insert-draft':
       return !!state.ready;
+    case 'push-to-talk':
+      return !!state.native && !!state.ready;
     case 'check-updates':
       return native;
     case 'sync':

@@ -52,6 +52,10 @@ shortcuts:
     corner with a small margin inside the work area. The pointer picks the screen; the focused
     window is the fallback when the pointer cannot be read. The chord is not rebindable — the
     summon chord is not either. It is not Ctrl/Cmd+Shift+Space, and not Cmd+Option+M.
+  push_to_talk: >
+    Default Ctrl + Alt + Space, hold to talk and release to send. Toggle is an explicit setting
+    and the fallback where key-up is not reported. The chord cannot clash with summon, move, or
+    the in-window search chords.
   in_window: >
     SITE PROFILE.window.search_shortcut focuses Find. Escape steps back one level:
     clear the search text, then hide the search (the panel closes and the pill stays),
@@ -133,8 +137,8 @@ preferences:
   - id: behavior
     tab: More
     title: Behavior
-    controls: [Move the pill, Default browser, Provider browser, Type into an open chat, Microphone]
-    note: "The shortcuts, where the move shortcut puts the pill, and which browser opens web chats and links. System default, or a paired browser (its kind, shown with the rename) or an installed browser. No profile. Each provider can override that choice (Same as the default, System default, or a named browser). Precedence is the provider, then the global choice, then the system default. A choice that is unpaired, forgotten, or not installed opens in the system default, and the status says so. The microphone is off until the user allows it."
+    controls: [Move the pill, Push to talk, Default browser, Provider browser, Type into an open chat, Microphone]
+    note: "The shortcuts, where the move shortcut puts the pill, the push-to-talk chord, and which browser opens web chats and links. System default, or a paired browser (its kind, shown with the rename) or an installed browser. No profile. Each provider can override that choice (Same as the default, System default, or a named browser). Precedence is the provider, then the global choice, then the system default. A choice that is unpaired, forgotten, or not installed opens in the system default, and the status says so. The microphone is off until the user allows it."
   - id: advanced
     tab: More
     title: Advanced

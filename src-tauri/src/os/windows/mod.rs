@@ -1,22 +1,25 @@
 //! Windows adapters. The capability table is real; rows whose adapter is not built yet say which
 //! Win32 mechanism will back it and what to use meanwhile.
 //!
-//! Built: `AudioIn` over WASAPI shared-mode capture, resampled to 16 kHz mono (`audio`, #214);
-//! the Esc-Esc kill switch as a `WH_KEYBOARD_LL` hook that forwards every key (`kill`).
+//! Built: `AudioIn` over WASAPI shared-mode capture, resampled to 16 kHz mono (`audio`, #214).
+//! The hotkey adapter (#215) registers through `tauri-plugin-global-shortcut`. `RegisterHotKey`
+//! reports key-down; the plugin's Windows backend polls the key and reports key-up, so
+//! hold-to-talk can end on release. The Esc-Esc kill switch is a `WH_KEYBOARD_LL` hook that
+//! forwards every key (`kill`).
 //!
-//! Planned: `RegisterHotKey` for the chord
-//! (key-down only) or a `WH_KEYBOARD_LL` hook when release is needed; `SendInput` with
-//! `KEYEVENTF_UNICODE` for insertion, refused into elevated windows (UIPI); Windows Graphics
-//! Capture in Phase 1B.
+//! Planned: `SendInput` with `KEYEVENTF_UNICODE` for insertion, refused into elevated windows
+//! (UIPI); Windows Graphics Capture in Phase 1B.
 
 pub mod audio;
+mod hotkey;
 mod kill;
 #[cfg(target_os = "windows")]
 mod wasapi;
 
-use super::{Capabilities, CapabilityStatus as S, KillSwitch};
-
+pub use hotkey::{plugin_hotkey, PluginHotkey};
 pub use kill::WindowsKillSwitch;
+
+use super::{Capabilities, CapabilityStatus as S, KillSwitch};
 
 pub fn report() -> Option<Capabilities> {
     cfg!(target_os = "windows").then(capabilities)
@@ -32,14 +35,14 @@ pub fn capabilities() -> Capabilities {
         os: "windows",
         session: "native",
         audio_in: audio::status_unprobed(),
-        hotkey: S::unsupported(
-            NOT_YET,
-            "RegisterHotKey",
+        hotkey: S::unknown(
+            "the Windows hotkey registers when Orbiter starts; this report is taken before that",
+            "tauri-plugin-global-shortcut (RegisterHotKey)",
             "the Orbiter window's own shortcut",
         ),
-        hotkey_release: S::unsupported(
-            NOT_YET,
-            "WH_KEYBOARD_LL",
+        hotkey_release: S::unknown(
+            "key-up is reported after RegisterHotKey by polling the key; this report is taken before registration",
+            "GetAsyncKeyState after RegisterHotKey",
             "press once to start listening, again to stop",
         ),
         text_input: S::unsupported(
