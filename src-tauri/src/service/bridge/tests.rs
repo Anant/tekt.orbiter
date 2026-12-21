@@ -329,3 +329,148 @@ fn v1_command_names_and_methods_are_explicit() {
         assert_eq!(json!(payload)["kind"], kind);
     }
 }
+
+fn test_server(handler: impl Fn(Request, u64) + Clone + Send + 'static) -> (Arc<Server>, u16) {
+    let server = Arc::new(Server::http((BIND_HOST, 0)).unwrap());
+    let port = server.server_addr().to_ip().unwrap().port();
+    let service = Arc::new(Service {
+        port,
+        token: Mutex::new(String::new()),
+        pair_until: Mutex::new(None),
+        voice: granted(),
+    });
+    serve(server.clone(), service, handler).unwrap();
+    (server, port)
+}
+
+fn send_http(port: u16, path: &str) -> TcpStream {
+    let mut client = TcpStream::connect((BIND_HOST, port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    write!(
+        client,
+        "{path} HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\nContent-Length: 0\r\n\r\n"
+    )
+    .unwrap();
+    client
+}
+
+fn expect_success(mut client: TcpStream) {
+    let mut status = [0; 12];
+    client.read_exact(&mut status).unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+}
+
+#[test]
+fn pairing_dialog_does_not_stall_companion_requests() {
+    let (entered, waiting) = mpsc::channel();
+    let release = crate::session::CancelToken::new();
+    let dialog = release.clone();
+    let (server, port) = test_server(move |request, _| {
+        if request.url() == "/pair?voice=1" {
+            entered.send(()).unwrap();
+            let _ = dialog.wait(Duration::from_secs(5));
+        }
+        let _ = request.respond(json(200, "{}".into(), None));
+    });
+    let pairing = send_http(port, "GET /pair?voice=1");
+    waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+    for path in ["GET /health", "POST /chats", "POST /mcp"] {
+        expect_success(send_http(port, path));
+    }
+    release.cancel();
+    expect_success(pairing);
+    server.unblock();
+}
+
+#[test]
+fn blocked_overflow_response_does_not_delay_stop() {
+    let (entered, waiting) = mpsc::channel();
+    let release = crate::session::CancelToken::new();
+    let busy = release.clone();
+    let (server, port) = test_server(move |request, _| {
+        match request.url() {
+            "/busy" => {
+                entered.send("busy").unwrap();
+                let _ = busy.wait(Duration::from_secs(6));
+            }
+            "/voice/events" => entered.send("overflow dispatched").unwrap(),
+            _ => (),
+        }
+        let _ = request.respond(json(200, "{}".into(), None));
+    });
+    let mut pipeline = send_http(port, "GET /busy");
+    assert_eq!(
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap(),
+        "busy"
+    );
+    // HTTP/1.1 writes are ordered. The overflow 503 cannot be written until
+    // /busy responds. A marker behind it must still reach the voice lane.
+    let fill = format!("GET /health HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\n\r\n")
+        .repeat(LANE_CAPACITY + 1);
+    write!(
+        pipeline,
+        "{fill}GET /voice/events HTTP/1.1\r\nHost: {BIND_HOST}:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    assert_eq!(
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap(),
+        "overflow dispatched"
+    );
+    expect_success(send_http(port, "POST /voice/stop"));
+    release.cancel();
+    let mut replies = String::new();
+    pipeline.read_to_string(&mut replies).unwrap();
+    assert_eq!(replies.matches("HTTP/1.1 503").count(), 1);
+    server.unblock();
+}
+
+#[test]
+fn stop_serializes_with_desktop_launch_and_prevents_late_dispatch() {
+    let host = VoiceHost::new();
+    let bridge = granted();
+    let session = host.controller.begin(SessionKind::VoiceSearch).unwrap();
+    let id = session.id.0;
+    bridge.lock().command = Some(Command {
+        session,
+        created: Instant::now() - GRACE,
+        payload: open(),
+        owner: None,
+    });
+    let (started, launching) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let (done, stopped) = mpsc::channel();
+    thread::scope(|scope| {
+        let launch = scope.spawn(|| {
+            launch_desktop(&bridge, id, move |_| {
+                started.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok(())
+            })
+        });
+        launching.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(bridge.generation(), 0);
+        scope.spawn(|| done.send(stop(&bridge, &host, 0)).unwrap());
+        assert_eq!(
+            stopped.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        release.send(()).unwrap();
+        assert_eq!(launch.join().unwrap(), Some(StopReason::Finished));
+        assert_eq!(
+            stopped
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap()
+                .0,
+            200
+        );
+    });
+    let (pending, _, id) = command(open(), GRACE);
+    stop(&pending, &host, 0).unwrap();
+    assert_eq!(
+        launch_desktop(&pending, id, |_| panic!("launch after stop")),
+        None
+    );
+}

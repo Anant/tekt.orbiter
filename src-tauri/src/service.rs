@@ -174,6 +174,8 @@ pub fn start(app: &AppHandle, token: String) -> Result<Arc<Service>, String> {
     Ok(service)
 }
 
+const LANE_CAPACITY: usize = 32;
+
 fn serve(
     server: Arc<Server>,
     service: Arc<Service>,
@@ -181,7 +183,7 @@ fn serve(
 ) -> Result<(), String> {
     // Keep body reads, native dialogs and index work off the accept and stop paths.
     let lane = |name: &str| {
-        let (tx, rx) = std::sync::mpsc::sync_channel(32);
+        let (tx, rx) = std::sync::mpsc::sync_channel(LANE_CAPACITY);
         let respond = respond.clone();
         std::thread::Builder::new()
             .name(name.into())
@@ -194,8 +196,20 @@ fn serve(
         Ok::<_, String>(tx)
     };
     let ordinary = lane("orbit-index")?;
+    let pairing = lane("orbit-pair")?;
     let voice = lane("orbit-voice")?;
     let stop = lane("orbit-stop")?;
+    // Even dropping a tiny_http Request can write a 500 or drain an unread body.
+    // Transfer ownership without waiting for a socket or a free worker slot.
+    let (reject, overflow) = std::sync::mpsc::channel::<Request>();
+    std::thread::Builder::new()
+        .name("orbit-reject".into())
+        .spawn(move || {
+            for request in overflow {
+                let _ = request.respond(error(503, "Service busy.", None));
+            }
+        })
+        .map_err(|e| e.to_string())?;
     std::thread::Builder::new()
         .name("orbit-service".into())
         .spawn(move || loop {
@@ -203,6 +217,7 @@ fn serve(
                 Ok(request) => {
                     let path = request.url().split('?').next().unwrap_or_default();
                     let lane = match path {
+                        "/pair" => &pairing,
                         "/voice/stop"
                             if matches!(request.method(), Method::Post | Method::Options) =>
                         {
@@ -213,10 +228,12 @@ fn serve(
                     };
                     // A queued listen or intent must not restart a stopped session.
                     let generation = service.voice.generation();
-                    if let Err(std::sync::mpsc::TrySendError::Full((request, _))) =
-                        lane.try_send((request, generation))
-                    {
-                        let _ = request.respond(error(503, "Service busy.", None));
+                    if let Err(failure) = lane.try_send((request, generation)) {
+                        use std::sync::mpsc::TrySendError::{Disconnected, Full};
+                        let (Full((request, _)) | Disconnected((request, _))) = failure;
+                        if reject.send(request).is_err() {
+                            break;
+                        }
                     }
                 }
                 Err(error) => {
@@ -708,7 +725,12 @@ mod bridge {
     }
 
     #[derive(Default)]
-    pub(super) struct Bridge(Mutex<StateData>);
+    pub(super) struct Bridge {
+        state: Mutex<StateData>,
+        // Acquire before state. Only desktop dispatch, stop and revocation use
+        // this gate, so polling, inference and the listener never wait on launch.
+        launch: Mutex<()>,
+    }
 
     #[derive(Default)]
     struct StateData {
@@ -731,9 +753,14 @@ mod bridge {
             self.lock().generation
         }
         fn lock(&self) -> std::sync::MutexGuard<'_, StateData> {
-            self.0.lock().unwrap_or_else(PoisonError::into_inner)
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
         }
+        fn launch_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+            self.launch.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
         pub(super) fn revoke(&self, app: &AppHandle) {
+            let _launch = self.launch_guard();
             let mut state = self.lock();
             state.grant = None;
             state.generation += 1;
@@ -930,6 +957,28 @@ mod bridge {
         serde_json::from_slice(&bytes).ok()
     }
 
+    // If stop wins, the command is gone. If launch wins, stop cannot acknowledge
+    // cancellation until the OS dispatch has returned. Never hold state across I/O.
+    fn launch_desktop(
+        bridge: &Bridge,
+        id: u64,
+        open: impl FnOnce(String) -> Result<(), String>,
+    ) -> Option<StopReason> {
+        let _launch = bridge.launch_guard();
+        let url = {
+            let mut state = bridge.lock();
+            let cmd = state.command.as_mut()?;
+            if !cmd.claim(id, Owner::Desktop, Instant::now()) {
+                return None;
+            }
+            cmd.payload.desktop_url()?.to_owned()
+        };
+        Some(match open(url) {
+            Ok(()) => StopReason::Finished,
+            Err(_) => StopReason::Failed("Desktop open failed.".into()),
+        })
+    }
+
     fn enqueue(
         service: Arc<Service>,
         controller: Controller,
@@ -960,32 +1009,23 @@ mod bridge {
                 if cancel.wait(GRACE).is_err() {
                     return;
                 }
-                let (url, remaining) = {
-                    let mut state = service.voice.lock();
-                    let Some(cmd) = state.command.as_mut().filter(|c| c.session.id.0 == id) else {
-                        return;
-                    };
-                    let url = if cmd.claim(id, Owner::Desktop, Instant::now()) {
-                        cmd.payload.desktop_url().map(str::to_owned)
+                let reason =
+                    if let Some(reason) = launch_desktop(&service.voice, id, crate::open_url) {
+                        reason
                     } else {
-                        None
+                        let remaining = {
+                            let state = service.voice.lock();
+                            let Some(cmd) = state.command.as_ref().filter(|c| c.session.id.0 == id)
+                            else {
+                                return;
+                            };
+                            TTL.saturating_sub(cmd.created.elapsed())
+                        };
+                        if cancel.wait(remaining).is_err() {
+                            return;
+                        }
+                        StopReason::Failed("Command expired.".into())
                     };
-                    (url, TTL.saturating_sub(cmd.created.elapsed()))
-                };
-                let reason = if let Some(url) = url {
-                    if cancel.is_cancelled() {
-                        return;
-                    }
-                    match crate::open_url(url) {
-                        Ok(()) => StopReason::Finished,
-                        Err(_) => StopReason::Failed("Desktop open failed.".into()),
-                    }
-                } else {
-                    if cancel.wait(remaining).is_err() {
-                        return;
-                    }
-                    StopReason::Failed("Command expired.".into())
-                };
                 let mut state = service.voice.lock();
                 if state.command.as_ref().is_some_and(|c| c.session.id.0 == id) {
                     state.command = None;
@@ -1178,6 +1218,7 @@ mod bridge {
     }
 
     fn stop(bridge: &Bridge, host: &VoiceHost, generation: u64) -> Result<(u16, Value), u16> {
+        let _launch = bridge.launch_guard();
         let mut state = bridge.lock();
         if state.generation != generation {
             return Err(410);
