@@ -1,6 +1,7 @@
 //! Desktop glue for voice: consent, the session controller, the kill switch and the commands
 //! the window calls. `voice/` itself names no Tauri type.
 
+pub mod drive;
 use crate::os::{self, AudioIn, Edge, KillSwitch, KillTrip};
 use crate::ptt::{Gesture, GestureStep, TalkMode};
 use crate::session::{
@@ -144,6 +145,12 @@ impl VoiceHost {
         *lock(&self.models_root) = models_root;
     }
 
+    fn stream_to(&self, app: AppHandle) {
+        lock(&self.ptt).preview_sink = Some(Arc::new(move |event| {
+            let _ = app.emit_to("main", "voice:partial-transcript", event);
+        }));
+    }
+
     pub fn set_transcriber(&self, stt: Arc<dyn Transcriber>) {
         lock(&self.ptt).set_transcriber(stt);
     }
@@ -156,6 +163,7 @@ impl VoiceHost {
         voice: &crate::voice_settings::VoiceSettings,
         root: &std::path::Path,
     ) {
+        self.stream_to(app.clone());
         let ready = voice.enabled && crate::voice_settings::consent_is_current(&voice.consent);
         *lock(&self.voice_gate) = Some(ready);
         *lock(&self.dictation) = ready && voice.dictation;

@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 struct Dialog(VecDeque<ConfirmPolicy>);
 impl sealed::Window for Dialog {}
 impl Window for Dialog {
-    fn ask(&mut self, prompt: Prompt<'_>, reply: Sender<ConfirmPolicy>) {
+    fn ask(&mut self, _: &Session, prompt: Prompt<'_>, _: bool, reply: Sender<ConfirmPolicy>) {
         match prompt {
             Prompt::Consent(request) => assert!(!request.drive_consent),
             Prompt::Action { line, target } => {
@@ -20,11 +20,11 @@ impl Window for Dialog {
     }
 }
 
-struct Fake {
+pub(super) struct Fake {
     target: Target,
     resolutions: VecDeque<Result<Target, Stop>>,
     monitor: Option<Monitor>,
-    posted: Vec<Event>,
+    pub(super) posted: Vec<Event>,
     interrupt: Option<usize>,
     fail: Option<usize>,
 }
@@ -59,7 +59,7 @@ impl Desktop for Fake {
         Ok(())
     }
 }
-fn fixture(effect: Effect) -> (PlanRequest, Fake) {
+pub(super) fn fixture(effect: Effect) -> (PlanRequest, Fake) {
     let mut request = PlanRequest::new("test");
     request.mode = Mode::Drive;
     request.drive_consent = true;
@@ -117,7 +117,7 @@ fn prefilled_consent_and_expired_yes_are_useless() {
     let (tx, rx) = mpsc::channel();
     tx.send(ConfirmPolicy::Yes).unwrap();
     assert_eq!(
-        wait_for_yes(&CancelToken::new(), rx, Instant::now()),
+        wait_for_yes(&CancelToken::new(), rx, Instant::now(), None),
         Err(Stop::Denied)
     );
 }

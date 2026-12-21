@@ -1,0 +1,29 @@
+export type Transcript = {
+  session_id: number;
+  text: string;
+  is_final: boolean;
+  seq: number;
+  elapsed_ms: number;
+};
+
+export function nextTranscript(previous: Transcript | null, incoming: Transcript, session: number | null) {
+  if (incoming.session_id !== session) return previous;
+  if (previous?.session_id === session && (previous.is_final || incoming.seq <= previous.seq)) return previous;
+  return incoming;
+}
+
+export type DriveEntry = {
+  id: number;
+  session_id: number;
+  description: string;
+  phase: 'pending' | 'planning' | 'executing' | 'done' | 'stopped';
+  countdown_ms: number | null;
+};
+
+export function updateLog(log: DriveEntry[], entry: DriveEntry) {
+  const last = log.at(-1);
+  if (last && entry.id < last.id) return log;
+  if (last?.id === entry.id && (last.phase === 'done' || last.phase === 'stopped' || entry.phase === 'pending')) return log;
+  const history = last?.session_id === entry.session_id ? log.filter(row => row.id !== entry.id) : [];
+  return [...history.slice(-4), entry];
+}

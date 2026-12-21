@@ -70,6 +70,10 @@ impl SherpaStt {
 
 #[cfg(feature = "stt-local")]
 impl Transcriber for SherpaStt {
+    fn local_preview(&self) -> bool {
+        true
+    }
+
     fn transcribe(&self, samples: &[i16], cancel: &CancelToken) -> Result<String, SttError> {
         // Stop wins before any load or decode. A cancelled token never starts work.
         cancel.check().map_err(|_| SttError::Cancelled)?;

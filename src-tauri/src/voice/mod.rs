@@ -17,6 +17,7 @@ pub mod cpal_audio;
 mod dictation;
 pub mod intent;
 pub mod os;
+pub mod partial;
 pub mod route;
 
 pub use dictation::insert_dictation;
@@ -37,6 +38,9 @@ use std::time::Duration;
 /// Speech to text over 16 kHz mono samples. Local by default (principle 3); the audio and the
 /// text it returns are never persisted or logged (principle 2).
 pub trait Transcriber: Send + Sync {
+    fn local_preview(&self) -> bool {
+        false
+    }
     fn transcribe(&self, samples: &[i16], cancel: &CancelToken) -> Result<String, SttError>;
 }
 
@@ -72,6 +76,7 @@ const CAPTURE_HANDOVER: Duration = Duration::from_secs(2);
 const FRAME_POLL: Duration = Duration::from_millis(20);
 
 struct Recording {
+    preview: Option<partial::Preview>,
     session: Session,
     end_of_utterance: Arc<AtomicBool>,
     capture: Worker<Result<Vec<i16>, AudioError>>,
@@ -165,6 +170,7 @@ impl Utterance {
 /// Push-to-talk: press opens the microphone, release closes it and starts STT. Toggle mode, and
 /// Hold when the hotkey cannot report release, ends the utterance on a second press.
 pub struct PushToTalk {
+    pub preview_sink: Option<partial::Sink>,
     controller: Controller,
     audio: Box<dyn AudioIn>,
     stt: Arc<dyn Transcriber>,
@@ -194,6 +200,7 @@ impl PushToTalk {
             controller,
             audio,
             stt,
+            preview_sink: None,
             toggle: mode.effective(supports_release) == TalkMode::Toggle,
             recording: None,
             meter: Meter::default(),
@@ -244,6 +251,23 @@ impl PushToTalk {
         let end = end_of_utterance.clone();
         let meter = self.meter.clone();
         meter.set(SILENCE_DBFS);
+        let (mut chunks, preview) = self
+            .preview_sink
+            .clone()
+            .filter(|_| {
+                let state = self.controller.snapshot();
+                self.stt.local_preview() && state.workers_in_flight + 2 <= state.worker_limit
+            })
+            .and_then(|sink| {
+                partial::Preview::start(
+                    &self.controller,
+                    &session,
+                    self.stt.clone(),
+                    sink,
+                    end.clone(),
+                )
+            })
+            .unzip();
         let capture = self
             .controller
             .spawn(&session, move |cancel: &CancelToken| {
@@ -257,6 +281,11 @@ impl PushToTalk {
                         Ok(Some(frame)) => {
                             meter.set(frame_dbfs(&frame.samples));
                             samples.extend_from_slice(&frame.samples);
+                            if !ending {
+                                if let Some(chunks) = &mut chunks {
+                                    chunks.offer(&samples);
+                                }
+                            }
                         }
                         Ok(None) if ending => break,
                         Ok(None) => {}
@@ -285,6 +314,7 @@ impl PushToTalk {
             session: session.clone(),
             end_of_utterance,
             capture,
+            preview,
             stt: self.stt.clone(),
         });
         Ok(Step::Listening(session))
@@ -318,7 +348,10 @@ impl PushToTalk {
         let worker = self
             .controller
             .spawn(&rec.session, move |cancel: &CancelToken| {
-                stt.transcribe(&samples, cancel)
+                match rec.preview {
+                    Some(preview) => preview.finish(stt.as_ref(), &samples, cancel),
+                    None => stt.transcribe(&samples, cancel),
+                }
             })
             .map_err(|_| VoiceError::Stopped)?;
         Ok(Step::Transcribing(Utterance {
