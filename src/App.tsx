@@ -11,7 +11,7 @@ import { nextHome, nextSettingsFrame } from './settings-frame.mjs';
 import { RESIZE_GRIPS, resizeDirection } from './resize-grips.mjs';
 import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, pairBadgeVisible } from './pair-badge.mjs';
 import { anchorOf, pillPlace, place, placePill, placeTarget, positionFits, restorePhysical, restorePosition } from './placement.mjs';
-import { dismissEscape, escapeStep, filterWantsFocus, focusFilter, searchScopeShortcut } from './focus.mjs';
+import { dismissEscape, escapeStep, filterWantsFocus, findShortcut, focusFilter, searchScopeShortcut } from './focus.mjs';
 import { allSearchOpen } from './summon-state.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
 import { menuActions, menuBox, menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mjs';
@@ -243,7 +243,7 @@ export default function App() {
       const ui=uiRef.current;
       const scopeKey=searchScopeShortcut(e,!!(ui.modal||ui.remove));
       if(scopeKey){e.preventDefault();setScope(scopeKey);setExpanded(true);setProject(null);setView(scopeKey==='project'?'projects':'find');setTimeout(()=>focusFilter(searchRef.current),30);return;}
-      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setScope('all');setExpanded(true);setView('find');setTimeout(()=>focusFilter(searchRef.current),30);return;}
+      if(findShortcut(e,!!(ui.modal||ui.remove))){e.preventDefault();setScope('all');setExpanded(true);setView('find');setTimeout(()=>focusFilter(searchRef.current),30);return;}
       if(e.key==='Escape')onEscapeRef.current(e);
     };
     window.addEventListener('keydown',key);
