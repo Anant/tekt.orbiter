@@ -14,6 +14,7 @@ use crate::stt::{openai, HostedStt};
 use crate::voice_settings::{self, ModelSettings, SttEngine, VoiceSettings, STT_OPENAI_RECIPIENT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::State;
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -148,12 +149,32 @@ fn stt_recipient() -> model_clients::Recipient {
 }
 
 fn short_text(user: &str) -> TextRequest {
+    // Hosted OpenAI sets response_format json_object, which is refused unless a
+    // message says JSON. The prompt stays free of quotes so the CLI path accepts it.
     TextRequest {
-        system: "Reply with the single word ok.".into(),
+        system: "Reply with only a JSON object.".into(),
         user: user.into(),
         timeout_ms: Some(8_000),
         max_tokens: Some(TEST_MAX_TOKENS),
     }
+}
+
+struct InFlightGuard<'a> {
+    flights: &'a model_clients::InFlight,
+    id: String,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.flights.end(&self.id);
+    }
+}
+
+fn track_test(flights: &model_clients::InFlight, token: CancelToken) -> InFlightGuard<'_> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = format!("model-test-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    flights.begin(id.clone(), token);
+    InFlightGuard { flights, id }
 }
 
 /// One short request on the saved path. Recipient confirmation is checked first.
@@ -172,8 +193,13 @@ pub async fn run_model_test(
                 ModelError::InvalidSelection("No voice-command model is selected.".into())
             })?;
             confirmed_selection(selection)?;
-            let response =
-                complete_text(edges, selection, &short_text("Reply with ok."), cancel).await?;
+            let response = complete_text(
+                edges,
+                selection,
+                &short_text("Reply with JSON {\"ok\":true}."),
+                cancel,
+            )
+            .await?;
             Ok(ModelTestResult {
                 kind: "intent".into(),
                 text: response.text,
@@ -259,12 +285,11 @@ pub async fn model_test(
     let (voice, models) =
         load_pair(&db).map_err(|e| ModelErrorDto::from(ModelError::Unavailable(e)))?;
     let token = CancelToken::default();
-    let call_id = format!("model-test-{kind:?}");
-    inflight.begin(call_id.clone(), token.clone());
+    let _tracked = track_test(&inflight, token.clone());
     let hosted = openai::hosted();
-    let result = run_model_test(kind, &voice, &models, &real_edges(), &hosted, &token).await;
-    inflight.end(&call_id);
-    result.map_err(Into::into)
+    run_model_test(kind, &voice, &models, &real_edges(), &hosted, &token)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -578,6 +603,11 @@ mod tests {
         assert_eq!(fake.posts.load(Ordering::SeqCst), 1);
         let body = fake.posted.lock().unwrap()[0].2.clone();
         assert!(token_cap(&body) <= 16, "{body}");
+        let messages = body["messages"].to_string();
+        assert!(
+            messages.to_ascii_lowercase().contains("json"),
+            "hosted json_object mode needs the word JSON in the messages: {messages}"
+        );
         assert_eq!(hosted.calls.load(Ordering::SeqCst), 0);
     }
 

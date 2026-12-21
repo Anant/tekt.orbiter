@@ -67,9 +67,15 @@ pub fn company_name(id: &str) -> String {
 /// Where a hosted call goes. OpenRouter names the upstream too: `OpenRouter (Google model)`.
 pub fn where_label(vendor_id: &str, model: Option<&str>) -> String {
     if vendor_id.eq_ignore_ascii_case("openrouter") {
-        let upstream = model
-            .and_then(|model| model.split('/').next())
-            .filter(|part| !part.is_empty());
+        // A slash is the upstream vendor. `auto` has none, so it is not named as a company.
+        let upstream = model.and_then(|model| {
+            let (vendor, rest) = model.split_once('/')?;
+            if vendor.is_empty() || rest.is_empty() {
+                None
+            } else {
+                Some(vendor)
+            }
+        });
         return match upstream {
             Some(id) => format!("OpenRouter ({} model)", company_name(id)),
             None => "OpenRouter".into(),
@@ -234,6 +240,8 @@ mod tests {
             where_label("openrouter", Some("acme/widget")),
             "OpenRouter (acme model)"
         );
+        assert_eq!(where_label("openrouter", Some("auto")), "OpenRouter");
+        assert_eq!(where_label("openrouter", Some("/gemini")), "OpenRouter");
         assert_eq!(company_name("mystery-vendor"), "mystery-vendor");
     }
 

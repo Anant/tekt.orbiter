@@ -110,7 +110,8 @@ impl KeyVendor {
     /// Fixed models list. There is no base-URL override, same as the call endpoints.
     pub fn models_endpoint(self) -> &'static str {
         match self {
-            Self::Anthropic => "https://api.anthropic.com/v1/models",
+            // One page, the API maximum. A second page would be another request.
+            Self::Anthropic => "https://api.anthropic.com/v1/models?limit=1000",
             Self::Openai => "https://api.openai.com/v1/models",
             Self::Openrouter => "https://openrouter.ai/api/v1/models",
         }
@@ -1960,10 +1961,11 @@ pub fn model_key_delete(
     vendor: KeyVendor,
     db: tauri::State<'_, crate::Database>,
 ) -> Result<(), String> {
+    // The keychain can block on an unlock prompt. The workspace lock is taken only after
+    // the delete succeeds, so a prompt does not stall every other settings command.
+    OsKeychain::delete(vendor).map_err(|e| format!("The OS keychain refused the delete: {e}"))?;
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    crate::voice_settings::forget_vendor_key(&conn, vendor, |vendor| {
-        OsKeychain::delete(vendor).map_err(|e| format!("The OS keychain refused the delete: {e}"))
-    })
+    crate::voice_settings::clear_confirmed_recipients(&conn, vendor)
 }
 
 #[cfg(test)]
