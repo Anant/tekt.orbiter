@@ -84,7 +84,9 @@ project_detail_actions: [Add related chat, Open project, Open coding tool (code 
 find_and_projects:
   apps_filter: >
     The provider chips (Apps) sit under the saved list, so chats, projects, and bots are the
-    first rows. The list scrolls; the chips stay at the bottom of the panel.
+    first rows. The list shrinks and scrolls; the chips stay at the bottom of the panel, on
+    screen in the default open layout, including the 330×430 floor. On the compact layout the
+    chips stay on one row and scroll sideways.
 resize_affordance: >
   No decorations, and the window is resizable. Edges and corners draw a grip. The bottom-right
   corner is the clear one. A grip calls startResizeDragging. The footprint pass still owns
@@ -173,6 +175,10 @@ robot:
 ```
 
 ## Browser extension popup
+
+The built popup loads shared tokens from `src/ui/tokens.css` and local DM Sans and Manrope
+font faces. The existing popup keeps its Segoe UI stack. New lists can use `.ui-result-row`
+for transparent rows with a faint divider or add `.ui-result-row--borderless` to remove it.
 
 ```yaml
 controls:

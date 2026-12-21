@@ -87,6 +87,10 @@ dev_prerelease:
 
 browser_extension:
   location: browser-extension/
+  shared_ui: src/ui/ (tokens, local font faces, provider glyph and result rows)
+  build: pnpm build:extension  # Vite HTML entries, plain worker modules in build-extension/
+  watch: pnpm watch:extension  # reload unpacked build after changes
+  package: pnpm package:extension  # builds first, writes archives to dist-extension/
   manifest: 3
   loaded_unpacked: Chrome/Edge via Load unpacked; Firefox via Load Temporary Add-on
   note: >

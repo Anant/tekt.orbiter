@@ -81,6 +81,14 @@ verification_status:
       account `openrouter`, recipient `openrouter.ai -> provider/model`, no fallback to another
       vendor or path, tool-free bodies, timeout and cancel, rejection of `:online` variants, and
       HTTP 200 generation errors. No live OpenRouter call was made
+    - Guide mode (#226): multimodal model client extension (`complete_multimodal`,
+      `PermittedScreenContext`), in-memory BGRA-to-PNG encoding (`assist/frame_encode.rs`),
+      multimodal planner (`assist::plan_with_screen`), and Guide client (`assist/guide.rs`)
+      verified with unit and integration tests on Linux (including refusal of all 15 Freefall
+      acting verbs even if a plan bypasses the planner, fail-closed capture/exclusion checks with
+      zero model calls, tool-free HTTP bodies across Anthropic/OpenAI/OpenRouter/Ollama/local
+      OpenAI-compatible, CLI multimodal refusal without fallback, and `GuideOverlay` click-through
+      pointing + Esc-Esc dismissal). No live multimodal API or Windows WGC frame was run
   static_analysis_only:
     - the in-page scripting.executeScript fallback, which has never run in a browser here
     - the Firefox host-permission prompt
