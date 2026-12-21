@@ -1,6 +1,8 @@
-//! Windows adapters. The capability table is real on every target. The insert-only `TextInput`
-//! adapter and the `Focus` reader are built here for #218; other rows still name the Win32
-//! mechanism that will back them.
+//! Windows adapters. The capability table is real on every target. Rows whose adapter is not
+//! built yet say which Win32 mechanism will back it and what to use meanwhile.
+//!
+//! Built: `AudioIn` over WASAPI shared-mode capture, resampled to 16 kHz mono (`audio`, #214).
+//! The insert-only `TextInput` adapter and the `Focus` reader are built here for #218.
 //!
 //! Insertion is paced `SendInput` with `KEYEVENTF_UNICODE`. It never posts Enter and never
 //! touches the clipboard: a Unicode type does not own a clipboard change, so restoring one
@@ -9,15 +11,17 @@
 //! window, the focused control, and the UI Automation element, rebound at the start of
 //! dictation and checked again before every unit. Stop is checked before every unit too.
 //!
-//! Planned still: WASAPI shared-mode capture resampled to 16 kHz mono; `RegisterHotKey` for the
-//! chord (key-down only) or a `WH_KEYBOARD_LL` hook when release is needed; the same hook,
-//! returning `CallNextHookEx` for every key, for the Esc-Esc kill switch; Windows Graphics
-//! Capture in Phase 1B.
+//! Planned: `RegisterHotKey` for the chord (key-down only) or a `WH_KEYBOARD_LL` hook when
+//! release is needed; the same hook, returning `CallNextHookEx` for every key, for the Esc-Esc
+//! kill switch; Windows Graphics Capture in Phase 1B.
 
+pub mod audio;
 mod identity;
 mod insert;
 #[cfg(target_os = "windows")]
 mod native;
+#[cfg(target_os = "windows")]
+mod wasapi;
 
 use super::{Capabilities, CapabilityStatus as S};
 
@@ -34,7 +38,7 @@ pub fn capabilities() -> Capabilities {
     Capabilities {
         os: "windows",
         session: "native",
-        audio_in: S::unsupported(NOT_YET, "WASAPI", "typed Find"),
+        audio_in: audio::status_unprobed(),
         hotkey: S::unsupported(
             NOT_YET,
             "RegisterHotKey",

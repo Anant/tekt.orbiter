@@ -36,9 +36,10 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "linux-
 semver = "1"
 tempfile = "3"
 
-# OS crates stay a Windows-only dependency so Linux and macOS keep compiling without them.
-# The adapter lives under os/windows/; nothing outside that directory names this crate.
+# Windows-only adapters. cpal is WASAPI capture (#214); on Linux it would pull in ALSA headers
+# the other adapters do not need yet. The `windows` crate stays under os/windows/.
 [target.'cfg(target_os = "windows")'.dependencies]
+cpal = "0.18"
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
   "Win32_System_Com",
