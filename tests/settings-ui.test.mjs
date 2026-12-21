@@ -55,3 +55,16 @@ test('footer Settings link has at least a 32x24 hit target and toasts sit above 
   const footerAt = app.indexOf('<footer className="panel-footer">');
   assert.ok(toastsAt > 0 && footerAt > toastsAt, 'panel toasts must render above the panel footer');
 });
+
+test('Settings keeps the setup strip above the tabs and preserves the Voice and AI Models mounts', () => {
+  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /<h2>Settings \/ Preferences<\/h2>/);
+  assert.match(panel, /className="setup-strip"[\s\S]*role="tablist"/);
+  const voice = panel.slice(panel.indexOf("if (id === 'voice')"), panel.indexOf("if (id === 'behavior')"));
+  assert.match(voice, /<VoiceSection \/>/);
+  assert.match(voice, /aria-label="Microphone"/);
+  assert.match(voice, /aria-label="Push to talk"/);
+  assert.ok((voice.match(/className="(?:setting|choice-row|pref-actions)"/g) || []).length <= 6);
+  assert.match(panel, /if \(id === 'ai-models'\) return <ModelsSection \/>/);
+  assert.match(panel, /!open && <span className="settings-badge"/);
+});
