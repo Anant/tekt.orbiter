@@ -185,6 +185,11 @@ pub fn download_model(
         discard(&staging)?;
         return Err(error);
     }
+    if cancel.load(Ordering::SeqCst) {
+        // The verified `.part` stays so the next click can resume or publish it.
+        discard(&staging)?;
+        return Err(cancelled(&model.id));
+    }
     let final_dir = model_dir(root, &model.id)?;
     if let Err(error) = publish(&staging, &final_dir) {
         discard(&staging)?;
@@ -216,6 +221,14 @@ pub fn remove_model(root: &Path, id: &str) -> Result<SttModelStatus, String> {
 
 fn cancelled(id: &str) -> String {
     format!("download of {id} was cancelled")
+}
+
+const HEADER_WAIT: Duration = Duration::from_secs(30);
+
+async fn until_cancelled(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 fn find_model(id: &str) -> Result<SttModel, String> {
@@ -415,10 +428,29 @@ fn fetch_once(
         if start > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={start}-"));
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| format!("download of {} failed: {e}", model.url))?;
+        // `connect_timeout` does not cover the wait for response headers, and
+        // this function holds the model lock. A stalled server or a cancel
+        // must release that lock instead of blocking every other model action.
+        let response = tokio::select! {
+            biased;
+            _ = until_cancelled(cancel) => {
+                return Err(cancelled(&model.id));
+            }
+            sent = tokio::time::timeout(HEADER_WAIT, request.send()) => {
+                match sent {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) => {
+                        return Err(format!("download of {} failed: {error}", model.url));
+                    }
+                    Err(_) => {
+                        return Err(format!(
+                            "download of {} timed out waiting for a response",
+                            model.url
+                        ));
+                    }
+                }
+            }
+        };
         let status = response.status();
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
             return Err(format!(

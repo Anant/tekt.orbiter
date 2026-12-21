@@ -43,9 +43,14 @@ fn begin_download(id: &str) -> Result<Arc<AtomicBool>, String> {
     Ok(cancel)
 }
 
-fn finish_download(id: &str) {
+fn finish_download(id: &str, cancel: &Arc<AtomicBool>) {
     let mut jobs = jobs().lock().unwrap_or_else(|poison| poison.into_inner());
-    jobs.remove(id);
+    if jobs
+        .get(id)
+        .is_some_and(|current| Arc::ptr_eq(current, cancel))
+    {
+        jobs.remove(id);
+    }
 }
 
 fn signal_cancel(id: &str) -> bool {
@@ -76,6 +81,7 @@ pub fn stt_models(app: AppHandle) -> Result<SttCatalog, String> {
 pub async fn stt_model_download(app: AppHandle, id: String) -> Result<SttModelStatus, String> {
     let root = models_root(&app)?;
     let cancel = begin_download(&id)?;
+    let cancel_for_finish = cancel.clone();
     let emit_app = app.clone();
     let task_id = id.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -85,7 +91,7 @@ pub async fn stt_model_download(app: AppHandle, id: String) -> Result<SttModelSt
     })
     .await
     .map_err(|e| format!("download of {id} stopped: {e}"));
-    finish_download(&id);
+    finish_download(&id, &cancel_for_finish);
     result?
 }
 
@@ -107,7 +113,6 @@ pub async fn stt_model_remove(app: AppHandle, id: String) -> Result<SttModelStat
         tauri::async_runtime::spawn_blocking(move || models::remove_model(&root, &task_id))
             .await
             .map_err(|e| format!("remove of {id} stopped: {e}"))?;
-    finish_download(&id);
     result
 }
 
@@ -119,5 +124,16 @@ mod tests {
     fn cancel_without_a_download_says_so() {
         let err = signal_cancel("moonshine-tiny-en");
         assert!(!err);
+    }
+
+    #[test]
+    fn finishing_one_download_does_not_clear_a_newer_registration() {
+        let id = format!("moonshine-tiny-en-{}", std::process::id());
+        let first = begin_download(&id).unwrap();
+        let unrelated = Arc::new(AtomicBool::new(false));
+        finish_download(&id, &unrelated);
+        assert!(signal_cancel(&id));
+        finish_download(&id, &first);
+        assert!(!signal_cancel(&id));
     }
 }

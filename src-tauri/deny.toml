@@ -1,7 +1,8 @@
 # cargo-deny policy for Orbiter's Rust crate.
-# `cargo deny --manifest-path src-tauri/Cargo.toml check` reads this file
-# when it starts from the crate directory, and the root deny.toml otherwise.
-# Keep the allow list in both places.
+# Config discovery starts in the directory of the manifest passed to
+# `--manifest-path` and walks up through parent directories, so
+# `cargo deny --manifest-path src-tauri/Cargo.toml check` finds this file
+# from any working directory. The root deny.toml repeats the same allow list.
 #
 # Orbiter itself is BSL 1.1 (`LICENSE`). That licence is source-available,
 # not an SPDX crate licence, so unpublished workspace crates are ignored

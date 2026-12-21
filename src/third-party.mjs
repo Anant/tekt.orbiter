@@ -18,7 +18,8 @@ export const THIRD_PARTY_CREDITS = [
   { name: 'SQLite', license: 'Public domain', detail: 'Bundled through rusqlite' },
   { name: 'WebKitGTK, WebView2, WKWebView', license: 'Platform webview', detail: 'Linux uses WebKitGTK under LGPL-2.1-or-later' },
   { name: 'Freefall MIT primitives', license: 'MIT', detail: 'freefall-gate, freefall-lines and freefall-pycompat from walidboulanouar/freefall at 67d3757; Windows screen capture (Phase 1B assist) is adapted from the same commit' },
-  { name: 'sherpa-onnx 2.0.4', license: 'Apache-2.0', detail: 'Local speech recognition, statically linked with ONNX Runtime (MIT) and libbz2-rs-sys (bzip2-1.0.6)' },
+  { name: 'sherpa-onnx 2.0.4', license: 'Apache-2.0', detail: 'Local speech recognition, statically linked with ONNX Runtime (MIT)' },
+  { name: 'bzip2', license: 'bzip2-1.0.6', detail: 'Unpacks local speech-model archives. libbz2-rs-sys is on the cargo-deny graph and is not part of the sherpa-onnx static library' },
 ];
 
 export const MODEL_WEIGHTS_NOTE = 'No speech model weights are bundled. Moonshine tiny English (MIT, Useful Sensors) and Parakeet TDT 0.6b v3 (CC-BY-4.0, NVIDIA) download only when you install that model.';

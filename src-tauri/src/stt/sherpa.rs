@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 pub const SAMPLE_RATE: i32 = 16_000;
+/// One 25 ms feature frame at 16 kHz with `snip_edges`. A shorter buffer has
+/// no frame, and Parakeet's NeMo path aborts in native code instead of
+/// returning an error.
+const MIN_DECODE_SAMPLES: usize = 400;
 
 pub fn feature_enabled() -> bool {
     cfg!(feature = "stt-local")
@@ -69,7 +73,10 @@ impl Transcriber for SherpaStt {
     fn transcribe(&self, samples: &[i16], cancel: &CancelToken) -> Result<String, SttError> {
         // Stop wins before any load or decode. A cancelled token never starts work.
         cancel.check().map_err(|_| SttError::Cancelled)?;
-        if samples.is_empty() || samples.iter().all(|sample| *sample == 0) {
+        if samples.is_empty()
+            || samples.len() < MIN_DECODE_SAMPLES
+            || samples.iter().all(|sample| *sample == 0)
+        {
             return Err(SttError::NoSpeech);
         }
         // A second utterance does not wait on the one already decoding.
@@ -135,6 +142,7 @@ fn load_recognizer(dir: &Path) -> Result<sherpa_onnx::OfflineRecognizer, SttErro
         )));
     }
     let layout = detect_layout(dir).map_err(SttError::Missing)?;
+    validate_tokens(&dir.join("tokens.txt"))?;
     let mut config = sherpa_onnx::OfflineRecognizerConfig::default();
     config.model_config.num_threads = 4;
     config.model_config.debug = false;
@@ -167,12 +175,57 @@ fn load_recognizer(dir: &Path) -> Result<sherpa_onnx::OfflineRecognizer, SttErro
             };
         }
     }
+    // Tokens are checked above. A damaged tokens.txt makes the native parser
+    // call `_Exit` instead of returning a null recognizer.
     sherpa_onnx::OfflineRecognizer::create(&config).ok_or_else(|| {
         SttError::Engine(format!(
             "sherpa-onnx refused to load the speech model in {}",
             dir.display()
         ))
     })
+}
+
+/// `tokens.txt` is `<token> <id>` per non-empty line. The native sherpa parser
+/// aborts the process on a row it does not understand, so this rejects that
+/// file before `OfflineRecognizer::create`.
+#[cfg(feature = "stt-local")]
+fn validate_tokens(path: &Path) -> Result<(), SttError> {
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        SttError::Engine(format!(
+            "speech model tokens {} could not be read as UTF-8: {error}",
+            path.display()
+        ))
+    })?;
+    let mut rows = 0usize;
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let token = fields.next();
+        let id = fields.next();
+        let extra = fields.next();
+        if token.is_some_and(|token| !token.is_empty())
+            && id.is_some_and(|id| id.parse::<i64>().is_ok())
+            && extra.is_none()
+        {
+            rows += 1;
+            continue;
+        }
+        return Err(SttError::Engine(format!(
+            "speech model tokens {} line {} is not '<token> <id>'",
+            path.display(),
+            index + 1
+        )));
+    }
+    if rows == 0 {
+        return Err(SttError::Engine(format!(
+            "speech model tokens {} has no token rows",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -203,8 +256,10 @@ mod tests {
         cancel.cancel();
         let err = stt.transcribe(&[1, -1, 2], &cancel).unwrap_err();
         assert!(matches!(err, SttError::Cancelled));
+        let mut uttered = vec![1i16; MIN_DECODE_SAMPLES];
+        uttered[1] = -1;
         let missing = stt
-            .transcribe(&[1, -1, 2], &CancelToken::default())
+            .transcribe(&uttered, &CancelToken::default())
             .unwrap_err();
         assert!(matches!(missing, SttError::Missing(_)), "{missing:?}");
         assert!(
@@ -247,10 +302,39 @@ mod tests {
     #[test]
     fn a_finished_call_clears_the_busy_flag() {
         let stt = SherpaStt::new(std::env::temp_dir().join("orbit-sherpa-missing-model"));
-        let _ = stt.transcribe(&[1, 2, 3], &CancelToken::default());
+        let uttered = vec![1i16; MIN_DECODE_SAMPLES];
+        let _ = stt.transcribe(&uttered, &CancelToken::default());
         let again = stt
-            .transcribe(&[1, 2, 3], &CancelToken::default())
+            .transcribe(&uttered, &CancelToken::default())
             .unwrap_err();
         assert!(matches!(again, SttError::Missing(_)), "{again:?}");
+    }
+
+    #[cfg(feature = "stt-local")]
+    #[test]
+    fn a_short_nonzero_buffer_is_silence_and_does_not_decode() {
+        let stt = SherpaStt::new(std::env::temp_dir().join("orbit-sherpa-not-created"));
+        let err = stt
+            .transcribe(&[1, 2, 3], &CancelToken::default())
+            .unwrap_err();
+        assert!(matches!(err, SttError::NoSpeech), "{err:?}");
+        assert!(!std::env::temp_dir()
+            .join("orbit-sherpa-not-created")
+            .exists());
+    }
+
+    #[cfg(feature = "stt-local")]
+    #[test]
+    fn a_token_row_with_an_extra_field_is_refused() {
+        let path = std::env::temp_dir().join(format!("orbit-tokens-{}.txt", std::process::id()));
+        std::fs::write(&path, "hello 0\nx 0 extra\n").unwrap();
+        let err = validate_tokens(&path).unwrap_err();
+        assert!(
+            matches!(err, SttError::Engine(ref message) if message.contains("line 2")),
+            "{err:?}"
+        );
+        std::fs::write(&path, "\n<blank> 0\n▁the 1\n").unwrap();
+        assert!(validate_tokens(&path).is_ok());
+        let _ = std::fs::remove_file(&path);
     }
 }
