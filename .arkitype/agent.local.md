@@ -77,13 +77,16 @@ verification_status:
       failed path reads no key, sends no HTTP and starts no CLI; a fake `claude` script shows the
       child gets the text on stdin, an empty working directory and no ANTHROPIC_API_KEY, and is
       killed on timeout and on cancel before it finishes
+    - OpenRouter (#248): 29 model_clients tests on Linux, including fixed-host enforcement, keychain
+      account `openrouter`, recipient `openrouter.ai -> provider/model`, no fallback to another
+      vendor or path, tool-free bodies, timeout and cancel. No live OpenRouter call was made
   static_analysis_only:
     - the in-page scripting.executeScript fallback, which has never run in a browser here
     - the Firefox host-permission prompt
     - Pair a browser as clicked from the UI — the logic is unit-tested, the button is not
     - the project detail view, its Open project button, and the 3D robot toggle as rendered
-    - model clients against a real model: no CLI, local model or API key was called; the Claude
-      Code flags were read from `claude --help` 2.1.353, not exercised
+    - model clients against a real model: no CLI, local model, Anthropic, OpenAI or OpenRouter
+      key was called; the Claude Code flags were read from `claude --help` 2.1.353, not exercised
     - the OS keychain on macOS and Windows; only compiled on Linux
   not_implemented:
     - Grok has no import scanner
