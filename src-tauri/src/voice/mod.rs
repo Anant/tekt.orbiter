@@ -1,6 +1,6 @@
-//! Voice search and dictation (Phase 1A, R8 and R9). Placeholder for #209: the push-to-talk flow
-//! and the dictation insert path are wired against the `os` traits and the session controller so
-//! they can be tested with fakes; the real STT engine and the UI arrive in W7-1.x.
+//! Voice search and dictation (Phase 1A, R8 and R9). The push-to-talk flow and the dictation
+//! insert path are wired against the `os` traits and the session controller. Consent lives here
+//! so the microphone cannot open without it.
 //!
 //! Fixed-phrase intent (`find`, `open`, `search … in <provider>`) lives in `intent` and makes no
 //! model call (#217). Optional AI classification of unresolved speech lives in `route` and runs
@@ -9,9 +9,10 @@
 //! This module names no desktop-shell type and no platform: it sees the microphone, the hotkey
 //! and the focused window only through `crate::os` traits.
 
-// The contracts land before their first caller (W7-1.x); until then only the tests use them.
+// Host wiring lands in `voice_host`; some helpers are still reached from tests first.
 #![allow(dead_code)]
 
+pub mod consent;
 mod dictation;
 pub mod intent;
 pub mod route;

@@ -5,7 +5,8 @@
 //! The hotkey adapter (#215) registers through `tauri-plugin-global-shortcut`. `RegisterHotKey`
 //! reports key-down; the plugin's Windows backend polls the key and reports key-up, so
 //! hold-to-talk can end on release. The insert-only `TextInput` adapter and the `Focus` reader
-//! are built here for #218. The Guide pointer overlay (#236) is a layered, click-through,
+//! are built here for #218. The Esc-Esc kill switch is a `WH_KEYBOARD_LL` hook that forwards
+//! every key (`kill`). The Guide pointer overlay (#236) is a layered, click-through,
 //! never-activating window that Guide mode uses to highlight a permitted target.
 //!
 //! Insertion is paced `SendInput` with `KEYEVENTF_UNICODE`. It never posts Enter and never
@@ -15,13 +16,13 @@
 //! window, the focused control, and the UI Automation element, rebound at the start of
 //! dictation and checked again before every unit. Stop is checked before every unit too.
 //!
-//! Planned: the Esc-Esc kill switch as a `WH_KEYBOARD_LL` hook that forwards every key;
-//! Windows Graphics Capture in Phase 1B.
+//! Planned: Windows Graphics Capture in Phase 1B.
 
 pub mod audio;
 mod hotkey;
 mod identity;
 mod insert;
+mod kill;
 #[cfg(target_os = "windows")]
 mod native;
 mod overlay;
@@ -29,9 +30,10 @@ mod overlay;
 mod wasapi;
 
 pub use hotkey::{plugin_hotkey, PluginHotkey};
+pub use kill::WindowsKillSwitch;
 pub use overlay::guide_overlay;
 
-use super::{Capabilities, CapabilityStatus as S};
+use super::{Capabilities, CapabilityStatus as S, KillSwitch};
 
 #[cfg(target_os = "windows")]
 #[allow(unused_imports)]
@@ -41,8 +43,11 @@ pub fn report() -> Option<Capabilities> {
     cfg!(target_os = "windows").then(capabilities)
 }
 
+pub fn kill_switch() -> Option<Box<dyn KillSwitch>> {
+    cfg!(target_os = "windows").then(|| Box::new(WindowsKillSwitch::new()) as Box<dyn KillSwitch>)
+}
+
 pub fn capabilities() -> Capabilities {
-    const NOT_YET: &str = "the Windows adapter is not built yet";
     Capabilities {
         os: "windows",
         session: "native",
@@ -67,11 +72,19 @@ pub fn capabilities() -> Capabilities {
             "GetForegroundWindow",
             "copy to clipboard",
         ),
-        kill_switch: S::unsupported(
-            NOT_YET,
-            "WH_KEYBOARD_LL, forwarding every key",
-            "the stop hotkey or the indicator",
-        ),
+        kill_switch: if cfg!(target_os = "windows") {
+            S::unknown(
+                "checked when Orbiter starts and arms the Esc-Esc hook",
+                "WH_KEYBOARD_LL, forwarding every key",
+                "the stop hotkey or the indicator",
+            )
+        } else {
+            S::unsupported(
+                "the Windows kill switch is only armed on Windows",
+                "WH_KEYBOARD_LL, forwarding every key",
+                "the stop hotkey or the indicator",
+            )
+        },
         capture: S::unsupported(
             "screen capture is Phase 1B",
             "Windows Graphics Capture",

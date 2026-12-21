@@ -62,6 +62,7 @@ export const groups = [
       { id: 'default-browser', label: 'Default browser' },
       { id: 'provider-browser', label: 'Provider browser' },
       { id: 'insert-draft', label: 'Type into an open chat' },
+      { id: 'microphone', label: 'Microphone' },
     ],
   },
   {

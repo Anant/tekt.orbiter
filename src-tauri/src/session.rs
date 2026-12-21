@@ -10,7 +10,7 @@
 //!
 //! OS-neutral: this file names no platform and no Tauri type.
 
-// The contracts land before their first caller (W7-1.x); until then only the tests use them.
+// Host wiring uses the controller; a few helpers are still reached from tests first.
 #![allow(dead_code)]
 
 use crate::os::FocusTarget;

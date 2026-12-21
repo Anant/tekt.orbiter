@@ -1379,6 +1379,15 @@ impl Cli for SystemCli {
 #[derive(Default)]
 pub struct InFlight(std::sync::Mutex<std::collections::HashMap<String, CancelToken>>);
 
+impl InFlight {
+    /// Stop always wins: cancel every in-flight model call without waiting for it to finish.
+    pub fn cancel_all(&self) {
+        for token in self.0.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            token.cancel();
+        }
+    }
+}
+
 #[tauri::command]
 pub fn model_recipient(selection: Selection) -> Result<Recipient, ModelErrorDto> {
     let r = recipient(&selection)?;
