@@ -133,6 +133,7 @@ mod tap {
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
         static kCFRunLoopCommonModes: CFStringRef;
+        static kCFRunLoopDefaultMode: CFStringRef;
         fn CFMachPortCreateRunLoopSource(
             allocator: *const c_void,
             port: CFMachPortRef,
@@ -140,7 +141,11 @@ mod tap {
         ) -> CFRunLoopSourceRef;
         fn CFRunLoopGetCurrent() -> CFRunLoopRef;
         fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
-        fn CFRunLoopRun();
+        fn CFRunLoopRunInMode(
+            mode: CFStringRef,
+            seconds: f64,
+            return_after_source_handled: u8,
+        ) -> i32;
         fn CFRunLoopStop(rl: CFRunLoopRef);
         fn CFRelease(cf: *const c_void);
     }
@@ -206,6 +211,7 @@ mod tap {
         shared: Arc<Shared>,
         next_id: u32,
         run_loop: RunLoopHandle,
+        stop: Arc<std::sync::atomic::AtomicBool>,
         worker: Option<JoinHandle<()>>,
     }
 
@@ -215,6 +221,8 @@ mod tap {
                 regs: Mutex::new(Vec::new()),
             });
             let worker_shared = shared.clone();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let worker_stop = stop.clone();
             let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<RunLoopHandle, HotkeyError>>(1);
 
             let worker = thread::Builder::new()
@@ -250,8 +258,12 @@ mod tap {
                         CGEventTapEnable(port, true);
                     }
                     let _ = ready_tx.send(Ok(RunLoopHandle(rl)));
+                    while !worker_stop.load(std::sync::atomic::Ordering::Acquire) {
+                        unsafe {
+                            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0);
+                        }
+                    }
                     unsafe {
-                        CFRunLoopRun();
                         CGEventTapEnable(port, false);
                         CFRelease(source);
                         CFRelease(port);
@@ -264,6 +276,7 @@ mod tap {
                     shared,
                     next_id: 1,
                     run_loop,
+                    stop,
                     worker: Some(worker),
                 }),
                 Ok(Err(e)) => {
@@ -317,6 +330,7 @@ mod tap {
 
     impl Drop for TapHotkey {
         fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
             unsafe { CFRunLoopStop(self.run_loop.0) };
             if let Some(worker) = self.worker.take() {
                 let _ = worker.join();

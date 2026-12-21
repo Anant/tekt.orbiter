@@ -106,6 +106,7 @@ mod tap {
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
         static kCFRunLoopCommonModes: CFStringRef;
+        static kCFRunLoopDefaultMode: CFStringRef;
         fn CFMachPortCreateRunLoopSource(
             allocator: *const c_void,
             port: CFMachPortRef,
@@ -113,7 +114,11 @@ mod tap {
         ) -> CFRunLoopSourceRef;
         fn CFRunLoopGetCurrent() -> CFRunLoopRef;
         fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
-        fn CFRunLoopRun();
+        fn CFRunLoopRunInMode(
+            mode: CFStringRef,
+            seconds: f64,
+            return_after_source_handled: u8,
+        ) -> i32;
         fn CFRunLoopStop(rl: CFRunLoopRef);
         fn CFRelease(cf: *const c_void);
     }
@@ -161,6 +166,7 @@ mod tap {
 
     pub struct TapKillSwitch {
         run_loop: RunLoopHandle,
+        stop: Arc<std::sync::atomic::AtomicBool>,
         worker: Option<JoinHandle<()>>,
         _state: Arc<State>,
     }
@@ -173,6 +179,8 @@ mod tap {
                 on_trip,
             });
             let worker_state = state.clone();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let worker_stop = stop.clone();
             let (ready_tx, ready_rx) =
                 mpsc::sync_channel::<Result<RunLoopHandle, KillSwitchError>>(1);
 
@@ -209,8 +217,12 @@ mod tap {
                         CGEventTapEnable(port, true);
                     }
                     let _ = ready_tx.send(Ok(RunLoopHandle(rl)));
+                    while !worker_stop.load(std::sync::atomic::Ordering::Acquire) {
+                        unsafe {
+                            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0);
+                        }
+                    }
                     unsafe {
-                        CFRunLoopRun();
                         CGEventTapEnable(port, false);
                         CFRelease(source);
                         CFRelease(port);
@@ -223,6 +235,7 @@ mod tap {
             match ready_rx.recv() {
                 Ok(Ok(run_loop)) => Ok(Self {
                     run_loop,
+                    stop,
                     worker: Some(worker),
                     _state: state,
                 }),
@@ -242,6 +255,7 @@ mod tap {
 
     impl Drop for TapKillSwitch {
         fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
             unsafe { CFRunLoopStop(self.run_loop.0) };
             if let Some(worker) = self.worker.take() {
                 let _ = worker.join();
