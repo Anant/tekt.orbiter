@@ -45,6 +45,8 @@ bzip2 = "0.5"
 # default graph until cargo-deny allows libbz2-rs-sys (`bzip2-1.0.6`), which
 # sherpa-onnx-sys pulls through zip. Lane C2 enables `dep:sherpa-onnx` with that allow.
 sherpa-onnx = { version = "2.0.4", optional = true }
+# OS microphone capture (#214). Linux links ALSA, so that job needs libasound2-dev.
+cpal = "0.18"
 
 [features]
 default = ["stt-local"]
@@ -56,11 +58,6 @@ x11rb = { version = "0.13", default-features = false, features = ["xtest", "reco
 
 [dev-dependencies]
 semver = "1"
-
-# WASAPI microphone capture (#214). Windows only: on Linux cpal would pull in ALSA headers the
-# other adapters do not need yet.
-[target.'cfg(target_os = "windows")'.dependencies]
-cpal = "0.18"
 
 # Microsoft's projection of the Windows API, pinned to the version tauri already locks.
 # Capture (#225) and dictation insert (#218) share this crate; only the features each path uses.
