@@ -1,16 +1,22 @@
-//! Linux adapters. Skeleton for #209: the capability table is real, the adapters are not built
-//! yet. What is possible differs by session, so the table does too.
+//! Linux adapters for Phase 1A (`AudioIn`, `Hotkey`, `Focus`, `TextInput`, `KillSwitch`) and
+//! session-aware capability reporting.
 //!
-//! X11 planned: PipeWire or PulseAudio capture; `XGrabKey` for the chord with release; XRecord,
-//! which observes without grabbing, for the Esc-Esc kill switch; XTest for insertion; X11 capture
-//! in Phase 1B.
+//! X11: PipeWire / PulseAudio capture (`libpulse-simple.so.0` loaded dynamically); `XGrabKey` via
+//! `x11rb` for global chords with key-up; `_NET_ACTIVE_WINDOW` + `WM_CLASS` for focus; XTest for
+//! insertion; XRecord (passive, never grabs) for the Esc-Esc kill switch; X11 capture in Phase 1B.
 //!
-//! Wayland denies global key observation and synthetic input by design. The GlobalShortcuts portal
-//! may give the chord, where the compositor implements it; there is no portal for observing Esc, so
-//! the kill switch is unsupported there and stop comes from the hotkey or the indicator; insertion
-//! falls back to the clipboard; capture is the ScreenCast portal in Phase 1B.
+//! Wayland denies global key observation, reliable global key release, and synthetic text input by
+//! design. All of those are reported as unavailable in `Capabilities` and return explicit
+//! `Unsupported` / `Unknowable` errors rather than failing silently.
 
-use super::{Capabilities, CapabilityStatus as S};
+pub mod audio;
+pub mod focus;
+pub mod hotkey;
+pub mod keys;
+pub mod kill_switch;
+pub mod text_input;
+
+use super::{AudioIn, Capabilities, CapabilityStatus as S, Focus, Hotkey, KillSwitch, TextInput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
@@ -33,6 +39,10 @@ impl Session {
         }
     }
 
+    pub fn current() -> Self {
+        Self::from_env(|k| std::env::var(k).ok())
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::X11 => "x11",
@@ -43,12 +53,38 @@ impl Session {
 }
 
 pub fn report() -> Option<Capabilities> {
-    cfg!(target_os = "linux").then(|| capabilities(Session::from_env(|k| std::env::var(k).ok())))
+    cfg!(target_os = "linux").then(|| capabilities(Session::current()))
+}
+
+pub fn audio_in() -> Option<Box<dyn AudioIn>> {
+    cfg!(target_os = "linux").then(|| Box::new(audio::LinuxAudioIn::new()) as Box<dyn AudioIn>)
+}
+
+pub fn hotkey(session: Session) -> Option<Box<dyn Hotkey>> {
+    cfg!(target_os = "linux")
+        .then(|| Box::new(hotkey::LinuxHotkey::new(session)) as Box<dyn Hotkey>)
+}
+
+pub fn focus(session: Session) -> Option<Box<dyn Focus>> {
+    cfg!(target_os = "linux").then(|| Box::new(focus::LinuxFocus::new(session)) as Box<dyn Focus>)
+}
+
+pub fn text_input(session: Session) -> Option<Box<dyn TextInput>> {
+    cfg!(target_os = "linux")
+        .then(|| Box::new(text_input::LinuxTextInput::new(session)) as Box<dyn TextInput>)
+}
+
+pub fn kill_switch(session: Session) -> Option<Box<dyn KillSwitch>> {
+    cfg!(target_os = "linux")
+        .then(|| Box::new(kill_switch::LinuxKillSwitch::new(session)) as Box<dyn KillSwitch>)
 }
 
 pub fn capabilities(session: Session) -> Capabilities {
-    const NOT_YET: &str = "the Linux adapter is not built yet";
-    let audio_in = S::unsupported(NOT_YET, "PipeWire / PulseAudio", "typed Find");
+    let audio_in = S::unknown(
+        "checked when listening starts",
+        "PipeWire / PulseAudio",
+        "typed Find",
+    );
     let capture = |backend| {
         S::unsupported(
             "screen capture is Phase 1B",
@@ -63,25 +99,45 @@ pub fn capabilities(session: Session) -> Capabilities {
             os: "linux",
             session: session.name(),
             audio_in,
-            hotkey: S::unsupported(NOT_YET, "XGrabKey", "the Orbiter window's own shortcut"),
-            hotkey_release: S::unsupported(NOT_YET, "XGrabKey KeyRelease", press_twice),
-            text_input: S::unsupported(NOT_YET, "XTest", "copy to clipboard"),
-            focus: S::unsupported(NOT_YET, "_NET_ACTIVE_WINDOW", "copy to clipboard"),
-            kill_switch: S::unsupported(NOT_YET, "XRecord, observing without a grab", stop),
+            hotkey: S::unknown(
+                "checked when a chord is registered",
+                "XGrabKey",
+                "the Orbiter window's own shortcut",
+            ),
+            hotkey_release: S::unknown(
+                "checked when a chord is registered",
+                "XGrabKey KeyRelease",
+                press_twice,
+            ),
+            text_input: S::unknown(
+                "checked when dictation inserts",
+                "XTest",
+                "copy to clipboard",
+            ),
+            focus: S::unknown(
+                "checked when dictation starts",
+                "_NET_ACTIVE_WINDOW",
+                "copy to clipboard",
+            ),
+            kill_switch: S::unknown(
+                "checked when the kill switch is armed",
+                "XRecord, observing without a grab",
+                stop,
+            ),
             capture: capture("X11 GetImage / XComposite"),
         },
         Session::Wayland => Capabilities {
             os: "linux",
             session: session.name(),
             audio_in,
-            hotkey: S::unknown(
-                "depends on the compositor implementing the GlobalShortcuts portal",
+            hotkey: S::unsupported(
+                "Wayland does not allow global key grabs without a compositor portal",
                 "xdg-desktop-portal GlobalShortcuts",
                 "the Orbiter window's own shortcut",
             ),
-            hotkey_release: S::unknown(
-                "the portal reports release only on some compositors",
-                "GlobalShortcuts Deactivated signal",
+            hotkey_release: S::unsupported(
+                "Wayland does not reliably report global key release",
+                "none",
                 press_twice,
             ),
             text_input: S::unsupported(
@@ -127,6 +183,7 @@ pub fn capabilities(session: Session) -> Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::os::CapabilityState;
 
     #[test]
     fn session_comes_from_the_environment() {
@@ -162,9 +219,26 @@ mod tests {
     }
 
     #[test]
-    fn wayland_says_why_the_kill_switch_is_missing() {
+    fn wayland_reports_unreliable_capabilities_as_unsupported() {
         let caps = capabilities(Session::Wayland);
+        assert_eq!(caps.hotkey_release.state, CapabilityState::Unsupported);
+        assert_eq!(caps.text_input.state, CapabilityState::Unsupported);
+        assert_eq!(caps.focus.state, CapabilityState::Unsupported);
+        assert_eq!(caps.kill_switch.state, CapabilityState::Unsupported);
         assert!(caps.kill_switch.reason.contains("observe keys"));
         assert_eq!(caps.text_input.fallback, Some("copy to clipboard"));
+        assert_eq!(caps.audio_in.state, CapabilityState::Unknown);
+    }
+
+    #[test]
+    fn x11_reports_runtime_checked_capabilities_and_phase_1b_capture_unsupported() {
+        let caps = capabilities(Session::X11);
+        assert_eq!(caps.audio_in.state, CapabilityState::Unknown);
+        assert_eq!(caps.hotkey.state, CapabilityState::Unknown);
+        assert_eq!(caps.hotkey_release.state, CapabilityState::Unknown);
+        assert_eq!(caps.text_input.state, CapabilityState::Unknown);
+        assert_eq!(caps.focus.state, CapabilityState::Unknown);
+        assert_eq!(caps.kill_switch.state, CapabilityState::Unknown);
+        assert_eq!(caps.capture.state, CapabilityState::Unsupported);
     }
 }
