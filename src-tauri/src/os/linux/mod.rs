@@ -79,6 +79,11 @@ pub fn kill_switch(session: Session) -> Option<Box<dyn KillSwitch>> {
         .then(|| Box::new(kill_switch::LinuxKillSwitch::new(session)) as Box<dyn KillSwitch>)
 }
 
+/// Linux has no Guide overlay yet (#228). The stub keeps this module answering on Linux CI.
+pub fn guide_overlay() -> Option<Box<dyn super::GuideOverlay>> {
+    cfg!(target_os = "linux").then(|| Box::new(super::UnsupportedGuideOverlay) as _)
+}
+
 pub fn capabilities(session: Session) -> Capabilities {
     let audio_in = S::unknown(
         "checked when listening starts",
@@ -240,5 +245,37 @@ mod tests {
         assert_eq!(caps.focus.state, CapabilityState::Unknown);
         assert_eq!(caps.kill_switch.state, CapabilityState::Unknown);
         assert_eq!(caps.capture.state, CapabilityState::Unsupported);
+    }
+
+    #[test]
+    fn linux_guide_overlay_is_unsupported_until_its_own_issue() {
+        let Some(mut overlay) = guide_overlay() else {
+            return;
+        };
+        let permitted = crate::os::PermittedCapture {
+            target: crate::os::CaptureTarget::Window(1),
+            app_id: "code".into(),
+            origin_x: 0,
+            origin_y: 0,
+            width: 100,
+            height: 100,
+        };
+        let cue = crate::os::GuideCue {
+            highlight: crate::os::GuideHighlight {
+                x: 10,
+                y: 10,
+                width: 8,
+                height: 8,
+            },
+            explanation: "here".into(),
+            capture: crate::os::CaptureTarget::Window(1),
+            app_id: "code".into(),
+        };
+        assert_eq!(
+            overlay.show(&cue, &permitted),
+            Err(crate::os::OverlayError::Unsupported)
+        );
+        assert!(!overlay.native_window_created());
+        assert!(overlay.is_click_through());
     }
 }
