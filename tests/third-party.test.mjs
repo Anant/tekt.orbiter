@@ -86,6 +86,7 @@ test('cargo-deny is configured and CI runs it', () => {
   assert.match(ci, /cargo-deny/);
   assert.match(ci, /macOS Apple Silicon retry/);
   assert.match(ci, /needs\.build-macos\.result == 'cancelled'/);
+  assert.match(ci, /needs\.build-macos\.result == 'abandoned'/);
   assert.match(ci, /needs\.build\.result \}\}" != "success"/);
   assert.match(ci, /runner_name/);
   assert.doesNotMatch(ci, /target: x86_64-apple-darwin/);

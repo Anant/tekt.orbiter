@@ -256,12 +256,12 @@ jobs:
           path: src-tauri/target/**/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
-  # GitHub sometimes cancels macOS Apple Silicon with runner_id 0 and no steps
+  # GitHub abandons or cancels macOS Apple Silicon with runner_id 0 and no steps
   # when no hosted runner is free. Retry that once. A real build failure is not retried.
   build-macos-retry:
     name: macOS Apple Silicon retry
     needs: [changes, build, build-macos]
-    if: ${{ always() && !cancelled() && needs.changes.outputs.code == 'true' && needs.build.result == 'success' && needs.build-macos.result == 'cancelled' }}
+    if: ${{ always() && !cancelled() && needs.changes.outputs.code == 'true' && needs.build.result == 'success' && (needs.build-macos.result == 'cancelled' || needs.build-macos.result == 'abandoned') }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
@@ -353,7 +353,7 @@ jobs:
             exit 0
           fi
           # Retry may satisfy the gate only when the original Mac job never received a runner.
-          if [ "${{ needs.build-macos.result }}" = "cancelled" ] && [ "${{ needs.build-macos-retry.result }}" = "success" ]; then
+          if { [ "${{ needs.build-macos.result }}" = "cancelled" ] || [ "${{ needs.build-macos.result }}" = "abandoned" ]; } && [ "${{ needs.build-macos-retry.result }}" = "success" ]; then
             job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" --jq '.jobs[] | select(.name == "macOS Apple Silicon")')
             runner=$(printf '%s' "$job" | jq -r '.runner_name // empty')
             steps=$(printf '%s' "$job" | jq '.steps | length')
