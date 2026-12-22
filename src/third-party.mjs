@@ -19,6 +19,8 @@ export const THIRD_PARTY_CREDITS = [
   { name: 'WebKitGTK, WebView2, WKWebView', license: 'Platform webview', detail: 'Linux uses WebKitGTK under LGPL-2.1-or-later' },
   { name: 'Freefall MIT primitives', license: 'MIT', detail: 'freefall-gate, freefall-lines and freefall-pycompat from walidboulanouar/freefall at 67d3757; Windows screen capture (Phase 1B assist) is adapted from the same commit' },
   { name: 'sherpa-onnx 2.0.4', license: 'Apache-2.0', detail: 'Local speech recognition, statically linked with ONNX Runtime (MIT)' },
+  { name: 'cpal', license: 'Apache-2.0', detail: 'Microphone capture on Windows, macOS and Linux' },
+  { name: 'DM Sans and Manrope', license: 'SIL OFL 1.1', detail: 'Bundled in the desktop UI and Orbiter Link' },
   { name: 'bzip2', license: 'bzip2-1.0.6', detail: 'Unpacks local speech-model archives. libbz2-rs-sys is on the cargo-deny graph and is not part of the sherpa-onnx static library' },
 ];
 

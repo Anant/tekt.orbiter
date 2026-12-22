@@ -397,8 +397,27 @@ fn auth_headers(vendor: KeyVendor, key: String) -> Vec<(&'static str, String)> {
     }
 }
 
+/// One catalog row. `vision` is set only when the provider named the capability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedModel {
+    pub id: String,
+    pub vision: Option<bool>,
+}
+
 /// One GET of this vendor's model list, using the keychain key. No retry, no other vendor.
+#[allow(dead_code)]
 pub async fn list_models(edges: &Edges<'_>, vendor: KeyVendor) -> Result<Vec<String>, ModelError> {
+    Ok(list_model_catalog(edges, vendor)
+        .await?
+        .into_iter()
+        .map(|model| model.id)
+        .collect())
+}
+
+pub async fn list_model_catalog(
+    edges: &Edges<'_>,
+    vendor: KeyVendor,
+) -> Result<Vec<ListedModel>, ModelError> {
     fetch_models(edges, vendor, vendor.models_endpoint()).await
 }
 
@@ -414,11 +433,42 @@ pub async fn verified_model_count(
     Ok(fetch_models(edges, vendor, endpoint).await?.len())
 }
 
+fn usable_model_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control)
+}
+
+/// Vision from catalog metadata. `None` means the provider did not say.
+fn vision_from_metadata(item: &serde_json::Value) -> Option<bool> {
+    if let Some(mods) = item
+        .pointer("/architecture/input_modalities")
+        .and_then(serde_json::Value::as_array)
+    {
+        return Some(mods.iter().any(|entry| entry.as_str() == Some("image")));
+    }
+    if let Some(modality) = item
+        .pointer("/architecture/modality")
+        .and_then(serde_json::Value::as_str)
+    {
+        return Some(modality.to_ascii_lowercase().contains("image"));
+    }
+    if let Some(caps) = item
+        .get("capabilities")
+        .and_then(serde_json::Value::as_array)
+    {
+        return Some(caps.iter().any(|entry| {
+            entry
+                .as_str()
+                .is_some_and(|cap| cap.eq_ignore_ascii_case("vision"))
+        }));
+    }
+    None
+}
+
 async fn fetch_models(
     edges: &Edges<'_>,
     vendor: KeyVendor,
     endpoint: &'static str,
-) -> Result<Vec<String>, ModelError> {
+) -> Result<Vec<ListedModel>, ModelError> {
     let key = edges
         .keys
         .get(vendor)
@@ -458,12 +508,88 @@ async fn fetch_models(
         let Some(id) = item.get("id").and_then(serde_json::Value::as_str) else {
             continue;
         };
-        if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
+        if !usable_model_id(id) {
             continue;
         }
-        models.push(id.to_string());
+        models.push(ListedModel {
+            id: id.to_string(),
+            vision: vision_from_metadata(item),
+        });
     }
     Ok(models)
+}
+
+/// Installed Ollama models on loopback. No key, no other host, no retry.
+pub async fn list_ollama_models(http: &dyn Http) -> Result<Vec<ListedModel>, ModelError> {
+    let reply = http
+        .get_json("http://127.0.0.1:11434/api/tags", vec![])
+        .await
+        .map_err(|e| {
+            ModelError::Unavailable(format!("Ollama on this device could not be reached: {e}"))
+        })?;
+    match reply.status {
+        200 => (),
+        status => {
+            return Err(ModelError::Provider(format!(
+                "Ollama model listing failed (HTTP {status})"
+            )))
+        }
+    }
+    if reply.body.len() > MAX_CATALOG_BYTES {
+        return Err(ModelError::BadResponse(
+            "Ollama model list too large.".into(),
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&reply.body)
+        .map_err(|_| ModelError::BadResponse("Invalid Ollama model list JSON.".into()))?;
+    let Some(data) = value.get("models").and_then(serde_json::Value::as_array) else {
+        return Err(ModelError::BadResponse(
+            "The model list from Ollama did not include models.".into(),
+        ));
+    };
+    let mut models = Vec::new();
+    for item in data {
+        let Some(id) = item
+            .get("name")
+            .or_else(|| item.get("model"))
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        if !usable_model_id(id) {
+            continue;
+        }
+        models.push(ListedModel {
+            id: id.to_string(),
+            vision: vision_from_metadata(item).or_else(|| ollama_family_vision(item)),
+        });
+    }
+    Ok(models)
+}
+
+fn ollama_family_vision(item: &serde_json::Value) -> Option<bool> {
+    let details = item.get("details")?;
+    let mut names = Vec::new();
+    if let Some(family) = details.get("family").and_then(serde_json::Value::as_str) {
+        names.push(family);
+    }
+    if let Some(families) = details
+        .get("families")
+        .and_then(serde_json::Value::as_array)
+    {
+        names.extend(families.iter().filter_map(serde_json::Value::as_str));
+    }
+    if names.is_empty() {
+        return None;
+    }
+    Some(names.iter().any(|name| {
+        let lower = name.to_ascii_lowercase();
+        lower.contains("clip")
+            || lower.contains("llava")
+            || lower.contains("mllama")
+            || lower.contains("vision")
+            || lower.contains("vl")
+    }))
 }
 
 /// Whether the selected provider can be driven answer-only. No model integration is

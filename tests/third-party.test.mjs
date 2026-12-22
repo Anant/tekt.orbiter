@@ -41,7 +41,7 @@ test('every file adapted from Freefall carries its MIT copyright and is named in
 });
 
 test('THIRD_PARTY_LICENSES carries Freefall MIT texts and model-weight rules', () => {
-  for (const name of ['freefall-MIT.txt', 'freefall-gate-MIT.txt', 'freefall-lines-MIT.txt', 'freefall-pycompat-MIT.txt', 'MPL-2.0.txt', 'LGPL-2.1.txt', 'SQLite-public-domain.txt', 'model-weights.md', 'react-MIT.txt', 'three-MIT.txt', 'lucide-ISC.txt']) {
+  for (const name of ['freefall-MIT.txt', 'freefall-gate-MIT.txt', 'freefall-lines-MIT.txt', 'freefall-pycompat-MIT.txt', 'MPL-2.0.txt', 'LGPL-2.1.txt', 'SQLite-public-domain.txt', 'model-weights.md', 'react-MIT.txt', 'three-MIT.txt', 'lucide-ISC.txt', 'DM-Sans-OFL.txt', 'Manrope-OFL.txt', 'onnxruntime-MIT.txt']) {
     assert.equal(licenses.includes(name), true, name);
     assert.equal(existsSync(new URL(`../THIRD_PARTY_LICENSES/${name}`, import.meta.url)), true, name);
   }
@@ -57,6 +57,26 @@ test('THIRD_PARTY_LICENSES carries Freefall MIT texts and model-weight rules', (
   assert.match(notice, /SQLite/);
 });
 
+test('NOTICE matches bundled fonts, cross-platform cpal, sherpa-onnx and Orbiter naming', () => {
+  assert.match(notice, /Orbiter Link/);
+  assert.equal(notice.includes('Orbit Link'), false);
+  assert.match(notice, /DM Sans and Manrope/);
+  assert.match(notice, /bundle the latin variable fonts/);
+  assert.equal(notice.includes('Those font files are not bundled'), false);
+  assert.match(notice, /SIL Open Font License 1.1/);
+  assert.equal(licenses.includes('DM-Sans-OFL.txt'), true);
+  assert.equal(licenses.includes('Manrope-OFL.txt'), true);
+  assert.match(notice, /cpal 0\.18 \(microphone capture on Windows, macOS and Linux\)/);
+  assert.equal(notice.includes('Windows builds only'), false);
+  assert.match(notice, /sherpa-onnx 2\.0\.4/);
+  assert.match(notice, /freefall-gate/);
+  assert.match(notice, /Copyright \(c\) 2026 Freefall contributors/);
+  const dm = readFileSync(new URL('../THIRD_PARTY_LICENSES/DM-Sans-OFL.txt', import.meta.url), 'utf8');
+  const manrope = readFileSync(new URL('../THIRD_PARTY_LICENSES/Manrope-OFL.txt', import.meta.url), 'utf8');
+  assert.match(dm, /SIL OPEN FONT LICENSE Version 1.1/);
+  assert.match(manrope, /SIL OPEN FONT LICENSE Version 1.1/);
+});
+
 test('cargo-deny is configured and CI runs it', () => {
   assert.match(deny, /\[licenses\]/);
   assert.match(deny, /"MIT"/);
@@ -64,6 +84,13 @@ test('cargo-deny is configured and CI runs it', () => {
   assert.match(deny, /ignore = true/);
   assert.match(ci, /cargo deny --manifest-path src-tauri\/Cargo.toml check/);
   assert.match(ci, /cargo-deny/);
+  assert.match(ci, /macOS Apple Silicon retry/);
+  assert.match(ci, /needs\.build\.result == 'cancelled'/);
+  assert.doesNotMatch(ci, /target: x86_64-apple-darwin/);
+  const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const devRelease = readFileSync(new URL('../.github/workflows/dev-release.yml', import.meta.url), 'utf8');
+  assert.match(release, /target: x86_64-apple-darwin/);
+  assert.doesNotMatch(devRelease, /target: x86_64-apple-darwin/);
 });
 
 test('native desktop installers bundle LICENSE, NOTICE, and THIRD_PARTY_LICENSES', () => {

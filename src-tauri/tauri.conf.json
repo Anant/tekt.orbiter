@@ -41,7 +41,7 @@
     "category": "Productivity",
     "publisher": "Tekt",
     "shortDescription": "A small desktop robot for starting and finding your AI chats and projects.",
-    "longDescription": "Orbiter is a local desktop companion that opens Claude, ChatGPT, Codex and Claude Code with your own subscriptions, keeps saved conversation links searchable, and reopens project folders. It never asks for API keys.",
+    "longDescription": "Orbiter is a local desktop companion that opens Claude, ChatGPT, Codex and Claude Code with your own subscriptions, keeps saved conversation links searchable, and reopens project folders. A default install asks for no API key. Optional AI and Voice features can use a local model or your own key.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
