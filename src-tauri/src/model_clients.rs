@@ -556,15 +556,84 @@ pub async fn list_ollama_models(http: &dyn Http) -> Result<Vec<ListedModel>, Mod
         else {
             continue;
         };
-        if !usable_model_id(id) {
+        if !usable_model_id(id) || ollama_is_cloud(item, id) {
+            continue;
+        }
+        let show = if ollama_capabilities(item).is_none() {
+            ollama_show(http, id).await
+        } else {
+            None
+        };
+        let meta = show.as_ref().unwrap_or(item);
+        if ollama_is_cloud(meta, id) || !ollama_can_complete(id, item, meta) {
             continue;
         }
         models.push(ListedModel {
             id: id.to_string(),
-            vision: vision_from_metadata(item).or_else(|| ollama_family_vision(item)),
+            vision: vision_from_metadata(meta)
+                .or_else(|| vision_from_metadata(item))
+                .or_else(|| ollama_family_vision(meta))
+                .or_else(|| ollama_family_vision(item)),
         });
     }
     Ok(models)
+}
+
+fn ollama_capabilities(item: &serde_json::Value) -> Option<Vec<String>> {
+    item.get("capabilities")
+        .and_then(serde_json::Value::as_array)
+        .map(|caps| {
+            caps.iter()
+                .filter_map(|cap| cap.as_str().map(|text| text.to_ascii_lowercase()))
+                .collect()
+        })
+}
+
+fn ollama_is_cloud(item: &serde_json::Value, id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    if lower.ends_with(":cloud") || lower.contains(":cloud") || lower.ends_with("-cloud") {
+        return true;
+    }
+    ["remote_host", "remote_model"].iter().any(|key| {
+        item.get(*key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    })
+}
+
+fn ollama_embedding_fallback(id: &str, item: &serde_json::Value) -> bool {
+    let lower = id.to_ascii_lowercase();
+    if lower.contains("embed") {
+        return true;
+    }
+    item.pointer("/details/family")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|family| {
+            let family = family.to_ascii_lowercase();
+            family.contains("embed") || family.contains("bert")
+        })
+}
+
+fn ollama_can_complete(id: &str, tags: &serde_json::Value, meta: &serde_json::Value) -> bool {
+    if let Some(caps) = ollama_capabilities(meta).or_else(|| ollama_capabilities(tags)) {
+        return caps.iter().any(|cap| cap == "completion" || cap == "chat");
+    }
+    !ollama_embedding_fallback(id, meta) && !ollama_embedding_fallback(id, tags)
+}
+
+async fn ollama_show(http: &dyn Http, name: &str) -> Option<serde_json::Value> {
+    let reply = http
+        .post_json(
+            "http://127.0.0.1:11434/api/show",
+            vec![],
+            serde_json::json!({ "name": name }),
+        )
+        .await
+        .ok()?;
+    if reply.status != 200 || reply.body.len() > MAX_CATALOG_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&reply.body).ok()
 }
 
 fn ollama_family_vision(item: &serde_json::Value) -> Option<bool> {

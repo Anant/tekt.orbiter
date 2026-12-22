@@ -12,6 +12,8 @@ export const engines = { none: 'Off', openrouter: 'OpenRouter', openai: 'OpenAI'
 
 export type Choice = { label: string; recipient: string; vision: boolean; selection: Selection };
 const nonChat = /(?:^|[-_/:.])(?:audio|whisper|tts|embeddings?|moderation|dall-e|gpt-image|transcribe|realtime|sora|babbage|davinci)(?=$|[-_/:.])|:batch(?:$|:)/i;
+const retired = /(?:^|\/)(?:gpt-4\.1-mini|gpt-4o)(?:$|[-_.:])/i;
+const localOnly = (model: string) => !/(?:^|[-_:])cloud(?:$|[-_:])/i.test(model) && !/(?:^|[-_/:.])embed(?:ding)?s?(?:$|[-_/:.])/i.test(model);
 
 function supportsVision(model: string, metadata?: boolean) {
   if (typeof metadata === 'boolean') return metadata;
@@ -110,11 +112,17 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
   const options = [...choices];
   const calls: Partial<Record<'model_test' | 'model_list', Call>> = {};
 
-  function add(vendor: KeyVendor, model: string, vision?: boolean) {
+  function findChoice(selection: Selection) {
+    const id = recipientId(selection);
+    return id ? options.find(item => recipientId(item.selection) === id) : undefined;
+  }
+
+  function add(vendor: KeyVendor, model: string, vision?: boolean, discovered = false) {
     if (!validModel(model) || /\bsk-/i.test(model) ||
         (vendor === 'openrouter' && model.toLowerCase().split(':').slice(1).includes('online'))) return null;
+    if (discovered && retired.test(model)) return null;
     const choice = keyed(vendor, model, vision);
-    const existing = options.find(item => item.label === choice.label);
+    const existing = findChoice(choice.selection) ?? options.find(item => item.label === choice.label);
     if (existing) {
       if (typeof vision === 'boolean') existing.vision = vendor !== 'deepseek-chat' && vision;
       return existing;
@@ -124,11 +132,15 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
   }
 
   function addLocal(model: string, vision?: boolean) {
-    if (!validModel(model) || /\bsk-/i.test(model)) return null;
+    if (!validModel(model) || /\bsk-/i.test(model) || !localOnly(model)) return null;
     const choice = localChoice(model, vision);
-    const existing = options.find(item => item.label === choice.label);
+    const existing = findChoice(choice.selection) ?? options.find(item => item.label === choice.label);
     if (existing) {
+      existing.label = choice.label;
+      existing.recipient = choice.recipient;
+      existing.selection = choice.selection;
       if (typeof vision === 'boolean') existing.vision = vision;
+      else existing.vision = choice.vision;
       return existing;
     }
     options.push(choice);
@@ -140,7 +152,7 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
     if (path.kind === 'own_key') return add(path.vendor, path.model);
     const id = recipientId(selection);
     if (!id) return null;
-    const existing = options.find(item => recipientId(item.selection) === id);
+    const existing = findChoice(selection);
     if (existing) return existing;
     const choice = { selection, label: 'Saved · ' + id, recipient: id, vision: path.kind === 'local_model' && supportsVision(path.model) };
     options.push(choice);
@@ -188,7 +200,7 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
     try {
       const list = await request<{ models: string[]; key_present: boolean; vision?: Record<string, boolean> }>('model_list', { vendor });
       const vision = list.vision && typeof list.vision === 'object' ? list.vision : {};
-      const models = [...new Set(list.models)].filter(id => typeof id === 'string' && !nonChat.test(id) && add(vendor, id, vision[id]));
+      const models = [...new Set(list.models)].filter(id => typeof id === 'string' && !nonChat.test(id) && !retired.test(id) && add(vendor, id, vision[id], true));
       calls.model_list = { vendor, status: 'ok', elapsedMs: Date.now() - start,
         payload: { vendor, key_present: list.key_present === true, models: models.map(safeText) } };
       publish();
@@ -204,7 +216,7 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
     try {
       const list = await request<{ models: string[]; vision?: Record<string, boolean> }>('model_list', { vendor: 'ollama' });
       const vision = list.vision && typeof list.vision === 'object' ? list.vision : {};
-      const models = [...new Set(list.models)].filter(id => typeof id === 'string' && addLocal(id, vision[id]));
+      const models = [...new Set(list.models)].filter(id => typeof id === 'string' && localOnly(id) && addLocal(id, vision[id]));
       publish();
       return 'Loaded ' + models.length + ' local models';
     } catch (error) {
@@ -427,7 +439,10 @@ function createNativePreview() {
     if (pushToTalk) input = { ...input, push: pushToTalk.enabled, shortcut: pushToTalk.chord };
     hydrated = true;
     publish();
-    void tools.list_ollama();
+    void tools.list_ollama().then(() => {
+      rememberModels(models);
+      publish();
+    });
   }
   function disclosure_lines() { return [...lines, ...retentionLines(selected)]; }
   let writes = Promise.resolve();

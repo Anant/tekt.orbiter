@@ -773,6 +773,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ollama_list_keeps_completion_models_and_drops_embed_and_cloud() {
+        let fake = Fake {
+            http_reply: Mutex::new(Some((
+                200,
+                serde_json::json!({ "models": [
+                    { "name": "llama3.2", "capabilities": ["completion"] },
+                    { "name": "nomic-embed-text", "capabilities": ["embedding"] },
+                    { "name": "gpt-oss:cloud", "capabilities": ["completion"], "remote_host": "https://ollama.com", "remote_model": "gpt-oss" },
+                    { "name": "llava:latest", "capabilities": ["completion", "vision"] }
+                ] }),
+            ))),
+            ..Default::default()
+        };
+        let listed = run_ollama_list(&fake.edges(), &ModelSettings::default())
+            .await
+            .unwrap();
+        assert_eq!(listed.models, vec!["llama3.2", "llava:latest"]);
+        assert_eq!(listed.vision.get("llava:latest"), Some(&true));
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn ollama_list_uses_show_or_embed_fallback_when_tags_omit_capabilities() {
+        let fake = Fake {
+            http_reply: Mutex::new(Some((
+                200,
+                serde_json::json!({ "models": [
+                    { "name": "nomic-embed-text", "details": { "family": "nomic-bert" } },
+                    { "name": "llama3.2", "details": { "family": "llama" } }
+                ] }),
+            ))),
+            ..Default::default()
+        };
+        let listed = run_ollama_list(&fake.edges(), &ModelSettings::default())
+            .await
+            .unwrap();
+        assert_eq!(listed.models, vec!["llama3.2"]);
+        assert!(fake.posts.load(Ordering::SeqCst) >= 1);
+        let (url, _, body) = fake.posted.lock().unwrap()[0].clone();
+        assert_eq!(url, "http://127.0.0.1:11434/api/show");
+        assert_eq!(body["name"], "nomic-embed-text");
+    }
+
+    #[tokio::test]
     async fn model_list_without_a_key_does_not_fall_back_to_another_vendor_or_env() {
         std::env::set_var("OPENAI_API_KEY", "sk-from-environment");
         let fake = Fake::with_key(KeyVendor::Anthropic, "sk-ant-from-keychain");

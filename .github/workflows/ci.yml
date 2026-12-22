@@ -88,11 +88,9 @@ jobs:
           - name: Windows x64
             os: windows-latest
             bundles: nsis,msi
-          - name: macOS Apple Silicon
-            os: macos-latest
-            target: aarch64-apple-darwin
-            bundles: dmg
           # PR CI skips macOS Intel. Tagged releases still build x86_64-apple-darwin.
+          # macOS Apple Silicon is a separate job so a no-runner cancel cannot hide a
+          # cancelled Linux or Windows build.
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -143,12 +141,7 @@ jobs:
               pnpm tauri build --bundles ${{ matrix.bundles }}
             fi
           }
-          # hdiutil on the hosted Mac images can fail after the binary has already compiled.
-          if [ "$(uname)" = Darwin ]; then
-            build || build
-          else
-            build
-          fi
+          build
 
       - name: Package the Linux tarball
         if: runner.os == 'Linux'
@@ -200,12 +193,75 @@ jobs:
             dist-release/*.tar.gz
           if-no-files-found: error
 
+  build-macos:
+    name: macOS Apple Silicon
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: aarch64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: aarch64-apple-darwin
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm build:extension
+      - run: pnpm test
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build installer (unsigned)
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY is not available to this job, so updater artifacts cannot be signed." >&2
+            exit 1
+          fi
+          build() {
+            pnpm tauri build --target aarch64-apple-darwin --bundles dmg
+          }
+          # hdiutil on the hosted Mac images can fail after the binary has already compiled.
+          build || build
+
+      - name: Test the curl installer and Claude Desktop config
+        shell: bash
+        run: |
+          dmg=$(find src-tauri/target -name '*.dmg' -print -quit || true)
+          if [ -n "$dmg" ]; then
+            ORBIT_LOCAL_DMG="$dmg" scripts/test-install.sh
+          else
+            scripts/test-install.sh
+          fi
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: orbit-macOS-aarch64-apple-darwin
+          path: src-tauri/target/**/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
   # GitHub sometimes cancels macOS Apple Silicon with runner_id 0 and no steps
   # when no hosted runner is free. Retry that once. A real build failure is not retried.
   build-macos-retry:
     name: macOS Apple Silicon retry
-    needs: [changes, build]
-    if: ${{ always() && !cancelled() && needs.changes.outputs.code == 'true' && needs.build.result == 'cancelled' }}
+    needs: [changes, build, build-macos]
+    if: ${{ always() && !cancelled() && needs.changes.outputs.code == 'true' && needs.build.result == 'success' && needs.build-macos.result == 'cancelled' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
@@ -267,12 +323,17 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [changes, deny, build, build-macos-retry]
+    needs: [changes, deny, build, build-macos, build-macos-retry]
     if: always()
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Require Rust/Tauri jobs only when code changed
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "${{ needs.changes.result }}" != "success" ]; then
@@ -283,18 +344,25 @@ jobs:
             echo "docs/non-code-only change skipped Rust/Tauri builds"
             exit 0
           fi
-          if [ "${{ needs.deny.result }}" != "success" ]; then
-            echo "code changed, but deny=${{ needs.deny.result }} build=${{ needs.build.result }} macos_retry=${{ needs.build-macos-retry.result }}" >&2
+          if [ "${{ needs.deny.result }}" != "success" ] || [ "${{ needs.build.result }}" != "success" ]; then
+            echo "code changed, but deny=${{ needs.deny.result }} linux_windows=${{ needs.build.result }} macos=${{ needs.build-macos.result }} macos_retry=${{ needs.build-macos-retry.result }}" >&2
             exit 1
           fi
-          if [ "${{ needs.build.result }}" = "success" ]; then
+          if [ "${{ needs.build-macos.result }}" = "success" ]; then
             echo "cargo-deny and platform builds succeeded"
             exit 0
           fi
-          # A no-runner cancel marks the matrix cancelled even when Linux and Windows passed.
-          if [ "${{ needs.build.result }}" = "cancelled" ] && [ "${{ needs.build-macos-retry.result }}" = "success" ]; then
-            echo "macOS Apple Silicon succeeded on the one retry after a no-runner cancel"
-            exit 0
+          # Retry may satisfy the gate only when the original Mac job never received a runner.
+          if [ "${{ needs.build-macos.result }}" = "cancelled" ] && [ "${{ needs.build-macos-retry.result }}" = "success" ]; then
+            job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" --jq '.jobs[] | select(.name == "macOS Apple Silicon")')
+            runner=$(printf '%s' "$job" | jq -r '.runner_name // empty')
+            steps=$(printf '%s' "$job" | jq '.steps | length')
+            if [ -z "$runner" ] && [ "$steps" = "0" ]; then
+              echo "macOS Apple Silicon succeeded on the one retry after a no-runner cancel"
+              exit 0
+            fi
+            echo "macOS Apple Silicon was cancelled after a runner or steps were assigned" >&2
+            exit 1
           fi
-          echo "code changed, but deny=${{ needs.deny.result }} build=${{ needs.build.result }} macos_retry=${{ needs.build-macos-retry.result }}" >&2
+          echo "code changed, but deny=${{ needs.deny.result }} linux_windows=${{ needs.build.result }} macos=${{ needs.build-macos.result }} macos_retry=${{ needs.build-macos-retry.result }}" >&2
           exit 1

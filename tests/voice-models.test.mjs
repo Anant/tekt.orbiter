@@ -168,6 +168,55 @@ test('catalog metadata decides vision, and Ollama lists installed local models',
   assert.equal(tools.options.find(choice => choice.label === 'Local · Ollama · qwen3-vl:4b-instruct')?.vision, true);
 });
 
+test('saved Ollama vision model becomes Guide-capable after discovery', async () => {
+  const tools = createModelTools(new Set(), () => {}, async (command, args) => {
+    if (command === 'model_list' && args.vendor === 'ollama') {
+      return { models: ['llava:latest', 'nomic-embed-text', 'gpt-oss:cloud'], vision: { 'llava:latest': true } };
+    }
+    throw { message: 'unexpected' };
+  });
+  const selection = {
+    path: { kind: 'local_model', endpoint: 'http://localhost:11434', api: 'ollama', model: 'llava:latest' },
+    billing: 'local',
+    confirmed_recipient: 'local:ollama:http://localhost:11434:llava:latest',
+  };
+  const before = tools.restoreConfirmed(selection);
+  assert.equal(before?.vision, false);
+  assert.equal(allowsGuide(before), false);
+  await tools.list_ollama();
+  const after = tools.restoreConfirmed(selection);
+  assert.equal(after, before);
+  assert.equal(after?.vision, true);
+  assert.equal(allowsGuide(after), true);
+  assert.equal(selection.confirmed_recipient, 'local:ollama:http://localhost:11434:llava:latest');
+  assert.equal(tools.options.filter(choice => choice.selection.path.model === 'llava:latest').length, 1);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'nomic-embed-text'), false);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'gpt-oss:cloud'), false);
+});
+
+test('live discovery drops retired GPT ids and keeps a saved selection', async () => {
+  const tools = createModelTools(new Set(['openai', 'openrouter']), () => {}, async (command, args) => {
+    if (command === 'model_list' && args.vendor === 'openai') {
+      return { models: ['gpt-4.1-mini', 'gpt-4o', 'gpt-4o-mini', 'gpt-6-luna'], key_present: true };
+    }
+    if (command === 'model_list' && args.vendor === 'openrouter') {
+      return { models: ['openai/gpt-4.1-mini', 'openai/gpt-4o', 'openai/gpt-6-luna'], key_present: true };
+    }
+    throw { message: 'unexpected' };
+  });
+  const saved = tools.restore({ path: { kind: 'own_key', vendor: 'openai', model: 'gpt-4.1-mini' } });
+  assert.equal(saved?.selection.path.model, 'gpt-4.1-mini');
+  await tools.model_list('openai');
+  await tools.model_list('openrouter');
+  assert.equal(tools.options.includes(saved), true);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'gpt-4o'), false);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'gpt-4o-mini'), false);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'openai/gpt-4.1-mini'), false);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'openai/gpt-4o'), false);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'gpt-6-luna'), true);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'openai/gpt-6-luna'), true);
+});
+
 test('model errors and opt-in diagnostics omit credentials and provider output', async t => {
   assert.equal(formatModelError({ code: 'no_key', message: 'Missing key' }), 'no_key · Missing key');
   assert.equal(formatModelError(new Error('Offline')), 'Offline');

@@ -85,7 +85,9 @@ test('cargo-deny is configured and CI runs it', () => {
   assert.match(ci, /cargo deny --manifest-path src-tauri\/Cargo.toml check/);
   assert.match(ci, /cargo-deny/);
   assert.match(ci, /macOS Apple Silicon retry/);
-  assert.match(ci, /needs\.build\.result == 'cancelled'/);
+  assert.match(ci, /needs\.build-macos\.result == 'cancelled'/);
+  assert.match(ci, /needs\.build\.result \}\}" != "success"/);
+  assert.match(ci, /runner_name/);
   assert.doesNotMatch(ci, /target: x86_64-apple-darwin/);
   const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   const devRelease = readFileSync(new URL('../.github/workflows/dev-release.yml', import.meta.url), 'utf8');
@@ -111,6 +113,17 @@ test('native desktop installers bundle LICENSE, NOTICE, and THIRD_PARTY_LICENSES
     assert.equal(String(dest).includes('_up_'), false, dest);
     assert.equal(String(dest).startsWith('../'), false, dest);
   }
+});
+
+test('NOTICE names the bundled JavaScript libraries and CI runs that check', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const name of Object.keys(pkg.dependencies)) {
+    const token = name.replace('@tauri-apps/', '').replace('lucide-react', 'lucide');
+    assert.equal(notice.toLowerCase().includes(token.toLowerCase()) || notice.includes(name), true, name);
+  }
+  assert.match(notice, /DM Sans/);
+  assert.match(notice, /Manrope/);
+  assert.match(ci, /pnpm test/);
 });
 
 test('About shows third-party attribution', () => {
