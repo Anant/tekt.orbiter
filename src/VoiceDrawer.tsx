@@ -3,14 +3,31 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { DriveLog } from './DriveLog';
 import { updateLog, type DriveEntry } from './live-events';
-import { routeCommand } from './voice-routing.mjs';
+import { LAUNCH_IDS, providers } from './providers.mjs';
+import { drawerRequest, routeCommand } from './voice-routing.mjs';
 
 type Mode = 'Guide' | 'Drive';
 type Scope = 'chat' | 'project' | 'bot';
+export function ChromeReview({ provider, choose, review }: {
+  provider: string;
+  choose: (id: string) => void;
+  review: () => void;
+}) {
+  const service = providers.find(item => item.id === provider);
+  return <>
+    <p>{service ? 'Open the provider home in Chrome.' : 'Choose a provider to open in Chrome.'} Your search stays in Orbiter.</p>
+    {service ? <button className="outline-button" onClick={review}>Review opening {service.name} in Chrome</button>
+      : <div className="filters" role="group" aria-label="Choose a provider">
+        {providers.filter(item => LAUNCH_IDS.includes(item.id)).map(item =>
+          <button key={item.id} onClick={() => choose(item.id)}>{item.name}</button>)}
+      </div>}
+  </>;
+}
+
 export function useVoiceDrawer(context: { query: string; filter: string; preferred: string }, open: () => void, find: (scope: Scope, query: string, provider: string) => void) {
   const [error, setError] = useState('');
   const [mode, setMode] = useState<Mode | null>(null);
-  const [request, setRequest] = useState('');
+  const [request, setRequest] = useState({ text: '', browser: '', provider: '' });
   const [clarify, setClarify] = useState(false);
   const [log, setLog] = useState<DriveEntry[]>([]);
   const command = useRef<(text: string) => void>(() => {});
@@ -19,12 +36,12 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
     setLog([]);
     setError('');
     setMode(next);
-    setRequest(text);
+    setRequest(drawerRequest(text, context));
     open();
   };
   const close = () => {
     setMode(null);
-    setRequest('');
+    setRequest({ text: '', browser: '', provider: '' });
     setClarify(false);
     setLog([]);
   };
@@ -36,7 +53,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
       close();
       find(route.scope, route.query, route.provider);
     } else if (route.kind === 'guide' || route.kind === 'drive') {
-      show(route.kind === 'guide' ? 'Guide' : 'Drive', /^do it in /i.test(text) && context.query ? context.query + ' · ' + text : text);
+      show(route.kind === 'guide' ? 'Guide' : 'Drive', text);
     }
   };
   useEffect(() => {
@@ -56,18 +73,15 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
   }, []);
   const entry = log.at(-1);
   const busy = !!entry && !['done','stopped'].includes(entry.phase);
-  const target = /\b(chrome|safari|firefox|edge)\b/i.exec(request)?.[1];
-  const app = target && target[0].toUpperCase() + target.slice(1).toLowerCase();
+  const { browser: app, provider } = request;
   const label = mode + (app ? ' · ' + app : '');
   const status = entry && mode === 'Drive'
     ? entry.phase === 'executing' ? 'Driving' + (app ? ' in ' + app : '') + ' · Step ' + (entry.step ?? log.length) + (entry.total ? ' of ' + entry.total : '')
       : label + ' · ' + entry.phase
     : label;
-  const provider = /\b(claude|chatgpt|grok|gemini|copilot)\b/i.exec(request)?.[1].toLowerCase()
-    || (context.filter !== 'all' ? context.filter : context.preferred);
-  const handoff = app === 'Chrome' && provider && isTauri();
-  const service = provider === 'chatgpt' ? 'ChatGPT' : provider.charAt(0).toUpperCase() + provider.slice(1);
+  const handoff = app === 'Chrome' && isTauri();
   const launch = () => {
+    if (!handoff || !provider) return;
     setError('');
     void invoke('drive_browser', {provider}).catch(reason => setError(String(reason)));
   };
@@ -76,13 +90,12 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
       <div className="voice-path"><b>In Orbiter</b> → <b className={mode === 'Drive' ? 'amber' : ''}>{label}</b></div>
       <div className="scope-switch">{(['Guide','Drive'] as const).map(tab =>
         <button key={tab} disabled={busy} aria-pressed={tab === mode} className={tab === mode ? 'active' : ''} onClick={() => setMode(tab)}>{tab}</button>)}</div>
-      <p className="spoken" aria-live="polite">{partial || request || 'Tell Orbiter what you want to do.'}</p>
+      <p className="spoken" aria-live="polite">{partial || request.text || 'Tell Orbiter what you want to do.'}</p>
       <div className="eyebrow">ACTION LOG</div>
       {mode === 'Guide' ? <p role="log">You control the next step. Say “Orbiter, find chat on Claude on GTM” to search saved chats.</p>
-        : entry ? <DriveLog log={log}/> : handoff ? <>
-          <p>Open the provider home in Chrome. Your search stays in Orbiter.</p>
-          <button className="outline-button" onClick={launch}>Review opening {service} in Chrome</button>
-        </> : <p role="log">No actions have run. To open a provider, say “Orbiter, open Claude in Chrome”.</p>}
+        : entry ? <DriveLog log={log}/> : handoff ?
+          <ChromeReview provider={provider} choose={id => setRequest({...request, provider: id})} review={launch}/>
+          : <p role="log">No actions have run. To open a provider, say “Orbiter, open Claude in Chrome”.</p>}
       {error&&<p role="alert">{error}</p>}
     </div>
     <footer className="panel-footer"><button onClick={stop}>← Back to Orbiter</button><button onClick={stop}>Stop</button></footer>

@@ -5,7 +5,7 @@ import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { place } from '../src/placement.mjs';
-import { routeCommand, voiceFrame } from '../src/voice-routing.mjs';
+import { drawerRequest, routeCommand, voiceFrame } from '../src/voice-routing.mjs';
 import { CONSENT_ALLOW, CONSENT_DENY, CONSENT_BODY, CONSENT_TITLE } from '../src/voice-ui.mjs';
 
 test('widget searches stay local, including unmatched terms and bot names', () => {
@@ -25,6 +25,48 @@ test('only escalate on explicit request, outside actions, plans or repeated ambi
   for (const text of ['drive','open Claude in Chrome','export CSV','send a message','click OK','delete this','pay Alice','find chat GTM then export']) {
     assert.equal(routeCommand(text).kind, 'drive', text);
   }
+});
+
+test('All tools without a default requires a provider choice before Chrome review', async t => {
+  const { createServer } = await import('vite');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const server = await createServer({
+    configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true }, esbuild: { jsx: 'automatic' },
+  });
+  t.after(() => server.close());
+  const { ChromeReview } = await server.ssrLoadModule('/src/VoiceDrawer.tsx');
+  const render = provider => renderToStaticMarkup(createElement(ChromeReview, { provider }));
+  const request = drawerRequest('Do it in Chrome', { query: 'Gemini migration', filter: 'all', preferred: '' });
+  const picker = render(request.provider);
+  assert.match(picker, /Choose a provider/);
+  for (const name of ['Claude','ChatGPT','Grok','Gemini','Copilot']) assert.ok(picker.includes(name));
+  assert.doesNotMatch(picker, /Review opening/);
+  assert.match(render('chatgpt'), /Review opening ChatGPT in Chrome/);
+});
+
+test('search text cannot override the chosen provider or browser', () => {
+  const context = { query: 'Gemini migration to Firefox', filter: 'claude', preferred: 'grok' };
+  assert.deepEqual(drawerRequest('do it in Chrome', context), {
+    browser: 'Chrome', provider: 'claude', text: 'Gemini migration to Firefox · do it in Chrome',
+  });
+  assert.equal(drawerRequest('Do it in Chrome', {...context, filter:'all'}).provider, 'grok');
+  assert.equal(drawerRequest('open ChatGPT in Chrome', context).provider, 'chatgpt');
+});
+
+test('then only sequences actions when followed by a verb', () => {
+  assert.deepEqual(routeCommand('find chat on Then and Now'), {
+    kind: 'local', scope: 'chat', query: 'Then and Now', provider: 'all',
+  });
+  assert.equal(routeCommand('search GTM then export CSV').kind, 'drive');
+});
+
+test('a pending clarification accepts a scope and name, otherwise the name stays literal', () => {
+  for (const scope of ['chat', 'project', 'bot']) {
+    assert.deepEqual(routeCommand(scope + ' Apollo', true), {kind:'local', scope, query:'Apollo', provider:'all'});
+  }
+  assert.deepEqual(routeCommand('project Apollo'), {kind:'local', scope:'bot', query:'project Apollo', provider:'all'});
 });
 
 test('growth preserves horizontal coordinates, raises the drawer, and flips near the top', () => {
