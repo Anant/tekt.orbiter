@@ -74,9 +74,9 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
   const entry = log.at(-1);
   const busy = !!entry && !['done','stopped'].includes(entry.phase);
   const { browser: app, provider } = request;
-  const label = mode + (app ? ' · ' + app : '');
+  const label = mode + ' Preview' + (app ? ' · ' + app : '');
   const status = entry && mode === 'Drive'
-    ? entry.phase === 'executing' ? 'Driving' + (app ? ' in ' + app : '') + ' · Step ' + (entry.step ?? log.length) + (entry.total ? ' of ' + entry.total : '')
+    ? entry.phase === 'executing' ? 'Drive Preview' + (app ? ' in ' + app : '') + ' · Step ' + (entry.step ?? log.length) + (entry.total ? ' of ' + entry.total : '')
       : label + ' · ' + entry.phase
     : label;
   const handoff = app === 'Chrome' && isTauri();
@@ -89,7 +89,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
     <div className="panel-body">
       <div className="voice-path"><b>In Orbiter</b> → <b className={mode === 'Drive' ? 'amber' : ''}>{label}</b></div>
       <div className="scope-switch">{(['Guide','Drive'] as const).map(tab =>
-        <button key={tab} disabled={busy} aria-pressed={tab === mode} className={tab === mode ? 'active' : ''} onClick={() => setMode(tab)}>{tab}</button>)}</div>
+        <button key={tab} disabled={busy} aria-pressed={tab === mode} className={tab === mode ? 'active' : ''} onClick={() => setMode(tab)}>{tab} Preview</button>)}</div>
       <p className="spoken" aria-live="polite">{partial || request.text || 'Tell Orbiter what you want to do.'}</p>
       <div className="eyebrow">ACTION LOG</div>
       {mode === 'Guide' ? <p role="log">You control the next step. Say “Orbiter, find chat on Claude on GTM” to search saved chats.</p>

@@ -17,6 +17,23 @@ test('widget searches stay local, including unmatched terms and bot names', () =
   assert.equal(routeCommand('do it in Chrome').kind, 'drive');
 });
 
+test('open searches saved titles and respects explicit browser targets', () => {
+  assert.deepEqual(routeCommand('open my GTM chat'), {kind:'local', scope:'chat', query:'GTM', provider:'all'});
+  assert.deepEqual(routeCommand('open project Apollo'), {kind:'local', scope:'project', query:'Apollo', provider:'all'});
+  assert.deepEqual(routeCommand('open robot camera'), {kind:'local', scope:'chat', query:'robot camera', provider:'all'});
+  assert.equal(routeCommand('open my GTM chat in Chrome').kind, 'drive');
+});
+
+test('local titles keep conjunctions and strip only recognized provider suffixes', () => {
+  assert.deepEqual(routeCommand('find sales and type systems'), {
+    kind:'local', scope:'chat', query:'sales and type systems', provider:'all',
+  });
+  assert.deepEqual(routeCommand('search pricing in Claude'), {
+    kind:'local', scope:'chat', query:'pricing', provider:'claude',
+  });
+  assert.equal(routeCommand('search pricing in France').query, 'pricing in France');
+});
+
 test('only escalate on explicit request, outside actions, plans or repeated ambiguity', () => {
   assert.equal(routeCommand('').kind, 'idle');
   assert.equal(routeCommand('find chat').kind, 'clarify');
