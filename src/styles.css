@@ -121,21 +121,11 @@ html:has(.native),body:has(.native){overflow:hidden}
 .native.compact .panel-body:has(.panel-tail) .search-box:has(textarea){min-height:34px;margin-bottom:8px;padding-top:6px;padding-bottom:6px}
 .native.compact .panel-body:has(.panel-tail) .scope-switch{margin:0 0 6px;row-gap:4px}
 .native.compact .panel-body:has(.panel-tail)>.section-label{margin:6px 0 4px}
-.native.compact .panel-tail .account-note{display:none}
+.native .panel-tail .account-note{display:none}
 .native.compact .apps-section{margin-top:0;padding-top:6px}
-.native.compact .apps-section .section-label{display:none}
+.native .apps-section .section-label{display:none}
 .native.compact .apps-section .filters{flex-wrap:nowrap;overflow-x:auto;margin:0 0 6px;scrollbar-width:thin}
 .native.compact .apps-section .filters button{padding:3px 7px}
-/* Settings: three tabs, one section open. Setup is first. */
-.settings-tabs{display:flex;gap:3px;margin:0 0 var(--space-3);padding:3px;border-radius:10px;background:#ffffff0a}
-.settings-tabs button{flex:1;min-width:0;padding:6px 4px;border-radius:8px;font-size:11px;color:#9aafb4}
-.settings-tabs button[aria-selected="true"]{background:#94e7d51f;color:#d7f6ec}
-.settings-section{border-top:1px solid var(--line)}
-.settings-section h3{margin:0}
-.settings-section .section-toggle{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:var(--space-3) 0;font-family:var(--font-heading);font-size:13px;font-weight:500;color:#d5e4e2;text-align:left}
-.settings-section .section-toggle svg{color:#7f969c;transition:transform .15s ease}
-.settings-section.open .section-toggle svg{transform:rotate(180deg)}
-.settings-section .section-body{padding-bottom:var(--space-3)}
 .about-credits{margin:var(--space-3) 0 0;padding-left:1.1em}
 .about-credits li{margin:0 0 var(--space-2)}
 /* The window has no decorations, so the edges and the bottom-right corner have to say they can be grabbed. */
@@ -193,16 +183,5 @@ button.resize-grip.edge-nw::before{left:2px;top:2px;border-left-width:2px;border
 .modal select option{background:#1c292f;color:#d9e6e6}
 
 .panel:has(.preferences) .panel-heading h2{display:none}
-.preferences>h2{margin:0 0 14px;font:600 19px/1.25 var(--font-heading);letter-spacing:-.025em;color:#ebf6f4}
-.setup-strip{margin-bottom:12px;padding:9px 11px;border:1px solid #94e7d526;border-radius:12px;background:#94e7d509;color:#d5e4e2;font-size:12px}
-.setup-strip>div{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}
-.setup-strip button{min-height:26px;padding:2px 4px;border-radius:6px;color:#b3c6cb;font-size:11px}
-.setup-strip>div+div button{flex:1;background:#ffffff09;text-transform:capitalize}
-.setup-strip>div+div button[data-done=true]{color:#94e7d5;background:#94e7d512}
-.setup-strip button:hover,.settings-tabs button:hover{background:#ffffff14;color:white}
 .preferences :is(button,summary):focus-visible{outline:2px solid #94e7d5;outline-offset:1px}
 .preferences summary{cursor:pointer;font-size:12px;color:#a8ccc8}
-.settings-tabs button{min-height:32px;font-size:12px;font-weight:600}
-.pair-warning{display:inline-block;margin-left:5px;width:6px;height:6px;border-radius:50%;background:#ffc274;vertical-align:middle}
-.settings-badge{margin-left:auto;max-width:48%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-radius:9px;padding:3px 8px;background:#a0cdc911;color:#abc9c6;font:500 11px/1.4 var(--font-body)}
-.section-toggle svg{flex:none}

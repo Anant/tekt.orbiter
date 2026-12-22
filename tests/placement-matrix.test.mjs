@@ -5,8 +5,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { anchorOf, fittedOpenSize, place, placePill, placeTarget, restorePhysical, restorePosition, PILL_PLACES } from '../src/placement.mjs';
-import { DESIGN, FOOTPRINT, MIN, WINDOW_MIN, footprint } from '../src/footprint.mjs';
+import { anchorOf, place, placePill, placeTarget, restorePhysical, restorePosition, PILL_PLACES } from '../src/placement.mjs';
+import { WINDOW_MIN, footprint } from '../src/footprint.mjs';
 
 const tauri = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
 const mainWindow = tauri.app.windows.find(item => item.label === 'main');
@@ -110,20 +110,12 @@ test('fitted size stays at or above the floor on every low-resolution Windows wo
   for (const mon of matrix()) {
     const workWidth = mon.area.right - mon.area.left;
     const workHeight = mon.area.bottom - mon.area.top;
-    const fitted = fittedOpenSize({
-      workWidth, workHeight,
-      designWidth: DESIGN.width, designHeight: DESIGN.height,
-      footprint: FOOTPRINT, minWidth: MIN.width, minHeight: MIN.height,
-    });
     const fit = footprint({ workWidth, workHeight });
-    assert.deepEqual(fitted, fit.open, mon.id);
-    assert.ok(fitted.width >= MIN.width && fitted.height >= MIN.height, mon.id);
-    assert.ok(fitted.width >= mainWindow.minWidth && fitted.height >= mainWindow.minHeight, mon.id);
-    assert.ok(Number.isInteger(fitted.width) && Number.isInteger(fitted.height), mon.id);
-    if (workWidth >= MIN.width) assert.ok(fitted.width <= workWidth, `${mon.id} wider than the work area`);
-    else assert.equal(fitted.width, MIN.width, mon.id);
-    if (workHeight >= MIN.height) assert.ok(fitted.height <= workHeight, `${mon.id} taller than the work area`);
-    else assert.equal(fitted.height, MIN.height, mon.id);
+    assert.deepEqual(fit.open, {
+      width: Math.floor(Math.min(620,workWidth-48)),
+      height: Math.floor(Math.min(540,workHeight-80)),
+    },mon.id);
+    assert.ok(fit.open.width >= mainWindow.minWidth && fit.open.height >= mainWindow.minHeight, mon.id);
     assert.ok(fit.collapsed.width >= mainWindow.minWidth && fit.collapsed.height >= mainWindow.minHeight, mon.id);
   }
 });
@@ -138,11 +130,11 @@ test('the open window stays on the work area, and a closed robot stays fully ins
     for (const [spot, cx, top] of spots(mon.area)) {
       const anchor = { cx, top };
       const opened = place({
-        anchor, pad: PAD, width: fit.open.width, height: fit.open.height, minHeight: MIN.height,
+        anchor, pad: PAD, width: fit.open.width, height: fit.open.height, minHeight: fit.floor,
         stage: fit.stage, expanded: true, area: mon.area, reach,
       });
       const openLabel = `${mon.id} open ${spot}`;
-      assert.ok(opened.height >= MIN.height, openLabel);
+      assert.ok(opened.height >= fit.floor, openLabel);
       assert.ok(opened.height >= mainWindow.minHeight && fit.open.width >= mainWindow.minWidth, openLabel);
       assertInside(opened.x, opened.y, fit.open.width, opened.height, mon.area, openLabel);
 
@@ -166,7 +158,7 @@ test('the open window stays on the work area, and a closed robot stays fully ins
     if (workWidth >= fit.open.width && workHeight >= fit.open.height) {
       const anchor = { cx: (mon.area.left + mon.area.right) / 2, top: mon.area.top + Math.min(PAD, workHeight - fit.open.height) };
       const opened = place({
-        anchor, pad: PAD, width: fit.open.width, height: fit.open.height, minHeight: MIN.height,
+        anchor, pad: PAD, width: fit.open.width, height: fit.open.height, minHeight: fit.floor,
         stage: fit.stage, expanded: true, area: mon.area, reach,
       });
       const back = anchorOf({ ...opened, width: fit.open.width, stage: fit.stage, pad: PAD });
@@ -285,10 +277,10 @@ test('a monitor with a negative origin keeps the window on that screen', () => {
       const keep = Math.round(fit.stage * 0.3);
       const anchor = { cx: (mon.area.left + mon.area.right) / 2, top: (mon.area.top + mon.area.bottom) / 2 };
       const opened = place({
-        anchor, pad: PAD, width: fit.open.width, height: fit.open.height, minHeight: MIN.height,
+        anchor, pad: PAD, width: fit.open.width, height: fit.open.height, minHeight: fit.floor,
         stage: fit.stage, expanded: true, area: mon.area, reach: fit.open.width * 0.3, keep,
       });
-      assert.ok(opened.height >= MIN.height, mon.id);
+      assert.ok(opened.height >= fit.floor, mon.id);
       assertInside(opened.x, opened.y, fit.open.width, opened.height, mon.area, `${mon.id} open`);
       pillCases(mon, fit.collapsed, monitors);
       const parked = placePill({

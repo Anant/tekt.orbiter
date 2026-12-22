@@ -2072,13 +2072,15 @@ pub fn model_cancel(state: tauri::State<'_, InFlight>, call_id: String) -> bool 
 /// Stores the user's own key in the OS keychain. It is never written anywhere else and never
 /// returned to the window.
 #[tauri::command]
-pub fn model_key_set(vendor: KeyVendor, key: String) -> Result<(), String> {
+pub fn model_key_set(vendor: KeyVendor, key: String, app: tauri::AppHandle) -> Result<(), String> {
     let key = key.trim();
     if key.is_empty() || key.len() > 512 || key.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return Err("That does not look like an API key.".into());
     }
-    OsKeychain::set(vendor, key).map_err(|e| format!("The OS keychain refused the key: {e}"))
+    OsKeychain::set(vendor, key).map_err(|e| format!("The OS keychain refused the key: {e}"))?;
+    crate::settings_snapshot::key_changed(&app, vendor, true);
+    Ok(())
 }
 
 #[tauri::command]
@@ -2098,6 +2100,7 @@ pub fn model_key_delete(
     // The keychain can block on an unlock prompt. The workspace lock is taken only after
     // the delete succeeds, so a prompt does not stall every other settings command.
     OsKeychain::delete(vendor).map_err(|e| format!("The OS keychain refused the delete: {e}"))?;
+    crate::settings_snapshot::key_changed(&app, vendor, false);
     {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         crate::voice_settings::clear_confirmed_recipients(&conn, vendor)?;

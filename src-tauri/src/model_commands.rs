@@ -38,7 +38,7 @@ fn real_edges() -> Edges<'static> {
     }
 }
 
-fn load_pair(db: &crate::Database) -> Result<(VoiceSettings, ModelSettings), String> {
+pub(crate) fn load_pair(db: &crate::Database) -> Result<(VoiceSettings, ModelSettings), String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     Ok((
         voice_settings::load_voice(&conn)?,

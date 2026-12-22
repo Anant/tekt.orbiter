@@ -3057,6 +3057,7 @@ dependencies = [
  "dunce",
  "freefall-gate",
  "freefall-lines",
+ "gtk",
  "keyring",
  "libc",
  "open",

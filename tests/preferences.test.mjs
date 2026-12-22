@@ -45,11 +45,8 @@ test('the panel has no dead Sync or Show Grok control', () => {
   const places = readFileSync(new URL('../src/placement.mjs', import.meta.url), 'utf8');
   assert.equal(panel.includes('Coming soon'), false);
   assert.equal(panel.includes('Show Grok'), false);
-  assert.equal(panel.includes('settingsTabs.map'), true);
-  assert.equal(panel.includes('role="tablist"'), true);
-  assert.equal(panel.includes('aria-expanded'), true);
-  assert.equal(panel.includes('settingsTabKey'), true);
-  assert.equal(panel.includes('title(id)'), true);
+  assert.ok(panel.includes('pages.map'));
+  assert.ok(panel.includes('aria-current'));
   for (const label of ['Re-sync now', 'Check now', 'Release channel', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill', 'Push to talk', 'Default browser', 'Provider browser', 'Default browser for ', 'Type into an open chat', 'Microphone']) {
     assert.equal(panel.includes(label), true, label);
   }
@@ -199,17 +196,10 @@ test('first-run setup follows pairing and the index, and the panel shows it', ()
   assert.match(setupLine(preview), /Load Orbiter Link from the desktop app/);
   assert.notEqual(preview[0].detail, preview[1].detail);
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
-  assert.equal(panel.includes('setupLine(steps)'), true);
-  assert.equal(panel.includes('setupSteps('), true);
-  assert.equal(panel.includes('setupMark(step)'), true);
-  assert.equal(panel.includes('aria-label="First-run checklist"'), true);
-  assert.equal(panel.includes('Dismiss checklist'), true);
-  assert.equal(panel.includes('Show checklist'), true);
-  assert.equal(panel.includes('checklistVisible'), true);
-  assert.equal(panel.includes('settledDismissal'), true);
+  assert.ok(panel.includes('<Wizard'));
+  assert.ok(panel.includes("sectionBody('pairing')"));
   assert.equal(panel.includes('check_claude_desktop'), true);
   assert.equal(panel.includes("invoke<ClaudeReport>('connect_claude_desktop')"), true);
-  assert.ok(panel.indexOf('First-run checklist') < panel.indexOf('role="tablist"'));
   assert.equal(/[0-9a-fA-F]{64}/.test(panel), false);
 });
 
@@ -357,7 +347,7 @@ test('the Pair setup step names each paired browser and keeps the Install and un
   );
 
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
-  assert.match(panel, /setupSteps\(\{[^}]*paired:\s*service\?\.paired/);
+  assert.ok(panel.includes("service.paired.map"));
 });
 
 test('Restore asks in the panel and never calls window.confirm', () => {
@@ -389,7 +379,8 @@ test('Restore asks in the panel and never calls window.confirm', () => {
 
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
   assert.equal(/\bwindow\.confirm\s*\(/.test(panel), false);
-  assert.match(panel, /if \(next\.open\) onImport\(\)/);
+  assert.ok(panel.includes("if (next.open) backupInput.current?.click()"));
+  assert.match(panel, /if \(file\) onImport\(file\)/);
   const sync = panel.slice(panel.indexOf("id === 'sync'"), panel.indexOf("id === 'appearance'"));
   assert.match(sync, /chooseRestore\('arm'\)/);
   assert.match(sync, /chooseRestore\('confirm'\)/);

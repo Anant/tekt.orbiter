@@ -301,6 +301,7 @@ test('Windows: a 1x screen beside a 1.5x screen, cursor and work areas in one ph
   const onRight = placePill({ place: 'center', monitors, pointer: shared, window: pill, anchor });
   const physicalWidth = 330 * 1.5;
   const physicalHeight = 270 * 1.5;
+  assert.equal(onRight.monitorIndex, 1);
   assert.equal(onRight.scale, 1.5);
   assert.equal(onRight.x, Math.round(1920 + (2400 - physicalWidth) / 2));
   assert.equal(onRight.y, Math.round((1290 - physicalHeight) / 2));

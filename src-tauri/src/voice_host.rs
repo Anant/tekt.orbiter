@@ -676,6 +676,7 @@ pub fn refresh_from_store(app: &AppHandle) {
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     host.apply_saved(app, &voice, &root);
+    crate::settings_snapshot::refresh(app);
     let _ = app.emit("voice-settings", ());
 }
 

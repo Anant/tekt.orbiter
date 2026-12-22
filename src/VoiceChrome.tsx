@@ -1,3 +1,4 @@
+import { preview, pushToTalk } from './settings/voice-preview';
 import { nextTranscript, type Transcript } from './live-events';
 import { useEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -78,10 +79,12 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
 
   useEffect(() => {
     if (!native) return;
-    const readHint = () => void invoke<{ hint?: string; chord?: string; effective_mode?: string }>('push_to_talk_settings')
-      .then(view => setHint(view.hint || talkHint(view.chord, view.effective_mode)))
-      .catch(() => {});
-    readHint();
+    const updateSettings = () => {
+      if (pushToTalk) setHint(pushToTalk.hint || talkHint(pushToTalk.chord,pushToTalk.effective_mode));
+      setDisclosure(preview.disclosure_lines().join(' · '));
+    };
+    updateSettings();
+    const unsubscribe = preview.subscribe(updateSettings);
     void invoke<VoiceStatus>('voice_status').then(next => status(next)).catch(() => {});
     const statuses = listen<VoiceStatus>('voice-status', event => status(event.payload));
     const transcripts = listen<Transcript>('voice:partial-transcript', ({ payload }) => {
@@ -96,20 +99,11 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
       if (live.phase !== 'listening' || live.session !== event.payload.session) return;
       target.current = levelOf(event.payload.dbfs);
     });
-    const readDisclosure = () => void invoke<Array<{ line?: string }>>('disclosure_lines')
-      .then(rows => setDisclosure(rows.map(row => row.line || '').filter(Boolean).join(' · ')))
-      .catch(() => setDisclosure(''));
-    readDisclosure();
-    const settingsChanged = listen('voice-settings', () => readDisclosure());
-    window.addEventListener('focus', readHint);
-    window.addEventListener('focus', readDisclosure);
     return () => {
-      window.removeEventListener('focus', readHint);
-      window.removeEventListener('focus', readDisclosure);
+      unsubscribe();
       void statuses.then(unlisten => unlisten());
       void transcripts.then(remove => remove());
       void levels.then(unlisten => unlisten());
-      void settingsChanged.then(unlisten => unlisten());
     };
   }, []);
 

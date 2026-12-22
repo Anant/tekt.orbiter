@@ -91,3 +91,9 @@ test('cached results, tray, keyboard selection and safe prompt routing', async (
   key('Escape');
   assert.equal(closed, true);
 });
+
+test('the extension popup uses the larger width and body font', () => {
+  const css = readFileSync(new URL('../browser-extension/popup.css', import.meta.url), 'utf8');
+  assert.match(css, /width: 520px/);
+  assert.match(css, /font: 14px/);
+});

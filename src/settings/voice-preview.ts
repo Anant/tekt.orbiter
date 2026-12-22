@@ -8,7 +8,7 @@ import {
 } from './voice-contract';
 
 export const vendors = { anthropic: 'Anthropic', openai: 'OpenAI', 'openai-responses': 'OpenAI Responses', 'deepseek-chat': 'DeepSeek', openrouter: 'OpenRouter' };
-export const engines = { none: 'Off', local: 'This device', openai: 'OpenAI (with my key)', openrouter: 'OpenRouter (with my key)' };
+export const engines = { none: 'Off', openrouter: 'OpenRouter', openai: 'OpenAI', local: 'Local' };
 
 export type Choice = { label: string; recipient: string; vision: boolean; selection: Selection };
 const nonChat = /(?:^|[-_/:.])(?:audio|whisper|tts|embeddings?|moderation|dall-e|gpt-image|transcribe|realtime|sora|babbage|davinci)(?=$|[-_/:.])|:batch(?:$|:)/i;
@@ -140,11 +140,26 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
   }
 
   // Project only known fields. Never retain the provider reply text or arbitrary DTO properties.
+  const verified = new Set<KeyVendor>();
+  const attempts = new Map<KeyVendor,number>();
+  function invalidateKey(vendor: KeyVendor) {
+    verified.delete(vendor);
+    attempts.set(vendor, (attempts.get(vendor) ?? 0) + 1);
+  }
   async function model_verify_key(vendor: KeyVendor) {
+    const attempt = (attempts.get(vendor) ?? 0) + 1;
+    attempts.set(vendor,attempt);
     try {
       const result = await request<{ verified: boolean; model_count: number; message: string }>('model_verify_key', { vendor });
+      if (attempts.get(vendor) !== attempt || !keys.has(vendor)) return 'Key changed. Verify again.';
+      if (result.verified) verified.add(vendor);
+      else verified.delete(vendor);
+      publish();
       return result.verified ? '✓ Verified · ' + result.model_count + ' models' : safeText(result.message);
     } catch {
+      if (attempts.get(vendor) !== attempt) return 'Key changed. Verify again.';
+      verified.delete(vendor);
+      publish();
       return 'Could not verify the saved key.';
     }
   }
@@ -179,7 +194,7 @@ export function createModelTools(keys: Set<KeyVendor>, publish: () => void, requ
       return 'Failed · ' + formatModelError(error);
     }
   }
-  return { options, calls, restore, restoreConfirmed, addCustom, model_list, model_verify_key, model_test };
+  return { invalidateKey, verified, options, calls, restore, restoreConfirmed, addCustom, model_list, model_verify_key, model_test };
 }
 
 type WorkspaceListener = (voice: VoiceSettings, models: ModelSettings) => void;
@@ -287,6 +302,7 @@ function createMockPreview(mock: VoiceContractMock) {
       if (mock.voice.stt.engine === vendor) mock.voice.stt.confirmed_recipient = null;
     }
     else if (secret.trim()) keys.add(vendor);
+    tools.invalidateKey(vendor);
     keyRevision++;
     publish();
   }
@@ -311,6 +327,13 @@ function createMockPreview(mock: VoiceContractMock) {
 
 type DisclosureRow = { line?: string };
 
+export type PushToTalkView = { hint?: string; enabled: boolean; chord: string; mode: 'hold' | 'toggle'; effective_mode: 'hold' | 'toggle'; supports_release: boolean; registered: boolean; available: boolean };
+type Snapshot = {
+  voice: VoiceSettings; models: ModelSettings; lines: DisclosureRow[];
+  catalog?: { models: { id: string; installed: boolean }[] };
+  keys: Record<KeyVendor,boolean|null>; ptt?: PushToTalkView;
+};
+export let pushToTalk: PushToTalkView | undefined;
 function createNativePreview() {
   const listeners = new Set<() => void>();
   const keys = new Set<KeyVendor>();
@@ -350,45 +373,25 @@ function createNativePreview() {
   let hydrateSeq = 0;
   async function hydrate() {
     const seq = ++hydrateSeq;
-    const current = () => seq === hydrateSeq;
-    try {
-      const next = sanitizeVoiceSettings(await invoke('voice_settings_get'));
-      if (!current()) return;
-      voice = next;
-    } catch { /* The saved row stays as it was. */ }
-    try {
-      const raw = await invoke<string>('load_data');
-      const parsed = raw ? JSON.parse(raw) as { settings?: { models?: unknown } } : null;
-      if (!current()) return;
-      rememberModels(sanitizeModelSettings(parsed?.settings?.models));
-    } catch { /* A failed read leaves the last model row in place. */ }
-    const nextLines = await reloadLines();
-    if (!current()) return;
-    lines = nextLines;
-    try {
-      const catalog = await invoke<{ models?: { id?: string; installed?: boolean }[] }>('stt_models');
-      if (!current()) return;
-      const installed = new Set((catalog.models ?? []).filter(model => model.installed).map(model => model.id));
-      for (const id of ['moonshine-tiny-en', 'parakeet-tdt-0.6b'] as LocalSttModel[]) {
-        const percent = progress.get(id);
-        if (installed.has(id)) progress.set(id, 100);
-        else if (percent == null || percent >= 100) progress.delete(id);
-      }
-    } catch { /* Downloads stay unmarked. */ }
-    for (const vendor of Object.keys(vendors) as KeyVendor[]) {
-      try {
-        const present = await invoke<boolean>('model_key_present', { vendor });
-        if (!current()) return;
-        if (present) keys.add(vendor);
-        else keys.delete(vendor);
-      } catch { /* A missing keychain read is not a saved key. */ }
+    const snapshot = await invoke<Snapshot | null>('settings_snapshot').catch(()=>null);
+    if (!snapshot || seq !== hydrateSeq) return;
+    voice = sanitizeVoiceSettings(snapshot.voice);
+    rememberModels(sanitizeModelSettings(snapshot.models));
+    lines = snapshot.lines.map(row=>row.line || '').filter(Boolean);
+    for (const model of snapshot.catalog?.models ?? []) {
+      const id = model.id as LocalSttModel;
+      if (model.installed) progress.set(id, 100);
+      else if (progress.get(id) === 100) progress.delete(id);
     }
-    try {
-      const ptt = await invoke<{ enabled?: boolean; hint?: string }>('push_to_talk_settings');
-      if (!current()) return;
-      input = { ...input, push: ptt.enabled === true, shortcut: ptt.hint || input.shortcut };
-    } catch { /* The chord row below still edits push to talk. */ }
-    if (!current()) return;
+    for (const vendor of Object.keys(vendors) as KeyVendor[]) {
+      if (snapshot.keys[vendor]) keys.add(vendor);
+      else if (snapshot.keys[vendor] === false) {
+        keys.delete(vendor);
+        tools.invalidateKey(vendor);
+      }
+    }
+    pushToTalk = snapshot.ptt;
+    if (pushToTalk) input = { ...input, push: pushToTalk.enabled, shortcut: pushToTalk.chord };
     hydrated = true;
     publish();
   }
@@ -506,9 +509,10 @@ function createNativePreview() {
       }
       rememberModels(next);
     } else if (secret.trim()) await invoke('model_key_set', { vendor, key: secret.trim() });
-    const present = secret !== null && await invoke<boolean>('model_key_present', { vendor }).catch(() => false);
+    const present = secret !== null;
     if (present) keys.add(vendor);
     else keys.delete(vendor);
+    tools.invalidateKey(vendor);
     keyRevision++;
     lines = await reloadLines();
     commit();
@@ -517,7 +521,8 @@ function createNativePreview() {
     input = { ...input, ...patch };
     if (patch.push != null) {
       try {
-        const current = await invoke<{ chord?: string; mode?: string }>('push_to_talk_settings');
+        const current = pushToTalk;
+        if (!current) return;
         const saved = await invoke<{ enabled?: boolean; hint?: string }>('set_push_to_talk_settings', {
           chord: current.chord || 'Ctrl+Alt+Space',
           mode: current.mode || 'hold',
@@ -533,8 +538,7 @@ function createNativePreview() {
     if (seed.models) rememberModels(sanitizeModelSettings(seed.models));
     publish();
   }
-  void hydrate();
-  void listen('voice-settings', () => { void hydrate(); });
+  void listen('settings-refreshed', hydrate).then(hydrate);
   return {
     ...tools,
     native: true as boolean,

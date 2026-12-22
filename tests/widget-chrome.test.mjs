@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { layoutOf } from '../src/footprint.mjs';
 import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, isPaired, pairBadgeTarget, pairBadgeVisible } from '../src/pair-badge.mjs';
 import { frameHeightAfterResize, nativeFrameHeight, nativeFrameStyle, panelMounted, shellHeight } from '../src/native-frame.mjs';
 import { RESIZE_GRIPS, resizeDirection } from '../src/resize-grips.mjs';
-import { SETTINGS_BUMP, nextHome, nextSettingsFrame, settingsOpenSize, sizeToRemember } from '../src/settings-frame.mjs';
-import { settingsTabKey } from '../src/preference-groups.mjs';
+import { nextHome, screenKey, savedSize } from '../src/settings-frame.mjs';
 
-const open = { width: 510, height: 820 };
-const work = { workWidth: 1920, workHeight: 1040 };
 
 test('resize grips cover every edge and corner, and the corner people look for is labelled', () => {
   const directions = ['East', 'North', 'NorthEast', 'NorthWest', 'South', 'SouthEast', 'SouthWest', 'West'];
@@ -94,102 +90,19 @@ test('the native shell keeps the asked open height when the viewport is still co
   assert.match(css, /\.native\{height:var\(--native-frame-height,100vh\)/);
 });
 
-test('opening settings grows the frame once, and closing gives the previous size back', () => {
-  const opened = nextSettingsFrame({ expanded: true, settings: true, open, lastAsked: open, measured: open, session: null, work });
-  assert.deepEqual(opened.size, { width: open.width + SETTINGS_BUMP.width, height: open.height + SETTINGS_BUMP.height });
-  assert.deepEqual(opened.session.restore, open);
-  const again = nextSettingsFrame({ expanded: true, settings: true, open, lastAsked: opened.size, measured: opened.size, session: opened.session, work });
-  assert.deepEqual(again.size, opened.size);
-  assert.deepEqual(again.session.restore, open);
-  const closed = nextSettingsFrame({ expanded: true, settings: false, open, lastAsked: again.size, measured: again.size, session: again.session, work });
-  assert.equal(closed.session, null);
-  assert.deepEqual(closed.size, open);
-  const collapsed = nextSettingsFrame({ expanded: false, settings: false, open, lastAsked: open, measured: { width: 354, height: 270 }, session: opened.session, work });
-  assert.equal(collapsed.session, null);
-  assert.equal(collapsed.size, null);
-});
-
-test('a collapsed window is not restored as the settings frame', () => {
-  const collapsed = { width: 354, height: 270 };
-  const frame = nextSettingsFrame({ expanded: true, settings: true, open, lastAsked: collapsed, measured: collapsed, session: null, work });
-  assert.deepEqual(frame.session.restore, open);
-  assert.ok(frame.size.height > open.height);
-});
-
-test('the GTK border is not treated as a resize, and a real drag on one axis is', () => {
-  const asked = { width: 510, height: 820 };
-  const reported = { width: 542, height: 852 };
-  assert.deepEqual(sizeToRemember({ lastAsked: asked, measured: reported, open }), asked);
-  const widened = { width: 640, height: 852 };
-  assert.deepEqual(sizeToRemember({ lastAsked: asked, measured: widened, open }), { width: 640, height: 820 });
-  const frame = nextSettingsFrame({ expanded: true, settings: true, open, lastAsked: asked, measured: reported, session: null, work });
-  assert.deepEqual(frame.session.restore, asked);
-});
-
-test('settings never shrinks the window and never asks past the work area', () => {
-  const tight = { workWidth: 400, workHeight: 500 };
-  const base = { width: 330, height: 430 };
-  const grown = settingsOpenSize(base, tight);
-  assert.ok(grown.width >= base.width);
-  assert.ok(grown.height >= base.height);
-  assert.ok(grown.width <= Math.max(base.width, tight.workWidth));
-  assert.ok(grown.height <= Math.max(base.height, tight.workHeight));
-  const roomy = settingsOpenSize(open, work);
-  assert.deepEqual(roomy, { width: 550, height: 916 });
-  assert.ok(roomy.width < work.workWidth && roomy.height < work.workHeight);
-});
-
-test('turning the robot off while settings is open rebases on the new footprint instead of bumping twice', () => {
-  const first = nextSettingsFrame({ expanded: true, settings: true, open, lastAsked: open, measured: open, session: null, work });
-  const shorter = { width: 510, height: 719 };
-  const rebased = nextSettingsFrame({ expanded: true, settings: true, open: shorter, lastAsked: first.size, measured: first.size, session: first.session, work });
-  assert.deepEqual(rebased.session.restore, shorter);
-  assert.deepEqual(rebased.size, { width: shorter.width + SETTINGS_BUMP.width, height: shorter.height + SETTINGS_BUMP.height });
-  const back = nextSettingsFrame({ expanded: true, settings: false, open: shorter, session: rebased.session, work });
-  assert.deepEqual(back.size, shorter);
-});
-
-test('the sizing pass keeps the footprint layout while settings is borrowed', () => {
-  const narrow = { width: 450, height: 600 };
-  const frame = nextSettingsFrame({
-    expanded: true, settings: true, open: narrow, lastAsked: narrow, measured: narrow, session: null,
-    work: { workWidth: 2560, workHeight: 1400 },
-  });
-  assert.equal(layoutOf(narrow.width, 1400), 'compact');
-  assert.notEqual(layoutOf(frame.size.width, 1400), layoutOf(narrow.width, 1400));
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  assert.match(app, /setLayout\(fit\.layout\)/);
-  assert.equal(app.includes('setLayout(layoutOf'), false);
-  assert.equal(app.includes('nextSettingsFrame'), true);
-});
-
-test('arrow keys reach Work and More from Setup', () => {
-  assert.equal(settingsTabKey('setup', 'ArrowRight'), 'work');
-  assert.equal(settingsTabKey('work', 'ArrowRight'), 'more');
-  assert.equal(settingsTabKey('more', 'ArrowRight'), 'setup');
-  assert.equal(settingsTabKey('setup', 'ArrowLeft'), 'more');
-  assert.equal(settingsTabKey('more', 'End'), 'more');
-  assert.equal(settingsTabKey('more', 'Home'), 'setup');
-  assert.equal(settingsTabKey('work', 'ArrowDown'), 'more');
-  assert.equal(settingsTabKey('work', 'Tab'), null);
-  assert.equal(settingsTabKey('missing', 'ArrowRight'), null);
-});
-
-test('a panel the user shortened is restored, and a collapsed window is not', () => {
-  const shortened = { width: 510, height: 650 };
-  const remembered = sizeToRemember({ lastAsked: open, measured: shortened, open, wasExpanded: true });
-  assert.deepEqual(remembered, shortened);
-  const frame = nextSettingsFrame({
-    expanded: true, settings: true, open, lastAsked: open, measured: shortened, session: null, work, wasExpanded: true,
-  });
-  assert.deepEqual(frame.session.restore, shortened);
-  const closed = nextSettingsFrame({ expanded: true, settings: false, open, session: frame.session, work });
-  assert.deepEqual(closed.size, shortened);
-  const fromCollapsed = nextSettingsFrame({
-    expanded: true, settings: true, open, lastAsked: { width: 354, height: 270 }, measured: { width: 354, height: 270 },
-    session: null, work, wasExpanded: false,
-  });
-  assert.deepEqual(fromCollapsed.session.restore, open);
+test('dedicated Settings window starts hidden and restores a clamped size per screen and state', () => {
+  const {app} = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json',import.meta.url)));
+  const settings = app.windows.find(w=>w.label==='settings');
+  assert.equal(settings.visible,false);
+  assert.equal(settings.resizable,true);
+  const monitor={name:'Laptop',position:{x:0,y:0},scaleFactor:1};
+  const key=screenKey(monitor,'open');
+  assert.notEqual(key,screenKey(monitor,'collapsed'));
+  assert.notEqual(key,screenKey({...monitor,name:'Desk'},'open'));
+  assert.deepEqual(savedSize(key,settings,1280,680,{getItem:()=>null}),{width:780,height:560});
+  const storage={getItem:()=>JSON.stringify({width:800,height:700})};
+  assert.deepEqual(savedSize(key,settings,768,580,storage),{width:720,height:500});
+  assert.deepEqual(savedSize(key,settings,1920,1080,storage),{width:800,height:700});
 });
 
 test('a drag before Settings is the place collapse returns to', () => {
@@ -224,6 +137,6 @@ test('Find keeps the Apps chips on screen by letting the saved list shrink', () 
   assert.match(css, /\.native \.panel-body:has\(\.panel-tail\) \.results\{flex:1 1 0;min-height:24px;overflow:auto\}/);
   assert.match(css, /\.native \.panel-body:has\(\.panel-tail\) \.panel-tail\{flex-shrink:0\}/);
   assert.match(css, /\.native\.compact \.apps-section \.filters\{[^}]*flex-wrap:nowrap/);
-  assert.match(css, /\.native\.compact \.panel-tail \.account-note\{display:none\}/);
+  assert.match(css, /\.native \.panel-tail \.account-note\{display:none\}/);
   assert.equal(css.includes('min-height:88px'), false);
 });

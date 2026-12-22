@@ -34,10 +34,15 @@ test('Preferences toggles keep a 33px track that cannot shrink beside a long lab
   }
 });
 
-test('Preferences selects set color-scheme: dark and explicit option colors for WebKitGTK', () => {
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  assert.match(css, /\.pill-place select,\.choice-row select[^{]*\{[^}]*color-scheme:\s*dark/);
-  assert.match(css, /\.pill-place select option,\.choice-row select option\{[^}]*background:#[0-9a-f]+;[^}]*color:#[0-9a-f]+/i);
+test('custom dropdowns use the dark theme and expose keyboard navigation', () => {
+  const css = readFileSync(new URL('../src/first-run.css', import.meta.url), 'utf8');
+  const dropdown = readFileSync(new URL('../src/settings/Dropdown.tsx',import.meta.url),'utf8');
+  for (const color of ['#1a2022','#232b2d','#7ee8c9']) assert.ok(css.includes(color));
+  for (const role of ['combobox','listbox','option']) assert.ok(dropdown.includes('role="'+role+'"'));
+  for (const key of ['ArrowDown','ArrowUp','Enter','Escape','End','Home']) assert.ok(dropdown.includes(key));
+  for (const file of ['Preferences','settings/ModelsSection','settings/VoiceSection']) {
+    assert.doesNotMatch(readFileSync(new URL('../src/'+file+'.tsx',import.meta.url),'utf8'), /<select[ >]/);
+  }
 });
 
 test('footer Settings link has at least a 32x24 hit target and toasts sit above the footer', () => {
@@ -56,17 +61,23 @@ test('footer Settings link has at least a 32x24 hit target and toasts sit above 
   assert.ok(toastsAt > 0 && footerAt > toastsAt, 'panel toasts must render above the panel footer');
 });
 
-test('Settings keeps the setup strip above the tabs and preserves the Voice and AI Models mounts', () => {
+test('Settings shows six persistent destinations and a four-step wizard', async () => {
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
-  assert.match(panel, /<h2>Settings \/ Preferences<\/h2>/);
-  assert.match(panel, /className="setup-strip"[\s\S]*role="tablist"/);
+  assert.match(panel, /<nav aria-label="Settings"/);
+  assert.doesNotMatch(panel,/setup-strip|role="tablist"/);
+  for(const label of ['Setup Wizard','AI & Voice','Providers & Sync','Browser & MCP','Pill & Robot','Updates']) assert.ok(panel.includes(label));
+  const {wizardSteps,keyPages}=await import('../src/first-run.mjs');
+  assert.deepEqual(wizardSteps,['OpenRouter Key','OpenAI Key (optional)','Mic & Voice','Pair Browser']);
+  assert.deepEqual(Object.values(keyPages),['https://openrouter.ai/keys','https://platform.openai.com/api-keys']);
+  const wizard=readFileSync(new URL('../src/settings/Wizard.tsx',import.meta.url),'utf8');
+  assert.match(wizard,/model_verify_key/);
+  assert.doesNotMatch(wizard,/model_test|localStorage/);
   const voice = panel.slice(panel.indexOf("if (id === 'voice')"), panel.indexOf("if (id === 'behavior')"));
-  assert.match(voice, /<VoiceSection \/>/);
+  assert.match(voice, /<VoiceSection><ModelPickers\/>/);
   assert.match(voice, /aria-label="Microphone"/);
   assert.match(voice, /aria-label="Push to talk"/);
   assert.ok((voice.match(/className="(?:setting|choice-row|pref-actions)"/g) || []).length <= 6);
-  assert.match(panel, /if \(id === 'ai-models'\) return <ModelsSection \/>/);
-  assert.match(panel, /!open && <span className="settings-badge"/);
+  assert.match(panel, /if \(id === 'ai-models'\) return <ModelsSection withPickers={false}\/>/);
 });
 
 function matchesDragSkip(selector, node) {
@@ -98,7 +109,6 @@ test('mousedown on a disclosure summary does not start a window drag', () => {
   assert.equal(matchesDragSkip(selector, { tag: 'span', parent: { tag: 'div', classes: ['result-row'] } }), true);
 
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
-  assert.match(panel, /<details><summary>Other clients<\/summary>/);
 });
 
 test('workspace preserves OpenRouter speech confirmation only for its exact model', () => {
@@ -149,4 +159,31 @@ test('workspace keeps separate Responses and DeepSeek key recipients', async () 
     assert.deepEqual(saved, intent);
     assert.equal(recipientId(saved), confirmed_recipient);
   }
+});
+
+test('voice hydration uses a single cached settings snapshot',()=>{
+  const source=readFileSync(new URL('../src/settings/voice-preview.ts',import.meta.url),'utf8');
+  const hydration=source.slice(source.indexOf('async function hydrate'),source.indexOf('hydrated = true'));
+  assert.equal(hydration.match(/invoke</g).length,1);
+  assert.ok(hydration.includes("'settings_snapshot'"));
+});
+
+test('UI scale handles Ctrl+ and Ctrl- and stays within the three supported levels', async t => {
+  const { setupScale, scale } = await import('../src/settings/scale.ts');
+  const events = new EventTarget();
+  const memory = new Map();
+  globalThis.window = events;
+  globalThis.document = { documentElement: {style:{setProperty(){}}} };
+  globalThis.localStorage = { getItem:k=>memory.get(k), setItem:(k,v)=>memory.set(k,v) };
+  t.after(()=>{delete globalThis.window;delete globalThis.document;delete globalThis.localStorage;});
+  setupScale();
+  const press = key => events.dispatchEvent(Object.assign(new Event('keydown'),{ctrlKey:true,key}));
+  assert.equal(scale(),100);
+  press('+');
+  assert.equal(scale(),115);
+  press('=');
+  press('+');
+  assert.equal(scale(),125);
+  press('-');
+  assert.equal(scale(),115);
 });

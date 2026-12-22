@@ -1,20 +1,17 @@
 // How big the companion is on a given screen, in both states. Logical pixels; `workWidth` and
 // `workHeight` are the monitor's work area, so the taskbar or Dock is already excluded.
-import { anchorOf, fittedOpenSize, place } from './placement.mjs';
+import { savedSize, screenKey } from './settings-frame.mjs';
+import { anchorOf, place } from './placement.mjs';
 
-/** The size the panel was designed at; it scales down from here, never up. */
-export const DESIGN = { width: 510, height: 820 };
-/** Share of the monitor's work area the open companion may occupy. */
-export const FOOTPRINT = 0.12;
+export const DESIGN = { width: 620, height: 540 };
 /** The open panel's floor. */
 export const MIN = { width: 330, height: 430 };
 /** The window's own floor, paired with minWidth/minHeight in tauri.conf.json. A smaller size is
  *  refused, so `outerSize` never reports it back and a pass that waits for it never settles. */
 export const WINDOW_MIN = { width: 300, height: 180 };
-/** Below this open width the panel switches to its tighter layout. A 1080p window at FOOTPRINT is under it. */
+/** Below this open width the panel switches to its tighter layout. */
 export const COMPACT_WIDTH = 480;
-/** A work area shorter than this — 1366x768, 1280x720, 1080p at 125% or 150% — also gets the
- *  smallest robot, because the open window is at its floor and the robot was most of it. */
+/** Narrow windows on shorter work areas use the smallest stage. */
 export const SHORT_HEIGHT = 900;
 /** The stage with the robot off: the flat mark on its own. */
 export const FLAT_STAGE = 84;
@@ -44,11 +41,11 @@ export function layoutOf(openWidth, workHeight) {
  * area (no monitor) keeps the design size.
  */
 export function footprint({ workWidth, workHeight, robot = true }) {
-  const fitted = fittedOpenSize({
-    workWidth, workHeight, designWidth: DESIGN.width, designHeight: DESIGN.height,
-    footprint: FOOTPRINT, minWidth: MIN.width, minHeight: MIN.height,
-  });
-  const layout = layoutOf(fitted.width, workHeight);
+  const fitted = {
+    width: workWidth > 0 ? Math.floor(Math.min(DESIGN.width, workWidth - 48)) : DESIGN.width,
+    height: workHeight > 0 ? Math.floor(Math.min(DESIGN.height, workHeight - 80)) : DESIGN.height,
+  };
+  const layout = workHeight > 0 && workHeight < 620 ? 'tiny' : layoutOf(fitted.width, workHeight);
   const spec = LAYOUTS[layout];
   // With the robot off the stage is a flat mark, and the window gives that height back.
   const relief = robot ? 0 : Math.max(0, spec.stage - FLAT_STAGE);
@@ -58,10 +55,24 @@ export function footprint({ workWidth, workHeight, robot = true }) {
     stage: spec.stage - relief,
     pillHalf: spec.pillHalf,
     // The shortest the open panel may be made where neither side of the robot has room.
-    floor: MIN.height - relief,
-    open: { width: fitted.width, height: Math.max(WINDOW_MIN.height, fitted.height - relief) },
+    floor: Math.min(fitted.height, MIN.height - relief),
+    open: { width: fitted.width, height: Math.max(WINDOW_MIN.height, fitted.height) },
     collapsed: { width: closedWidth, height: Math.max(WINDOW_MIN.height, spec.collapsed - relief) },
   };
+}
+
+/** Resolve the destination screen before deriving an anchor from a saved corner. */
+export function monitorFootprint(monitor, robot, storage = localStorage) {
+  const scale = monitor?.scaleFactor || 1;
+  const workWidth = (monitor?.workArea.size.width ?? 0) / scale;
+  const workHeight = (monitor?.workArea.size.height ?? 0) / scale;
+  const fit = footprint({workWidth, workHeight, robot});
+  if (monitor) {
+    for (const state of ['open', 'collapsed']) {
+      fit[state] = savedSize(screenKey(monitor, state), fit[state], workWidth, workHeight, storage);
+    }
+  }
+  return fit;
 }
 
 /** The inverse of `anchorOf`: the top-left that puts the robot's stage at `anchor` in a window
