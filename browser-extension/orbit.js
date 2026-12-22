@@ -151,7 +151,12 @@ export async function sendInBatches(port, token, items, size, onBatch, sweep) {
   if (!sweep) return { added, skipped, linked, renamed, removed: 0, refused: null };
   try {
     const accountIds = [...new Set(items.map(item => item?.accountId).filter(id => typeof id === 'string' && id))];
-    const swept = await sendChats(port, token, [], { ...sweep, ids: items.map(item => item.id), accountIds });
+    const swept = await sendChats(port, token, [], {
+      ...sweep,
+      ids: items.map(item => item.id),
+      urls: items.map(item => item.url).filter(url => typeof url === 'string' && url),
+      accountIds,
+    });
     return {
       added,
       skipped,

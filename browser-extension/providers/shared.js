@@ -376,7 +376,7 @@ export const newContext = () => ({
   geminiGems: new Set(),
   copilotAgents: new Set(),
   grokAccountId: '',
-  copilotAccountId: '',
+  copilotAccounts: {},
 });
 
 /** The lists one scan attempt has filed, copied so a later attempt can be discarded. */
@@ -397,7 +397,7 @@ export function snapshotContext(context) {
     grokAccountId: typeof context?.grokAccountId === 'string' ? context.grokAccountId : '',
     copilotAgents: new Set(context?.copilotAgents ?? []),
     copilotAgentsIncomplete: context?.copilotAgentsIncomplete === true,
-    copilotAccountId: typeof context?.copilotAccountId === 'string' ? context.copilotAccountId : '',
+    copilotAccounts: { ...(context?.copilotAccounts ?? {}) },
     rateLimited: context?.rateLimited === true,
   };
 }
@@ -421,7 +421,7 @@ export function restoreContext(context, saved) {
   context.grokAccountId = saved.grokAccountId;
   context.copilotAgents = saved.copilotAgents;
   context.copilotAgentsIncomplete = saved.copilotAgentsIncomplete;
-  context.copilotAccountId = saved.copilotAccountId;
+  context.copilotAccounts = { ...(saved.copilotAccounts ?? {}) };
   context.rateLimited = saved.rateLimited;
 }
 

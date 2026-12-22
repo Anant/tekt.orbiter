@@ -33,7 +33,7 @@ test('a sweep is sent once, after the batches, naming every id in the list', asy
   assert.equal(calls.slice(0, 3).every(c => c.sweep === undefined), true);
   assert.deepEqual(calls[3], {
     items: [],
-    sweep: { provider: 'claude', type: 'project', ids: ['p0', 'p1', 'p2', 'p3', 'p4'], accountIds: [] },
+    sweep: { provider: 'claude', type: 'project', ids: ['p0', 'p1', 'p2', 'p3', 'p4'], urls: [], accountIds: [] },
   });
   assert.equal(result.removed, 2);
 });
@@ -85,6 +85,16 @@ test('a sweep names the account ids the list carried', async () => {
   ];
   await sendInBatches(1, 't', owned, 2, undefined, { provider: 'claude', type: 'chat' });
   assert.deepEqual(calls.at(-1).sweep.accountIds.sort(), ['acct-a', 'org-b']);
+});
+
+test('a sweep names the urls still listed upstream', async () => {
+  const calls = recorder();
+  const owned = [
+    { id: 'chatgpt-listed', url: 'https://chatgpt.com/c/listed' },
+    { id: 'chatgpt-new', url: 'https://chatgpt.com/c/new' },
+  ];
+  await sendInBatches(1, 't', owned, 2, undefined, { provider: 'chatgpt', type: 'chat' });
+  assert.deepEqual(calls.at(-1).sweep.urls, ['https://chatgpt.com/c/listed', 'https://chatgpt.com/c/new']);
 });
 
 test('renames are totalled across batches', async () => {

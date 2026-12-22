@@ -2265,6 +2265,7 @@ pub fn sweep_workspace(
     kind: &str,
     present: &[String],
     accounts: &[String],
+    urls: &[String],
 ) -> Result<Vec<serde_json::Value>, String> {
     let Some(items) = workspace["items"].as_array_mut() else {
         return Ok(Vec::new());
@@ -2289,11 +2290,19 @@ pub fn sweep_workspace(
             && !(item["type"] == "project" && item["url"].as_str().unwrap_or("").is_empty())
             && accounts.iter().any(|id| account_of(item) == *id)
     };
+    // A manually saved chat keeps its local UUID when the import matches by URL.
+    // The scan lists the provider id, so the keep-set also names the URLs still upstream.
+    let listed_now = |item: &serde_json::Value| {
+        present.iter().any(|id| item["id"] == id.as_str())
+            || urls
+                .iter()
+                .any(|url| !url.is_empty() && item["url"] == url.as_str())
+    };
     let doomed: Vec<serde_json::Value> = items
         .iter()
         .filter(|item| {
             listed(item)
-                && !present.iter().any(|id| item["id"] == id.as_str())
+                && !listed_now(item)
                 && !item["pinned"].as_bool().unwrap_or(false)
                 && item["note"].as_str().unwrap_or("").trim().is_empty()
         })
@@ -2325,6 +2334,62 @@ pub fn sweep_workspace(
         }
     }
     Ok(doomed)
+}
+
+/// Account keys and listed URLs on a sweep. `Map` indexing panics on a missing key, so
+/// every optional field is read with `get`. A current client sends `accountIds` and no
+/// `accountId`; an older client sends neither.
+fn sweep_accounts(request: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    let mut accounts: Vec<String> = request
+        .get("accountIds")
+        .and_then(serde_json::Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .map(crate::store::account_key)
+                .filter(|id| !id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(value) = request.get("accountId") {
+        let one = crate::store::account_key(value);
+        if !one.is_empty() && !accounts.iter().any(|id| id == &one) {
+            accounts.push(one);
+        }
+    }
+    accounts
+}
+
+fn sweep_strings(request: &serde_json::Map<String, serde_json::Value>, key: &str) -> Vec<String> {
+    request
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_sweep(
+    request: &serde_json::Map<String, serde_json::Value>,
+) -> (String, String, Vec<String>, Vec<String>, Vec<String>) {
+    (
+        request
+            .get("provider")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        request
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        sweep_strings(request, "ids"),
+        sweep_accounts(request),
+        sweep_strings(request, "urls"),
+    )
 }
 
 fn form_value(query: &str, name: &str) -> String {
@@ -2447,34 +2512,7 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     };
     // A sweep arrives on its own, after the batches it belongs to: the complete set of ids one
     // provider just listed for one kind of entry, which is what lets Orbiter drop the rest.
-    let sweep = parsed["sweep"].as_object().map(|request| {
-        let mut accounts: Vec<String> = request["accountIds"]
-            .as_array()
-            .map(|ids| {
-                ids.iter()
-                    .map(crate::store::account_key)
-                    .filter(|id| !id.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let one = crate::store::account_key(&request["accountId"]);
-        if !one.is_empty() && !accounts.iter().any(|id| id == &one) {
-            accounts.push(one);
-        }
-        (
-            request["provider"].as_str().unwrap_or_default().to_string(),
-            request["type"].as_str().unwrap_or_default().to_string(),
-            request["ids"]
-                .as_array()
-                .map(|ids| {
-                    ids.iter()
-                        .filter_map(|id| id.as_str().map(str::to_string))
-                        .collect::<Vec<String>>()
-                })
-                .unwrap_or_default(),
-            accounts,
-        )
-    });
+    let sweep = parsed["sweep"].as_object().map(parse_sweep);
     let incoming = match parsed["items"].as_array() {
         Some(items) => items.clone(),
         None if sweep.is_some() => Vec::new(),
@@ -2484,7 +2522,7 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     if incoming.is_empty() && sweep.is_none() {
         return error(400, "No conversation was included.", origin);
     }
-    if let Some((provider, kind, ids, _)) = sweep.as_ref() {
+    if let Some((provider, kind, ids, _, _)) = sweep.as_ref() {
         if !matches!(kind.as_str(), "chat" | "project")
             || provider.is_empty()
             || !providers::PROVIDER_HOSTS
@@ -2532,8 +2570,8 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     let merged = merge_chats(&mut workspace, &incoming);
     let mut removed = Vec::new();
     let mut refused: Option<String> = None;
-    if let Some((provider, kind, ids, accounts)) = sweep.as_ref() {
-        match sweep_workspace(&mut workspace, provider, kind, ids, accounts) {
+    if let Some((provider, kind, ids, accounts, urls)) = sweep.as_ref() {
+        match sweep_workspace(&mut workspace, provider, kind, ids, accounts, urls) {
             Ok(gone) => removed = gone,
             Err(reason) => refused = Some(reason),
         }
@@ -3082,6 +3120,7 @@ mod tests {
             "project",
             &present,
             &["org-a".into()],
+            &[],
         )
         .unwrap();
         assert_eq!(removed.len(), 1);
@@ -3111,6 +3150,7 @@ mod tests {
             "project",
             &["chatgpt-g-p-1".to_string()],
             &["acct-a".into()],
+            &[],
         )
         .unwrap();
         assert!(removed.is_empty());
@@ -3154,6 +3194,7 @@ mod tests {
             "project",
             &["other".to_string()],
             &["org-a".into()],
+            &[],
         )
         .unwrap();
         assert_eq!(removed.len(), 1);
@@ -3184,6 +3225,7 @@ mod tests {
             "project",
             &present,
             &["org-a".into()],
+            &[],
         )
         .unwrap_err();
         assert!(refusal.contains("10 of your 20"), "{refusal}");
@@ -3197,7 +3239,8 @@ mod tests {
                 "claude",
                 "project",
                 &present,
-                &["org-a".into()]
+                &["org-a".into()],
+                &[],
             )
             .unwrap()
             .len(),
@@ -3257,6 +3300,7 @@ mod tests {
             "chat",
             &present,
             &["acct-a".into()],
+            &[],
         )
         .unwrap();
         assert!(removed.is_empty(), "Account B must not look deleted");
@@ -3281,7 +3325,7 @@ mod tests {
         assert_eq!(noted["note"], "keep this");
 
         // A missing account id on the incoming sweep deletes nothing, even of Account A.
-        let none = sweep_workspace(&mut workspace, "chatgpt", "chat", &present, &[]).unwrap();
+        let none = sweep_workspace(&mut workspace, "chatgpt", "chat", &present, &[], &[]).unwrap();
         assert!(none.is_empty());
         assert_eq!(workspace["items"].as_array().unwrap().len(), 600);
 
@@ -3295,6 +3339,7 @@ mod tests {
             "chat",
             &present_without_first,
             &["acct-a".into()],
+            &[],
         )
         .unwrap();
         assert!(kept.is_empty());
@@ -3331,6 +3376,7 @@ mod tests {
             "chat",
             &["chatgpt-keep".into()],
             &["acct-a".into()],
+            &[],
         )
         .unwrap();
         assert_eq!(removed.len(), 1);
@@ -3344,6 +3390,105 @@ mod tests {
         assert!(ids.contains(&"chatgpt-pin"));
         assert!(ids.contains(&"chatgpt-note"));
         assert!(ids.contains(&"chatgpt-keep"));
+    }
+
+    #[test]
+    fn a_sweep_request_reads_account_keys_without_panicking() {
+        let plural = serde_json::json!({
+            "provider": "claude",
+            "type": "chat",
+            "ids": ["claude-a"],
+            "accountIds": ["org-a"]
+        });
+        let (_, _, _, accounts, _) = parse_sweep(plural.as_object().unwrap());
+        assert_eq!(accounts, vec!["org-a".to_string()]);
+
+        let singular = serde_json::json!({
+            "provider": "chatgpt",
+            "type": "chat",
+            "ids": ["chatgpt-a"],
+            "accountId": "acct-a"
+        });
+        let (_, _, _, accounts, _) = parse_sweep(singular.as_object().unwrap());
+        assert_eq!(accounts, vec!["acct-a".to_string()]);
+
+        let legacy = serde_json::json!({
+            "provider": "claude",
+            "type": "project",
+            "ids": ["p1"]
+        });
+        let (_, _, ids, accounts, urls) = parse_sweep(legacy.as_object().unwrap());
+        assert_eq!(ids, vec!["p1".to_string()]);
+        assert!(accounts.is_empty());
+        assert!(urls.is_empty());
+    }
+
+    #[test]
+    fn a_manually_saved_chat_survives_a_sweep_that_lists_its_url() {
+        let mut workspace = serde_json::json!({
+            "items": [{
+                "id": "11111111-2222-4333-8444-555555555555",
+                "type": "chat",
+                "title": "Saved by hand",
+                "provider": "chatgpt",
+                "url": "https://chatgpt.com/c/listed",
+                "note": "",
+                "pinned": false,
+                "updated": 1
+            }],
+            "settings": {}
+        });
+        merge_chats(
+            &mut workspace,
+            &[
+                serde_json::json!({
+                    "id": "chatgpt-listed",
+                    "type": "chat",
+                    "title": "Saved by hand",
+                    "provider": "chatgpt",
+                    "url": "https://chatgpt.com/c/listed",
+                    "accountId": "acct-a"
+                }),
+                serde_json::json!({
+                    "id": "chatgpt-new",
+                    "type": "chat",
+                    "title": "New upstream",
+                    "provider": "chatgpt",
+                    "url": "https://chatgpt.com/c/new",
+                    "accountId": "acct-a"
+                }),
+            ],
+        );
+        let stored = workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["url"] == "https://chatgpt.com/c/listed")
+            .unwrap();
+        assert_eq!(stored["id"], "11111111-2222-4333-8444-555555555555");
+        assert_eq!(stored["accountId"], "acct-a");
+
+        let removed = sweep_workspace(
+            &mut workspace,
+            "chatgpt",
+            "chat",
+            &["chatgpt-listed".into(), "chatgpt-new".into()],
+            &["acct-a".into()],
+            &[
+                "https://chatgpt.com/c/listed".into(),
+                "https://chatgpt.com/c/new".into(),
+            ],
+        )
+        .unwrap();
+        assert!(removed.is_empty());
+        let ids: Vec<&str> = workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"11111111-2222-4333-8444-555555555555"));
+        assert!(ids.contains(&"chatgpt-new"));
     }
 
     #[test]

@@ -351,6 +351,33 @@ test('Copilot keeps a consumer chat and a Microsoft 365 chat from the same impor
   assert.equal(isIncomplete(found), false);
 });
 
+test('consumer and Microsoft 365 Copilot chats keep distinct account keys', async () => {
+  const ask = asker({
+    'https://copilot.microsoft.com/c/api/user': { body: { id: 'acct-personal' } },
+    'https://copilot.com/c/api/user': { body: { id: 'acct-personal' } },
+    'https://m365.cloud.microsoft/c/api/user': { body: { id: 'acct-work' } },
+    [COPILOT]: { body: { results: [{ id: 'chat_one', title: 'Personal', updatedAt: '2026-12-01T00:00:00.000Z' }], next: null } },
+    [COPILOT_SHELL]: { status: 404 },
+    [M365_HISTORY]: { body: HISTORY.page },
+  });
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.equal(found.find(item => item.title === 'Personal').accountId, 'acct-personal');
+  assert.equal(found.find(item => item.url.includes('m365.cloud.microsoft')).accountId, 'acct-work');
+});
+
+test('a Copilot host that cannot name the account leaves those rows unstamped', async () => {
+  const ask = asker({
+    'https://copilot.microsoft.com/c/api/user': { body: { id: 'acct-personal' } },
+    [COPILOT]: { body: { results: [{ id: 'chat_one', title: 'Personal', updatedAt: '2026-12-01T00:00:00.000Z' }], next: null } },
+    [COPILOT_SHELL]: { status: 404 },
+    [M365_HISTORY]: { body: HISTORY.page },
+    'https://m365.cloud.microsoft/c/api/user': { status: 404 },
+  });
+  const found = await scanner('copilot-chats').scan(ask, nothing);
+  assert.equal(found.find(item => item.title === 'Personal').accountId, 'acct-personal');
+  assert.equal(found.find(item => item.url.includes('m365.cloud.microsoft')).accountId, undefined);
+});
+
 test('Copilot history pages grow by syncState and do not send the message back', async () => {
   const bodies = [];
   const ask = asker({
