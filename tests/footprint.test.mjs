@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { COMPACT_WIDTH, LAYOUTS, SHORT_HEIGHT, WINDOW_MIN, footprint, keptClosed, layoutOf, restoreAt, windowFor } from '../src/footprint.mjs';
+import { COMPACT_WIDTH, LAYOUTS, SHORT_HEIGHT, WINDOW_MIN, footprint, keptClosed, layoutOf, monitorFootprint, restoreAt, windowFor } from '../src/footprint.mjs';
 import { anchorOf, place } from '../src/placement.mjs';
+import { screenKey } from "../src/settings-frame.mjs";
 
 // Logical work areas: the screen less the taskbar, Dock or panel.
 const screens = {
@@ -193,4 +194,19 @@ test('keptClosed clamps the drawn robot inside the work area on all four corners
       if (expectAbove !== null) assert.equal(kept.above, expectAbove, label);
     }
   }
+});
+
+test('restore preserves the resized closed corner on the destination display', () => {
+  const monitor = { name: 'right', position: { x: 1920, y: 0 }, scaleFactor: 2,
+    workArea: { size: { width: 3840, height: 2080 } } };
+  const storage = { getItem: key => key === screenKey(monitor, 'collapsed')
+    ? JSON.stringify({ width: 510, height: 300 }) : null };
+  const fit = monitorFootprint(monitor, true, storage);
+  const initial = monitorFootprint({ ...monitor, name: 'left' }, true, storage);
+  const saved = { x: 1100, y: 400 };
+  const current = { ...initial.collapsed, stage: initial.stage };
+  const start = restoreAt({ saved, fit, current, pad: 8 });
+  assert.deepEqual(start, { x: 1178, y: 400 });
+  const anchor = anchorOf({ ...start, ...current, pad: 8 });
+  assert.deepEqual(windowFor(anchor, { ...fit.collapsed, stage: fit.stage, pad: 8 }), saved);
 });

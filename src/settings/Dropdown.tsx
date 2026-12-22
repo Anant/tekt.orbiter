@@ -18,9 +18,10 @@ export default function Dropdown({ value, children, disabled, onChange, 'aria-la
     requestAnimationFrame(()=>document.getElementById(id+'-'+index)?.scrollIntoView({block:'nearest'}));
   }
   function choose(index:number) {
-    if(options[index]?.disabled) return;
+    const option = options[index];
+    if (!option || option.disabled) return;
     setActive(-1);
-    onChange({target:{value:options[index].value}});
+    if (option.value !== value) onChange({target:{value:option.value}});
     button.current?.focus();
   }
   return <span className="dropdown">

@@ -230,7 +230,7 @@ function activeScreen(monitors, pointer, focus) {
  *   pointerScale?: number | null,
  *   macosBounds?: boolean,
  * }} args
- * @returns {{ x: number, y: number, logicalX: number, logicalY: number, scale: number, place: string, fellBack: boolean, area: { left: number, top: number, right: number, bottom: number } } | null}
+ * @returns {{ x: number, y: number, logicalX: number, logicalY: number, scale: number, monitorIndex: number, place: string, fellBack: boolean, area: { left: number, top: number, right: number, bottom: number } } | null}
  */
 export function placePill({
   place,
@@ -257,10 +257,11 @@ export function placePill({
     if (scaleOfPointer == null) return { x: point.x, y: point.y };
     return { x: point.x / scaleOfPointer, y: point.y / scaleOfPointer };
   };
-  const prepared = monitors.map(monitor => {
+  const prepared = monitors.map((monitor, monitorIndex) => {
     const scale = monitor.scale > 0 ? monitor.scale : 1;
     return {
       scale,
+      monitorIndex,
       work: rectOf(monitor.work, scale, scaleOfPointer),
       bounds: boundsInSpace(monitor, scale, scaleOfPointer, macosBounds),
     };
@@ -300,6 +301,7 @@ export function placePill({
     logicalX,
     logicalY,
     scale: host.scale,
+    monitorIndex: host.monitorIndex,
     place,
     fellBack: cursorFallback,
     area: { left: toLogical(left), top: toLogical(top), right: toLogical(right), bottom: toLogical(bottom) },

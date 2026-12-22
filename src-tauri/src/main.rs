@@ -769,6 +769,24 @@ fn summon_log_line(
     )
 }
 
+// Keep the primary webview (and its workspace listeners) alive while the
+// preloaded Settings window exists. Explicit Quit still exits the process.
+fn hide_companion(app: &tauri::AppHandle) {
+    set_summon_open_all(app, false);
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let has_tray = app
+        .try_state::<CapabilityState>()
+        .and_then(|state| state.0.lock().ok().map(|caps| caps.tray))
+        .unwrap_or(false);
+    if !has_tray || window.hide().is_err() {
+        // An unmapped window has no taskbar entry to bring it back.
+        let _ = window.set_skip_taskbar(false);
+        let _ = window.minimize();
+    }
+}
+
 fn toggle(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
@@ -786,20 +804,7 @@ fn toggle(app: &tauri::AppHandle) {
         summon_log_line(&decision, visible, minimized, focused, already_open_all)
     );
     match decision {
-        Summon::Hide => {
-            set_summon_open_all(app, false);
-            let has_tray = app
-                .try_state::<CapabilityState>()
-                .and_then(|state| state.0.lock().ok().map(|caps| caps.tray))
-                .unwrap_or(true);
-            if has_tray {
-                let _ = window.hide();
-            } else {
-                // Without a tray icon, hiding unmaps the window from the taskbar too;
-                // minimizing keeps the taskbar entry available to bring it back.
-                let _ = window.minimize();
-            }
-        }
+        Summon::Hide => hide_companion(app),
         Summon::OpenAll => {
             set_summon_open_all(app, true);
             let _ = window.emit("open-launcher", ());
@@ -1035,11 +1040,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 }
                 show_view(app, "settings");
             }
-            "hide" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
-                }
-            }
+            "hide" => hide_companion(app),
             "quit" => app.exit(0),
             id => {
                 if let Some(view) = id.strip_prefix("view:") {
@@ -1110,6 +1111,13 @@ fn desktop() {
                     let _ = window.emit("settings-hidden", ());
                 }
                 return;
+            }
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    hide_companion(window.app_handle());
+                    return;
+                }
             }
             // A blur is not a panel change; the webview reports those. Clearing here
             // keeps an unfocused press on the hide path instead of leaving All set.

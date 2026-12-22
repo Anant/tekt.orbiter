@@ -41,8 +41,20 @@
   background: #1a2022;
   color-scheme: dark;
 }
+.desktop-settings > .toast {
+  position: fixed;
+  z-index: 30;
+  inset: auto 16px 10px;
+  margin: 0;
+  max-height: 35vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.desktop-settings > .toast.at-top { top: 10px; bottom: auto; }
 .preferences {
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
   grid-template-columns: 176px minmax(0,1fr);
   background: #1a2022;
   height: 100%;
@@ -56,6 +68,8 @@
 }
 .app .panel-body:not(:has(.preferences)), .app .panel-heading { zoom: var(--ui-scale,1); }
 .browser .panel:has(.preferences) {
+  display: flex;
+  flex-direction: column;
   position: fixed;
   inset: 0;
   margin: auto;
@@ -63,7 +77,7 @@
   height: min(620px, 96vh);
   z-index: 50;
 }
-.browser .panel-body:has(.preferences) { padding: 0; overflow: hidden; }
+.browser .panel-body:has(.preferences) { flex: 1; min-height: 0; padding: 0; overflow: hidden; }
 .preferences nav {
   padding: 24px 10px;
   background: #151a1c;

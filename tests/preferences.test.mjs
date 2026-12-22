@@ -379,7 +379,8 @@ test('Restore asks in the panel and never calls window.confirm', () => {
 
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
   assert.equal(/\bwindow\.confirm\s*\(/.test(panel), false);
-  assert.match(panel, /if \(next\.open\) onImport\(\)/);
+  assert.ok(panel.includes("if (next.open) backupInput.current?.click()"));
+  assert.match(panel, /if \(file\) onImport\(file\)/);
   const sync = panel.slice(panel.indexOf("id === 'sync'"), panel.indexOf("id === 'appearance'"));
   assert.match(sync, /chooseRestore\('arm'\)/);
   assert.match(sync, /chooseRestore\('confirm'\)/);

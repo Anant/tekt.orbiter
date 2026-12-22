@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import Preferences from '../Preferences';
@@ -7,7 +7,8 @@ import { watchVoiceWorkspace } from './voice-preview';
 type Props = ComponentProps<typeof Preferences>;
 const channelName = 'orbiter-settings';
 
-// Main owns workspace writes, updater resources and the file picker. Never send
+// Main owns workspace writes and updater resources. The Settings picker sends
+// its selected File by structured clone for validation there. Never send
 // chat contents, DOM events or password fields across the window boundary.
 export function SettingsHost({ panel, onClose, onVoice, notice }: {
   panel: ReactElement<Props>; onClose: () => void; onVoice: Parameters<typeof watchVoiceWorkspace>[0]; notice: string;
@@ -51,6 +52,30 @@ export function showSettings() {
   return invoke('show_settings');
 }
 
+function SettingsNotice({ message }: { message: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const toast = ref.current!;
+    // Float at the opposite edge from the focused control, including as the
+    // settings pane scrolls. Showing a notice never changes the scroll height.
+    const position = () => {
+      const focus = document.activeElement?.getBoundingClientRect();
+      toast.classList.toggle('at-top', !!focus && document.activeElement !== document.body &&
+        focus.bottom > window.innerHeight - toast.offsetHeight - 16);
+    };
+    position();
+    document.addEventListener('focusin', position);
+    document.addEventListener('scroll', position, true);
+    window.addEventListener('resize', position);
+    return () => {
+      document.removeEventListener('focusin', position);
+      document.removeEventListener('scroll', position, true);
+      window.removeEventListener('resize', position);
+    };
+  }, [message]);
+  return <div ref={ref} className="toast" role="status">{message}</div>;
+}
+
 export function DesktopSettings() {
   const [view, setView] = useState<{props: Props; notice: string}>();
   const [session, reset] = useState(0);
@@ -88,5 +113,5 @@ export function DesktopSettings() {
     return () => { stop(); channel.close(); void hidden.then(f=>f()); };
   }, []);
   return <div className="desktop-settings">{view && <Preferences key={session} {...view.props}/>}
-    {view?.notice && <div className="toast" role="status">{view.notice}</div>}</div>;
+    {view?.notice && <SettingsNotice message={view.notice}/>}</div>;
 }

@@ -71,7 +71,7 @@ export default function Preferences({
   onProviderBrowser: (provider: string, browser: string) => void;
   onApps: (change: { ok: boolean; reason: string; apps: Settings['apps']; defaultApp: Settings['defaultApp']; grok: boolean }) => void;
   onExport: () => void;
-  onImport: () => void;
+  onImport: (file: File) => void;
   onOpen: (url: string) => void;
   onNotice: (message: string) => void;
   onPairing: (seconds: number) => void;
@@ -102,6 +102,7 @@ export default function Preferences({
   },[]);
   const [liveIndex, setLiveIndex] = useState<IndexStatus | null>(null);
   const [restoreArmed, setRestoreArmed] = useState(false);
+  const backupInput = useRef<HTMLInputElement>(null);
   const restoreRef = useRef<HTMLButtonElement>(null);
   const confirmRestoreRef = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef<'confirm' | 'restore' | null>(null);
@@ -245,7 +246,7 @@ export default function Preferences({
     const next = restoreConfirm(restoreArmed, action);
     restoreFocus.current = next.armed ? 'confirm' : action === 'cancel' ? 'restore' : null;
     setRestoreArmed(next.armed);
-    if (next.open) onImport();
+    if (next.open) backupInput.current?.click();
   };
   const pairControl = pairing > 0
     ? <button type="button" className="outline-button" disabled={!enabled('pair')} onClick={() => { void invoke('stop_pairing').then(() => { onPairing(0); void Promise.resolve(onRefresh()).catch(() => {}); }).catch(() => onNotice('Could not close pairing.')); }}>Stop</button>
@@ -308,6 +309,11 @@ export default function Preferences({
       })}
     </>;
     if (id === 'sync') return <>
+      <input ref={backupInput} hidden type="file" accept="application/json,.json" onChange={event => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = '';
+        if (file) onImport(file);
+      }} />
       <p className="pref-status" aria-live="polite">{native && indexError && !index ? 'The index could not be read.' : indexLine(counted)}</p>
       {!(native && indexError && !index) && <p className="pref-status">{native && indexError ? `${lastSyncLine(counted.last_import, now)} The latest read failed, so this may be stale.` : lastSyncLine(counted.last_import, now)}</p>}
       <p className="pref-note">Re-sync reads the index on this computer again. A new import from Claude, ChatGPT, Grok, Gemini, or Copilot runs in Orbiter Link.</p>
@@ -400,7 +406,7 @@ export default function Preferences({
       {pages.map(({name},i)=><button key={name} type="button" aria-current={i===page?'page':undefined}
         onClick={()=>setPage(i)}>{name}{i===0 && <small>{step+1} of 4</small>}</button>)}
     </nav>
-    <main key={page}>
+    <main key={page} tabIndex={0} aria-label={pages[page].name}>
       <h2>{page===0?'Welcome to Orbiter':pages[page].name}</h2>
       {page===0?<Wizard step={step} go={go} pairing={sectionBody('pairing')}/>:
         pages[page].sections.map(id=><section key={id} id={'settings-'+id}>{sectionBody(id)}</section>)}

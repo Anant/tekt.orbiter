@@ -1,5 +1,6 @@
 // How big the companion is on a given screen, in both states. Logical pixels; `workWidth` and
 // `workHeight` are the monitor's work area, so the taskbar or Dock is already excluded.
+import { savedSize, screenKey } from './settings-frame.mjs';
 import { anchorOf, place } from './placement.mjs';
 
 export const DESIGN = { width: 620, height: 540 };
@@ -58,6 +59,20 @@ export function footprint({ workWidth, workHeight, robot = true }) {
     open: { width: fitted.width, height: Math.max(WINDOW_MIN.height, fitted.height) },
     collapsed: { width: closedWidth, height: Math.max(WINDOW_MIN.height, spec.collapsed - relief) },
   };
+}
+
+/** Resolve the destination screen before deriving an anchor from a saved corner. */
+export function monitorFootprint(monitor, robot, storage = localStorage) {
+  const scale = monitor?.scaleFactor || 1;
+  const workWidth = (monitor?.workArea.size.width ?? 0) / scale;
+  const workHeight = (monitor?.workArea.size.height ?? 0) / scale;
+  const fit = footprint({workWidth, workHeight, robot});
+  if (monitor) {
+    for (const state of ['open', 'collapsed']) {
+      fit[state] = savedSize(screenKey(monitor, state), fit[state], workWidth, workHeight, storage);
+    }
+  }
+  return fit;
 }
 
 /** The inverse of `anchorOf`: the top-left that puts the robot's stage at `anchor` in a window

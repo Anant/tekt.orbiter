@@ -8,8 +8,8 @@ import { listen } from '@tauri-apps/api/event';
 import { appSettings, chatSort, filterApps, isBot, launchApps, providers, searchItems, validateChatUrl } from './providers.mjs';
 import { decidePrime, splitFindPrompt } from '../browser-extension/prime.js';
 import ProviderMark from './provider-mark';
-import { footprint, keptClosed, restoreAt } from './footprint.mjs';
-import { nextHome, screenKey, savedSize } from './settings-frame.mjs';
+import { footprint, monitorFootprint, keptClosed, restoreAt } from './footprint.mjs';
+import { nextHome, screenKey } from './settings-frame.mjs';
 import { RESIZE_GRIPS, resizeDirection } from './resize-grips.mjs';
 import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, pairBadgeTarget, pairBadgeVisible } from './pair-badge.mjs';
 import { frameHeightAfterResize, nativeFrameHeight, panelMounted, shellHeight } from './native-frame.mjs';
@@ -136,7 +136,6 @@ export default function App() {
   if(!sizedOnce.current){let resolve=()=>{};const done=new Promise<void>(r=>{resolve=r;});sizedOnce.current={done,resolve};}
   const searchRef=useRef<HTMLTextAreaElement>(null);
   const [rankedIds,setRankedIds]=useState<string[]|null>(null);
-  const importRef=useRef<HTMLInputElement>(null);
   const persistQueue=useRef(Promise.resolve());
   const persistFailed=useRef(false);
   /** Entries deleted here since the last successful save; everything else in storage is kept. */
@@ -330,14 +329,10 @@ export default function App() {
         const m=await currentMonitor();
         const s=m?.scaleFactor??1;
         const area=m?{width:m.workArea.size.width/s,height:m.workArea.size.height/s}:null;
-        const fit=footprint({workWidth:area?.width??0,workHeight:area?.height??0,robot:!!data.settings.robot});
+        const fit=monitorFootprint(m,!!data.settings.robot);
         setLayout(fit.layout);
         const before=(await w.outerSize()).toLogical(s),p=(await w.outerPosition()).toLogical(s);
         if(stale())return;
-        if(m&&area){
-          fit.open=savedSize(screenKey(m,'open'),fit.open,area.width,area.height);
-          fit.collapsed=savedSize(screenKey(m,'collapsed'),fit.collapsed,area.width,area.height);
-        }
         setFrameHeights(current=>{
           const next={collapsed:fit.collapsed.height,open:fit.open.height,settings:fit.open.height};
           return current.collapsed===next.collapsed&&current.open===next.open&&current.settings===next.settings?current:next;
@@ -463,7 +458,7 @@ export default function App() {
       const list=found.map(monitor=>{
         const scale=monitor.scaleFactor||1;
         const area=monitor.workArea;
-        return {left:area.position.x/scale,top:area.position.y/scale,right:(area.position.x+area.size.width)/scale,bottom:(area.position.y+area.size.height)/scale,scale};
+        return {fit:monitorFootprint(monitor,!!dataRef.current.settings.robot),left:area.position.x/scale,top:area.position.y/scale,right:(area.position.x+area.size.width)/scale,bottom:(area.position.y+area.size.height)/scale,scale};
       });
       if(!list.length)return;
       const scale=await w.scaleFactor();
@@ -476,10 +471,11 @@ export default function App() {
           bounds:{x:monitor.position.x,y:monitor.position.y,width:monitor.size.width,height:monitor.size.height},
           work:{x:monitor.workArea.position.x,y:monitor.workArea.position.y,width:monitor.workArea.size.width,height:monitor.workArea.size.height},
         }));
-        const back=restorePhysical({saved:{x:windowPhysicalX as number,y:windowPhysicalY as number},monitors:physical,width:size.width,height:size.height});
-        if(back){
-          const host=physical.find(monitor=>back.x>=monitor.bounds.x&&back.x<monitor.bounds.x+monitor.bounds.width)||physical[0];
-          const fit=footprint({workWidth:host.work.width/host.scale,workHeight:host.work.height/host.scale,robot:!!dataRef.current.settings.robot});
+        const corner={x:windowPhysicalX as number,y:windowPhysicalY as number};
+        for(const [index,host] of physical.entries()){
+          const fit=list[index].fit;
+          const back=restorePhysical({saved:corner,monitors:[host],...fit.collapsed});
+          if(!back)continue;
           const to=restoreAt({saved:{x:back.x/host.scale,y:back.y/host.scale},fit,current:drawnNow(size),pad:WINDOW_PAD});
           const at=await w.outerPosition();
           if(Math.abs(at.x-to.x*host.scale)<2&&Math.abs(at.y-to.y*host.scale)<2)return;
@@ -498,13 +494,10 @@ export default function App() {
         const host=list.find(area=>cursor.x/area.scale>=area.left&&cursor.x/area.scale<area.right&&cursor.y/area.scale>=area.top&&cursor.y/area.scale<area.bottom)||list[0];
         pointer={x:cursor.x/host.scale,y:cursor.y/host.scale};
       }catch{pointer=null;}
-      const next=restorePosition({saved,monitors:list,pointer,width:size.width,height:size.height});
+      const host=saved&&list.find(area=>positionFits([area],saved.x,saved.y,area.fit.collapsed.width,area.fit.collapsed.height));
+      const next=restorePosition({saved:host?saved:null,monitors:list,pointer,width:host?.fit.collapsed.width??size.width,height:host?.fit.collapsed.height??size.height});
       if(!next)return;
-      // A remembered corner is the closed window of its own screen, whose size may not be this one's.
-      const cx=next.x+size.width/2,cy=next.y+Math.min(48,size.height);
-      const host=list.find(area=>cx>=area.left&&cx<=area.right&&cy>=area.top&&cy<=area.bottom)||list[0];
-      const fit=footprint({workWidth:host.right-host.left,workHeight:host.bottom-host.top,robot:!!dataRef.current.settings.robot});
-      const to=next.centred?next:restoreAt({saved:next,fit,current:drawnNow(size),pad:WINDOW_PAD});
+      const to=!host||next.centred?next:restoreAt({saved:next,fit:host.fit,current:drawnNow(size),pad:WINDOW_PAD});
       const at=(await w.outerPosition()).toLogical(scale);
       if(Math.abs(at.x-to.x)<2&&Math.abs(at.y-to.y)<2)return;
       await moveTo(to.x,to.y);
@@ -600,7 +593,7 @@ export default function App() {
       // never collapses it, so the remembered place is the collapsed window that keeps this robot.
       const robotOn=dataRef.current.settings.robot!==false;
       // Sized for the screen it is moving to, which may not be the one it was sized on.
-      const fit=footprint({workWidth:next.area.right-next.area.left,workHeight:next.area.bottom-next.area.top,robot:robotOn});
+      const fit=monitorFootprint(found[next.monitorIndex],robotOn);
       const stage=fit.stage;
       // The robot is read with the stage it is drawn with; the destination's sizes only place the
       // closed window around it. Closed or open, what is remembered is that closed window.
@@ -951,7 +944,6 @@ export default function App() {
         return {...current,items:merged};
       });setNotice('Import complete. Existing entries were kept.');
     }catch(e){setNotice(e instanceof Error?e.message:'Could not import this file.');}
-    if(importRef.current)importRef.current.value='';
   };
   const sort=chatSort(data.settings.chatSort);
   const showPair=pairBadgeVisible({known:serviceKnown,clients:service?.paired});
@@ -990,7 +982,7 @@ export default function App() {
     {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} <button type="button" className="text-button" disabled={checking||updating} onClick={()=>void (updateOffer?installUpdate():checkRef.current(true))}>Retry</button> <button type="button" className="text-button" onClick={()=>setUpdateError('')}>Dismiss</button> </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button type="button" className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button type="button" className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>{extensionNotice.startsWith('unknown/invalid')?<>Orbiter Link version is {extensionNotice}. The update feed's extensionVersion could not be read. </>:<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. </>}<button type="button" className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
     {notice&&<div className="toast" role="status"><span>{notice}{fallback&&<> <button type="button" className="text-button" onClick={()=>{void tryOpen(fallback);setNotice('');setFallback('');}}>Open web version <ArrowUpRight size={12}/></button></>}</span><button type="button" className="icon-button" aria-label="Dismiss message" onClick={()=>{setNotice('');setFallback('');}}><X size={14}/></button></div>}
   </>;
-  const preferences=<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onInsertDraft={()=>setData(d=>({...d,settings:{...d.settings,insertDraft:d.settings.insertDraft!==true}}))} onMicrophone={granted=>{const next=granted?'granted':'denied';setData(d=>({...d,settings:{...d.settings,microphoneConsent:next}}));if(native)void invoke('set_microphone_consent',{granted}).catch(()=>{});}} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} installed={installedBrowsers} installedKnown={installedKnown} onBrowser={browser=>setData(d=>{const next=keptDefaultBrowser(browser);return d.settings.defaultBrowser===next?d:{...d,settings:{...d.settings,defaultBrowser:next}};})} onProviderBrowser={(provider,browser)=>setData(d=>{const next=withProviderBrowser(d.settings.providerBrowsers,provider,browser);return JSON.stringify(next)===JSON.stringify(d.settings.providerBrowsers)?d:{...d,settings:{...d.settings,providerBrowsers:next}};})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={()=>importRef.current?.click()} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onReleaseChannel={channel=>setData(d=>d.settings.updateChannel===channel?d:{...d,settings:{...d.settings,updateChannel:channel}})} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>;
+  const preferences=<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={()=>setData(d=>({...d,settings:{...d.settings,robot:!d.settings.robot}}))} onInsertDraft={()=>setData(d=>({...d,settings:{...d.settings,insertDraft:d.settings.insertDraft!==true}}))} onMicrophone={granted=>{const next=granted?'granted':'denied';setData(d=>({...d,settings:{...d.settings,microphoneConsent:next}}));if(native)void invoke('set_microphone_consent',{granted}).catch(()=>{});}} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} installed={installedBrowsers} installedKnown={installedKnown} onBrowser={browser=>setData(d=>{const next=keptDefaultBrowser(browser);return d.settings.defaultBrowser===next?d:{...d,settings:{...d.settings,defaultBrowser:next}};})} onProviderBrowser={(provider,browser)=>setData(d=>{const next=withProviderBrowser(d.settings.providerBrowsers,provider,browser);return JSON.stringify(next)===JSON.stringify(d.settings.providerBrowsers)?d:{...d,settings:{...d.settings,providerBrowsers:next}};})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={importData} onOpen={url=>void tryOpen(url)} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onReleaseChannel={channel=>setData(d=>d.settings.updateChannel===channel?d:{...d,settings:{...d.settings,updateChannel:channel}})} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>;
   const paintedHeight=native?shellHeight({expanded,settings:settingsOpen,nativeHeight,collapsed:frameHeights.collapsed,open:frameHeights.open,settingsHeight:frameHeights.settings}):null;
   return <div className={`${native?`app native${layout==='normal'?'':layout==='tiny'?' compact tiny':' compact'}`:'app browser'}${data.settings.robot?'':' flat'}`} style={paintedHeight?{'--native-frame-height':`${paintedHeight}px`} as CSSProperties:undefined}>
     {native&&<SettingsHost panel={preferences} notice={notice} onClose={()=>{setDesktopOpen(false);setSettingsFocus(null);}}
@@ -1019,7 +1011,6 @@ export default function App() {
     </main>
     {!desktopOpen&&!settingsOpen&&voice.consentDialog}
     {!native&&<footer className="page-footer"><span>Built to stay out of your way.</span><span>LOCAL FIRST <span>·</span> SUBSCRIPTION FRIENDLY</span></footer>}
-    <input ref={importRef} hidden type="file" accept="application/json,.json" onChange={e=>{const file=e.target.files?.[0];if(file)void importData(file);}}/>
     {modal&&<div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-header"><h2 id="modal-title">{modal==='chat'?'Save a conversation':'Create a project'}</h2><button className="icon-button" aria-label="Close dialog" onClick={()=>setModal(null)}><X size={19}/></button></div><form onSubmit={submit}><label>Name<input autoFocus required maxLength={120} value={draft.title} placeholder={modal==='chat'?'e.g. Robot camera design':'e.g. Mini bot firmware'} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><label>{modal==='project'?'Preferred tool':'Service'}<select value={draft.provider} onChange={e=>setDraft({...draft,provider:e.target.value})}>{shown.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>{modal==='chat'?<><label>Conversation link<input required type="url" value={draft.url} placeholder="https://…" onChange={e=>setDraft({...draft,url:e.target.value})}/></label><label>Project<select value={draft.projectId} onChange={e=>setDraft({...draft,projectId:e.target.value})}><option value="">No project</option>{data.items.filter(i=>i.type==='project').map(i=><option key={i.id} value={i.id}>{i.title}</option>)}</select></label></>:<label>Local folder <span className="muted">(optional)</span><div className="folder-input"><input value={draft.folder} placeholder={caps?.os==='windows'?'C:\\Projects\\my-robot':caps?.os==='macos'?'/Users/you/Projects/my-robot':'/home/you/projects/my-robot'} onChange={e=>setDraft({...draft,folder:e.target.value})}/>{native&&<button type="button" className="icon-button" aria-label="Choose folder" onClick={()=>void chooseFolder()}><Folder size={18}/></button>}</div></label>}<label>Note <span className="muted">(optional)</span><input maxLength={240} value={draft.note} placeholder="A little context for later" onChange={e=>setDraft({...draft,note:e.target.value})}/></label>{error&&<p className="inline-error" role="alert">{error}</p>}<div className="form-actions"><button type="button" className="outline-button" onClick={()=>setModal(null)}>Cancel</button><button className="primary-button" type="submit">{modal==='chat'?'Save chat':'Create project'}<ChevronRight size={15}/></button></div></form></section></div>}
     {remove&&<div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="delete-title"><h2 id="delete-title">Remove saved entry?</h2><p>This removes “{data.items.find(i=>i.id===remove)?.title}” from Orbiter. Your original conversation and files remain in their service.</p><div className="form-actions"><button autoFocus className="outline-button" onClick={()=>setRemove(null)}>Keep it</button><button className="primary-button danger" onClick={()=>{removedIds.current=[...removedIds.current,remove];updateItems(items=>items.filter(i=>i.id!==remove).map(i=>i.projectId===remove?{...i,projectId:''}:i));setRemove(null);}}>Remove entry</button></div></section></div>}
   </div>;
