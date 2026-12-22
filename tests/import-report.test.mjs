@@ -412,11 +412,11 @@ test('a throttle tells the person to wait, including the lists that were not rea
     outcomes: [{ id: 'claude-chats', added: 1, filed: 0, skipped: 0, failed: 0, incomplete: true, throttle: true }],
     skips: scanners.filter(scanner => scanner.id !== 'claude-chats').map(scanner => ({
       id: scanner.id,
-      reason: 'skipped: an earlier service asked to slow down, so this list was not read.',
+      reason: 'skipped: ChatGPT asked to slow down',
     })),
   });
   assert.equal(built.rows.every(item => !item.retry || item.throttle), true);
-  assert.equal(built.hint, 'Try again in a minute. The rest of the import was not read.');
+  assert.equal(built.hint, 'Try again in a minute. A service asked to slow down, so its remaining lists were not read.');
   const chatgpt = row(built.rows, 'chatgpt', 'signed-in session');
   assert.equal(chatgpt.failed, 2);
   assert.match(chatgpt.reason, /slow down/);

@@ -40,6 +40,7 @@ textarea {
 }
 textarea::placeholder, #count, small { color: var(--quiet); }
 #cue, #mirror span, a, button { color: var(--accent); }
+#retry, #pair, #sign-in { margin-right: 12px; }
 #cue, #report, #count, button { font-size: 13px; }
 #cue:not(:empty), #report:not(:empty) { margin-top: 10px; }
 #count { margin: 18px 0 26px; }
