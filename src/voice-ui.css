@@ -223,3 +223,9 @@
     transition: none !important;
   }
 }
+
+.drive-log.voice-consent { max-height: calc(100vh - 24px); overflow: auto; pointer-events: auto; }
+.drive-log p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 35vh; overflow: auto; }
+.drive-log button { cursor: pointer; padding: 6px 12px; border-radius: 8px; }
+.drive-countdown { margin: 8px 0; height: 4px; background: #34d399; transform-origin: left; animation: drive-time linear forwards; }
+@keyframes drive-time { to { transform: scaleX(0); } }

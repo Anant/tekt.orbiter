@@ -1,5 +1,5 @@
 //! Phase 1B worker boundary. Only the trusted window can answer a fresh prompt.
-//! No IPC, stored grants, model calls or platform hooks on startup.
+//! Inline replies are scoped to a single step. No hooks run on startup.
 pub mod input;
 use input::{Event, Monitor};
 
@@ -13,6 +13,7 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Yes,
+    Visible,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,51 +42,25 @@ pub enum Prompt<'a> {
     Action { line: &'a str, target: &'a Target },
 }
 
-// Only the native Orbiter dialog can answer in a release build. The scripted
-// responder lives exclusively in the test module.
+pub mod inline;
+
 mod sealed {
     pub trait Window {}
-    impl Window for rfd::MessageDialog {}
 }
 
 pub trait Window: sealed::Window {
-    /// Display asynchronously. Closing the window drops the reply sender.
-    fn ask(&mut self, prompt: Prompt<'_>, reply: Sender<ConfirmPolicy>);
+    fn ask(
+        &mut self,
+        session: &Session,
+        prompt: Prompt<'_>,
+        safe: bool,
+        reply: Sender<ConfirmPolicy>,
+    );
+    fn status(&mut self, _phase: &'static str) {}
 }
 
-impl Window for rfd::MessageDialog {
-    fn ask(&mut self, prompt: Prompt<'_>, reply: Sender<ConfirmPolicy>) {
-        use rfd::{MessageButtons, MessageDialogResult, MessageLevel};
-        let description = match prompt {
-            Prompt::Consent(request) => format!(
-                "Allow Drive for this session? Each action needs a separate Yes.\n\nRequest: {:?}",
-                request.request
-            ),
-            Prompt::Action { line, target } => format!(
-                "Allow this action once?\n\nEffect: {:?}\nApp: {:?}\nWindow: {:?}\nElement: {:?}\nParameters: {:?}\nCommand: {:?}",
-                target.effect, target.app, target.window, target.element, target.parameters, line
-            ),
-        };
-        // Clone the parented dialog supplied by the shell. Never block the
-        // deadline or the cancellation path on a modal native event loop.
-        let dialog = self
-            .clone()
-            .set_title("Orbiter Drive")
-            .set_level(MessageLevel::Warning)
-            .set_description(description)
-            .set_buttons(MessageButtons::YesNo);
-        // A failed spawn drops the sender and denies the request. Late
-        // replies cannot reach a later prompt, even for the same action.
-        let _ = std::thread::Builder::new()
-            .name("drive-confirm".into())
-            .spawn(move || {
-                let decision = match dialog.show() {
-                    MessageDialogResult::Yes => ConfirmPolicy::Yes,
-                    _ => ConfirmPolicy::Deny,
-                };
-                let _ = reply.send(decision);
-            });
-    }
+fn reversible(verb: &str, effect: &Effect) -> bool {
+    matches!(effect, Effect::Other) && matches!(verb, "move" | "scroll")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -173,7 +148,8 @@ impl<D: Desktop> Drive<D> {
             prompting,
             _guard: guard,
         };
-        drive.confirm(window, Prompt::Consent(&drive.request))?;
+        drive.confirm(window, Prompt::Consent(&drive.request), false)?;
+        window.status("planning");
         drive.request.drive_consent = true;
         Ok(drive)
     }
@@ -194,14 +170,27 @@ impl<D: Desktop> Drive<D> {
         self.run(&plan, window)
     }
 
-    fn confirm(&self, window: &mut impl Window, prompt: Prompt<'_>) -> Result<Instant, Stop> {
+    fn confirm(
+        &self,
+        window: &mut impl Window,
+        prompt: Prompt<'_>,
+        safe: bool,
+    ) -> Result<Instant, Stop> {
         let deadline = Instant::now() + Duration::from_secs(30);
         let (tx, rx) = mpsc::channel();
         self.session.token.check().map_err(|_| Stop::Interrupted)?;
         self.prompting
             .store(true, std::sync::atomic::Ordering::Release);
-        window.ask(prompt, tx);
-        let result = wait_for_yes(&self.session.token, rx, deadline);
+        window.ask(&self.session, prompt, safe, tx);
+        let result = wait_for_yes(
+            &self.session.token,
+            rx,
+            deadline,
+            safe.then_some(inline::COUNTDOWN),
+        );
+        if result.is_err() {
+            window.status("stopped");
+        }
         self.prompting
             .store(false, std::sync::atomic::Ordering::Release);
         result.map(|()| deadline)
@@ -260,15 +249,19 @@ impl<D: Desktop> Drive<D> {
                     line,
                     target: &target,
                 },
+                reversible(&command.verb, &target.effect),
             )?;
-            input::play(
+            window.status("executing");
+            let result = input::play(
                 &mut self.desktop,
                 &self.session.token,
                 &command,
                 &target,
                 events,
                 deadline,
-            )?;
+            );
+            window.status(if result.is_ok() { "done" } else { "stopped" });
+            result?;
         }
         Ok(())
     }
@@ -283,18 +276,28 @@ fn wait_for_yes(
     token: &super::CancelToken,
     rx: mpsc::Receiver<ConfirmPolicy>,
     deadline: Instant,
+    countdown: Option<Duration>,
 ) -> Result<(), Stop> {
+    let mut auto_at = None;
     loop {
         token.check().map_err(|_| Stop::Interrupted)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(Stop::Denied);
         }
+        // Only arm after the trusted view acknowledges a visible prompt.
         match rx.recv_timeout(remaining.min(Duration::from_millis(10))) {
+            Ok(ConfirmPolicy::Visible) if auto_at.is_none() => {
+                auto_at = countdown.map(|delay| Instant::now() + delay);
+            }
             Ok(ConfirmPolicy::Yes) if Instant::now() < deadline => {
                 return token.check().map_err(|_| Stop::Interrupted);
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if auto_at.is_some_and(|at| Instant::now() >= at) && Instant::now() < deadline {
+                    return token.check().map_err(|_| Stop::Interrupted);
+                }
+            }
             _ => return Err(Stop::Denied),
         }
     }

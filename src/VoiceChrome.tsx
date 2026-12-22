@@ -1,3 +1,4 @@
+import { nextTranscript, type Transcript } from './live-events';
 import { useEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -55,6 +56,7 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
   const [previewNote, setPreviewNote] = useState(false);
   const [breathe, setBreathe] = useState(true);
   const [disclosure, setDisclosure] = useState('');
+  const [partial, setPartial] = useState<Transcript | null>(null);
   const level = useRef(0);
   const target = useRef(0);
   const pressed = useRef(false);
@@ -82,6 +84,12 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
     readHint();
     void invoke<VoiceStatus>('voice_status').then(next => status(next)).catch(() => {});
     const statuses = listen<VoiceStatus>('voice-status', event => status(event.payload));
+    const transcripts = listen<Transcript>('voice:partial-transcript', ({ payload }) => {
+      const live = stateRef.current;
+      if (live.phase === 'listening' || live.phase === 'transcribing') {
+        setPartial(previous => nextTranscript(previous, payload, live.session ?? null));
+      }
+    });
     const levels = listen<{ session: number; dbfs: number }>('voice-level', event => {
       const live = stateRef.current;
       // A reading for any other session is late and must not light this one.
@@ -99,6 +107,7 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
       window.removeEventListener('focus', readHint);
       window.removeEventListener('focus', readDisclosure);
       void statuses.then(unlisten => unlisten());
+      void transcripts.then(remove => remove());
       void levels.then(unlisten => unlisten());
       void settingsChanged.then(unlisten => unlisten());
     };
@@ -208,7 +217,14 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
     press(step === 'press');
   };
 
-  const line = previewNote ? PREVIEW_MIC : view.line || (view.phase === 'idle' ? disclosure : '');
+  useEffect(() => {
+    if (state.phase !== 'listening' && state.phase !== 'transcribing') setPartial(null);
+  }, [state.phase]);
+  const liveText = partial && partial.session_id === state.session && (state.phase === 'listening' || state.phase === 'transcribing') ? partial.text : '';
+  // Keep the newest words visible as the rolling preview grows.
+  const previewWords = Array.from(liveText);
+  const previewLine = previewWords.length > 36 ? '…' + previewWords.slice(-36).join('') : liveText;
+  const line = previewNote ? PREVIEW_MIC : previewLine || view.line || (view.phase === 'idle' ? disclosure : '');
   const Icon = view.phase === 'denied' ? MicOff : view.phase === 'ready' ? Check : Mic;
   const mic = <button
     type="button"
