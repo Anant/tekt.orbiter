@@ -86,6 +86,42 @@ pub fn voice_consent_set(
     Ok(saved)
 }
 
+#[derive(Serialize, Debug)]
+pub struct KeyVerification {
+    pub vendor: KeyVendor,
+    pub verified: bool,
+    pub model_count: usize,
+    pub message: &'static str,
+}
+
+async fn verify_key(edges: &Edges<'_>, vendor: KeyVendor) -> KeyVerification {
+    // Return only fixed messages. Transport and keychain errors may include secrets.
+    let (verified, model_count, message) =
+        match model_clients::verified_model_count(edges, vendor).await {
+            Ok(count) => (true, count, "Verified"),
+            Err(ModelError::NoKey(_)) => (false, 0, "No key saved for this provider."),
+            Err(ModelError::InvalidKey) => (false, 0, "Invalid key or insufficient permissions."),
+            Err(ModelError::Keychain(_)) => (false, 0, "Could not read the OS keychain."),
+            Err(ModelError::BadResponse(_)) => (false, 0, "Invalid model list from provider."),
+            Err(_) => (
+                false,
+                0,
+                "Could not retrieve the model list. Try again later.",
+            ),
+        };
+    KeyVerification {
+        vendor,
+        verified,
+        model_count,
+        message,
+    }
+}
+
+#[tauri::command]
+pub async fn model_verify_key(vendor: KeyVendor) -> KeyVerification {
+    verify_key(&real_edges(), vendor).await
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct ModelList {
     pub vendor: KeyVendor,
@@ -520,6 +556,90 @@ mod tests {
                     .and_then(serde_json::Value::as_u64)
             })
             .unwrap_or(u64::MAX)
+    }
+
+    #[tokio::test]
+    async fn openrouter_verification_uses_authenticated_catalog_only() {
+        let vendor = KeyVendor::Openrouter;
+        assert_eq!(
+            vendor.models_endpoint(),
+            "https://openrouter.ai/api/v1/models"
+        );
+        let fake = Fake::with_key(vendor, "invalid");
+        *fake.http_reply.lock().unwrap() = Some((401, serde_json::json!({})));
+        let result = verify_key(&fake.edges(), vendor).await;
+        assert!(!result.verified);
+        assert_eq!(fake.gets.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fake.got.lock().unwrap()[0].0,
+            "https://openrouter.ai/api/v1/models/user"
+        );
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn verification_only_gets_the_selected_catalog_and_never_returns_secrets() {
+        for (vendor, url) in [
+            (KeyVendor::Openai, "https://api.openai.com/v1/models"),
+            (
+                KeyVendor::Openrouter,
+                "https://openrouter.ai/api/v1/models/user",
+            ),
+            (
+                KeyVendor::OpenaiResponses,
+                "https://api.openai.com/v1/models",
+            ),
+            (
+                KeyVendor::DeepseekChat,
+                "https://api.deepseek.com/v1/models",
+            ),
+            (
+                KeyVendor::Anthropic,
+                "https://api.anthropic.com/v1/models?limit=1000",
+            ),
+        ] {
+            for status in [200, 401, 403, 500] {
+                let fake = Fake::with_key(vendor, "private-key");
+                *fake.http_reply.lock().unwrap() = Some((
+                    status,
+                    serde_json::json!({
+                        "data":[{"id":"private-key"},{"id":"second"}], "error":{"message":"private-key"}
+                    }),
+                ));
+                let result = verify_key(&fake.edges(), vendor).await;
+                assert_eq!(result.verified, status == 200);
+                assert_eq!(result.model_count, if status == 200 { 2 } else { 0 });
+                assert_eq!(
+                    result.message.contains("Invalid key"),
+                    matches!(status, 401 | 403)
+                );
+                assert!(!serde_json::to_string(&result)
+                    .unwrap()
+                    .contains("private-key"));
+                assert_eq!(fake.gets.load(Ordering::SeqCst), 1);
+                assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+                let (target, headers) = fake.got.lock().unwrap()[0].clone();
+                assert_eq!(target, url);
+                if vendor == KeyVendor::Anthropic {
+                    assert!(headers.contains(&("x-api-key", "private-key".into())));
+                    assert!(headers.contains(&("anthropic-version", "2023-06-01".into())));
+                } else {
+                    assert!(headers.contains(&("authorization", "Bearer private-key".into())));
+                }
+            }
+            let other = if vendor == KeyVendor::Openai {
+                KeyVendor::OpenaiResponses
+            } else {
+                KeyVendor::Openai
+            };
+            let fake = Fake::with_key(other, "other-key");
+            let missing = verify_key(&fake.edges(), vendor).await;
+            assert!(!missing.verified && missing.message.contains("No key"));
+            assert_eq!(fake.key_reads.load(Ordering::SeqCst), 1);
+            assert_eq!(fake.gets.load(Ordering::SeqCst), 0);
+            assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+            assert_eq!(fake.cli_status.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[tokio::test]

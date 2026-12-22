@@ -135,3 +135,18 @@ test('audio sharing confirmation displays the retention notice for both hosted e
     }
   }
 });
+
+test('workspace keeps separate Responses and DeepSeek key recipients', async () => {
+  const { recipientId } = await import('../src/settings/voice-contract.ts');
+  for (const [vendor, host, model] of [
+    ['openai-responses', 'api.openai.com', 'gpt-6-luna'],
+    ['deepseek-chat', 'api.deepseek.com', 'deepseek-flash'],
+    ['deepseek-chat', 'api.deepseek.com', 'deepseek-v4-pro'],
+  ]) {
+    const confirmed_recipient = `key:${vendor}:${host}:${model}`;
+    const intent = { path: { kind: 'own_key', vendor, model }, billing: 'own_api_key', confirmed_recipient };
+    const saved = sanitizeData({ settings: { models: { intent } } }).settings.models.intent;
+    assert.deepEqual(saved, intent);
+    assert.equal(recipientId(saved), confirmed_recipient);
+  }
+});

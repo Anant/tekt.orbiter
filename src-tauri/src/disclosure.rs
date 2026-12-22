@@ -50,7 +50,8 @@ fn line(feature: Feature, what: &str, where_: String) -> DisclosureLine {
 fn known_company(id: &str) -> Option<&'static str> {
     match id.to_ascii_lowercase().as_str() {
         "anthropic" => Some("Anthropic"),
-        "openai" => Some("OpenAI"),
+        "openai" | "openai-responses" => Some("OpenAI"),
+        "deepseek-chat" | "deepseek" => Some("DeepSeek"),
         "openrouter" => Some("OpenRouter"),
         "google" | "gemini" => Some("Google"),
         "claude" | "claude-code" => Some("Claude"),
