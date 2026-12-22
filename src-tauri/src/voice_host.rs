@@ -694,9 +694,26 @@ fn live_edges() -> crate::model_clients::Edges<'static> {
     }
 }
 
-/// Fixed phrases search the local index and never call a model. Dictation, when it is on,
-/// inserts anything the grammar did not take. An unresolved command calls the saved intent
-/// model only when one is configured and confirmed; otherwise nothing is sent.
+fn orbiter_command(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let prefix = text.get(..7)?;
+    let rest = &text[7..];
+    let separator = |c: char| c.is_whitespace() || c.is_ascii_punctuation() || c == '—';
+    if !prefix.eq_ignore_ascii_case("orbiter") || (!rest.is_empty() && !rest.starts_with(separator))
+    {
+        return None;
+    }
+    Some(rest.trim_matches(separator))
+}
+
+#[test]
+fn wake_word_requires_a_boundary() {
+    assert_eq!(orbiter_command("Orbiter!"), Some(""));
+    assert_eq!(orbiter_command(" ORBITER, find GTM."), Some("find GTM"));
+    assert_eq!(orbiter_command("Orbiters"), None);
+    assert_eq!(orbiter_command("send Orbiter"), None);
+}
+
 fn dispatch_transcript(
     app: &AppHandle,
     session: &Session,
@@ -730,11 +747,21 @@ fn dispatch_transcript(
     if session.token.is_cancelled() || !controller.is_live(session) {
         return Err(STOPPED_DELIVERY.into());
     }
+    // Only addressed speech goes to the widget. Keep dictation (including
+    // phrases starting with "find" or "open") in the focused input.
+    if let Some(command) = orbiter_command(text) {
+        if !command.is_empty() {
+            reveal_for_voice(app);
+            app.emit_to("main", "voice-command", command)
+                .map_err(|error| error.to_string())?;
+        }
+        return Ok(());
+    }
+    if voice.dictation {
+        return insert_transcript(controller, session, text);
+    }
     match crate::voice::intent::parse(text) {
         crate::voice::intent::Parse::Unresolved => {
-            if voice.dictation {
-                return insert_transcript(controller, session, text);
-            }
             if models.intent.is_none() {
                 return Ok(());
             }
