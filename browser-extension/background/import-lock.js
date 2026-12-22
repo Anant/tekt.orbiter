@@ -24,3 +24,43 @@ export function staleImportState(state, now = Date.now(), ttl = IMPORT_TTL_MS) {
     at: now,
   };
 }
+
+/**
+ * Serializes import storage writes. A heartbeat that started before the terminal report
+ * must not land after it and put `running: true` back.
+ */
+export function createImportWriter(storage, now = Date.now) {
+  let chain = Promise.resolve();
+  let accepting = false;
+  let generation = 0;
+
+  function enqueue(task) {
+    const run = chain.then(task, task);
+    chain = run.then(() => {}, () => {});
+    return run;
+  }
+
+  return {
+    begin() {
+      generation += 1;
+      accepting = true;
+      return generation;
+    },
+    end() {
+      accepting = false;
+    },
+    write(state) {
+      return enqueue(() => storage.set({ import: { ...state, at: now() } }));
+    },
+    heartbeat() {
+      const mine = generation;
+      return enqueue(async () => {
+        if (!accepting || mine !== generation) return;
+        const saved = await storage.get('import');
+        const state = saved?.import;
+        if (!accepting || mine !== generation || state?.running !== true) return;
+        await storage.set({ import: { ...state, running: true, at: now() } });
+      });
+    },
+  };
+}

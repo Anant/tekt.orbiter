@@ -8,7 +8,7 @@
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from '../orbit.js';
 import { buildImportReport } from './import-report.js';
-import { IMPORT_HEARTBEAT_MS, staleImportState } from './import-lock.js';
+import { IMPORT_HEARTBEAT_MS, createImportWriter, staleImportState } from './import-lock.js';
 import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, annotate, asker, coverImport, isIncomplete, isThrottled, isThrottleError, markIncomplete, markThrottled, newContext, notesOf, projectSweep, restoreContext, scannerOrigins, scannersFor, snapshotContext, upgradeImportStamp } from '../providers.js';
 import { onMessage } from './messages.js';
 import { direct, inPage, providerTab } from './page.js';
@@ -17,21 +17,25 @@ const BATCH = 100;
 let running = false;
 let pendingFullImport = false;
 let heartbeat = null;
+const writer = createImportWriter({
+  get: key => api.storage.local.get(key),
+  set: data => api.storage.local.set(data),
+});
 
 async function report(state) {
-  await api.storage.local.set({ import: { ...state, at: Date.now() } });
+  await writer.write(state);
 }
 
 function startHeartbeat() {
   stopHeartbeat();
+  writer.begin();
   heartbeat = setInterval(() => {
-    void stored('import').then(({ import: state }) => {
-      if (running && state?.running) return report({ ...state, running: true });
-    }).catch(() => {});
+    if (running) void writer.heartbeat().catch(() => {});
   }, IMPORT_HEARTBEAT_MS);
 }
 
 function stopHeartbeat() {
+  writer.end();
   if (heartbeat) clearInterval(heartbeat);
   heartbeat = null;
 }
@@ -225,6 +229,8 @@ async function readScanner(scanner, onProgress, context) {
 }
 
 async function rememberImport(state) {
+  // Stop heartbeat writes before the terminal report is queued, so a late pulse cannot revive running: true.
+  stopHeartbeat();
   await report(state);
   if (upgradeImportStamp(state)) await api.storage.local.set({ importEpoch: IMPORT_EPOCH });
   return state;

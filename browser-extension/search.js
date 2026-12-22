@@ -1,7 +1,7 @@
 import { api, findOrbit, readApps, searchChats, stored } from './orbit.js';
 import { splitFindPrompt } from './prime.js';
 import { NEW_CHATS, providerMark } from './providers.js';
-import { highlightPattern, urlWithoutQuery } from './search-query.js';
+import { highlightPattern, readSearchDraft, seedSearchInput, urlWithoutQuery, writeSearchDraft } from './search-query.js';
 import { linkSurfaceState, signedOutFromImport, signedOutProvider } from './background/link-state.js';
 
 const byId = id => document.getElementById(id);
@@ -48,6 +48,7 @@ function showSurface(state) {
   if (state.action === 'sign-in' && signIn) {
     signIn.hidden = false;
     signIn.textContent = state.actionLabel;
+    signIn.dataset ??= {};
     signIn.dataset.url = state.provider?.url ?? '';
   }
 }
@@ -108,9 +109,9 @@ async function search(version) {
     const port = await findOrbit();
     const { token, import: importState } = await stored(['token', 'import']);
     if (version !== revision) return;
-    const signedOut = signedOutProvider((await api.tabs?.query?.({ active: true, lastFocusedWindow: true }).catch(() => []))?.[0]?.url)
-      ?? signedOutFromImport(importState);
-    const state = linkSurfaceState({ port, token, signedOut: port && token ? signedOut : null });
+    // Saved-chat search only needs Orbiter and a pairing token. A provider sign-in warning
+    // from the last import is a notice, not a reason to skip the local index.
+    const state = linkSurfaceState({ port, token });
     if (state.kind !== 'ready') {
       showSurface(state);
       return;
@@ -123,19 +124,19 @@ async function search(version) {
     count.textContent = matches.length ? 'Showing ' + matches.length +
       (matches.length === 1 ? ' result' : ' results') : 'No results found.';
     render();
+    const signedOut = signedOutProvider((await api.tabs?.query?.({ active: true, lastFocusedWindow: true }).catch(() => []))?.[0]?.url)
+      ?? signedOutFromImport(importState);
+    if (signedOut && signIn) {
+      signIn.hidden = false;
+      signIn.textContent = `Sign in to ${signedOut.name}`;
+      signIn.dataset ??= {};
+      signIn.dataset.url = signedOut.url ?? '';
+    }
   } catch (error) {
     if (version !== revision) return;
     const message = String(error?.message ?? '');
     if (/pair/i.test(message)) {
       showSurface(linkSurfaceState({ port: 1, token: null }));
-      return;
-    }
-    if (/sign in/i.test(message)) {
-      showSurface(linkSurfaceState({
-        port: 1,
-        token: 'paired',
-        signedOut: signedOutFromImport({ problems: [message] }) ?? { name: 'the provider', url: '' },
-      }));
       return;
     }
     showSurface(linkSurfaceState({ port: null, token: null }));
@@ -149,6 +150,7 @@ function stripQueryFromUrl() {
 
 function update(immediate = false) {
   const raw = input.value;
+  writeSearchDraft(globalThis.sessionStorage, raw);
   const { query, prompt } = splitFindPrompt(raw);
   stripQueryFromUrl();
   const at = raw.indexOf('>');
@@ -190,7 +192,7 @@ pair?.addEventListener('click', async () => {
   }
 });
 signIn?.addEventListener('click', () => {
-  const url = signIn.dataset.url;
+  const url = signIn.dataset?.url;
   if (typeof url === 'string' && url.startsWith('https://')) void api.tabs.create({ url });
 });
 input.addEventListener('keydown', event => {
@@ -219,8 +221,13 @@ async function boot() {
   const saved = await stored(['pendingSearch']);
   const pending = typeof saved.pendingSearch === 'string' ? saved.pendingSearch : '';
   const fromUrl = new URLSearchParams(location.search).get('q') || '';
-  input.value = pending || fromUrl;
+  input.value = seedSearchInput({
+    pending,
+    draft: readSearchDraft(globalThis.sessionStorage),
+    fromUrl,
+  });
   if (pending) await api.storage.local.remove('pendingSearch');
+  writeSearchDraft(globalThis.sessionStorage, input.value);
   stripQueryFromUrl();
   update(true);
 }

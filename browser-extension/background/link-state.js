@@ -8,6 +8,7 @@ export const PROVIDER_SIGN_IN = [
   { id: 'gemini', name: 'Gemini', host: 'gemini.google.com', url: 'https://gemini.google.com/app', path: /\/(login|sign-?in|signin)\b/i },
   { id: 'copilot', name: 'Copilot', host: 'copilot.microsoft.com', url: 'https://copilot.microsoft.com/', path: /\/(login|sign-?in)\b/i },
   { id: 'copilot', name: 'Copilot', host: 'copilot.com', url: 'https://copilot.com/', path: /\/(login|sign-?in)\b/i },
+  { id: 'copilot', name: 'Microsoft 365 Copilot', host: 'm365.cloud.microsoft', url: 'https://m365.cloud.microsoft/chat/', path: /\/(login|sign-?in)\b/i },
 ];
 
 export const OFFLINE_MESSAGE = "Orbiter isn't running. Open Orbiter to search your saved chats.";
@@ -35,8 +36,12 @@ export function signedOutFromImport(state) {
   const lines = [...(state?.problems ?? []), state?.error ?? ''].map(String);
   for (const line of lines) {
     if (!/sign in/i.test(line)) continue;
-    const found = PROVIDER_SIGN_IN.find(entry => line.toLowerCase().includes(entry.host) || line.toLowerCase().includes(entry.name.toLowerCase()));
-    if (found) return found;
+    const lower = line.toLowerCase();
+    // Host first: "Copilot chats: Open m365.cloud.microsoft, sign in" must not fall through to consumer Copilot.
+    const byHost = PROVIDER_SIGN_IN.find(entry => lower.includes(entry.host));
+    if (byHost) return byHost;
+    const byName = PROVIDER_SIGN_IN.find(entry => lower.includes(entry.name.toLowerCase()));
+    if (byName) return byName;
   }
   return null;
 }

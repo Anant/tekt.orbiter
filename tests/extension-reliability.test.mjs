@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { IMPORT_TTL_MS, importIsLive, staleImportState, STALE_IMPORT_ERROR } from '../browser-extension/background/import-lock.js';
+import { IMPORT_TTL_MS, createImportWriter, importIsLive, staleImportState, STALE_IMPORT_ERROR } from '../browser-extension/background/import-lock.js';
 import { linkSurfaceState, signedOutFromImport, signedOutProvider, OFFLINE_MESSAGE, UNPAIRED_MESSAGE } from '../browser-extension/background/link-state.js';
-import { escapeRegExp, highlightPattern, urlWithoutQuery } from '../browser-extension/search-query.js';
+import { escapeRegExp, highlightPattern, seedSearchInput, urlWithoutQuery } from '../browser-extension/search-query.js';
 
 test('regex and glob metacharacters, including braces, stay literal', () => {
   assert.equal(escapeRegExp('{'), '\\{');
@@ -36,6 +36,50 @@ test('offline, unpaired and signed-out each have their own message and action', 
   assert.equal(linkSurfaceState({ port: 41479, token: 'paired' }).kind, 'ready');
   assert.equal(signedOutProvider('https://claude.ai/chat/abc'), null);
   assert.equal(signedOutFromImport({ problems: ['Claude chats: Open claude.ai, sign in, and try again.'] })?.id, 'claude');
+});
+
+test('Copilot sign-in follows the host named in the import note', () => {
+  const m365 = signedOutFromImport({
+    problems: ['Copilot chats: Open m365.cloud.microsoft, sign in, and try again. Those chats were not indexed.'],
+  });
+  const consumer = signedOutFromImport({
+    problems: ['Copilot chats: Open copilot.com, sign in, and try again. Those chats were not indexed.'],
+  });
+  assert.equal(m365?.host, 'm365.cloud.microsoft');
+  assert.equal(m365?.url, 'https://m365.cloud.microsoft/chat/');
+  assert.equal(consumer?.host, 'copilot.com');
+  assert.equal(consumer?.url, 'https://copilot.com/');
+});
+
+test('a full-search reload restores the per-tab draft after the popup handoff is gone', () => {
+  assert.equal(seedSearchInput({ pending: 'from popup > keep', draft: 'old', fromUrl: 'url' }), 'from popup > keep');
+  assert.equal(seedSearchInput({ pending: '', draft: 'release notes > Draft a follow-up', fromUrl: '' }), 'release notes > Draft a follow-up');
+  assert.equal(seedSearchInput({ draft: '', fromUrl: 'legacy' }), 'legacy');
+});
+
+test('a late heartbeat cannot overwrite the finished import report', async () => {
+  let stored = { import: { running: true, found: 12, added: 0 } };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let reads = 0;
+  const writer = createImportWriter({
+    get: async () => {
+      reads += 1;
+      if (reads === 1) await gate;
+      return { import: stored.import };
+    },
+    set: async data => { stored = { ...stored, ...data }; },
+  }, () => 50);
+  writer.begin();
+  const beat = writer.heartbeat();
+  writer.end();
+  const terminal = writer.write({ running: false, added: 12, found: 12, report: { rows: ['done'] } });
+  release();
+  await beat;
+  await terminal;
+  assert.equal(stored.import.running, false);
+  assert.equal(stored.import.added, 12);
+  assert.deepEqual(stored.import.report, { rows: ['done'] });
 });
 
 test('a running import without a fresh heartbeat is treated as stopped', () => {

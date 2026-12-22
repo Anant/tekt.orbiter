@@ -6,6 +6,7 @@ import { setImmediate as settle } from 'node:timers/promises';
 class Element extends EventTarget {
   constructor(tag) { super(); this.tag = tag; }
   children = [];
+  dataset = {};
   classList = { toggle() {}, remove() {}, add() {} };
   setAttribute() {}
   scrollIntoView() {}
@@ -30,9 +31,15 @@ globalThis.document = {
 const raw = 'c++ > a & b\nnext';
 globalThis.location = new URL('chrome-extension://id/search.html?' + new URLSearchParams({ q: raw }));
 globalThis.history = { replaceState(_, __, url) { globalThis.location = url; } };
+const session = new Map();
+globalThis.sessionStorage = {
+  getItem: key => session.has(key) ? session.get(key) : null,
+  setItem: (key, value) => { session.set(key, String(value)); },
+};
 const messages = [];
+const storageState = { token: 'paired', port: 41479 };
 globalThis.chrome = {
-  storage: { local: { get: async () => ({ token: 'paired', port: 41479 }), set() {}, remove() {} } },
+  storage: { local: { get: async () => ({ ...storageState }), set() {}, remove() {} } },
   runtime: { sendMessage(message) { messages.push(message); return { report: 'Placed' }; } },
 };
 const matches = ['Z', 'A'].map(id => ({
@@ -59,6 +66,7 @@ test('restores the prompt locally and renders authenticated matches in server or
   await settle();
   await settle();
   assert.equal(query.value, raw);
+  assert.equal(session.get('orbiterSearchDraft'), raw);
   assert.equal(location.searchParams.get('q'), null);
   assert.equal(searches[0].auth, 'Bearer paired');
   assert.equal(searches[0].searchParams.get('q'), 'c++');
@@ -116,4 +124,19 @@ test('a brace in the query highlights literally and does not look like Orbiter i
   assert.doesNotMatch(count.textContent, /Orbiter not running|isn't running/);
   assert.equal(count.textContent, 'Showing 2 results');
   assert.equal(results.children.length, 2);
+});
+
+test('an import sign-in warning does not block searching saved chats', async () => {
+  storageState.import = {
+    running: false,
+    problems: ['Claude chats: Open claude.ai, sign in, and try again.'],
+  };
+  query.value = 'C++';
+  retry.click();
+  await settle();
+  await settle();
+  assert.equal(count.textContent, 'Showing 2 results');
+  assert.equal(results.children.length, 2);
+  assert.equal(nodes['sign-in'].hidden, false);
+  delete storageState.import;
 });

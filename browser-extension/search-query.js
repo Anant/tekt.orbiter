@@ -23,3 +23,30 @@ export function urlWithoutQuery(href) {
   url.searchParams.delete('q');
   return url;
 }
+
+export const SEARCH_DRAFT_KEY = 'orbiterSearchDraft';
+
+/** Popup handoff seeds a new tab. A reload keeps the per-tab draft, including an unsent prompt. */
+export function seedSearchInput({ pending, draft, fromUrl } = {}) {
+  if (typeof pending === 'string' && pending) return pending;
+  if (typeof draft === 'string' && draft) return draft;
+  if (typeof fromUrl === 'string' && fromUrl) return fromUrl;
+  return '';
+}
+
+export function readSearchDraft(storage) {
+  try {
+    const value = storage?.getItem?.(SEARCH_DRAFT_KEY);
+    return typeof value === 'string' ? value : '';
+  } catch {
+    return '';
+  }
+}
+
+export function writeSearchDraft(storage, raw) {
+  try {
+    storage?.setItem?.(SEARCH_DRAFT_KEY, String(raw ?? ''));
+  } catch {
+    // Private mode can refuse sessionStorage. The field still works for this load.
+  }
+}
