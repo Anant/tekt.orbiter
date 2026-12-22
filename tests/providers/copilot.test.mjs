@@ -477,7 +477,7 @@ test('an in-page Copilot retry reads only the host of that tab', async () => {
   const ask = asker({ [M365_HISTORY]: { body: HISTORY.page } });
   ask.host = 'm365.cloud.microsoft';
   const found = await scanner('copilot-chats').scan(ask, nothing);
-  assert.deepEqual(ask.seen, [M365_HISTORY]);
+  assert.deepEqual(ask.seen.filter(url => !url.endsWith('/c/api/user')), [M365_HISTORY]);
   assert.equal(found[0].url, 'https://m365.cloud.microsoft/chat/conversation/11111111-1111-4111-8111-111111111111');
 });
 

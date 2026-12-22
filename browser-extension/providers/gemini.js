@@ -1,6 +1,6 @@
 // gemini.google.com: gems and chats, through batchexecute.
 
-import { annotate, describe, markIncomplete, markThrottled, newContext, pause, SAFETY_PAGES, slowed, title, toMillis } from './shared.js';
+import { accountKey, annotate, describe, markIncomplete, markThrottled, newContext, pause, SAFETY_PAGES, slowed, stampAccount, title, toMillis } from './shared.js';
 
 /**
  * gemini.google.com lists chats and gems through batchexecute (`MaZiqc`, `CNgdBe`). The ids,
@@ -89,6 +89,7 @@ async function geminiSession(ask, context) {
     at,
     bl: typeof page.bl === 'string' ? page.bl : '',
     sid: typeof page.sid === 'string' ? page.sid : '',
+    gaiaId: accountKey(page.gaiaId) || accountKey(page.S06Grb),
   };
   if (context) context.geminiSession = session;
   return session;
@@ -125,6 +126,10 @@ function geminiGem(row) {
   };
 }
 
+function stampGemini(item, session) {
+  return stampAccount(item, session?.gaiaId);
+}
+
 function geminiListRetired(inner) {
   const state = Array.isArray(inner?.[4]) ? inner[4][0] : null;
   return typeof state === 'number' && state >= 4;
@@ -152,7 +157,7 @@ export async function geminiGems(ask, onProgress, context = newContext()) {
       if (parsed.cursor) cursorLeft = true;
       for (const row of parsed.rows) {
         if (Array.isArray(row) && typeof row[0] === 'string' && !geminiStored('gemini-gem', row[0].trim())) skipped += 1;
-        const item = geminiGem(row);
+        const item = stampGemini(geminiGem(row), session);
         if (!item || seen.has(item.id)) continue;
         seen.add(item.id);
         found.push(item);
@@ -225,7 +230,7 @@ async function geminiChatPages(ask, session, payload, gems, onProgress, found, s
   if (!parsed) throw Error(`could not find a list in that response (it held: ${describe(inner)}).`);
   for (const row of parsed.rows) {
     if (Array.isArray(row) && typeof row[0] === 'string' && row[0].trim() && !geminiChat(row, gems)) skipped.count += 1;
-    const item = geminiChat(row, gems);
+    const item = stampGemini(geminiChat(row, gems), session);
     if (!item || seen.has(item.id)) continue;
     seen.add(item.id);
     found.push(item);

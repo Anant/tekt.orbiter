@@ -1,6 +1,6 @@
 // copilot.microsoft.com: agents and chats.
 
-import { annotate, describe, isIncomplete, isThrottled, markIncomplete, markThrottled, newContext, pause, SAFETY_PAGES, slowed, title, toMillis } from './shared.js';
+import { accountKey, annotate, describe, isIncomplete, isThrottled, markIncomplete, markThrottled, newContext, pause, SAFETY_PAGES, slowed, stampAccount, title, toMillis } from './shared.js';
 
 /**
  * Consumer Copilot used to list conversations at GET `/c/api/conversations`. That host's
@@ -65,6 +65,27 @@ function copilotAgentRef(row) {
   const value = [row?.agentId, row?.gptId, row?.customGptId, row?.characterId, nested?.id, nested?.agentId]
     .find(item => typeof item === 'string' && item.trim());
   return typeof value === 'string' ? value.trim() : '';
+}
+
+/** The signed-in user id. A miss leaves it empty, and a sweep then deletes nothing. */
+async function copilotAccountId(ask, context) {
+  if (typeof context?.copilotAccountId === 'string' && context.copilotAccountId) return context.copilotAccountId;
+  const host = typeof ask?.host === 'string' && ask.host ? ask.host : 'copilot.microsoft.com';
+  let id = '';
+  try {
+    const payload = await ask(`https://${host}/c/api/user`);
+    id = accountKey(payload?.id) || accountKey(payload?.userId) || accountKey(payload?.oid);
+  } catch (failure) {
+    if (slowed(failure)) throw failure;
+  }
+  if (context) context.copilotAccountId = id;
+  return id;
+}
+
+async function stampCopilotList(ask, context, found) {
+  const accountId = await copilotAccountId(ask, context);
+  for (const item of found) stampAccount(item, accountId);
+  return found;
 }
 
 function copilotChat(row, agents, prefix = 'copilot', linkFor = id => `https://copilot.microsoft.com/chats/${id}`) {
@@ -230,7 +251,7 @@ export async function copilotAgents(ask, onProgress, context = newContext()) {
     ));
   }
   context.copilotAgentsIncomplete = result.more || isIncomplete(result.found);
-  return result.found;
+  return stampCopilotList(ask, context, result.found);
 }
 
 const SHELL_SOURCES = [
@@ -515,5 +536,5 @@ export async function copilotChats(ask, onProgress, context = newContext()) {
     markIncomplete(annotate(found, `could not finish the Copilot chat list (${failure.message}), so later chats were not indexed`));
   }
   if (!found.length && failure) throw failure;
-  return found;
+  return stampCopilotList(ask, context, found);
 }

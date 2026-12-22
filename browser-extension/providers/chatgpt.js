@@ -1,13 +1,15 @@
 // chatgpt.com: projects, custom GPTs and chats.
 
-import { annotate, describe, isIncomplete, isThrottleError, markIncomplete, markThrottled, newContext, pages, pause, projectReference, rememberLinks, rowsOf, SAFETY_PAGES, title, toMillis } from './shared.js';
+import { accountKey, annotate, describe, isIncomplete, isThrottleError, markIncomplete, markThrottled, newContext, pages, pause, projectReference, rememberLinks, rowsOf, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
 
 /** ChatGPT's own list endpoints are signed with the token its web app holds for the session. */
-async function chatgptHeaders(ask) {
+async function chatgptSession(ask) {
   const session = await ask('https://chatgpt.com/api/auth/session');
   const token = session?.accessToken;
   if (!token) throw Error('open chatgpt.com, sign in, and try again.');
-  return { Authorization: `Bearer ${token}` };
+  // account.id is the workspace. user.id is the fallback when that field is missing.
+  const accountId = accountKey(session?.account?.id) || accountKey(session?.user?.id);
+  return { headers: { Authorization: `Bearer ${token}` }, accountId };
 }
 
 async function walkChatgptProjectChats(ask, rawProject, headers, mapRow, found, seen, onProgress) {
@@ -45,7 +47,9 @@ async function walkChatgptProjectChats(ask, rawProject, headers, mapRow, found, 
 }
 
 export async function chatgptChats(ask, onProgress, context = newContext()) {
-  const headers = await chatgptHeaders(ask);
+  const session = await chatgptSession(ask);
+  context.chatgptAccountId = session.accountId;
+  const headers = session.headers;
   const signed = (url, extra) => ask(url, { ...headers, ...extra });
   const looseIds = new Set();
   const mapRow = (row, fallbackProject = '') => {
@@ -60,7 +64,7 @@ export async function chatgptChats(ask, onProgress, context = newContext()) {
     else if (botId && context.bots?.has(botId)) project = botId;
     else project = context.links.get(id) ?? fallbackProject;
     if (!project && botId) looseIds.add(id);
-    return {
+    return stampAccount({
       id,
       type: 'chat',
       provider: 'chatgpt',
@@ -68,7 +72,7 @@ export async function chatgptChats(ask, onProgress, context = newContext()) {
       url: `https://chatgpt.com/c/${row.id}`,
       updated: toMillis(row.update_time ?? row.create_time),
       projectId: project,
-    };
+    }, context.chatgptAccountId);
   };
   const found = [];
   const seen = new Set();
@@ -161,6 +165,10 @@ function chatgptProject(row) {
   return item;
 }
 
+function stampChatgpt(item, context) {
+  return stampAccount(item, context?.chatgptAccountId);
+}
+
 /** The mine list nests its rows under `list`. The sidebar puts them on the payload. */
 function gizmoPage(payload) {
   const nested = payload?.list;
@@ -186,7 +194,7 @@ async function walkGizmos(ask, path, headers, found, seen, onProgress, context) 
     const parsed = gizmoPage(payload);
     if (!parsed) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
     for (const row of parsed.rows) {
-      const item = chatgptProject(row);
+      const item = stampChatgpt(chatgptProject(row), context);
       if (!item || seen.has(item.id)) continue;
       seen.add(item.id);
       found.push(item);
@@ -224,7 +232,9 @@ function throttledList(found, failure) {
 export async function chatgptProjects(ask, onProgress, context = newContext()) {
   context.chatgptProjects ??= [];
   context.chatgptProjectsIncomplete = true;
-  const headers = await chatgptHeaders(ask);
+  const session = await chatgptSession(ask);
+  context.chatgptAccountId = session.accountId;
+  const headers = session.headers;
   const seen = new Set();
   const found = [];
   let refusal = null;

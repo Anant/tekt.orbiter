@@ -25,7 +25,7 @@ test('a ChatGPT gizmo cursor is not copied into the import report', async () => 
 test('ChatGPT chats are read with the session token from its own page', async () => {
   const seenHeaders = [];
   const ask = asker({
-    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
+    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok', account: { id: 'acct-chatgpt-a' }, user: { id: 'user-abc', email: 'owner@example.com' } } },
     'https://chatgpt.com/backend-api/conversations': (_url, headers) => {
       seenHeaders.push(headers);
       return { body: { items: [{ id: 'c1', title: 'Cover', update_time: 1760000000 }], total: 1 } };
@@ -34,6 +34,8 @@ test('ChatGPT chats are read with the session token from its own page', async ()
   const found = await scanner('chatgpt-chats').scan(ask, nothing);
   assert.deepEqual(found.map(item => item.url), ['https://chatgpt.com/c/c1']);
   assert.equal(found[0].id, 'chatgpt-c1');
+  assert.equal(found[0].accountId, 'acct-chatgpt-a');
+  assert.equal(JSON.stringify(found).includes('owner@example.com'), false);
   assert.equal(seenHeaders[0].Authorization, 'Bearer tok');
   // Epoch seconds, not milliseconds, are what this endpoint sends.
   assert.equal(found[0].updated, 1760000000000);

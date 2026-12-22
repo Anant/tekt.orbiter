@@ -33,7 +33,7 @@ test('a sweep is sent once, after the batches, naming every id in the list', asy
   assert.equal(calls.slice(0, 3).every(c => c.sweep === undefined), true);
   assert.deepEqual(calls[3], {
     items: [],
-    sweep: { provider: 'claude', type: 'project', ids: ['p0', 'p1', 'p2', 'p3', 'p4'] },
+    sweep: { provider: 'claude', type: 'project', ids: ['p0', 'p1', 'p2', 'p3', 'p4'], accountIds: [] },
   });
   assert.equal(result.removed, 2);
 });
@@ -74,6 +74,17 @@ test('a rejected sweep keeps the totals from the batches already saved', async (
   assert.equal(result.added, 2);
   assert.equal(result.removed, 0);
   assert.match(result.refused, /too much data/);
+});
+
+test('a sweep names the account ids the list carried', async () => {
+  const calls = recorder();
+  const owned = [
+    { id: 'c1', accountId: 'acct-a' },
+    { id: 'c2', accountId: 'acct-a' },
+    { id: 'c3', accountId: 'org-b' },
+  ];
+  await sendInBatches(1, 't', owned, 2, undefined, { provider: 'claude', type: 'chat' });
+  assert.deepEqual(calls.at(-1).sweep.accountIds.sort(), ['acct-a', 'org-b']);
 });
 
 test('renames are totalled across batches', async () => {

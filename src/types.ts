@@ -1,5 +1,5 @@
 import type { ModelSettings, VoiceSettings } from './settings/voice-contract';
-export type Item = { id: string; type: 'chat' | 'project'; title: string; provider: string; url: string; folder: string; note: string; pinned: boolean; updated: number; projectId?: string; tags?: string[] };
+export type Item = { id: string; type: 'chat' | 'project'; title: string; provider: string; url: string; folder: string; note: string; pinned: boolean; updated: number; projectId?: string; tags?: string[]; accountId?: string };
 export type LaunchId = 'claude' | 'chatgpt' | 'grok' | 'gemini' | 'copilot';
 export type PillPlace = 'cursor' | 'center' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 export type ChatSort = 'recent' | 'alpha';

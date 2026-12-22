@@ -1,6 +1,6 @@
 // claude.ai: organizations, projects, Project Coordinators and chats.
 
-import { annotate, describe, isIncomplete, isThrottled, isThrottleError, markIncomplete, markOrgGap, markThrottled, newContext, pages, pause, projectReference, rememberLinks, rowsOf, SAFETY_PAGES, slowed, title, toMillis } from './shared.js';
+import { annotate, describe, isIncomplete, isThrottled, isThrottleError, markIncomplete, markOrgGap, markThrottled, newContext, pages, pause, projectReference, rememberLinks, rowsOf, SAFETY_PAGES, slowed, stampAccount, title, toMillis } from './shared.js';
 
 /** An organization uuid, and nothing a cookie assignment could treat as a second attribute. */
 export function isClaudeOrgId(value) {
@@ -262,7 +262,7 @@ function claudeCoordinator(row) {
   };
 }
 
-function claudeProjectRow(row, context) {
+function claudeProjectRow(row, context, orgUuid) {
   // Archived projects stay in the service rather than cluttering Orbiter.
   if (row?.archived_at || row?.is_archived) return null;
   const raw = coordinatorRawId(row);
@@ -271,7 +271,7 @@ function claudeProjectRow(row, context) {
   if (typeof raw === 'string' && raw.startsWith('chan_') && isCoordinatorRow(row)) {
     const item = claudeCoordinator(row);
     if (item) context?.bots?.add(item.id);
-    return item;
+    return stampAccount(item, orgUuid);
   }
   if (typeof row?.uuid !== 'string' || !row.uuid) return null;
   const id = `claude-project-${row.uuid}`;
@@ -288,7 +288,7 @@ function claudeProjectRow(row, context) {
     item.tags = ['bot'];
     context?.bots?.add(id);
   }
-  return item;
+  return stampAccount(item, orgUuid);
 }
 
 export function claudeChats(ask, onProgress, context = newContext()) {
@@ -300,7 +300,7 @@ export function claudeChats(ask, onProgress, context = newContext()) {
         if (typeof row?.uuid !== 'string') return null;
         const id = `claude-${row.uuid}`;
         const project = claudeProjectId(projectReference(row));
-        return {
+        return stampAccount({
           id,
           type: 'chat',
           provider: 'claude',
@@ -309,7 +309,7 @@ export function claudeChats(ask, onProgress, context = newContext()) {
           updated: toMillis(row.updated_at ?? row.created_at),
           // Orbiter files a chat under the project it already belongs to in the service.
           projectId: project || (context.links.get(id) ?? ''),
-        };
+        }, org.uuid);
       },
       onProgress,
       found,
@@ -383,7 +383,7 @@ export async function claudeProjects(ask, onProgress, context = newContext()) {
       pages(
         askForOrg,
         `https://claude.ai/api/organizations/${org.uuid}/projects`,
-        row => claudeProjectRow(row, context),
+        row => claudeProjectRow(row, context, org.uuid),
         onProgress,
         batch,
         seen,
