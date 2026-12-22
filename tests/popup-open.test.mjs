@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PAINT_BUDGET_MS, bridgeError, grantProvidersLabel, loadingLabel, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, shellFromCache } from '../browser-extension/open.js';
+import { launchList, PAINT_BUDGET_MS, bridgeError, grantProvidersLabel, loadingLabel, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, shellFromCache } from '../browser-extension/open.js';
 
 const cached = {
   token: 'paired',
@@ -309,4 +309,25 @@ test('missingHostOrigins finds ungranted Firefox origins individually and builds
     'Allow access to Gemini, M365 Copilot',
   );
   assert.equal(grantProvidersLabel([]), '');
+});
+
+test('the first paint restores only an explicitly open provider tray', async () => {
+  assert.equal(shellFromCache(cached).trayOpen, false);
+  assert.equal(shellFromCache({ trayOpen: 'false' }).trayOpen, false);
+  let painted;
+  await openPopup({
+    now: () => 0,
+    stored: async keys => ({ trayOpen: keys.includes('trayOpen') }),
+    paint: shell => { painted = shell; },
+    bridge: async () => {},
+  });
+  assert.equal(painted.trayOpen, true);
+});
+
+test('default launch follows enabled apps without changing the registry order', () => {
+  const providers = ['claude', 'chatgpt', 'grok'].map(id => ({ id }));
+  const ids = state => launchList(providers, state).map(app => app.id);
+  assert.deepEqual(ids({ defaultApp: 'grok', apps: { chatgpt: false } }), ['grok', 'claude']);
+  assert.deepEqual(ids({ defaultApp: 'grok', apps: { grok: false } }), ['claude', 'chatgpt']);
+  assert.deepEqual(ids(null), ['claude', 'chatgpt', 'grok']);
 });

@@ -50,6 +50,8 @@ export function upgradeImportStamp(state) {
 
 export function providerMark(id) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'provider-glyph');
+  svg.setAttribute('data-provider', id);
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('width', '12');
   svg.setAttribute('height', '12');

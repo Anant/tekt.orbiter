@@ -439,10 +439,11 @@ pub fn set_consent(conn: &Connection, granted: bool, at: u64) -> Result<VoiceSet
 
 fn selection_uses_vendor(selection: &Selection, vendor: KeyVendor) -> bool {
     matches!(&selection.path, ModelPath::OwnKey { vendor: chosen, .. } if *chosen == vendor)
-        || selection
-            .confirmed_recipient
-            .as_deref()
-            .is_some_and(|id| id.contains(vendor.id()))
+        || selection.confirmed_recipient.as_deref().is_some_and(|id| {
+            id.strip_prefix("key:")
+                .and_then(|s| s.split_once(":"))
+                .is_some_and(|(slot, _)| slot == vendor.id())
+        })
 }
 
 /// Removing a key drops every confirmation that depended on it. The selection itself stays,
@@ -876,6 +877,28 @@ mod tests {
         for id in ["openai/gpt-transcribe:online", "bad id", "openai/whisper-1"] {
             raw["stt"]["openrouter_model"] = json!(id);
             assert!(save_voice(&conn, &raw).is_err());
+        }
+    }
+
+    #[test]
+    fn new_vendor_confirmations_are_scoped_to_exact_keychain_slots() {
+        for (vendor, host) in [
+            (KeyVendor::OpenaiResponses, "api.openai.com"),
+            (KeyVendor::DeepseekChat, "api.deepseek.com"),
+        ] {
+            let id = format!("key:{}:{host}:example", vendor.id());
+            let mut selection = sanitize_selection(Some(&json!({
+                "path":{"kind":"own_key","vendor":vendor.id(),"model":"example"},
+                "billing":"own_api_key","confirmed_recipient":id
+            })));
+            keep_matching_confirmation(&mut selection);
+            let sel = selection.as_mut().unwrap();
+            assert_eq!(sel.confirmed_recipient.as_ref(), Some(&id));
+            assert!(selection_uses_vendor(sel, vendor));
+            assert!(!selection_uses_vendor(sel, KeyVendor::Openai));
+            sel.confirmed_recipient = Some("key:openai:api.openai.com:example".into());
+            keep_matching_confirmation(&mut selection);
+            assert!(selection.unwrap().confirmed_recipient.is_none());
         }
     }
 }
