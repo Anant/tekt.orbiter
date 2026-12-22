@@ -8,8 +8,8 @@ export const CONSENT_DENIED = 'denied';
 
 export const CONSENT_TITLE = 'Allow the microphone?';
 export const CONSENT_BODY =
-  'Orbiter uses the microphone only while you hold to talk, and only after you allow it. Audio and the recognised text stay in memory for that request and are not saved. The operating system may ask next. Screen capture is not part of this.';
-export const CONSENT_ALLOW = 'Allow microphone';
+  'Only clicks or push-to-talk start recording. Audio and text stay in memory for this request. Your OS may ask next. No screen access.';
+export const CONSENT_ALLOW = 'Allow';
 export const CONSENT_DENY = 'Not now';
 
 export const ESC_ESC_WINDOW_MS = 400;
@@ -118,7 +118,7 @@ export const VOICE_COLORS = Object.freeze({
   transcribing: '#A78BFA',
   ready: '#34D399',
   error: '#F87171',
-  denied: '#FBBF24',
+  denied: '#BDD0D1',
   stopped: '#6B7280',
 });
 
@@ -282,7 +282,7 @@ export function voiceView(state, { native = true, consent = CONSENT_GRANTED, hin
     title: phase === 'error' && state?.error ? `${line} (${state.error})` : phase === 'denied' ? DENIED_LINE : hint,
     // The outlined capsule is the mic's alone, and only while it captures.
     micOutlined: capture,
-    // Denied is amber and still: no ring on the pill.
+    // Setup stays neutral: no ring on the pill.
     pillRing: phase !== 'idle' && phase !== 'denied',
     reverb: phase === 'listening',
     breathe: phase === 'listening' && level < BREATHE_BELOW,

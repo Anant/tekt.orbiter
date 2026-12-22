@@ -1,25 +1,12 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
-import { type DriveEntry, updateLog } from './live-events';
+import type { DriveEntry } from './live-events';
 
-export function DriveLog() {
-  const [log, setLog] = useState<DriveEntry[]>([]);
+export function DriveLog({ log }: { log: DriveEntry[] }) {
   const entry = log.at(-1);
   const [failed, setFailed] = useState<number | null>(null);
   useEffect(() => {
-    const subscription = listen<DriveEntry>('drive:action', ({ payload }) => {
-      setLog(previous => updateLog(previous, payload));
-    });
-    return () => { void subscription.then(remove => remove()); };
-  }, []);
-
-  useEffect(() => {
     if (!entry) return;
-    if (entry.phase === 'done' || entry.phase === 'stopped') {
-      const timer = window.setTimeout(() => setLog([]), 3000);
-      return () => window.clearTimeout(timer);
-    }
     if (entry.phase !== 'pending' || !entry.countdown_ms) return;
     const { id } = entry;
     const cancelHidden = () => {
@@ -44,10 +31,9 @@ export function DriveLog() {
   const pending = entry.phase === 'pending';
   const active = pending || entry.phase === 'executing' || entry.phase === 'planning';
   return <section className="voice-consent drive-log" aria-label="Drive action log">
-    <h2>Drive · Action log</h2>
     <div role="log">
       <p>{entry.description}</p>
-      <strong>{entry.phase}</strong>
+      <strong>{entry.total ? `Step ${entry.step} of ${entry.total} · ` : ''}{entry.phase}</strong>
     </div>
     {pending && entry.countdown_ms && <div key={entry.id} className="drive-countdown" style={{ animationDuration: entry.countdown_ms + 'ms' }}/>}
     {active && <div className="voice-consent-actions">
