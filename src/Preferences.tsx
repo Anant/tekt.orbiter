@@ -1,8 +1,12 @@
+import Wizard from './settings/Wizard';
+import {scale,setScale} from './settings/scale';
+import {pushToTalk,usePreview,type PushToTalkView} from './settings/voice-preview';
+import Dropdown from './settings/Dropdown';
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ShieldCheck } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
-import { ago, assistantFromReport, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, sectionTitle as title, setupSection, indexLine, lastSyncLine, otherClientGuidance, pairingLine, readDismissed, rememberDismissal, RESTORE_WARNING, restoreConfirm, resyncNotice, settingsTabKey, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeClipboard, writeDismissed } from './preference-groups.mjs';
+import { ago, connectedBrowserName, assistantFromReport, controlEnabled, copiedValue, countIndex, indexLine, lastSyncLine, otherClientGuidance, pairingLine, RESTORE_WARNING, restoreConfirm, resyncNotice, shownPairOrigin, writeClipboard } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, releaseChannel, releaseChannelLabel, updateChannel } from './updates.mjs';
 import { EXTENSION_INSTALL_HINT, fallbackDownloads, resolveExtensionDownloads } from './extension-downloads.mjs';
 import { ABOUT_LINES, BUILD_FRESH_NOTE, MODEL_WEIGHTS_NOTE, THIRD_PARTY_CREDITS } from './third-party.mjs';
@@ -11,39 +15,27 @@ import { PILL_PLACES, pillPlace } from './placement.mjs';
 import { defaultBrowserOptions, keptProviderBrowsers, providerBrowserOptions, resolveDefaultBrowser, selectedDefaultBrowser, selectedProviderBrowser } from './default-browser.mjs';
 import ProviderMark from './provider-mark';
 import VoiceSection from './settings/VoiceSection';
-import ModelsSection from './settings/ModelsSection';
-import { noteVoiceModels } from './settings/voice-preview';
+import ModelsSection, {ModelPickers} from './settings/ModelsSection';
+
 import type { Item, LaunchId, PillPlace, Settings } from './types';
 
 type Paired = { origin: string; label: string; kind?: string; paired_at: number; last_seen?: number };
 type ServiceInfo = { port: number; pairing_seconds: number; paired: Paired[] } | null;
 type Caps = { shortcut_label: string; shortcut: boolean; move_shortcut?: boolean; move_shortcut_label?: string } | null;
-type PushToTalkView = { enabled: boolean; chord: string; mode: 'hold' | 'toggle'; effective_mode: 'hold' | 'toggle'; supports_release: boolean; registered: boolean; available: boolean };
 const MOVE_SHORTCUT = { mac: 'Cmd + Option + Shift + M', other: 'Ctrl + Alt + Shift + M' };
 type IndexStatus = { chats: number; projects: number; last_import: number | null };
 type ClaudeReport = { status: string; changed: boolean; path: string; backup?: string | null; message: string };
 const APP_NAMES: Record<LaunchId, string> = { claude: 'Claude', chatgpt: 'ChatGPT', grok: 'Grok', gemini: 'Gemini', copilot: 'Copilot' };
 type SettingsFocus = { tab?: string; section: string; nonce: number } | null;
 
-// The parent retains the last deep link across panel remounts.
-const handledLinks = new WeakSet<NonNullable<SettingsFocus>>();
-
-// Preferences unmounts when the panel closes. Route the shortcut through the
-// companion's existing buttons so opening also resets project and filter state.
-function settingsShortcut(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.repeat || event.key !== ',' ||
-      !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey ||
-      document.querySelector('[role="dialog"], [role="menu"]')) return;
-  event.preventDefault();
-  const open = () => document.querySelector<HTMLButtonElement>('.panel-footer button')?.click();
-  if (document.querySelector('.panel-footer')) open();
-  else {
-    document.querySelector<HTMLButtonElement>('.pill button[aria-label="Find"]')?.click();
-    requestAnimationFrame(open);
-  }
-}
-
-if (typeof window !== 'undefined') window.addEventListener('keydown', settingsShortcut);
+const pages = [
+  {name:'Setup Wizard', sections:[]},
+  {name:'AI & Voice', sections:['voice','ai-models','shortcuts']},
+  {name:'Providers & Sync', sections:['providers','sync','behavior']},
+  {name:'Browser & MCP', sections:['pairing','connection']},
+  {name:'Pill & Robot', sections:['appearance']},
+  {name:'Updates', sections:['advanced']},
+];
 
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
@@ -98,8 +90,16 @@ export default function Preferences({
   const [reading, setReading] = useState(false);
   const [assistant, setAssistant] = useState('unchecked');
   const [repairing, setRepairing] = useState(false);
-  const [dismissed, setDismissed] = useState(() => { try { return readDismissed(localStorage); } catch { return ''; } });
-  const [revealed, setRevealed] = useState(false);
+  const [page,setPage] = useState(()=>typeof localStorage !== 'undefined' && localStorage.getItem('orbiter.wizard.done') ? 1 : 0);
+  const [step,setStep] = useState(0);
+  const [zoom,setZoom] = useState(()=>typeof localStorage === 'undefined'?100:scale());
+  usePreview();
+  const browser = page===3 || (page===0 && step===3);
+  useEffect(()=>{
+    const change=()=>setZoom(scale());
+    window.addEventListener('orbiter-scale',change);
+    return ()=>window.removeEventListener('orbiter-scale',change);
+  },[]);
   const [liveIndex, setLiveIndex] = useState<IndexStatus | null>(null);
   const [restoreArmed, setRestoreArmed] = useState(false);
   const restoreRef = useRef<HTMLButtonElement>(null);
@@ -111,14 +111,15 @@ export default function Preferences({
   noticeRef.current = onNotice;
   refreshRef.current = onRefresh;
   const channel = releaseChannel(settings.updateChannel, version);
-  useEffect(() => { noteVoiceModels(settings.models); }, [settings.models]);
+
   const [downloads, setDownloads] = useState(() => fallbackDownloads(channel));
   useEffect(() => {
     let stop = false;
+    if(!browser)return;
     setDownloads(fallbackDownloads(channel));
     void resolveExtensionDownloads(channel).then(next => { if (!stop) setDownloads(next); });
     return () => { stop = true; };
-  }, [channel]);
+  }, [channel,browser]);
   useEffect(() => {
     const which = restoreFocus.current;
     if (!which) return;
@@ -128,61 +129,35 @@ export default function Preferences({
   const state = { native, ready, service: !!service, paired: !!service?.paired.length };
   const enabled = (id: string) => controlEnabled(id, state);
   const counted = liveIndex ?? index ?? countIndex(items);
-  const steps = setupSteps({ native, service: !!service, paired: service?.paired ?? [], chats: counted.chats, projects: counted.projects, assistant, pairingOpen: pairing > 0 });
-  const [selection, select] = useState<{ tab: string; section: string } | null>(null);
-  // Follow late service/index readings until the user chooses a destination.
-  const { tab: tabId, section: sectionId } = selection ?? defaultSettingsFocus(steps);
   useEffect(() => {
-    document.querySelector<HTMLButtonElement>('.settings-tabs [aria-selected="true"]')?.focus({ preventScroll: true });
     const timer = window.setInterval(() => setNow(Date.now()), 30000);
     return () => window.clearInterval(timer);
   }, []);
   useEffect(() => {
-    if (!focus?.nonce || handledLinks.has(focus)) return;
-    const place = focusSettings(focus);
-    if (!place) return;
-    select(place);
-    const frame = requestAnimationFrame(() => {
-      handledLinks.add(focus);
-      document.getElementById(`settings-${place.section}`)?.focus();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [focus]);
-  const showChecklist = checklistVisible(dismissed, steps, revealed);
-  const openKey = checklistKey(steps);
-  useEffect(() => {
-    const next = settledDismissal(dismissed, steps);
-    if (next === dismissed) return;
-    try { rememberDismissal(localStorage, next); } catch { /* the state below still moves */ }
-    setDismissed(next);
-  }, [dismissed, openKey, assistant]);
+    if (!focus?.nonce) return;
+    const target=pages.findIndex(item=>item.sections.includes(focus.section));
+    if(target>=0)setPage(target);
+  }, [focus?.nonce]);
   useEffect(() => {
     if (index) setLiveIndex(index);
   }, [index]);
   useEffect(() => {
-    if (!native) return;
+    if (!native || page!==2) return;
     let stop = false;
     const timer = window.setInterval(() => {
       void invoke<IndexStatus>('index_status').then(status => { if (!stop && status) setLiveIndex(status); }).catch(() => {});
     }, 2000);
     return () => { stop = true; window.clearInterval(timer); };
-  }, [native]);
+  }, [native,page]);
+  useEffect(()=>{
+    if (!pushToTalk) return;
+    setPtt(pushToTalk);
+    setPttChord(pushToTalk.chord);
+    setPttMode(pushToTalk.mode);
+    setPttEnabled(pushToTalk.enabled);
+  },[pushToTalk?.chord,pushToTalk?.mode,pushToTalk?.enabled,pushToTalk?.registered]);
   useEffect(() => {
-    if (!native) return;
-    let stop = false;
-    void invoke<PushToTalkView>('push_to_talk_settings').then(view => {
-      if (stop || !view) return;
-      setPtt(view);
-      setPttChord(view.chord);
-      setPttMode(view.mode);
-      setPttEnabled(view.enabled === true);
-    }).catch(error => {
-      if (!stop) setPttError(error instanceof Error ? error.message : String(error));
-    });
-    return () => { stop = true; };
-  }, [native]);
-  useEffect(() => {
-    if (!native) return;
+    if (!native || page!==3) return;
     const seq = ++checkSeq.current;
     let stop = false;
     void invoke<ClaudeReport>('check_claude_desktop').then(report => {
@@ -193,8 +168,8 @@ export default function Preferences({
       noticeRef.current(`Could not check Claude Desktop: ${error instanceof Error ? error.message : String(error)}`);
     });
     return () => { stop = true; };
-  }, [native]);
-  const waitingForPair = native && !!service && service.paired.length === 0 && showChecklist;
+  }, [native,page]);
+  const waitingForPair = native && !!service && service.paired.length === 0 && browser;
   useEffect(() => {
     if (!waitingForPair) return;
     const pull = () => { void Promise.resolve(refreshRef.current()).catch(() => {}); };
@@ -204,7 +179,6 @@ export default function Preferences({
   }, [waitingForPair]);
   const browserOptions = defaultBrowserOptions({ paired: service?.paired ?? [], installed, selected: settings.defaultBrowser });
   const browserPlan = resolveDefaultBrowser(settings.defaultBrowser, { paired: service?.paired ?? [], installed, installedKnown });
-  const tab = settingsTabs.find(item => item.id === tabId) ?? settingsTabs[0];
   const copy = async (action: 'copy-url' | 'copy-connection') => {
     const named = action === 'copy-url' ? 'MCP URL' : 'connection JSON';
     try {
@@ -255,19 +229,6 @@ export default function Preferences({
             : checkedAt
               ? `Checked ${ago(checkedAt, now)}. This is the current build.`
               : '';
-  const openTab = (id: string) => {
-    const next = settingsTabs.find(item => item.id === id);
-    if (!next) return;
-    const repair = state.paired && (assistant === 'stale' || assistant === 'malformed');
-    select({ tab: id, section: id === 'connect' && repair ? 'connection' : next.initial });
-  };
-  const toggleSection = (id: string) => select({ tab: tabId, section: sectionId === id ? '' : id });
-  const dismissChecklist = () => {
-    try { setDismissed(writeDismissed(localStorage, steps)); }
-    catch { setDismissed(checklistKey(steps)); }
-    setRevealed(false);
-    document.getElementById(`settings-tab-${tab.id}`)?.focus();
-  };
   const repairClaude = () => {
     if (repairing) return;
     const seq = ++checkSeq.current;
@@ -297,7 +258,7 @@ export default function Preferences({
   </>;
   const sectionBody = (id: string) => {
     if (id === 'pairing') return <>
-      <p className="pref-status">{setupLine(steps)}</p>
+
       <p className="pref-status" aria-live={pairing > 0 ? 'off' : 'polite'}>{pairingStatus}</p>
       <div className="setting extension-downloads"><span><strong>Download Orbiter Link</strong><small>{EXTENSION_INSTALL_HINT}</small></span><div className="pref-actions">
         <button type="button" className="outline-button" title={downloads.chrome.name || 'Releases page'} onClick={() => onOpen(downloads.chrome.url)}>Chrome / Edge (.zip)</button>
@@ -307,10 +268,6 @@ export default function Preferences({
       <div className="pref-actions">
         <button type="button" className="outline-button" disabled={!enabled('install-link')} onClick={openInstall}>Open steps</button>
         {pairControl}
-        {!showChecklist && <button type="button" className="outline-button" onClick={() => {
-          setRevealed(true);
-          requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.setup-strip button')?.focus());
-        }}>Show checklist</button>}
       </div>
       <p className="pref-note">Forget pairing takes a new token. Browsers have to pair again, and a copied MCP connection has to be copied again.</p>
       {extensionNotice && <p className="pref-note">{extensionNotice.startsWith('unknown/invalid') ? `Orbiter Link version is ${extensionNotice}. The update feed's extensionVersion could not be read.` : `Orbiter Link ${extensionNotice} is on this release. Load the new zip or xpi. Orbiter does not install it for you.`}</p>}
@@ -321,14 +278,14 @@ export default function Preferences({
       <p className="pref-status">{service ? 'MCP on this computer' : 'No MCP URL yet'}</p>
       {service && <p className="pref-url">{mcpUrl(service.port)}</p>}
       <p className="pref-note">{service ? 'The URL has no pairing token. Copy connection JSON includes the token. Paste that into a client on this computer, not into a chat or a file you sync. Orbiter does not write a config for ChatGPT, Cursor, Grok, Grok Bot, or Claude Code.' : 'The companion service is not running, so there is no URL yet.'}</p>
-      <details><summary>Other clients</summary><OtherClients /></details>
+      <p className="pref-status">Claude Desktop · {assistant}</p><OtherClients />
       <div className="pref-actions">
         {copyControls}
         {repairControl}
       </div>
       <p className="pref-note">Check and repair reads the Claude Desktop config. It copies that file to a timestamped backup before it changes anything. A file that is not JSON is left unchanged. Restart Claude Desktop after a repair. The pairing token is not written into that config.</p>
     </>;
-    if (id === 'ai-models') return <ModelsSection />;
+    if (id === 'ai-models') return <ModelsSection withPickers={false}/>;
     if (id === 'providers') return <>
       <p className="pref-note">Turn a provider on or off. One stays on. One can be the default for a new chat.</p>
       {(LAUNCH_IDS as readonly LaunchId[]).map(appId => {
@@ -370,19 +327,24 @@ export default function Preferences({
       {restoreArmed && <p id="restore-warning" className="pref-note" role="status">{RESTORE_WARNING}</p>}
     </>;
     if (id === 'appearance') return <>
+      <label className="choice-row"><span>UI Scale</span><Dropdown aria-label="UI Scale" value={String(zoom)} onChange={e=>setScale(Number(e.target.value))}>
+        {[100,115,125].map(n=><option key={n} value={String(n)}>{n}%</option>)}
+      </Dropdown></label>
       <div className="settings-note"><ShieldCheck size={20} /><p>Orbiter opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
       <div className="setting"><span><strong>3D robot</strong><small>The animated robot. Off leaves a flat mark and never loads the 3D renderer.</small></span><button type="button" role="switch" aria-checked={settings.robot} aria-label="3D robot" disabled={!enabled('robot')} className={`toggle ${settings.robot ? 'on' : ''}`} onClick={() => onToggle('robot')}><span /></button></div>
       <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
       <div className="shortcut-row"><span>{native ? 'Move the pill' : 'Move the pill in the desktop app'}</span><kbd>{native ? (caps?.move_shortcut === false ? 'Unavailable here' : caps?.move_shortcut_label || (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)) : (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)}</kbd></div>
-      <label className="pill-place"><span>Where that shortcut puts it</span><select aria-label="Where the move shortcut puts the pill" value={pillPlace(settings.pillPlace)} disabled={!enabled('pill-place')} onChange={event => onPlace(pillPlace(event.target.value) as PillPlace)}>{PILL_PLACES.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}</select></label>
+      <label className="pill-place"><span>Where that shortcut puts it</span><Dropdown aria-label="Where the move shortcut puts the pill" value={pillPlace(settings.pillPlace)} disabled={!enabled('pill-place')} onChange={event => onPlace(pillPlace(event.target.value) as PillPlace)}>{PILL_PLACES.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}</Dropdown></label>
     </>;
     if (id === 'voice') return <>
-      <VoiceSection />
+      <VoiceSection><ModelPickers/></VoiceSection>
+    </>;
+    if (id === 'shortcuts') return <>
       <div className="setting"><span><strong>Microphone</strong><small>{settings.microphoneConsent === 'granted' ? 'On. Hold to talk opens the microphone. Esc twice stops listening. A red indicator shows while the mic is open.' : 'Off. Orbiter does not open the microphone until you allow it. Screen capture is not requested.'}</small></span><button type="button" role="switch" aria-checked={settings.microphoneConsent === 'granted'} aria-label="Microphone" disabled={!ready} className={`toggle ${settings.microphoneConsent === 'granted' ? 'on' : ''}`} onClick={() => onMicrophone(settings.microphoneConsent !== 'granted')}><span /></button></div>
       <p className="pref-note">Esc Esc stops listening and dictation. A single Esc still reaches the app you are using. Stop never waits on speech recognition or a model.</p>
       <div className="setting"><span><strong>Push to talk</strong><small>{pttEnabled ? 'On. The chord is reserved while Orbiter is open. Turn this off to release it.' : 'Off. Orbiter does not reserve a global chord until you turn this on.'}</small></span><button type="button" role="switch" aria-checked={pttEnabled} aria-label="Push to talk" disabled={!enabled('push-to-talk')} className={`toggle ${pttEnabled ? 'on' : ''}`} onClick={() => { const next = !pttEnabled; setPttError(''); void invoke<PushToTalkView>('set_push_to_talk_settings', { chord: pttChord, mode: pttMode, enabled: next }).then(view => { setPtt(view); setPttChord(view.chord); setPttMode(view.mode); setPttEnabled(view.enabled === true); onNotice(view.enabled ? 'Push to talk is on.' : 'Push to talk is off.'); }).catch(error => { const message = error instanceof Error ? error.message : String(error); setPttError(message); onNotice(message); }); }}><span /></button></div>
       <label className="choice-row"><span>Push-to-talk chord</span><input aria-label="Push-to-talk chord" value={pttChord} disabled={!enabled('push-to-talk')} onChange={event => setPttChord(event.target.value)} /></label>
-      <label className="choice-row"><span>Talk mode</span><select aria-label="Push-to-talk mode" value={pttMode} disabled={!enabled('push-to-talk')} onChange={event => setPttMode(event.target.value === 'toggle' ? 'toggle' : 'hold')}><option value="hold">Hold to talk, release to send</option><option value="toggle">Press to start, press to stop</option></select></label>
+      <label className="choice-row"><span>Talk mode</span><Dropdown aria-label="Push-to-talk mode" value={pttMode} disabled={!enabled('push-to-talk')} onChange={event => setPttMode(event.target.value === 'toggle' ? 'toggle' : 'hold')}><option value="hold">Hold to talk, release to send</option><option value="toggle">Press to start, press to stop</option></Dropdown></label>
       <div className="pref-actions"><button type="button" className="outline-button" disabled={!enabled('push-to-talk')} onClick={() => { setPttError(''); void invoke<PushToTalkView>('set_push_to_talk_settings', { chord: pttChord, mode: pttMode, enabled: pttEnabled }).then(view => { setPtt(view); setPttChord(view.chord); setPttMode(view.mode); setPttEnabled(view.enabled === true); onNotice('Push-to-talk settings saved.'); }).catch(error => { const message = error instanceof Error ? error.message : String(error); setPttError(message); onNotice(message); }); }}>Save push to talk</button></div>
       {pttError && <p className="pref-status" role="alert">{pttError}</p>}
       {ptt && !ptt.available && <p className="pref-status">The Windows push-to-talk adapter is the one built so far. This computer keeps the saved chord for when its adapter lands.</p>}
@@ -391,7 +353,7 @@ export default function Preferences({
       <p className="pref-note" style={{ marginBottom: 'var(--space-4)' }}>The push-to-talk chord cannot be the summon chord, the move chord, or an in-window search chord. Escape is refused because a global Escape would be taken from every other application.</p>
     </>;
     if (id === 'behavior') return <>
-      <label className="choice-row"><span>Default browser</span><select aria-label="Default browser" value={selectedDefaultBrowser(settings.defaultBrowser, browserOptions)} disabled={!enabled('default-browser')} onChange={event => onBrowser(event.target.value)}>{browserOptions.map(option => <option key={option.id || 'system'} value={option.id}>{option.label}</option>)}</select></label>
+      <label className="choice-row"><span>Default browser</span><Dropdown aria-label="Default browser" value={selectedDefaultBrowser(settings.defaultBrowser, browserOptions)} disabled={!enabled('default-browser')} onChange={event => onBrowser(event.target.value)}>{browserOptions.map(option => <option key={option.id || 'system'} value={option.id}>{option.label}</option>)}</Dropdown></label>
       {browserPlan.status && <p className="pref-status" aria-live="polite">{browserPlan.status}</p>}
       <p className="pref-note">Web chats and links open in this browser. System default is the browser this computer already uses. Provider browser is the override: per provider, then this choice, then the system default.</p>
       {providers.map(provider => {
@@ -401,7 +363,7 @@ export default function Preferences({
         const value = selectedProviderBrowser(stored, options);
         const plan = stored === undefined ? null : resolveDefaultBrowser(stored, { paired: service?.paired ?? [], installed, installedKnown });
         return <div key={provider.id}>
-          <label className="choice-row"><span>{provider.name}</span><select aria-label={`Default browser for ${provider.name}`} value={value} disabled={!enabled('provider-browser')} onChange={event => onProviderBrowser(provider.id, event.target.value)}>{options.map(option => <option key={option.id || 'system'} value={option.id}>{option.label}</option>)}</select></label>
+          <label className="choice-row"><span>{provider.name}</span><Dropdown aria-label={`Default browser for ${provider.name}`} value={value} disabled={!enabled('provider-browser')} onChange={event => onProviderBrowser(provider.id, event.target.value)}>{options.map(option => <option key={option.id || 'system'} value={option.id}>{option.label}</option>)}</Dropdown></label>
           {plan?.status && plan.status !== browserPlan.status && <p className="pref-status" aria-live="polite">{plan.status}</p>}
         </div>;
       })}
@@ -411,7 +373,7 @@ export default function Preferences({
     return <>
       <p className="pref-status">Orbiter {version}</p>
       <p className="pref-status">Channel: {channelLabel(updateChannel(version))}</p>
-      <label className="choice-row"><span>Release channel</span><select aria-label="Release channel" value={releaseChannel(settings.updateChannel, version)} disabled={!enabled('release-channel')} onChange={event => onReleaseChannel(event.target.value === 'dev' ? 'dev' : 'stable')}><option value="stable">{releaseChannelLabel('stable')}</option><option value="dev">{releaseChannelLabel('dev')}</option></select></label>
+      <label className="choice-row"><span>Release channel</span><Dropdown aria-label="Release channel" value={releaseChannel(settings.updateChannel, version)} disabled={!enabled('release-channel')} onChange={event => onReleaseChannel(event.target.value === 'dev' ? 'dev' : 'stable')}><option value="stable">{releaseChannelLabel('stable')}</option><option value="dev">{releaseChannelLabel('dev')}</option></Dropdown></label>
       <p className="pref-note">Stable reads the tagged-release feed. Dev reads the rolling prerelease from every merge to dev. Install and restart updates in place. The NSIS installer is what Windows updates; MSI does not.</p>
       <p className="pref-status">Orbiter Link {BUNDLED_EXTENSION_VERSION} is bundled with this app.</p>
       {checkStatus && <p className="pref-status" aria-live="polite">{checkStatus}</p>}
@@ -427,65 +389,22 @@ export default function Preferences({
       </ul>
     </>;
   };
-  const synced = ago(Number(counted.last_import), now);
-  const badges: Record<string, string> = {
-    sync: indexError ? 'Failed' : synced ? `Synced ${synced}` : 'Never',
-    providers: `${(LAUNCH_IDS as readonly LaunchId[]).filter(id => settings.apps[id]).length} on`,
-    appearance: settings.robot ? 'Robot on' : 'Robot off',
-    voice: settings.microphoneConsent !== 'granted' ? 'Off' : ptt?.registered ? `On · PTT ${ptt.chord}` : 'On',
-    behavior: browserOptions.find(option => option.id === settings.defaultBrowser)?.label || 'System default',
-    advanced: availableUpdate ? 'Update ready' : updateError || checkNote ? 'Check failed' : checkedAt ? `Up to date · ${releaseChannelLabel(channel)}` : releaseChannelLabel(channel),
-    pairing: service?.paired.length ? `Paired · ${connectedBrowserName(service.paired[0])}` : service ? 'Not paired' : 'Unavailable',
-    connection: assistant === 'unchecked' ? 'Optional' : setupMark(steps[3]).replace(/\.$/, ''),
-    'ai-models': 'Unavailable',
-  };
-  const jump = (id: string) => {
-    const place = focusSettings(setupSection(id));
-    if (!place) return;
-    select(place);
-    requestAnimationFrame(() => document.getElementById(`settings-${place.section}`)?.focus());
-  };
+  function go(next:number) {
+    if(next<4) {setStep(next);return;}
+    localStorage.setItem('orbiter.wizard.done','true');
+    setPage(1);
+    setStep(0);
+  }
   return <div className="preferences">
-    <h2>Settings / Preferences</h2>
-    {showChecklist && <div className="setup-strip" aria-label="First-run checklist" role="group">
-      <div><strong aria-live="polite">Setup: {steps.filter(step => step.done).length} of {steps.length} done</strong>
-        <button type="button" aria-label="Dismiss checklist" onClick={dismissChecklist}>Dismiss</button>
-      </div>
-      <div>{steps.map(step => <button key={step.id} type="button" title={step.detail}
-        aria-label={`${step.label}. ${setupMark(step)} ${step.detail}`} data-done={step.done === true}
-        onClick={() => jump(step.id)}>{step.done && '✓ '}{step.id === 'assistant' ? 'Assistant' : step.id}</button>)}</div>
-    </div>}
-    <div className="settings-tabs" role="tablist" aria-label="Settings" onKeyDown={event => {
-      const next = settingsTabKey(tab.id, event.key, settingsTabs.map(item => item.id));
-      if (!next) return;
-      event.preventDefault();
-      openTab(next);
-      document.getElementById(`settings-tab-${next}`)?.focus();
-    }}>
-      {settingsTabs.map(item => <button key={item.id} type="button" role="tab" id={`settings-tab-${item.id}`} aria-selected={tab.id === item.id} aria-controls={`settings-panel-${item.id}`} tabIndex={tab.id === item.id ? 0 : -1} onClick={() => openTab(item.id)}>{item.title}{item.id === 'connect' && service && !state.paired && <span className="pair-warning" role="img" aria-label="Browser not paired" />}</button>)}
-    </div>
-    <div role="tabpanel" id={`settings-panel-${tab.id}`} aria-labelledby={`settings-tab-${tab.id}`}>
-      {tab.sections.map(id => {
-        const open = sectionId === id;
-        return <section className={`settings-section${open ? ' open' : ''}`} key={id} aria-labelledby={`settings-${id}`}>
-          <h3>
-            <button type="button" className="section-toggle" id={`settings-${id}`} aria-expanded={open} aria-controls={`settings-body-${id}`} onClick={() => toggleSection(id)}
-              onKeyDown={event => {
-                if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-                const next = settingsTabKey(id, event.key, tab.sections);
-                if (!next) return;
-                event.preventDefault();
-                document.getElementById(`settings-${next}`)?.focus();
-              }}>
-              <span>{title(id)}</span>
-              {!open && <span className="settings-badge">{badges[id]}</span>}
-              <ChevronDown size={14} />
-            </button>
-          </h3>
-          {open && <div className="section-body" id={`settings-body-${id}`}>{sectionBody(id)}</div>}
-        </section>;
-      })}
-    </div>
+    <nav aria-label="Settings">
+      {pages.map(({name},i)=><button key={name} type="button" aria-current={i===page?'page':undefined}
+        onClick={()=>setPage(i)}>{name}{i===0 && <small>{step+1} of 4</small>}</button>)}
+    </nav>
+    <main key={page}>
+      <h2>{page===0?'Welcome to Orbiter':pages[page].name}</h2>
+      {page===0?<Wizard step={step} go={go} pairing={sectionBody('pairing')}/>:
+        pages[page].sections.map(id=><section key={id} id={'settings-'+id}>{sectionBody(id)}</section>)}
+    </main>
   </div>;
 }
 

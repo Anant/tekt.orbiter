@@ -19,6 +19,8 @@ mod renames;
 mod screen;
 mod service;
 mod session;
+mod settings_snapshot;
+mod settings_window;
 mod source_browser;
 mod store;
 mod stt;
@@ -257,6 +259,7 @@ fn set_push_to_talk_settings(
         mode,
     };
     apply_push_to_talk(&app, &current, &next, true)?;
+    settings_snapshot::refresh(&app);
     push_to_talk_settings(app.state(), app.state(), app.state())
 }
 
@@ -480,6 +483,12 @@ fn unpair_browsers(
 /// The install page is the one loopback address the window may open. Everything else stays
 /// on an official provider host, so a command cannot be pointed at an arbitrary local port.
 fn openable_url(url: &str) -> Result<String, String> {
+    if matches!(
+        url,
+        "https://openrouter.ai/keys" | "https://platform.openai.com/api-keys"
+    ) {
+        return Ok(url.into());
+    }
     if let Some(page) = service::install_page_url(url) {
         Ok(page)
     } else {
@@ -714,8 +723,11 @@ fn reveal(app: &tauri::AppHandle) {
     }
 }
 
-/// Opens the companion straight onto one of its panels, for the tray menu.
 fn show_view(app: &tauri::AppHandle, view: &str) {
+    if view == "settings" {
+        settings_window::open(app);
+        return;
+    }
     if let Some(window) = show_window(app) {
         set_summon_open_all(app, false);
         let _ = window.emit("open-view", view);
@@ -1090,6 +1102,15 @@ fn desktop() {
                 .build(),
         )
         .on_window_event(|window, event| {
+            if window.label() == "settings" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    settings_window::remember(window);
+                    let _ = window.hide();
+                    let _ = window.emit("settings-hidden", ());
+                }
+                return;
+            }
             // A blur is not a panel change; the webview reports those. Clearing here
             // keeps an unfocused press on the hide path instead of leaving All set.
             if let tauri::WindowEvent::Focused(false) = event {
@@ -1207,6 +1228,8 @@ fn desktop() {
             if tray_built && !host_available {
                 schedule_tray_host_recheck(app.handle().clone());
             }
+            settings_snapshot::warm(app.handle());
+            settings_window::setup(app.handle(),data_path.join("settings-window.json"));
             // An alpha.3 install recorded the old program path. A rename of that folder
             // would otherwise leave Claude Desktop starting a file that is no longer there.
             if let Err(error) = claude_desktop::retarget_retired_install() {
@@ -1214,7 +1237,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send])
+        .invoke_handler(tauri::generate_handler![settings_window::show_settings, settings_snapshot::settings_snapshot, capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, start_pairing, stop_pairing, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

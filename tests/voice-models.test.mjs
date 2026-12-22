@@ -11,15 +11,16 @@ const server = await createServer({
 after(() => server.close());
 const load = name => server.ssrLoadModule('/src/settings/' + name);
 const { default: Voice } = await load('VoiceSection.tsx');
-const { default: Models, submitKey } = await load('ModelsSection.tsx');
+const { default: Models, KeyRow, submitKey } = await load('ModelsSection.tsx');
 const { preview, choices, allowsGuide } = await load('voice-preview.ts');
 const render = component => renderToStaticMarkup(createElement(component));
 const voice = () => render(Voice);
+const keyRow = vendor => renderToStaticMarkup(createElement(KeyRow,{vendor}));
 const models = () => render(Models);
 
 test('six rows, explicit consent, persistent grant across toggles and revoke', async () => {
   const html = voice();
-  assert.equal(html.match(/class="setting"/g).length, 6);
+  assert.equal(html.match(/class="setting[ "]/g).length, 6);
   assert.match(html, /<dialog.*Allow the microphone\?.*Cancel.*Allow microphone/);
   assert.doesNotMatch(html, /Consent given/);
   await preview.save({ enabled: true });
@@ -64,9 +65,9 @@ test('off defaults, explicit downloads, cancellation and removal never switch en
 });
 
 test('Guide requires confirmation and excludes even CLI entries marked vision capable', async () => {
-  const [intent, guide] = [...models().matchAll(/<select.*?<\/select>/g)].map(match => match[0]);
-  assert.match(intent, /selected="">Off \/ keywords only.*Signed-in CLI.*Local.*my key/);
-  assert.match(guide, /selected="">Off</);
+  const [intent, guide] = models().split('role="combobox"').slice(1).map(text=>text.split('</label>')[0]);
+  assert.match(intent, /Off \/ keywords only.*Signed-in CLI.*Local.*my key/);
+  assert.match(guide, /Guide &amp; Drive Model.*Off</);
   assert.doesNotMatch(guide, /CLI/);
   assert.equal(allowsGuide({ ...choices[0], vision: true }), false);
   assert.equal(allowsGuide({ ...choices[1], vision: false }), false);
@@ -88,7 +89,8 @@ test('write-only keys clear synchronously, test fails closed without a key', asy
   await preview.select('intent', choice);
   assert.match(models(), /Test \(sends one short request\)/);
   assert.match(preview.model_test('intent'), /Failed/);
-  assert.equal(models().match(/type="password"/g).length, 5);
+  assert.doesNotMatch(models(), /type="password"/);
+  assert.match(keyRow('openai'), /type="password"/);
   assert.equal(models().match(/Not set/g).length, 5);
   for (const value of ['dummy-secret', 'another-secret']) {
     const input = { value };
@@ -97,7 +99,7 @@ test('write-only keys clear synchronously, test fails closed without a key', asy
       assert.equal(secret, value);
       preview.setKey('openai', secret);
     });
-    assert.match(models(), /Saved in keychain.*Replace.*Remove/);
+    assert.match(keyRow('openai'), /Saved in keychain.*Replace.*Remove/);
     assert.ok(!models().includes(value));
     assert.equal(preview.model_test('intent'), 'Passed');
   }
@@ -182,9 +184,9 @@ test('model errors and opt-in diagnostics omit credentials and provider output',
 
 test('saved vendor exposes the load action and custom choices in both menus', async () => {
   await preview.setKey('openrouter', 'dummy');
-  assert.match(models(), /Load live models.*OpenRouter custom model ID/);
+  assert.match(keyRow('openrouter'), /Load live models.*OpenRouter custom model ID/);
   assert.equal(preview.addCustom('openrouter', 'vendor/custom-vision'), true);
-  assert.equal(models().match(/vendor\/custom-vision/g).length, 2);
+  assert.equal(models().match(/>OpenRouter · vendor\/custom-vision/g).length, 2);
   await preview.setKey('openrouter', null);
   assert.doesNotMatch(models(), /Load live models/);
   const tools = createModelTools(new Set(), () => {}, async () => ({
@@ -228,7 +230,7 @@ test('OpenRouter speech picker discloses the selected model and needs fresh conf
   const { routerSttRecipient } = await load('voice-contract.ts');
   await preview.consent(true);
   await preview.save({ stt: { ...preview.voice.stt, engine: 'openrouter', confirmed_recipient: null } });
-  assert.ok(voice().includes('OpenRouter (with my key)'));
+  assert.ok(voice().includes('OpenRouter'));
   assert.equal(preview.voice.stt.openrouter_model, 'openai/gpt-transcribe');
   for (const id of ['openai/gpt-transcribe', 'elevenlabs/scribe-v3', 'x-ai/grok-stt-2.0',
     'google/gemini-3.5-transcribe', 'deepgram/nova-3']) {
@@ -251,11 +253,11 @@ test('new key rows verify on demand and discover chat models per vendor', async 
     if (command === 'model_verify_key') return { verified: true, model_count: 2 };
     return { models: ['gpt-6-preview', 'text-embedding-3-large', 'gpt-audio'], key_present: true };
   });
-  assert.match(models(), /OpenAI Responses API key.*DeepSeek API key/);
+  assert.match(models(), /OpenAI Responses.*DeepSeek/);
   assert.deepEqual(calls, []);
   for (const vendor of ['openai-responses', 'deepseek-chat']) {
     preview.setKey(vendor, 'dummy');
-    assert.match(models(), /Verify key.*Load live models/);
+    assert.match(keyRow(vendor), /Verify key.*Load live models/);
     preview.setKey(vendor, null);
     assert.equal(await tools.model_verify_key(vendor), '✓ Verified · 2 models');
     assert.deepEqual(calls.splice(0), [['model_verify_key', { vendor }]]);
@@ -288,4 +290,17 @@ test('retention notices follow the selected provider and data being sent', async
   }
   await preview.select('intent', null);
   assert.doesNotMatch(models(), /DeepSeek may retain/);
+});
+
+test('a replaced key cannot inherit a pending verification', async () => {
+  let finish;
+  const tools = createModelTools(new Set(['openrouter']), () => {}, command => {
+    assert.equal(command, 'model_verify_key');
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const result = tools.model_verify_key('openrouter');
+  tools.invalidateKey('openrouter');
+  finish({verified: true, model_count: 1});
+  assert.doesNotMatch(await result, /Verified/);
+  assert.equal(tools.verified.has('openrouter'), false);
 });

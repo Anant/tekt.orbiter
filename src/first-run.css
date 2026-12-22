@@ -35,3 +35,136 @@
   text-align: left;
 }
 .first-run .first-run-find:hover { color: #b7f4e4; }
+
+.desktop-settings {
+  height: 100vh;
+  background: #1a2022;
+  color-scheme: dark;
+}
+.preferences {
+  display: grid;
+  grid-template-columns: 176px minmax(0,1fr);
+  background: #1a2022;
+  height: 100%;
+  color: #f2f8f7;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.desktop-settings .preferences {
+  zoom: var(--ui-scale,1);
+  height: calc(100vh / var(--ui-scale,1));
+}
+.app .panel-body:not(:has(.preferences)), .app .panel-heading { zoom: var(--ui-scale,1); }
+.browser .panel:has(.preferences) {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(780px, 96vw);
+  height: min(620px, 96vh);
+  z-index: 50;
+}
+.browser .panel-body:has(.preferences) { padding: 0; overflow: hidden; }
+.preferences nav {
+  padding: 24px 10px;
+  background: #151a1c;
+  overflow: auto;
+  border-right: 1px solid #ffffff12;
+}
+.preferences nav button {
+  display: flex;
+  width: 100%;
+  gap: 5px;
+  align-items: center;
+  text-align: left;
+  color: #c3cccd;
+  margin-bottom: 5px;
+  padding: 11px 8px;
+  font-size: 13px;
+  border-radius: 9px;
+  font-weight: 600;
+}
+.preferences nav button:hover { background: #232b2d; }
+.preferences nav button[aria-current] { background: #253b36; color: #7ee8c9; }
+.preferences nav small, .key-grid small {
+  border-radius: 20px;
+  background: #ffffff0d;
+  color: #a5e7d4;
+  font-size: 10px;
+  padding: 3px 6px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.preferences main { padding: 24px; overflow: auto; overflow-wrap: anywhere; }
+.preferences h2 { margin: 0 0 16px; font: 650 24px/1.3 var(--font-heading); }
+.preferences h3 { font-size: 16px; margin: 20px 0 12px; }
+.preferences .setting { gap: 10px; padding: 12px 0; }
+.preferences .vm { font-size: 13px; }
+.preferences .setting small { display: block; color: #b1c0c1; }
+.preferences :is(button,input):focus-visible { outline: 2px solid #7ee8c9; outline-offset: 2px; }
+.wizard progress { width: 100%; height: 6px; accent-color: #7ee8c9; }
+.wizard form, .wizard footer { display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0 10px; }
+.wizard input[type=password] {
+  border-radius: 8px;
+  padding: 10px;
+  border: 1px solid #ffffff33;
+  color: white;
+  background: #121719;
+  flex: 1;
+  min-width: 120px;
+  user-select: text;
+}
+.wizard p,.wizard small { color: #bfd0d0; }
+.wizard [role=status] { color: #7ee8c9; }
+.wizard footer { border-top: 1px solid #ffffff15; padding-top: 20px; justify-content: flex-end; }
+.key-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; margin-bottom: 10px; }
+.key-grid > * {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  background: #232b2d;
+  color: #eef7f5;
+  padding: 9px;
+  border-radius: 10px;
+}
+.dropdown { display: inline-block; position: relative; min-width: 0; max-width: 54%; }
+.dropdown button {
+  text-align: left;
+  width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  background: #232b2d;
+  color: #eef7f5;
+  border: 1px solid #ffffff26;
+  padding: 8px 28px 8px 10px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+.dropdown button::after { content: '⌄'; position: absolute; right: 10px; color: #7ee8c9; }
+.dropdown [role=listbox] {
+  position: absolute;
+  z-index: 20;
+  right: 0;
+  top: 100%;
+  width: max-content;
+  min-width: 100%;
+  max-width: min(340px,60vw);
+  max-height: 190px;
+  overflow: auto;
+  background: #232b2d;
+  color: #eef7f5;
+  border-radius: 8px;
+  border: 1px solid #ffffff32;
+  box-shadow: 0 12px 28px #0006;
+  padding: 5px;
+}
+.dropdown [role=option] { display: block; cursor: pointer; padding: 8px; font-size: 13px; }
+.dropdown [role=option]:hover,.dropdown .active { background: #325148; color: #7ee8c9; }
+@media(max-width: 600px) {
+  .preferences { grid-template-columns: 128px minmax(0,1fr); }
+  .preferences main { padding: 14px; }
+  .preferences nav button,.preferences .vm-line,.preferences .choice-row { flex-wrap: wrap; }
+  .dropdown { max-width: 100%; }
+  .key-grid { grid-template-columns: 1fr; }
+}

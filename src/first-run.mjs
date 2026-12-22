@@ -5,7 +5,7 @@
 export const EMPTY_STATUS = '0 saved conversations yet';
 export const START_LABEL = 'Start a new chat';
 export const IMPORT_LABEL = 'Import existing chats with Orbiter Link';
-/** Settings section the import path opens. That section's title is Connect. */
+/** The import path opens Browser & MCP at pairing. */
 export const CONNECT_SECTION = 'pairing';
 export const FIND_ACTION = 'Open Find';
 
@@ -51,3 +51,9 @@ export function firstRunCue(count, ready = true) {
     paths: [],
   };
 }
+
+export const wizardSteps = ['OpenRouter Key', 'OpenAI Key (optional)', 'Mic & Voice', 'Pair Browser'];
+export const keyPages = {
+  openrouter: 'https://openrouter.ai/keys',
+  openai: 'https://platform.openai.com/api-keys',
+};

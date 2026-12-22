@@ -1,3 +1,4 @@
+import Dropdown from './Dropdown';
 import { useRef, useState } from 'react';
 import { allowsGuide, debugPaths, retentionNotice, usePreview, vendors, type Choice, type Task } from './voice-preview';
 import type { KeyVendor } from './voice-contract';
@@ -63,20 +64,26 @@ function DebugMode() {
         return <div key={name}>
           <strong>{name} · {call.task ?? call.vendor} · {call.status} · {call.elapsedMs} ms</strong>
           {'message' in call.payload && <div>{call.payload.code} {call.payload.message}</div>}
-          <details><summary>Sanitized JSON</summary><pre>{JSON.stringify(call.payload, null, 2)}</pre></details>
+          <strong>Sanitized JSON</strong><pre>{JSON.stringify(call.payload, null, 2)}</pre>
         </div>;
       })}
     </div>}
   </div>;
 }
 
-function KeyRow({ vendor }: { vendor: KeyVendor }) {
+export function KeyRow({ vendor }: { vendor: KeyVendor }) {
   const api = usePreview();
   const saved = api.keys.has(vendor);
+  const [error,setError] = useState('');
+  async function update(value: string|null) {
+    setError('');
+    try { await api.setKey(vendor,value); }
+    catch { setError('Could not update the OS keychain.'); }
+  }
   return <div className="vm-vendor">
     <form onSubmit={event => {
       event.preventDefault();
-      submitKey(event.currentTarget.elements.namedItem('secret') as HTMLInputElement, value => api.setKey(vendor, value));
+      submitKey(event.currentTarget.elements.namedItem('secret') as HTMLInputElement, value => void update(value));
     }}>
       <div className="vm-line"><strong>{vendors[vendor]}</strong><small>{saved ? 'Saved in keychain' : 'Not set'}</small></div>
       <div className="vm-line">
@@ -85,10 +92,11 @@ function KeyRow({ vendor }: { vendor: KeyVendor }) {
         <button className="outline-button" type="submit">{saved ? 'Replace' : 'Add'}</button>
         {saved && <button className="outline-button" type="button" onClick={event => {
           event.currentTarget.form?.reset();
-          api.setKey(vendor, null);
+          void update(null);
         }}>Remove</button>}
       </div>
     </form>
+    {error && <p role="alert">{error}</p>}
     {saved && <VendorModels key={api.keyRevision} vendor={vendor} />}
   </div>;
 }
@@ -102,10 +110,10 @@ function Picker({ task }: { task: Task }) {
   const testSeq = useRef(0);
   const current = api.selected[task];
   const pendingNotice = retentionNotice(task, pending);
-  const label = guide ? 'Guide' : 'Voice commands';
+  const label = guide ? 'Guide & Drive Model' : 'Chat & Commands Model';
   return <div className="setting vm-picker">
-    <label className="vm-line"><strong>{label}</strong>
-      <select value={(pending ?? current)?.label ?? ''} onChange={event => {
+    <label className="vm-line"><span><strong>{label}</strong><small>{guide ? 'Vision for screen guidance.' : 'Interpret spoken requests.'}</small></span>
+      <Dropdown aria-label={label} value={(pending ?? current)?.label ?? ''} onChange={event => {
         const choice = options.find(option => option.label === event.target.value);
         setResult(undefined);
         if (guide && choice) setPending(choice);
@@ -116,7 +124,7 @@ function Picker({ task }: { task: Task }) {
       }}>
         <option value="">{guide ? 'Off' : 'Off / keywords only'}</option>
         {options.map(option => <option key={option.label}>{option.label}</option>)}
-      </select>
+      </Dropdown>
     </label>
     {pendingNotice && <small>{pendingNotice}</small>}
     {pending ? <div className="vm-line">
@@ -143,16 +151,25 @@ function Picker({ task }: { task: Task }) {
   </div>;
 }
 
-export default function ModelsSection() {
+export function ModelPickers() {
+  return <><Picker task="intent" /><Picker task="guide" /></>;
+}
+
+export default function ModelsSection({withPickers=true}: {withPickers?:boolean} = {}) {
+  const [editing, edit] = useState<KeyVendor|null>(null);
   const api = usePreview();
   return <div className="vm">
     <p className="muted">{api.native ? 'Keys stay in this computer\'s keychain. Orbiter does not store them, and a missing key is not replaced with another provider.' : 'Preview only. Tests and keychain saves are simulated. Use dummy keys.'}</p>
-    <Picker task="intent" />
-    <Picker task="guide" />
-    <details className="setting">
-      <summary>API keys</summary>
-      {(Object.keys(vendors) as KeyVendor[]).map(vendor => <KeyRow key={vendor} vendor={vendor} />)}
-    </details>
+    {withPickers && <ModelPickers/>}
+    <h3>API keys</h3>
+    <div className="key-grid">
+      {(['openrouter','openai','openai-responses','anthropic','deepseek-chat'] as KeyVendor[]).map(vendor =>
+        <button type="button" key={vendor} onClick={()=>edit(vendor)}>{vendors[vendor]}
+          <small>{api.verified.has(vendor)?'Verified':api.keys.has(vendor)?'Saved':'Not set'}</small></button>)}
+      <span>Ollama<small>Local, no key</small></span>
+    </div>
+    <button type="button" className="text-button" onClick={()=>edit(editing?null:'openrouter')}>{editing?'Done':'+ Add or replace a key'}</button>
+    {editing && <KeyRow key={editing} vendor={editing}/>}
     <DebugMode />
     {api.disclosure_lines().map(line => <p className="vm-route" key={line}>{line}</p>)}
   </div>;

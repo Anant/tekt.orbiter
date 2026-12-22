@@ -50,6 +50,7 @@ const cases = [
   { cls: 'app native compact tiny', w: ${MIN.width}, h: ${MIN.height}, primeHint: true },
   { cls: 'app native compact tiny', w: ${MIN.width}, h: 460 },
   { cls: 'app native compact', w: 386, h: 621 },
+  { cls: 'app native', w: 620, h: 540 },
   { cls: 'app native', w: 510, h: 820 },
 ];
 const app = document.getElementById('app');
@@ -110,7 +111,7 @@ test('Apps chips stay visible in the default Find layout', { skip: !chrome }, ()
   const file = join(dir, 'find.html');
   writeFileSync(file, fixture(readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')));
   const dumped = spawnSync(chrome, [
-    '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+    `--user-data-dir=${dir}/profile`, '--no-first-run', '--disable-background-networking', '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
     '--window-size=900,900', '--dump-dom', `file://${file}`,
   ], { encoding: 'utf8', timeout: 90000 });
   assert.equal(dumped.status, 0, dumped.stderr || dumped.stdout);

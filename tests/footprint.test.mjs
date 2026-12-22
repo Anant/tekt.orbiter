@@ -17,33 +17,17 @@ const screens = {
 test('a large screen keeps the design size open, and the closed window is only as wide as the pill', () => {
   const fit = footprint(screens.big);
   assert.equal(fit.layout, 'normal');
-  assert.deepEqual(fit.open, { width: 510, height: 820 });
+  assert.deepEqual(fit.open, { width: 620, height: 540 });
   assert.deepEqual(fit.collapsed, { width: 354, height: 270 });
   assert.equal(fit.stage, 185);
 });
 
-test('a 1080p screen at 100% uses the compact layout', () => {
-  const fit = footprint(screens.fullHd);
-  assert.equal(fit.layout, 'compact');
-  assert.ok(fit.open.width < COMPACT_WIDTH);
-  assert.deepEqual(fit.collapsed, { width: 318, height: 205 });
-  assert.equal(fit.stage, 126);
-});
-
-test('short work areas get the smallest robot, and the open window stays at its floor', () => {
-  for (const name of ['fullHdAt125', 'laptop', 'low']) {
-    const fit = footprint(screens[name]);
-    assert.equal(fit.layout, 'tiny', name);
-    assert.equal(fit.stage, 100, name);
-    assert.equal(fit.open.width, 330, name);
-    assert.ok(fit.open.height <= 460, name);
-    assert.deepEqual(fit.collapsed, { width: 318, height: 180 }, name);
+test('the open target fits laptops through 4K and clamps each axis independently', () => {
+  for (const screen of Object.values(screens)) {
+    assert.deepEqual(footprint(screen).open, {width:620,height:540});
   }
-  // 1366x768 and 1280x720 were most of the screen at the old 20% before #4; now the open window is
-  // the 330x430 floor, and the robot is under a quarter of it instead of nearly a third.
-  const low = footprint(screens.low);
-  assert.deepEqual(low.open, { width: 330, height: 430 });
-  assert.ok(low.stage / low.open.height < 0.25);
+  assert.deepEqual(footprint({workWidth:600,workHeight:510}).open,{width:552,height:430});
+  assert.deepEqual(footprint({workWidth:1000,workHeight:500}).open,{width:620,height:420});
 });
 
 test('the tiny layout only applies to a narrow open window on a short work area', () => {
@@ -56,7 +40,7 @@ test('the tiny layout only applies to a narrow open window on a short work area'
 test('no monitor keeps the design size', () => {
   const fit = footprint({ workWidth: 0, workHeight: 0 });
   assert.equal(fit.layout, 'normal');
-  assert.deepEqual(fit.open, { width: 510, height: 820 });
+  assert.deepEqual(fit.open, { width: 620, height: 540 });
 });
 
 test('with the robot off the stage gives its height back, never below the window floor', () => {
@@ -64,7 +48,7 @@ test('with the robot off the stage gives its height back, never below the window
     const on = footprint({ ...screen, robot: true });
     const off = footprint({ ...screen, robot: false });
     assert.equal(off.stage, 84);
-    assert.equal(on.open.height - off.open.height, on.stage - off.stage);
+    assert.deepEqual(on.open, off.open);
     assert.ok(off.collapsed.height >= WINDOW_MIN.height);
     assert.ok(off.open.height >= WINDOW_MIN.height);
   }
@@ -128,7 +112,7 @@ test('windowFor puts the robot back where anchorOf read it, panel below or above
 
 test('a remembered corner on a shorter screen is read at that screen\'s closed size, and the next sizing pass lands on it', () => {
   const big = footprint({ workWidth: 2560, workHeight: 1400 });
-  const tiny = footprint({ workWidth: 1536, workHeight: 824 });
+  const tiny = footprint({ workWidth: 500, workHeight: 824 });
   assert.notEqual(big.layout, tiny.layout);
   const saved = { x: 3000, y: 300 };
   const current = { width: big.collapsed.width, height: big.collapsed.height, stage: big.stage, shift: 0, above: false };
@@ -148,8 +132,8 @@ test('a remembered corner on the same screen size is left alone', () => {
 });
 
 test('moving an open panel that sits above the robot to a tiny screen remembers the robot it draws', () => {
-  const compact = footprint({ workWidth: 1920, workHeight: 1040 });
-  const tiny = footprint({ workWidth: 1536, workHeight: 824 });
+  const compact = footprint({ workWidth: 500, workHeight: 1040 });
+  const tiny = footprint({ workWidth: 500, workHeight: 824 });
   assert.equal(compact.stage - tiny.stage, 26);
   // The open compact window, panel above, just moved by the shortcut onto the tiny screen.
   const win = { x: 3000, y: 150, width: compact.open.width, height: compact.open.height };
@@ -164,7 +148,7 @@ test('moving an open panel that sits above the robot to a tiny screen remembers 
 
 test('a closed window moved to another layout is remembered at the new closed size around the same robot', () => {
   const big = footprint({ workWidth: 2560, workHeight: 1400 });
-  const compact = footprint({ workWidth: 1920, workHeight: 1040 });
+  const compact = footprint({ workWidth: 500, workHeight: 1040 });
   const win = { x: 600, y: 400, width: big.collapsed.width, height: big.collapsed.height };
   const kept = keptClosed({ window: win, drawn: big.stage, fit: compact, area: compactArea, pad, reach: 50, keep: 38 });
   assert.equal(kept.x + compact.collapsed.width / 2 + kept.shift, win.x + big.collapsed.width / 2);

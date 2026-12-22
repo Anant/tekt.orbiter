@@ -2,7 +2,7 @@
 [hidden], :is(#message,#find-hint):empty { display: none !important }
 body {
   margin: 0;
-  width: 420px;
+  width: 520px;
   max-height: 580px;
   padding: 14px 18px;
   display: flex;
@@ -10,7 +10,7 @@ body {
   gap: 7px;
   background: var(--canvas,#10171c);
   color: #e3edee;
-  font: 13px/1.45 var(--font-body,system-ui);
+  font: 14px/1.45 var(--font-body,system-ui);
   color-scheme: dark;
   --accent: var(--cyan,#9be6d5);
   --dim: var(--muted,#8d9da6);
