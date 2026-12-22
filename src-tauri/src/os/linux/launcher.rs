@@ -1,14 +1,13 @@
 //! Linux `.desktop` catalog. `Exec` is parsed into argv and spawned without a shell.
 
-#[cfg(target_os = "linux")]
 use crate::os::launcher::{
-    app_info, deadline_passed, find_on_path, parse_desktop_entry, parse_desktop_exec, spawn_argv,
-    LAUNCH_TIMEOUT, SCAN_TIMEOUT,
+    app_info, deadline_passed, parse_desktop_entry, CatalogLauncher, InstalledApp, LaunchBackend,
+    LaunchError, CATALOG_CAP, SCAN_TIMEOUT,
 };
-use crate::os::launcher::{CatalogLauncher, InstalledApp, LaunchBackend, LaunchError, CATALOG_CAP};
 #[cfg(target_os = "linux")]
+use crate::os::launcher::{find_on_path, parse_desktop_exec, spawn_argv, LAUNCH_TIMEOUT};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 pub type LinuxAppLauncher = CatalogLauncher<LinuxLaunchBackend>;
@@ -48,12 +47,16 @@ impl LaunchBackend for LinuxLaunchBackend {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn scan_desktop_files() -> Result<Vec<InstalledApp>, LaunchError> {
+    scan_desktop_dirs(&desktop_dirs())
+}
+
+fn scan_desktop_dirs(dirs: &[PathBuf]) -> Result<Vec<InstalledApp>, LaunchError> {
     let start = Instant::now();
     let mut apps = Vec::new();
-    for dir in desktop_dirs() {
-        walk_desktop_dir(&dir, &mut apps, start)?;
+    let mut seen = HashSet::new();
+    for dir in dirs {
+        walk_desktop_dir(dir, &mut apps, &mut seen, start)?;
     }
     apps.sort_by(|a, b| {
         a.info
@@ -64,27 +67,31 @@ fn scan_desktop_files() -> Result<Vec<InstalledApp>, LaunchError> {
     Ok(apps)
 }
 
-#[cfg(target_os = "linux")]
 fn desktop_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![
-        PathBuf::from("/usr/share/applications"),
-        PathBuf::from("/usr/local/share/applications"),
-    ];
-    if let Some(home) = std::env::var_os("HOME") {
+    desktop_dirs_from(|key| std::env::var(key).ok())
+}
+
+fn desktop_dirs_from(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(data_home) = env("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+        dirs.push(PathBuf::from(data_home.trim_end_matches('/')).join("applications"));
+    } else if let Some(home) = env("HOME").filter(|value| !value.is_empty()) {
         dirs.push(PathBuf::from(home).join(".local/share/applications"));
     }
-    if let Ok(xdg) = std::env::var("XDG_DATA_DIRS") {
-        for part in xdg.split(':').filter(|s| !s.is_empty()) {
-            dirs.push(PathBuf::from(part).join("applications"));
+    let data_dirs = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    for dir in data_dirs.split(':') {
+        let dir = dir.trim().trim_end_matches('/');
+        if !dir.is_empty() {
+            dirs.push(PathBuf::from(dir).join("applications"));
         }
     }
     dirs
 }
 
-#[cfg(target_os = "linux")]
 fn walk_desktop_dir(
     dir: &Path,
     apps: &mut Vec<InstalledApp>,
+    seen: &mut HashSet<String>,
     start: Instant,
 ) -> Result<(), LaunchError> {
     if deadline_passed(start, SCAN_TIMEOUT) {
@@ -102,10 +109,21 @@ fn walk_desktop_dir(
         }
         let path = entry.path();
         if path.is_dir() {
-            walk_desktop_dir(&path, apps, start)?;
+            walk_desktop_dir(&path, apps, seen, start)?;
             continue;
         }
         if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+            continue;
+        }
+        let Some(id) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        // Record the ID before Hidden/NoDisplay filtering so a user override masks the system copy.
+        if !seen.insert(id.clone()) {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -114,14 +132,6 @@ fn walk_desktop_dir(
         let Some((name, _exec, _)) = parse_desktop_entry(&text) else {
             continue;
         };
-        let id = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&name)
-            .to_string();
-        if apps.iter().any(|a| a.info.id == id) {
-            continue;
-        }
         apps.push(InstalledApp {
             info: app_info(id, name),
             target: path.to_string_lossy().into_owned(),
@@ -169,8 +179,68 @@ mod tests {
             Ok(apps) => {
                 assert!(apps.len() <= CATALOG_CAP);
             }
-            Err(LaunchError::Unsupported(_)) => {}
+            Err(LaunchError::Unsupported(_)) => {
+                assert!(!cfg!(target_os = "linux"));
+            }
             Err(e) => panic!("catalog failed: {e}"),
         }
+    }
+
+    #[test]
+    fn xdg_data_home_is_scanned_before_system_dirs() {
+        let dirs = desktop_dirs_from(|key| match key {
+            "XDG_DATA_HOME" => Some("/custom/data".into()),
+            "HOME" => Some("/home/user".into()),
+            "XDG_DATA_DIRS" => Some("/opt/share:/usr/share".into()),
+            _ => None,
+        });
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/custom/data/applications"),
+                PathBuf::from("/opt/share/applications"),
+                PathBuf::from("/usr/share/applications"),
+            ]
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let user = root.path().join("custom-home/applications");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(
+            user.join("custom-app.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Custom App\nExec=custom-app\n",
+        )
+        .unwrap();
+        let apps = scan_desktop_dirs(&[user]).unwrap();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].info.id, "custom-app");
+        assert_eq!(apps[0].info.name, "Custom App");
+    }
+
+    #[test]
+    fn hidden_user_override_masks_the_system_desktop_file() {
+        let root = tempfile::tempdir().unwrap();
+        let user = root.path().join("user/applications");
+        let system = root.path().join("system/applications");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::write(
+            user.join("firefox.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox\nHidden=true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            system.join("firefox.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox\n",
+        )
+        .unwrap();
+        std::fs::write(
+            system.join("slack.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Slack\nExec=slack\n",
+        )
+        .unwrap();
+        let apps = scan_desktop_dirs(&[user, system]).unwrap();
+        assert!(apps.iter().all(|a| a.info.id != "firefox"));
+        assert!(apps.iter().any(|a| a.info.id == "slack"));
     }
 }
