@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { place } from '../src/placement.mjs';
+import { routeCommand, voiceFrame } from '../src/voice-routing.mjs';
+import { CONSENT_ALLOW, CONSENT_DENY, CONSENT_BODY, CONSENT_TITLE } from '../src/voice-ui.mjs';
+
+test('widget searches stay local, including unmatched terms and bot names', () => {
+  assert.deepEqual(routeCommand('find chat on claude on GTM'), {kind:'local',scope:'chat',provider:'claude',query:'GTM'});
+  assert.deepEqual(routeCommand('find project on grokbot on GTM'), {kind:'local',scope:'project',provider:'grok',query:'GTM'});
+  assert.deepEqual(routeCommand('Roadmap Helper'), {kind:'local',scope:'bot',provider:'all',query:'Roadmap Helper'});
+  assert.equal(routeCommand('find chat nonexistent', true).kind, 'local');
+  assert.equal(routeCommand('find chat on export plans').kind, 'local');
+  assert.equal(routeCommand('do it in Chrome').kind, 'drive');
+});
+
+test('only escalate on explicit request, outside actions, plans or repeated ambiguity', () => {
+  assert.equal(routeCommand('').kind, 'idle');
+  assert.equal(routeCommand('find chat').kind, 'clarify');
+  assert.equal(routeCommand('find chat', true).kind, 'guide');
+  assert.equal(routeCommand('guide me').kind, 'guide');
+  for (const text of ['drive','open Claude in Chrome','export CSV','send a message','click OK','delete this','pay Alice','find chat GTM then export']) {
+    assert.equal(routeCommand(text).kind, 'drive', text);
+  }
+});
+
+test('growth preserves horizontal coordinates, raises the drawer, and flips near the top', () => {
+  for (const expanded of [false,true]) {
+    const frame = (top,extra) => place({
+      area:{left:0,right:1500,top:0,bottom:1200},anchor:{cx:500,top},stage:126,expanded,preferAbove:true,
+      ...voiceFrame(expanded ? {width:620,height:540} : {width:318,height:205},extra,1200),
+    });
+    const idle=frame(800,0), live=frame(800,52);
+    assert.equal(live.x,idle.x);
+    assert.equal(live.y,idle.y-52);
+    assert.equal(live.height,idle.height+52);
+    assert.equal(frame(5,52).above,false);
+  }
+});
+
+const chrome = ['chromium-headless-shell','chromium','google-chrome'].find(name => !spawnSync('which',[name]).status);
+test('318×205 consent and pill controls fit at rest and while capturing', {skip:!chrome}, () => {
+  const dir=mkdtempSync(join(tmpdir(),'voice-layout-'));
+  const file=join(dir,'layout.html');
+  const css=['voice-ui','styles'].map(name=>readFileSync(new URL('../src/'+name+'.css',import.meta.url),'utf8')).join('\n');
+  const fixture=`<!doctype html><meta charset="utf-8"><style>${css}</style>
+    <div class="app native compact"><main class="companion collapsed above">
+    <nav class="pill" style="--row-height:0px">${['Voice','New chat','Find','Projects'].map(name=>'<button><svg height="17"></svg><span>'+name+'</span></button>').join('')}</nav></main>
+    <section class="voice-consent"><h2>${CONSENT_TITLE}</h2><p>${CONSENT_BODY}</p>
+      <div class="voice-consent-actions"><button class="outline-button">${CONSENT_DENY}</button><button class="primary-button">${CONSENT_ALLOW}</button></div>
+    </section></div><script>
+    const rect = el=>el.getBoundingClientRect();
+    const pill=document.querySelector('.pill');
+    const fits=el=>rect(el).left>=0&&rect(el).right<=318&&rect(el).top>=0&&rect(el).bottom<=205&&rect(el).height>0&&el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1;
+    const inside=[...document.querySelectorAll('h2,p,button,.pill span')].every(fits);
+    const positions=()=>[...pill.children].map(el=>rect(el).left);
+    const before=positions(), box=rect(pill);
+    pill.style.setProperty('--row-height','52px');
+    const after=rect(pill);
+    parent.document.body.dataset.result=JSON.stringify([innerWidth,innerHeight,inside,after.width===box.width,after.height-box.height,JSON.stringify(before)===JSON.stringify(positions())]);
+    </script>`;
+  // Fix the inner viewport even when the browser enforces a larger outer minimum.
+  writeFileSync(file,`<!doctype html><iframe width="318" height="205"></iframe>
+    <script>const doc=document.querySelector('iframe').contentDocument;
+    doc.open();doc.write(${JSON.stringify(fixture).replaceAll('<','\\u003c')});doc.close();</script>`);
+  const run=spawnSync(chrome,['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--no-first-run','--user-data-dir='+dir+'/profile','--window-size=800,600','--dump-dom','file://'+file],{encoding:'utf8',timeout:90000});
+  assert.equal(run.status,0,run.stderr);
+  assert.match(run.stdout.match(/data-result="[^"]+"/)?.[0] || '',/data-result="\[318,205,true,true,52,true\]"/);
+});

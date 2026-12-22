@@ -1,5 +1,6 @@
 import { SettingsHost, showSettings } from './settings/Desktop';
-import { DriveLog } from "./DriveLog";
+import { useVoiceDrawer } from './VoiceDrawer';
+import { voiceFrame } from './voice-routing.mjs';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { Search, Plus, Folder, ArrowUpRight, Pin, Trash2, X, Settings as SettingsIcon, Command, ChevronRight, MessageSquare, ShieldCheck, Minimize2, Terminal, ArrowLeft, Bot } from 'lucide-react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -227,12 +228,30 @@ export default function App() {
   useEffect(()=>{if(native)void invoke<typeof caps>('capabilities').then(setCaps).catch(()=>{});},[]);
   const uiRef=useRef({modal:null as 'chat'|'project'|null,remove:null as string|null,project:null as Item|null,query:'',expanded:false,view:'new' as View,pillHeld:false,pillHidden:false});
   uiRef.current={modal,remove,project,query,expanded,view,pillHeld,pillHidden};
+  const drawer=useVoiceDrawer({query,filter,preferred:data.settings.defaultApp},()=>setExpanded(true),(target,words,provider)=>{
+    voiceProvider.current=provider;
+    setQuery(words);setFilter(provider);setScope(target);
+    setProject(null);setView(target==='project'?'projects':'find');setExpanded(true);
+  });
+  const capturing=['arming','listening','transcribing'].includes(voice.view.phase);
+  const rowHeight=drawer.mode?32:capturing||drawer.clarify?52:0;
+  const transientHeight=useRef(0);
+  transientHeight.current=rowHeight;
+  voice.onStop.current=()=>{
+    if(drawer.mode)setExpanded(false);
+    drawer.close();
+  };
+  voice.onExpand.current=()=>drawer.show('Guide');
+  useEffect(()=>{
+    if(!expanded&&drawer.mode)voice.stop();
+  },[expanded,drawer.mode]);
   const seenEscape=useRef(-1);
   const onEscapeRef=useRef<(event:KeyboardEvent)=>void>(()=>{});
   onEscapeRef.current=(event)=>{
     // The search field and the window listener both call this. The second one must not take the next level.
     if(!dismissEscape(event)||seenEscape.current===event.timeStamp)return;
     seenEscape.current=event.timeStamp;
+    if(drawer.mode)return;
     const ui=uiRef.current;
     const companion=document.querySelector('.companion');
     const step=escapeStep({
@@ -306,11 +325,12 @@ export default function App() {
   useLayoutEffect(()=>{
     if(!native)return;
     const heights=frameHeights;
-    const target=!expanded?heights.collapsed:settingsOpen?(heights.settings||heights.open):heights.open;
+    const base=!expanded?heights.collapsed:settingsOpen?(heights.settings||heights.open):heights.open;
+    const target=base && base+rowHeight;
     if(!target)return;
     askedHeight.current=target;
     setNativeHeight(target);
-  },[expanded,settingsOpen,frameHeights]);
+  },[expanded,settingsOpen,frameHeights,rowHeight]);
   useEffect(()=>{
     if(!native)return;
     // A newer pass invalidates this one. Strict mode runs the effect twice; the first must not
@@ -338,7 +358,7 @@ export default function App() {
           return current.collapsed===next.collapsed&&current.open===next.open&&current.settings===next.settings?current:next;
         });
         const chosen=!expanded?fit.collapsed:fit.open;
-        const {width,height}=chosen;
+        const {width,height}=voiceFrame(chosen,rowHeight,area?.height);
         if(!m||!area){if(!stale()){const frameHeight=nativeFrameHeight(height,null);askedHeight.current=frameHeight;setNativeHeight(frameHeight);await w.setSize(new LogicalSize(width,height));}return;}
         const a=m.workArea,left=a.position.x/s,top=a.position.y/s;
         const stageHeight=fit.stage;
@@ -349,8 +369,8 @@ export default function App() {
         const anchor=anchorOf({x:p.x,y:p.y,width:before.width,height:before.height,stage:drawn,pad:WINDOW_PAD,...placed.current});
         drawnStage.current=stageHeight;
         // Closing returns to exactly where the robot was put, unless the window was dragged while open.
-        const back=!expanded&&home.current&&Math.abs(p.x-home.current.opened.x)<2&&Math.abs(p.y-home.current.opened.y)<2?home.current:null;
-        const next=back?{x:back.x,y:back.y,above:back.above,shift:back.shift,height}:place({anchor,pad:WINDOW_PAD,width,height,minHeight:height,stage:stageHeight,expanded,area:{left,top,right:left+area.width,bottom:top+area.height},reach});
+        const back=!rowHeight&&!expanded&&home.current&&Math.abs(p.x-home.current.opened.x)<2&&Math.abs(p.y-home.current.opened.y)<2?home.current:null;
+        const next=back?{x:back.x,y:back.y,above:back.above,shift:back.shift,height}:place({anchor,pad:WINDOW_PAD,width,height,minHeight:height,stage:stageHeight,expanded,preferAbove:true,area:{left,top,right:left+area.width,bottom:top+area.height},reach});
         // What the window already is, judged by what it was last asked for rather than by what it
         // reports: GTK counts the invisible resize border in `outerSize` and not in `setSize`, so a
         // window given the size it already has reports a different one, is resized again, and is
@@ -384,7 +404,7 @@ export default function App() {
         // Remember the collapsed robot, which is the place a later launch should come back to.
         // On Windows the logical value is not enough: restore multiplies it by whichever screen
         // the window starts on, so the physical corner is remembered beside it.
-        if(!expanded&&readyRef.current&&!stale()){
+        if(!rowHeight&&!expanded&&readyRef.current&&!stale()){
           const physical=hostOs()==='windows'?{windowPhysicalX:Math.round(next.x*s),windowPhysicalY:Math.round(next.y*s)}:null;
           setData(d=>{
             const same=d.settings.windowX===next.x&&d.settings.windowY===next.y&&(!physical||(d.settings.windowPhysicalX===physical.windowPhysicalX&&d.settings.windowPhysicalY===physical.windowPhysicalY));
@@ -394,7 +414,7 @@ export default function App() {
       }catch{setNotice('Could not resize the companion.');}
       finally{sizedOnce.current?.resolve();}
     })();
-  },[expanded,data.settings.robot,settle,settingsOpen]);
+  },[expanded,data.settings.robot,settle,settingsOpen,rowHeight]);
   useEffect(()=>{
     if(!native)return;
     // A grip drag changes the window without a sizing pass. The shell follows the inner height,
@@ -411,7 +431,7 @@ export default function App() {
           if(!m||wasOpen!==expandedRef.current)return;
           const {width,height}=(await getCurrentWindow().innerSize()).toLogical(m.scaleFactor);
           if(wasOpen!==expandedRef.current)return;
-          localStorage.setItem(screenKey(m,wasOpen?'open':'collapsed'),JSON.stringify({width,height}));
+          localStorage.setItem(screenKey(m,wasOpen?'open':'collapsed'),JSON.stringify({width,height:height-transientHeight.current}));
           lastSize.current={w:width,h:height};
         },180);
       }
@@ -990,18 +1010,26 @@ export default function App() {
         microphoneConsent:voice.consent?'granted':current.settings.voice.consent?'denied':current.settings.microphoneConsent}}))}/>}
     {native&&<div className="resize-grips">{RESIZE_GRIPS.map(grip=><button key={grip.edge} type="button" className={`resize-grip edge-${grip.edge}${grip.corner?' is-corner':''}`} aria-label={grip.label} title={grip.label} onMouseDown={event=>{if(event.button!==0)return;event.preventDefault();event.stopPropagation();resizing.current=true;startResize(grip.direction);}}/>)}</div>}
     {!native&&<><header className="page-header"><a className="brand" href="#"><span className="brand-symbol">◉</span> Orbiter<span className="version">EARLY BUILD 01</span></a><span className="header-caption">Your AI workspace, within reach.</span><button className="outline-button" onClick={()=>navigate('settings')}><SettingsIcon size={15}/> Preferences</button></header><aside className="intro"><div className="eyebrow"><span/> DESKTOP COMPANION</div><h1>A small robot. <br/>A doorway to <br/><em>all your work.</em></h1><p>Start a conversation, pick up a thread,<br/>or return to your next big idea.</p><div className="intro-rule"/><div className="principles"><span><ShieldCheck size={16}/> Your accounts. Your subscriptions.</span><span><Folder size={16}/> Chats and projects, together.</span><span><Command size={16}/> One shortcut away.</span></div><div className="preview-label"><span className="status-dot"/> Interactive browser preview <small>The floating companion runs in the desktop app.</small></div></aside></>}
-    <main className={`companion ${expanded?'expanded':'collapsed'}${pillHeld?' pill-held':''}${pillHidden?' pill-hidden':''}${placement.above?' above':''}${voice.view.phase==='idle'?'':' voice-live'}`} {...voice.attrs} style={{...voice.attrs.style,'--shift':`${placement.shift}px`,'--pill-shift':`${placement.pill}px`} as CSSProperties} onMouseEnter={event=>{const from=event.relatedTarget;if(from instanceof Node&&event.currentTarget.contains(from))return;setPillHidden(false);}}>
+    <main className={`companion ${expanded?'expanded':'collapsed'}${pillHeld?' pill-held':''}${pillHidden?' pill-hidden':''}${placement.above?' above':''}${rowHeight||voice.view.pillRing?' voice-live':''}`} {...voice.attrs} style={{...voice.attrs.style,'--shift':`${placement.shift}px`,'--pill-shift':`${placement.pill}px`} as CSSProperties} onMouseEnter={event=>{const from=event.relatedTarget;if(from instanceof Node&&event.currentTarget.contains(from))return;setPillHidden(false);}}>
       <div className="robot-stage" data-tauri-drag-region data-surface={data.settings.robot?'robot':'circle'}><div className="robot-halo"/><VoiceRig view={voice.view}/><button className="robot-button" aria-label={expanded?'Collapse companion':'Open companion'} title={native?`Click to open or close.${caps?.tray?' Double-click to hide in the tray.':''} Drag to move.`:undefined} onMouseDown={e=>{if(native&&e.button===0)drag.current={x:e.screenX,y:e.screenY,moved:false};}} onMouseMove={e=>{const d=drag.current;if(!d||d.moved||Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)<5)return;d.moved=true;void getCurrentWindow().startDragging();}} onClick={e=>{const d=drag.current;drag.current=null;if(d?.moved)return;const tray=native&&!!caps?.tray;window.clearTimeout(clickTimer.current);if(tray&&e.detail>1){void getCurrentWindow().hide();return;}if(expanded){setExpanded(false);return;}clickTimer.current=window.setTimeout(()=>setExpanded(true),tray?DOUBLE_CLICK_MS:0);}}>{data.settings.robot?<Suspense fallback={<span className="robot-glyph" aria-hidden="true">◉</span>}><Robot active={expanded} voice={voice.view} level={voice.level}/></Suspense>:<span className="robot-glyph" aria-hidden="true">◉</span>}</button><span className="robot-caption"><span/> ORBITER / 360</span>{showPair&&<button type="button" className="pair-badge pair-badge-bot" aria-label="Pair Orbiter Link" onMouseDown={event=>event.stopPropagation()} onClick={askPair}>{PAIR_BADGE_LABEL}</button>}</div>
-      <nav className={`pill ${expanded?'open':''}`} aria-label="Companion actions">{([['new','New chat',Plus],['find','Find',Search],['projects','Projects',Folder]] as const).map(([id,label,Icon])=><button key={id} aria-label={label} className={view===id&&expanded?'selected':''} onClick={()=>view===id&&expanded&&!project?setExpanded(false):navigate(id)}><Icon size={17}/><span>{label}</span></button>)}{voice.mic}{voice.voiceLine}</nav>
-      {native && <DriveLog/>}
-      {panelMounted(expanded)&&<section className="panel" onMouseDown={e=>{if(native&&e.button===0&&!(e.target as Element).closest('button,a,input,select,textarea,label,summary,.result-row'))void getCurrentWindow().startDragging();}}>
+      <nav className={`pill ${expanded?'open':''}`} aria-label="Companion actions" style={{'--row-height':rowHeight+'px'} as CSSProperties}>
+        {voice.mic}
+        {([['new','New chat',Plus],['find','Find',Search],['projects','Projects',Folder]] as const).map(([id,label,Icon])=><button key={id} aria-label={label} className={!drawer.mode&&view===id&&expanded?'selected':''} onClick={()=>{if(drawer.mode){voice.stop();navigate(id);}else if(view===id&&expanded&&!project)setExpanded(false);else navigate(id);}}><Icon size={17}/><span>{label}</span></button>)}{rowHeight ? <div className="voice-row" onMouseDown={e=>e.preventDefault()}>
+          {!drawer.mode&&<b>In Orbiter</b>}
+          <div role="status" ref={element=>{if(element)element.scrollTop=element.scrollHeight;}}>{drawer.mode?drawer.status:voice.previewLine||(drawer.clarify?'Which chat, project or bot?':voice.view.line||'Listening…')}</div>
+          {!drawer.mode&&<button aria-label="Expand Voice" onClick={()=>drawer.show('Guide')}>↗</button>}
+          <button onClick={voice.stop}>Stop</button>
+        </div>:voice.view.asksConsent?null:voice.voiceLine}
+      </nav>
+      {expanded&&drawer.mode&&drawer.panel(voice.liveText,voice.stop)}
+      {!drawer.mode&&panelMounted(expanded)&&<section className="panel" onMouseDown={e=>{if(native&&e.button===0&&!(e.target as Element).closest('button,a,input,select,textarea,label,summary,.result-row'))void getCurrentWindow().startDragging();}}>
         <div className="panel-heading"><div><div className="eyebrow">{project?'PROJECT SPACE':view==='settings'?'MAKE IT YOURS':view==='new'?'PICK YOUR NEXT CONVERSATION':'PICK UP WHERE YOU LEFT OFF'}</div><h2>{project?project.title:view==='new'?'Where shall we begin?':view==='find'?'Find your work.':view==='projects'?'Your project spaces.':'Preferences.'}</h2></div><button className="icon-button" aria-label="Collapse panel" onClick={()=>setExpanded(false)}><Minimize2 size={17}/></button></div>
         <div className="panel-body">
         {!ready&&<div className="inline-error">{loadingError?'Saved data could not be loaded. Reload before making changes.':'Loading your workspace…'}</div>}
         {project?<div className="project-detail"><button className="text-button" onClick={()=>setProject(null)}><ArrowLeft size={14}/> All projects</button><p>{project.note||'A home for related chats and coding work.'}</p>{project.folder&&<div className="folder-path"><Folder size={16}/><span>{project.folder}</span>{native&&<button className="icon-button" aria-label="Open project folder" onClick={()=>void invoke('open_folder',{folder:project.folder}).catch(()=>setNotice('Could not open this folder.'))}><ArrowUpRight size={15}/></button>}</div>}<div className="project-actions"><button className="primary-button" onClick={()=>showAdd('chat')} disabled={!ready}><Plus size={15}/> Add related chat</button>{project.url&&<button className="outline-button" onClick={()=>void openLink(project.url,project.provider)}><ArrowUpRight size={15}/> Open {isBot(project)?'bot':'project'}</button>}{['codex','claude-code'].includes(project.provider)&&<button className="outline-button" disabled={busy} onClick={()=>void launchCode(project.provider,project.folder)}><Terminal size={15}/> Open coding tool</button>}</div><div className="section-label">RELATED CHATS <span>{linked.length}</span></div><div className="results">{linked.map(item=><SavedRow item={item} source={sources[item.id]} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!linked.length&&<div className="empty compact-empty">No chats linked yet. Add a chat to keep this project together.</div>}</div></div>
         :view==='new'?(()=>{const cue=firstRunCue(data.items.length,ready);const start=cue.paths.find(path=>path.id==='start');const bring=cue.paths.find(path=>path.id==='import');return <><p className="panel-description">Choose a tool. Continue with your own signed-in account.</p><label className="launch-prompt">Prompt for the new chat <span className="muted">(optional, not sent)</span><textarea aria-label="Prompt for the new chat" maxLength={4000} rows={3} value={launchPrompt} placeholder="Typed into the composer. Line breaks stay. You still press Enter there." onChange={event=>setLaunchPrompt(event.target.value)}/></label>{cue.ready&&<div className="first-run" role="status" aria-live="polite">{cue.empty&&start&&bring?<><p className="first-run-status"><strong>{cue.status}</strong></p><div className="first-run-paths"><button type="button" className="primary-button" title="Choose a tool below." onClick={()=>{document.querySelector('.provider-grid')?.scrollIntoView({block:'nearest'});(document.querySelector('.provider-grid .provider-launch') as HTMLButtonElement|null)?.focus();}}>{start.label}</button><button type="button" className="outline-button" title="Opens Browser &amp; MCP in Settings." onClick={()=>{pairNonce.current+=1;setSettingsFocus({section:bring.section,nonce:pairNonce.current});navigate('settings');}}>{bring.label}</button></div></>:<button type="button" className="text-button first-run-find" onClick={()=>navigate('find')}>{cue.findLabel}</button>}</div>}<div className="provider-grid">{shown.map(provider=><div className={`provider-card${provider.id===chosen?' is-default':''}`} key={provider.id}><button className="provider-launch" onClick={()=>void launchPrimed(provider)}><ProviderMark id={provider.id}/><span><strong>{provider.name}</strong><small>{provider.id===chosen?'Default · new conversation':'New conversation'}</small></span><ArrowUpRight size={16}/></button>{provider.kind==='code'&&<button className="local-launch" disabled={busy} onClick={()=>void launchCode(provider.id,'')}><Terminal size={12}/> {native?'Open local terminal':'Local tool · desktop app'}</button>}</div>)}</div>{cue.ready&&!cue.empty&&<div className="save-callout"><span><MessageSquare size={19}/><span><strong>Already have a conversation?</strong><small>Save its link so you can find it again.</small></span></span><button className="icon-button" aria-label="Save a chat link" disabled={!ready} onClick={()=>showAdd('chat')}><Plus size={19}/></button></div>}<div className="account-note"><ShieldCheck size={14}/> No API keys. Provider usage limits still apply.</div></>;})()
         :view==='settings'?preferences
-        :<><div className="search-box"><Search size={18}/><textarea ref={searchRef} rows={1} aria-label="Search saved chats, projects, and bots" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats, then > and a prompt':scope==='bot'?'Search bots…':'Search, then > and a prompt'} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={event=>{if(event.key==='Escape'){onEscapeRef.current(event.nativeEvent);return;}if(event.key!=='Enter'||event.shiftKey||event.altKey||event.ctrlKey||event.metaKey||event.nativeEvent.isComposing)return;event.preventDefault();if(asked.prompt&&results[0])void openItem(results[0], asked.prompt);}}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div>{asked.prompt&&<p className="prime-hint" role="status">The text after &gt; is typed into the chat, not sent. Enter uses the first result. Shift+Enter adds a line.</p>}<div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P'],['bot','Bots',mac?'⌘⇧B':'Ctrl Shift B']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="scope-switch" role="group" aria-label="Sort chats">{([['recent','Recent','Most recently updated first'],['alpha','Alphabetical','Alphabetical by title']] as const).map(([id,label,hint])=><button key={id} type="button" className={sort===id?'active':''} aria-pressed={sort===id} title={hint} onClick={()=>setData(d=>d.settings.chatSort===id?d:{...d,settings:{...d.settings,chatSort:id}})}>{label}</button>)}</div><div className="section-label">{query?'RESULTS':scope==='project'?'PROJECTS':scope==='chat'?'CHATS':scope==='bot'?'BOTS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} source={sources[item.id]} key={item.id} onOpen={item=>void openItem(item, asked.prompt)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:scope==='bot'?<Bot size={26}/>:<Search size={26}/>}</span><strong>{query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':scope==='bot'?'Room for the bots you use.':'Your work starts here.'}</strong><p>{emptyDetail(view,Boolean(query)||filter!=='all',scope)}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="panel-tail"><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div><div className="apps-section"><div className="section-label">APPS</div><div className="filters" role="group" aria-label="Apps"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{filters.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}><ProviderMark id={p.id} size={12}/>{p.name}</button>)}</div></div></div></>}
+        :<><div className="search-box"><Search size={18}/><textarea ref={searchRef} rows={1} aria-label="Search saved chats, projects, and bots" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats, then > and a prompt':scope==='bot'?'Search bots…':'Search, then > and a prompt'} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={event=>{if(event.key==='Escape'){onEscapeRef.current(event.nativeEvent);return;}if(event.key!=='Enter'||event.shiftKey||event.altKey||event.ctrlKey||event.metaKey||event.nativeEvent.isComposing)return;event.preventDefault();if(asked.prompt&&results[0])void openItem(results[0], asked.prompt);}}/>{query?<button className="icon-button" aria-label="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>{mac?'⌘K':'Ctrl K'}</kbd>}</div>{asked.prompt&&<p className="prime-hint" role="status">The text after &gt; is typed into the chat, not sent. Enter uses the first result. Shift+Enter adds a line.</p>}<div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P'],['bot','Bots',mac?'⌘⇧B':'Ctrl Shift B']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="scope-switch" role="group" aria-label="Sort chats">{([['recent','Recent','Most recently updated first'],['alpha','Alphabetical','Alphabetical by title']] as const).map(([id,label,hint])=><button key={id} type="button" className={sort===id?'active':''} aria-pressed={sort===id} title={hint} onClick={()=>setData(d=>d.settings.chatSort===id?d:{...d,settings:{...d.settings,chatSort:id}})}>{label}</button>)}</div><div className="section-label">{query?'RESULTS':scope==='project'?'PROJECTS':scope==='chat'?'CHATS':scope==='bot'?'BOTS':'SAVED WORK'} <span>{results.length}</span>{add&&<button onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/>{add.label}</button>}</div><div className="results">{results.map(item=><SavedRow item={item} source={sources[item.id]} key={item.id} onOpen={item=>void openItem(item, asked.prompt)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:scope==='bot'?<Bot size={26}/>:<Search size={26}/>}</span><strong>{(query||filter!=='all')&&scope==='chat'?'No chats match.':query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':scope==='bot'?'Room for the bots you use.':'Your work starts here.'}</strong>{query&&<button className="outline-button" onClick={()=>drawer.show('Drive', 'Find '+scope+' '+query+' in Chrome')}>Do it in Chrome</button>}<p>{emptyDetail(view,Boolean(query)||filter!=='all',scope)}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div><div className="panel-tail"><div className="account-note"><ShieldCheck size={14}/> Searches saved links. Older history stays in each service.</div><div className="apps-section"><div className="section-label">APPS</div><div className="filters" role="group" aria-label="Apps"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All tools</button>{filters.map(p=><button key={p.id} className={filter===p.id?'active':''} onClick={()=>setFilter(p.id)}><ProviderMark id={p.id} size={12}/>{p.name}</button>)}</div></div></div></>}
         </div>
         {hasToast&&<div className="panel-toasts">{toasts}</div>}
         <footer className="panel-footer"><span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span><span>{data.items.length} saved <span className="footer-divider">/</span> <button type="button" onClick={()=>navigate('settings')}>Settings</button></span></footer>
