@@ -12,12 +12,15 @@
 // The contracts land before their first caller (W7-1.x); until then only the tests use them.
 #![allow(dead_code)]
 
+pub mod a11y_tree;
 pub mod capture;
 pub mod fake;
+pub mod launcher;
 pub mod linux;
 pub mod macos;
 pub mod pcm;
 pub mod platform;
+pub mod switcher;
 pub mod windows;
 
 use serde::{Deserialize, Serialize};

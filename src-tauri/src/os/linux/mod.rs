@@ -20,11 +20,14 @@ pub fn assist_capture(exclusions: super::capture::Exclusions) -> super::capture:
     super::capture::AssistCapture::new(Box::new(|| x11::open(Session::current())), exclusions)
 }
 
+pub mod a11y_tree;
 pub mod audio;
 pub mod focus;
 pub mod hotkey;
 pub mod keys;
 pub mod kill_switch;
+pub mod launcher;
+pub mod switcher;
 pub mod text_input;
 
 use super::{AudioIn, Capabilities, CapabilityStatus as S, Focus, Hotkey, KillSwitch, TextInput};
@@ -95,6 +98,19 @@ pub fn text_input(session: Session) -> Option<Box<dyn TextInput>> {
 pub fn kill_switch(session: Session) -> Option<Box<dyn KillSwitch>> {
     cfg!(target_os = "linux")
         .then(|| Box::new(kill_switch::LinuxKillSwitch::new(session)) as Box<dyn KillSwitch>)
+}
+
+pub fn app_launcher() -> Option<Box<dyn super::launcher::AppLauncher>> {
+    cfg!(target_os = "linux").then(|| Box::new(launcher::linux_app_launcher()) as _)
+}
+
+pub fn window_switcher() -> Option<Box<dyn super::switcher::WindowSwitcher>> {
+    cfg!(target_os = "linux")
+        .then(|| Box::new(switcher::linux_window_switcher(Session::current())) as _)
+}
+
+pub fn ui_tree_reader() -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
+    cfg!(target_os = "linux").then(a11y_tree::linux_ui_tree_reader)
 }
 
 /// Linux has no Guide overlay yet (#228). The stub keeps this module answering on Linux CI.
