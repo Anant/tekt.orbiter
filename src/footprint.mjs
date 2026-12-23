@@ -28,8 +28,13 @@ export const LAYOUTS = {
   tiny: { stage: 100, pillHalf: 150, padX: 9, collapsed: 180 },
 };
 
-/** @returns {'normal' | 'compact' | 'tiny'} */
-export function layoutOf(openWidth, workHeight) {
+/**
+ * From the open window's size, so the stage never outgrows it. An open window shorter than the design
+ * needs the smallest stage, whether the screen or the user made it short.
+ * @returns {'normal' | 'compact' | 'tiny'}
+ */
+export function layoutOf(openWidth, workHeight, openHeight = DESIGN.height) {
+  if (Math.round(openHeight) < DESIGN.height) return 'tiny';
   if (!(openWidth < COMPACT_WIDTH)) return 'normal';
   return workHeight > 0 && workHeight < SHORT_HEIGHT ? 'tiny' : 'compact';
 }
@@ -39,25 +44,32 @@ export function layoutOf(openWidth, workHeight) {
  * transparent, but it is always on top and still takes the clicks meant for whatever is under
  * it, so the open panel's width there was a dead strip across someone else's window. A zero work
  * area (no monitor) keeps the design size.
+ *
+ * `open` is a remembered open size, and it decides the layout: the panel gets what the stage leaves.
+ * The closed window keeps the size this screen gives it, so closing puts the robot back where it was.
+ * @param {{ workWidth: number, workHeight: number, robot?: boolean, open?: { width: number, height: number } }} input
  */
-export function footprint({ workWidth, workHeight, robot = true }) {
+export function footprint({ workWidth, workHeight, robot = true, open }) {
   const fitted = {
     width: workWidth > 0 ? Math.floor(Math.min(DESIGN.width, workWidth - 48)) : DESIGN.width,
     height: workHeight > 0 ? Math.floor(Math.min(DESIGN.height, workHeight - 80)) : DESIGN.height,
   };
-  const layout = workHeight > 0 && workHeight < 620 ? 'tiny' : layoutOf(fitted.width, workHeight);
+  const size = open ?? { width: fitted.width, height: Math.max(WINDOW_MIN.height, fitted.height) };
+  const layout = layoutOf(size.width, workHeight, size.height);
   const spec = LAYOUTS[layout];
+  const closed = LAYOUTS[layoutOf(fitted.width, workHeight, fitted.height)];
   // With the robot off the stage is a flat mark, and the window gives that height back.
-  const relief = robot ? 0 : Math.max(0, spec.stage - FLAT_STAGE);
-  const closedWidth = Math.min(fitted.width, Math.max(WINDOW_MIN.width, 2 * (spec.pillHalf + spec.padX)));
+  const reliefOf = item => robot ? 0 : Math.max(0, item.stage - FLAT_STAGE);
+  const relief = reliefOf(spec);
+  const closedWidth = Math.min(fitted.width, Math.max(WINDOW_MIN.width, 2 * (closed.pillHalf + closed.padX)));
   return {
     layout,
     stage: spec.stage - relief,
     pillHalf: spec.pillHalf,
     // The shortest the open panel may be made where neither side of the robot has room.
     floor: Math.min(fitted.height, MIN.height - relief),
-    open: { width: fitted.width, height: Math.max(WINDOW_MIN.height, fitted.height) },
-    collapsed: { width: closedWidth, height: Math.max(WINDOW_MIN.height, spec.collapsed - relief) },
+    open: size,
+    collapsed: { width: closedWidth, height: Math.max(WINDOW_MIN.height, closed.collapsed - reliefOf(closed)) },
   };
 }
 
@@ -67,12 +79,9 @@ export function monitorFootprint(monitor, robot, storage = localStorage) {
   const workWidth = (monitor?.workArea.size.width ?? 0) / scale;
   const workHeight = (monitor?.workArea.size.height ?? 0) / scale;
   const fit = footprint({workWidth, workHeight, robot});
-  if (monitor) {
-    for (const state of ['open', 'collapsed']) {
-      fit[state] = savedSize(screenKey(monitor, state), fit[state], workWidth, workHeight, storage);
-    }
-  }
-  return fit;
+  if (!monitor) return fit;
+  const saved = state => savedSize(screenKey(monitor, state), fit[state], workWidth, workHeight, storage);
+  return { ...footprint({workWidth, workHeight, robot, open: saved('open')}), collapsed: saved('collapsed') };
 }
 
 /** The inverse of `anchorOf`: the top-left that puts the robot's stage at `anchor` in a window
