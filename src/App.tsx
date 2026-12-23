@@ -9,6 +9,7 @@ import { listen } from '@tauri-apps/api/event';
 import { appSettings, chatSort, filterApps, isBot, launchApps, providers, searchItems, validateChatUrl } from './providers.mjs';
 import { decidePrime } from '../browser-extension/prime.js';
 import { chosenRows, findRequest, retyped, spokenFind, type Spoken } from './voice-find.mjs';
+import { handOffPrime } from './prime-handoff.mjs';
 import ProviderMark from './provider-mark';
 import { footprint, monitorFootprint, keptClosed, restoreAt } from './footprint.mjs';
 import { nextHome, screenKey } from './settings-frame.mjs';
@@ -656,7 +657,8 @@ export default function App() {
       if(payload.url)onVoice.current.open(payload.id||'',payload.url,payload.prompt||'');
     });
     const started=listen<{provider?:string|null;prompt?:string}>('voice-new-chat',({payload})=>onVoice.current.newChat(payload.provider||'',payload.prompt||''));
-    return()=>{void subscription.then(unlisten=>unlisten());void found.then(unlisten=>unlisten());void opened.then(unlisten=>unlisten());void started.then(unlisten=>unlisten());};
+    const placed=listen<{report?:string}>('prime-result',event=>{if(event.payload.report)setNotice(event.payload.report);});
+    return()=>{void subscription.then(unlisten=>unlisten());void found.then(unlisten=>unlisten());void opened.then(unlisten=>unlisten());void started.then(unlisten=>unlisten());void placed.then(unlisten=>unlisten());};
   },[]);
   useEffect(()=>{
     if(!native)return;
@@ -906,6 +908,7 @@ export default function App() {
     const browser=explicit===undefined?openingBrowser(data.settings,provider):keptDefaultBrowser(explicit);
     return openChosen(url,browser);
   };
+  const handOff=(url:string,provider:string,prompt:string,open:(url:string)=>Promise<boolean>)=>handOffPrime({url,provider,prompt,native,open,notice:setNotice,queue:request=>invoke<{id:string;url:string}>('prime_handoff',request),withdraw:id=>invoke<string>('prime_withdraw',{id})});
   const openItem=async(item:Item, promptText='')=>{
     const prompt=promptText;
     if(item.type==='project'){
@@ -919,7 +922,8 @@ export default function App() {
     }
     const decision=decidePrime({provider:item.provider,url:item.url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
     if(!decision.open){setNotice(decision.report);return;}
-    const opened=await openLink(decision.url,item.provider);
+    const open=(url:string)=>openLink(url,item.provider);
+    const opened=await(decision.mode==='handoff'?handOff(decision.url,item.provider,prompt,open):open(decision.url));
     if(!opened)return;
     updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
     if(decision.report)setNotice(decision.report);
@@ -927,7 +931,9 @@ export default function App() {
   const launchPrimed=async(provider:{id:string;url:string},prompt=launchPrompt)=>{
     const decision=decidePrime({provider:provider.id,url:provider.url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
     if(!decision.open){setNotice(decision.report);return;}
-    const opened=await openChosen(decision.url,openingBrowser(data.settings,provider.id));
+    const open=(url:string)=>openChosen(url,openingBrowser(data.settings,provider.id));
+    if(decision.mode==='handoff'){await handOff(decision.url,provider.id,prompt,open);return;}
+    const opened=await open(decision.url);
     if(opened&&decision.report)setNotice(decision.report);
   };
   // A spoken prompt is placed where that is known to be safe and never sent. Otherwise it stays
@@ -940,7 +946,8 @@ export default function App() {
       const decision=decidePrime({provider,url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
       if(prompt&&decision.mode!=='prefill')showFound(item?.title||'','all','all',prompt,item?[item.id]:[]);
       if(!decision.open){setNotice(decision.report);return;}
-      void openLink(decision.url,provider).then(opened=>{
+      const go=(next:string)=>openLink(next,provider);
+      void (decision.mode==='handoff'?handOff(decision.url,provider,prompt,go):go(decision.url)).then(opened=>{
         if(!opened)return;
         if(item&&item.type!=='project')updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
         if(decision.report)setNotice(decision.report);
@@ -1014,7 +1021,7 @@ export default function App() {
     if(event.key==='Escape'){onEscapeRef.current(event.nativeEvent);return;}
     if(event.key!=='Enter'||event.shiftKey||event.altKey||event.ctrlKey||event.metaKey||event.nativeEvent.isComposing)return;
     event.preventDefault();
-    if(asked.prompt&&results[0])void openItem(results[0],asked.prompt);
+    if(asked.prompt&&results[0])void openItem(results[0], asked.prompt);
   };
   const add=listAdd(view,scope);
   // Find and Projects are the list itself: no heading, so the default window opens on saved rows.

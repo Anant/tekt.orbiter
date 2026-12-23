@@ -206,6 +206,19 @@ routes:
       Link also sends `browser` (`{ "name" }`) on this route and on /apps, /search,
       and /renames, so a browser that paired before the report existed is named
       on its next call. `/health` does not carry it.
+  POST /primes/claim:
+    auth: token + extension-or-headless caller, loopback Host
+    body: "{ id }"
+    returns: "{ prime: { id, provider, url, prompt } }, once. 404 after that, or after a minute."
+    note: >
+      A prompt typed in desktop Find. The window opens the chat with
+      `#orbiter-prime=<id>` on the link and Orbiter Link claims it from that tab. The
+      prompt is in memory only (`src-tauri/src/handoff.rs`), never in the link or the
+      database, and no route lists the ones that are waiting.
+  POST /primes/result:
+    auth: token + extension-or-headless caller, loopback Host
+    body: "{ id, ok, report }"
+    note: "Emits `prime-result`, which the window shows. 409 when that prompt was not claimed."
 caller_classification:
   Extension: an extension origin
   Headless:  no Origin header — the shape Firefox sends once the host permission is held

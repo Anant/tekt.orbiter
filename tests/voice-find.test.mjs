@@ -56,3 +56,11 @@ test('App hands every part of a spoken search over apart', () => {
   assert.ok(app.includes('findRequest(query,spoken)') && app.includes('chosenRows(data.items,spoken,filter,scope)'));
   assert.ok(!app.includes('> ${prompt}'), 'a title and a prompt are joined with ">" again');
 });
+
+test('a spoken prompt is handed to Orbiter Link like a typed one, and it is the spoken one', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const voice = app.slice(app.indexOf('onVoice.current={'), app.indexOf('const showAdd='));
+  assert.ok(voice.includes("decision.mode==='handoff'?handOff(decision.url,provider,prompt,go)"), 'voice-open drops the prompt when typing into a chat is on');
+  const launch = app.slice(app.indexOf('const launchPrimed='), app.indexOf('onVoice.current={'));
+  assert.ok(launch.includes('handOff(decision.url,provider.id,prompt,open)'), 'a spoken new chat hands over the typed box instead');
+});

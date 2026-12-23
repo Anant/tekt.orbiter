@@ -58,8 +58,9 @@ The Rust one also could not be asked what a sentence meant without a search inde
 
 ## Not in this
 
-- The desktop places an `ask` prompt only where `decidePrime` already allows it. Typing into an
-  existing chat needs Orbiter Link. Named browsers and priming are #342.
+- The desktop places an `ask` prompt only where `decidePrime` allows it. An existing chat goes
+  through the same Orbiter Link handoff as a typed `> prompt` (#354), with the same setting.
+  Named browsers and priming are #342.
 - `open <app>` for installed applications is #333. `open … in Chrome` still goes to the existing
   browser review.
 

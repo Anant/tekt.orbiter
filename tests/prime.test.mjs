@@ -169,9 +169,10 @@ test('in-thread typing is off by default, and the desktop does not type', () => 
   assert.equal(off.url, 'https://claude.ai/chat/abc');
 
   const on = decidePrime({ provider: 'claude', url: 'https://claude.ai/chat/abc', prompt, insertEnabled: true, surface: 'desktop' });
-  assert.equal(on.mode, 'needs-link');
-  assert.equal(on.open, false);
-  assert.match(on.report, /Orbiter Link/);
+  assert.equal(on.mode, 'handoff');
+  assert.equal(on.open, true);
+  assert.equal(on.submitted, false);
+  assert.equal(on.url, 'https://claude.ai/chat/abc');
 
   const link = decidePrime({ provider: 'claude', url: 'https://claude.ai/chat/abc', prompt, insertEnabled: true, surface: 'extension' });
   assert.equal(link.mode, 'insert');

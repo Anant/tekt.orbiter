@@ -5,7 +5,7 @@ import { visibleImportLines, formatImportReport } from './background/import-repo
 import { importIsLive, staleImportState } from './background/import-lock.js';
 import { linkSurfaceState, signedOutProvider } from './background/link-state.js';
 import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannerOrigins, scannersFor } from './providers.js';
-import { splitFindPrompt } from './prime.js';
+import { splitFindPrompt, withoutHandoff } from './prime.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
 
@@ -45,7 +45,7 @@ function conversation(tab) {
     if (!saved) throw Error('Open a Copilot conversation first.');
     return { url: saved, provider, hostname: url.hostname };
   }
-  return { url: url.href, provider, hostname: url.hostname };
+  return { url: withoutHandoff(url.href), provider, hostname: url.hostname };
 }
 
 function setStatus(text, state) {
