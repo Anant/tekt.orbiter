@@ -691,6 +691,61 @@ struct VoiceFind {
     query: String,
     provider: Option<String>,
     scope: Scope,
+    /// Apart from `query`, because a saved title may contain the ">" that splits a typed one.
+    prompt: String,
+    /// The rows to show when searching for `query` would not find them. Empty: search.
+    ids: Vec<String>,
+}
+
+/// What Find shows for an outcome. `None`: it is not Find's to answer.
+fn find_for(outcome: &intent::Outcome) -> Option<VoiceFind> {
+    use crate::voice::intent::Outcome;
+    let ids = |hits: &[intent::Hit]| hits.iter().map(|hit| hit.id.clone()).collect();
+    Some(match outcome {
+        Outcome::Search {
+            query,
+            provider,
+            scope,
+            prompt,
+            by_name,
+            hits,
+        } => VoiceFind {
+            query: query.clone(),
+            provider: provider.clone(),
+            scope: *scope,
+            prompt: prompt.clone(),
+            ids: if *by_name { ids(hits) } else { Vec::new() },
+        },
+        Outcome::ZeroHits {
+            query,
+            provider,
+            scope,
+            prompt,
+            ..
+        } => VoiceFind {
+            query: query.clone(),
+            provider: provider.clone(),
+            scope: *scope,
+            prompt: prompt.clone(),
+            ids: Vec::new(),
+        },
+        // A project kept only in Orbiter has no page to open. Show it, and say why.
+        Outcome::MissingUrl { hit, prompt, .. } => VoiceFind {
+            query: hit.title.clone(),
+            provider: None,
+            scope: Scope::All,
+            prompt: prompt.clone(),
+            ids: vec![hit.id.clone()],
+        },
+        Outcome::NoSavedChats { query, prompt, .. } if !prompt.is_empty() => VoiceFind {
+            query: query.clone(),
+            provider: None,
+            scope: Scope::All,
+            prompt: prompt.clone(),
+            ids: Vec::new(),
+        },
+        _ => return None,
+    })
 }
 
 fn live_edges() -> crate::model_clients::Edges<'static> {
@@ -899,29 +954,10 @@ fn classify_unresolved(
 
 fn publish_outcome(app: &AppHandle, outcome: intent::Outcome) -> Result<(), String> {
     use crate::voice::intent::Outcome;
+    if let Some(found) = find_for(&outcome) {
+        emit_find(app, found);
+    }
     match outcome {
-        Outcome::Search {
-            query,
-            provider,
-            scope,
-            prompt,
-            ..
-        } => {
-            // Find already reads "name > prompt", so choosing a row still places the text.
-            let query = if prompt.is_empty() {
-                query
-            } else {
-                format!("{query} > {prompt}")
-            };
-            emit_find(app, query, provider, scope);
-            Ok(())
-        }
-        Outcome::ZeroHits {
-            query, provider, ..
-        } => {
-            emit_find(app, query, provider, Scope::All);
-            Ok(())
-        }
         Outcome::Open { hit } => emit_open(app, &hit, ""),
         Outcome::Prime { hit, prompt } => emit_open(app, &hit, &prompt),
         Outcome::NewChat { provider, prompt } => {
@@ -938,17 +974,13 @@ fn publish_outcome(app: &AppHandle, outcome: intent::Outcome) -> Result<(), Stri
             app.emit_to("main", "voice-command", utterance)
                 .map_err(|error| error.to_string())
         }
-        // A project kept only in Orbiter has no page to open. Show it, and say why.
-        Outcome::MissingUrl { hit, message } => {
-            emit_find(app, hit.title, None, Scope::All);
-            Err(message)
-        }
         Outcome::EmptyQuery { message }
+        | Outcome::MissingUrl { message, .. }
         | Outcome::UnknownProvider { message, .. }
-        | Outcome::NoSavedChats { message }
+        | Outcome::NoSavedChats { message, .. }
         | Outcome::ScreenControlOff { message }
         | Outcome::IndexError { message } => Err(message),
-        Outcome::Unresolved { .. } => Ok(()),
+        Outcome::Search { .. } | Outcome::ZeroHits { .. } | Outcome::Unresolved { .. } => Ok(()),
     }
 }
 
@@ -959,17 +991,36 @@ fn publish_routed(app: &AppHandle, routed: crate::voice::route::Routed) -> Resul
             query,
             provider,
             scope,
+            by_name,
+            hits,
             ..
-        } => {
-            emit_find(app, query, provider, scope);
-            Ok(())
-        }
+        } => publish_outcome(
+            app,
+            intent::Outcome::Search {
+                query,
+                provider,
+                scope,
+                prompt: String::new(),
+                by_name,
+                hits,
+            },
+        ),
         Routed::ZeroHits {
-            query, provider, ..
-        } => {
-            emit_find(app, query, provider, Scope::All);
-            Ok(())
-        }
+            query,
+            provider,
+            scope,
+            message,
+            ..
+        } => publish_outcome(
+            app,
+            intent::Outcome::ZeroHits {
+                query,
+                provider,
+                scope,
+                prompt: String::new(),
+                message,
+            },
+        ),
         Routed::Open { hit, .. } | Routed::Focus { hit, .. } => emit_open(app, &hit, ""),
         Routed::Command(outcome) => publish_outcome(app, outcome),
         Routed::EmptyQuery { message }
@@ -990,13 +1041,8 @@ fn reveal_for_voice(app: &AppHandle) {
     }
 }
 
-fn emit_find(app: &AppHandle, query: String, provider: Option<String>, scope: Scope) {
+fn emit_find(app: &AppHandle, found: VoiceFind) {
     reveal_for_voice(app);
-    let found = VoiceFind {
-        query,
-        provider,
-        scope,
-    };
     let _ = app.emit("voice-find", found);
 }
 
@@ -1089,6 +1135,70 @@ mod tests {
     use crate::session::{Phase, Session, SessionKind};
     use std::sync::mpsc;
     use std::time::Instant;
+
+    /// The event the window gets for a sentence, against bots and a chat with a ">" in it.
+    fn find_event(said: &str) -> serde_json::Value {
+        use crate::voice::intent::fake::{host, item, FakeIndex};
+        let index = FakeIndex::new(vec![
+            item(
+                "bot",
+                "b1",
+                "Go To Market GPT",
+                "chatgpt",
+                "https://chatgpt.com/g/b1",
+            ),
+            item(
+                "bot",
+                "b2",
+                "Go To Market GPT",
+                "chatgpt",
+                "https://chatgpt.com/g/b2",
+            ),
+            item("chat", "a", "Apollo", "claude", "https://claude.ai/chat/a"),
+            item("project", "n", "Latency > 100ms", "claude", ""),
+        ]);
+        let outcome = intent::resolve(said, &host(&index));
+        serde_json::to_value(find_for(&outcome).expect(said)).unwrap()
+    }
+
+    #[test]
+    fn find_gets_the_bots_that_share_an_alias() {
+        assert_eq!(
+            find_event("Ask GTM to list the launch risks"),
+            serde_json::json!({"query": "GTM", "provider": null, "scope": "bot",
+                "prompt": "list the launch risks", "ids": ["b1", "b2"]})
+        );
+        assert_eq!(
+            find_event("open GTM")["ids"],
+            serde_json::json!(["b1", "b2"])
+        );
+        // Ordinary words are searched live, so the list is not cut at `HIT_LIMIT`.
+        assert_eq!(find_event("find market")["ids"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_miss_shows_the_kind_that_was_asked_for() {
+        let missed = find_event("open project Apollo");
+        assert_eq!(
+            (&missed["query"], &missed["scope"]),
+            (&serde_json::json!("Apollo"), &serde_json::json!("project"))
+        );
+    }
+
+    #[test]
+    fn a_prompt_reaches_find_apart_from_the_title_and_after_a_miss() {
+        assert_eq!(
+            find_event("ask latency to explain the spike"),
+            serde_json::json!({"query": "Latency > 100ms", "provider": null, "scope": "all",
+                "prompt": "explain the spike", "ids": ["n"]})
+        );
+        let missed = find_event("ask Zebra to summarize the week");
+        assert_eq!(missed["query"], "Zebra");
+        assert_eq!(missed["prompt"], "summarize the week");
+        let empty = |said| find_for(&intent::resolve(said, &intent::Host::default()));
+        assert_eq!(empty("ask Zebra to plan").unwrap().prompt, "plan");
+        assert!(empty("open Zebra").is_none());
+    }
 
     /// Blocks in `transcribe` until the test sends, so a press can land while the
     /// previous utterance is still transcribing.

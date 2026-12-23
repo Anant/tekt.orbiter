@@ -48,6 +48,10 @@ The Rust one also could not be asked what a sentence meant without a search inde
   is an error, because there the name can be nothing else.
 - **A Drive setting.** None exists. "On" means the Drive panel is open, which the user can see.
 - **Sending an `ask` prompt.** Where it cannot be placed, it stays on screen.
+- **Handing Find a spoken prompt as "title > prompt".** That is the typed syntax, and it splits
+  at the first ">", which a saved title may contain. The prompt travels and is shown apart, and
+  stays when nothing matched, so a misheard name can be corrected without saying it all again.
+- **Searching again for a bot's alias.** No index holds it. The ids that matched are sent.
 - **A second store of bot aliases.** v1 derives them; nothing to edit, sync or go stale.
 - **Keeping bare `search <query>` unresolved** (#217). It is now a find: with the verb as the
   action, a model call to decide what "search" means has nothing left to decide.

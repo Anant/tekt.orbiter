@@ -164,11 +164,14 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// `prompt` is set when `ask` found more than one match, so choosing one keeps the text.
+    /// `by_name`: some hits came from a bot's spoken alias, which is in no index, so searching
+    /// for `query` again would miss them. Show `hits` themselves.
     Search {
         query: String,
         provider: Option<String>,
         scope: Scope,
         prompt: String,
+        by_name: bool,
         hits: Vec<Hit>,
     },
     /// `hit.url` is the index item's link, copied, never constructed from the utterance.
@@ -192,12 +195,18 @@ pub enum Outcome {
     ScreenControlOff {
         message: String,
     },
+    /// `query` and `prompt` are what `ask` was given. A prompt is only said once, so no answer
+    /// drops it.
     NoSavedChats {
+        query: String,
+        prompt: String,
         message: String,
     },
     ZeroHits {
         query: String,
         provider: Option<String>,
+        scope: Scope,
+        prompt: String,
         message: String,
     },
     EmptyQuery {
@@ -210,6 +219,7 @@ pub enum Outcome {
     /// The saved item has no link. Opening is refused rather than inventing one.
     MissingUrl {
         hit: Hit,
+        prompt: String,
         message: String,
     },
     Unresolved {
@@ -433,15 +443,39 @@ fn subject(text: &str) -> (String, Option<String>, Scope) {
     (tidy(&name).to_string(), provider.map(str::to_string), scope)
 }
 
+/// Drops what only separates a prompt from the words before it. Punctuation that belongs to the
+/// prompt stays: "-5 degrees", ".NET", "#331".
+fn skip_delimiters(text: &str) -> &str {
+    let mut text = text.trim_start();
+    while let Some(c) = text.chars().next() {
+        let after = &text[c.len_utf8()..];
+        let delimits = match c {
+            ',' | ';' | ':' | '?' | '!' | '…' => true,
+            '.' => !after.starts_with(char::is_alphanumeric),
+            '—' | '–' => !after.starts_with(|c: char| c.is_ascii_digit()),
+            '-' => {
+                let after = after.trim_start_matches('-');
+                after.is_empty() || after.starts_with(char::is_whitespace)
+            }
+            _ => false,
+        };
+        if !delimits {
+            break;
+        }
+        text = after.trim_start();
+    }
+    text
+}
+
 /// The text for a composer, without the word that joined it to the name.
 fn prompt_text(words: &[String]) -> String {
     let text = words.join(" ");
-    let text = text.trim_start_matches(is_separator);
-    ["to", "about", "saying"]
-        .iter()
-        .find_map(|joiner| strip_word(text, joiner))
-        .unwrap_or(text)
-        .to_string()
+    let text = skip_delimiters(&text);
+    let joined = ["to", "about", "saying"].iter().find_map(|joiner| {
+        strip_word(text, joiner)?;
+        Some(skip_delimiters(&text[joiner.len()..]))
+    });
+    joined.unwrap_or(text).to_string()
 }
 
 /// "new chat", "start a new chat in Claude about pricing", "new Gemini chat". "open new chat" is
@@ -696,8 +730,10 @@ fn zero_hits_message(query: &str, provider: Option<&str>) -> String {
     }
 }
 
-fn no_saved_chats() -> Outcome {
+fn no_saved_chats(query: &str, prompt: &str) -> Outcome {
     Outcome::NoSavedChats {
+        query: query.to_string(),
+        prompt: prompt.to_string(),
         message: NO_SAVED_CHATS.into(),
     }
 }
@@ -712,6 +748,7 @@ fn open_hit(hit: Hit, prompt: &str) -> Outcome {
         Outcome::MissingUrl {
             message: format!("'{}' has no saved link.", hit.title),
             hit,
+            prompt: prompt.to_string(),
         }
     } else if prompt.is_empty() {
         Outcome::Open { hit }
@@ -782,14 +819,18 @@ fn nothing(
     index: &dyn MemoryIndex,
     query: &str,
     provider: Option<&str>,
+    scope: Scope,
+    prompt: &str,
 ) -> Result<Outcome, String> {
     if search(index, "", None, Scope::All, 1)?.is_empty() {
-        return Ok(no_saved_chats());
+        return Ok(no_saved_chats(query, prompt));
     }
     Ok(Outcome::ZeroHits {
         message: zero_hits_message(query, provider),
         query: query.to_string(),
         provider: provider.map(str::to_string),
+        scope,
+        prompt: prompt.to_string(),
     })
 }
 
@@ -801,13 +842,14 @@ fn run_find(
 ) -> Result<Outcome, String> {
     let found = gather(index, query, provider, scope, HIT_LIMIT)?;
     if found.hits.is_empty() {
-        return nothing(index, query, provider);
+        return nothing(index, query, provider, scope, "");
     }
     Ok(Outcome::Search {
         query: found.query,
         provider: provider.map(str::to_string),
         scope: found.scope,
         prompt: String::new(),
+        by_name: false,
         hits: found.hits,
     })
 }
@@ -847,10 +889,11 @@ fn run_open(
     if looks_like_url(target) {
         return Ok(match index.lookup_url(target)?.into_iter().next() {
             Some(hit) => open_hit(hit, prompt),
-            None => nothing(index, target, None)?,
+            None => nothing(index, target, None, scope, prompt)?,
         });
     }
     let mut found = gather(index, target, provider, scope, EVERY_HIT)?;
+    let mut by_name = false;
     // "open Claude" names a service, not a chat, so a lone chat there is not what was asked for.
     if !target.is_empty() {
         let titled = by_title(&found.hits, target, scope);
@@ -863,18 +906,19 @@ fn run_open(
             if let (Scope::Bot, [bot]) = (scope, named.as_slice()) {
                 return Ok(open_hit(bot.clone(), prompt));
             }
-            for bot in named {
-                if !found.hits.iter().any(|hit| hit.id == bot.id) {
-                    found.hits.push(bot);
-                }
-            }
+            // Ahead of the text matches, so `HIT_LIMIT` never cuts the ones that were named.
+            by_name = !named.is_empty();
+            found
+                .hits
+                .retain(|hit| !named.iter().any(|bot| bot.id == hit.id));
+            found.hits.splice(0..0, named);
         }
         if found.hits.len() == 1 {
             return Ok(open_hit(found.hits.remove(0), prompt));
         }
     }
     if found.hits.is_empty() {
-        return nothing(index, target, provider);
+        return nothing(index, target, provider, scope, prompt);
     }
     found.hits.truncate(HIT_LIMIT);
     Ok(Outcome::Search {
@@ -882,6 +926,7 @@ fn run_open(
         provider: provider.map(str::to_string),
         scope: found.scope,
         prompt: prompt.to_string(),
+        by_name,
         hits: found.hits,
     })
 }
@@ -905,6 +950,7 @@ fn run_ask(memory: Option<&dyn MemoryIndex>, request: &str) -> Result<Outcome, S
                         provider: None,
                         scope: Scope::Bot,
                         prompt,
+                        by_name: true,
                         hits: named.into_iter().take(HIT_LIMIT).collect(),
                     })
                 }
@@ -917,22 +963,17 @@ fn run_ask(memory: Option<&dyn MemoryIndex>, request: &str) -> Result<Outcome, S
             prompt: prompt_text(&words[n..]),
         });
     }
-    let Some(index) = memory else {
-        return Ok(no_saved_chats());
-    };
     let split = (1..words.len())
         .find(|at| {
             words[at - 1].ends_with([',', ':']) || ASK_SPLITS.contains(&bare(&words[*at]).as_str())
         })
         .unwrap_or(words.len());
     let (target, provider, scope) = subject(&words[..split].join(" "));
-    run_open(
-        index,
-        &target,
-        provider.as_deref(),
-        scope,
-        &prompt_text(&words[split..]),
-    )
+    let prompt = prompt_text(&words[split..]);
+    match memory {
+        Some(index) => run_open(index, &target, provider.as_deref(), scope, &prompt),
+        None => Ok(no_saved_chats(&target, &prompt)),
+    }
 }
 
 /// Runs one command. Nothing here falls through: with no index a memory command says so, and a
@@ -946,7 +987,7 @@ pub fn execute(command: Command, utterance: &str, host: &Host) -> Outcome {
             scope,
         } => match memory {
             Some(index) => run_find(index, &query, provider.as_deref(), scope),
-            None => Ok(no_saved_chats()),
+            None => Ok(no_saved_chats(&query, "")),
         },
         Command::Open {
             target,
@@ -954,7 +995,7 @@ pub fn execute(command: Command, utterance: &str, host: &Host) -> Outcome {
             scope,
         } => match memory {
             Some(index) => run_open(index, &target, provider.as_deref(), scope, ""),
-            None => Ok(no_saved_chats()),
+            None => Ok(no_saved_chats(&target, "")),
         },
         Command::Ask { request } => run_ask(memory, &request),
         Command::NewChat { provider, prompt } => Ok(Outcome::NewChat { provider, prompt }),
@@ -1206,12 +1247,12 @@ mod tests {
             "Orbiter, Roadmap Helper",
             "ask my Apollo project to summarise risks",
         ] {
-            let message = "No saved chats yet. Import some?".to_string();
-            assert_eq!(
-                resolve(utterance, &none),
-                Outcome::NoSavedChats { message },
-                "{utterance}"
-            );
+            match resolve(utterance, &none) {
+                Outcome::NoSavedChats { message, .. } => {
+                    assert_eq!(message, "No saved chats yet. Import some?");
+                }
+                other => panic!("{utterance}: {other:?}"),
+            }
         }
         for (utterance, provider, prompt) in [
             ("new chat", None, ""),
@@ -1360,9 +1401,114 @@ mod tests {
     }
 
     #[test]
+    fn bots_that_share_an_alias_are_all_listed_by_name() {
+        let mut items: Vec<Hit> = (0..HIT_LIMIT + 5)
+            .map(|n| {
+                item(
+                    "chat",
+                    &format!("t{n}"),
+                    &format!("GTM note {n}"),
+                    "claude",
+                    "u",
+                )
+            })
+            .collect();
+        for id in ["b1", "b2"] {
+            items.push(item(
+                "bot",
+                id,
+                "Go To Market GPT",
+                "chatgpt",
+                "https://chatgpt.com/g/b",
+            ));
+        }
+        let index = FakeIndex::new(items);
+        for said in [
+            "ask GTM to list the launch risks",
+            "open GTM",
+            "open bot GTM",
+        ] {
+            match resolve(said, &host(&index)) {
+                Outcome::Search { by_name, hits, .. } => {
+                    assert!(by_name, "{said}");
+                    assert_eq!([&hits[0].id, &hits[1].id], ["b1", "b2"], "{said}");
+                    assert!(hits.len() <= HIT_LIMIT);
+                }
+                other => panic!("{said}: {other:?}"),
+            }
+        }
+        match say("find robot camera") {
+            Outcome::Search { by_name, .. } => assert!(!by_name),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_miss_keeps_the_kind_that_was_asked_for() {
+        for (said, kind) in [
+            ("open project lens choice", Scope::Project),
+            ("find bot lens choice", Scope::Bot),
+            ("open chat nowhere", Scope::Chat),
+            ("open nowhere", Scope::All),
+        ] {
+            match say(said) {
+                Outcome::ZeroHits { scope, .. } => assert_eq!(scope, kind, "{said}"),
+                other => panic!("{said}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_prompt_keeps_the_punctuation_that_belongs_to_it() {
+        for (said, expected) in [
+            ("about -5 degrees", "-5 degrees"),
+            ("-5 degrees", "-5 degrees"),
+            ("about –5 degrees", "–5 degrees"),
+            ("about: -$5 a day", "-$5 a day"),
+            ("about .NET", ".NET"),
+            ("saying \"hi\" to Sam", "\"hi\" to Sam"),
+            ("about - pricing", "pricing"),
+            ("— about, pricing", "pricing"),
+            ("to: plan", "plan"),
+        ] {
+            assert_eq!(prompt_text(&to_words(said)), expected, "{said}");
+        }
+        match say("ask Claude about -5 degrees") {
+            Outcome::NewChat { prompt, .. } => assert_eq!(prompt, "-5 degrees"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn ask_keeps_its_prompt_when_there_is_nothing_to_open() {
+        let said = "ask Zebra to summarize next week's milestones";
+        let kept = ("Zebra", "summarize next week's milestones");
+        match say(said) {
+            Outcome::ZeroHits { query, prompt, .. } => {
+                assert_eq!((query.as_str(), prompt.as_str()), kept);
+            }
+            other => panic!("{other:?}"),
+        }
+        for host in [Host::default(), host(&FakeIndex::new(vec![]))] {
+            match resolve(said, &host) {
+                Outcome::NoSavedChats { query, prompt, .. } => {
+                    assert_eq!((query.as_str(), prompt.as_str()), kept);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        match say("ask no link project to plan") {
+            Outcome::MissingUrl { hit, prompt, .. } => {
+                assert_eq!((hit.id.as_str(), prompt.as_str()), ("n1", "plan"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn a_title_that_ends_with_its_kind_is_still_found() {
         match say("open no link project") {
-            Outcome::MissingUrl { hit, message } => {
+            Outcome::MissingUrl { hit, message, .. } => {
                 assert_eq!(hit.id, "n1");
                 assert_eq!(message, "'No link project' has no saved link.");
             }

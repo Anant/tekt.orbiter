@@ -167,7 +167,8 @@ events_emitted:
   source-browsers-changed: Link stored a source browser for at least one indexed item
   voice-status:  the voice session started, stopped or changed phase
   voice-command: speech for the window's own panels (Guide, Drive), or addressed to Orbiter
-  voice-find:    show matches; carries query, provider and scope
+  voice-find:    show matches; carries query, provider, scope, the prompt apart from the query, and
+                 ids when a bot's alias chose the rows, since no index holds an alias
   voice-open:    open one saved link; carries a prompt when one was spoken, which is never sent
   voice-new-chat: start a chat with a provider; the prompt is placed, never sent
 ```

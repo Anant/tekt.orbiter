@@ -20,7 +20,6 @@ const SCREEN_VERBS = ['switch to', 'launch', 'export', 'send', 'click', 'delete'
 const SCOPES = { chat: 'chat', chats: 'chat', project: 'project', projects: 'project', bot: 'bot', bots: 'bot' };
 
 const SEPARATOR = /[\s!-/:-@[-`{-~—–…]/;
-const trimLead = text => text.replace(/^[\s!-/:-@[-`{-~—–…]+/, '');
 const tidy = text => text.replace(/[\s.?!,;:…]+$/, '').trimStart();
 const collapse = text => text.trim().split(/\s+/).join(' ');
 const plain = text => collapse(text.replace(/[^\p{L}\p{N}]/gu, ' ').toLowerCase());
@@ -116,13 +115,13 @@ function subject(text) {
   return { name: tidy(words.join(' ')), provider, scope };
 }
 
+/** Drops what only separates a prompt from the words before it. "-5 degrees" and ".NET" keep theirs. */
+const skipDelimiters = text => text.replace(/^(?:[\s,;:?!…]|\.(?![\p{L}\p{N}])|[—–](?![0-9])|-+(?=\s|$))+/u, '');
+
 function promptText(words) {
-  const text = trimLead(words.join(' '));
-  for (const joiner of ['to', 'about', 'saying']) {
-    const rest = stripWord(text, joiner);
-    if (rest !== null) return rest;
-  }
-  return text;
+  const text = skipDelimiters(words.join(' '));
+  const joiner = ['to', 'about', 'saying'].find(word => stripWord(text, word) !== null);
+  return joiner ? skipDelimiters(text.slice(joiner.length)) : text;
 }
 
 function parseNewChat(said) {
