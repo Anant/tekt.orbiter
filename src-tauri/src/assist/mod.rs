@@ -72,6 +72,10 @@ pub struct PlanRequest {
     pub sensitive_targets: Vec<String>,
     /// Optional permitted capture dimensions `(width, height)` for coordinate bounds checking.
     pub bounds: Option<(i64, i64)>,
+    /// Who receives what, shown in the Drive consent before anything is sent (principle 8).
+    pub disclosure: String,
+    /// Drive may open or switch to one app and stop. No model is asked.
+    pub open_only: bool,
 }
 
 impl PlanRequest {
@@ -84,6 +88,8 @@ impl PlanRequest {
             drive_consent: false,
             sensitive_targets: Vec::new(),
             bounds: None,
+            disclosure: String::new(),
+            open_only: false,
         }
     }
 }
@@ -218,6 +224,55 @@ impl MultimodalPlannerModel for ClientsModel<'_> {
             ))
             .map(|r| r.text)
         })
+    }
+}
+
+/// Drive's planner: one text-only call per step. Before the first, it asks the provider whether
+/// the selected model is still offered, so no model id is ever assumed here.
+pub struct DriveModel {
+    edges: Edges<'static>,
+    selection: Selection,
+    offered: AtomicBool,
+}
+
+impl DriveModel {
+    pub fn new(edges: Edges<'static>, selection: Selection) -> Self {
+        Self {
+            edges,
+            selection,
+            offered: AtomicBool::new(false),
+        }
+    }
+}
+
+impl PlannerModel for DriveModel {
+    fn complete(&self, user: &str, cancel: &CancelToken) -> Result<String, PlanError> {
+        let request = TextRequest::drive(user);
+        run_with_cancel(cancel, |model_cancel| {
+            block_on(async {
+                if !self.offered.load(Ordering::SeqCst) {
+                    model_clients::bounded(
+                        model_clients::check_offered(&self.edges, &self.selection),
+                        request.timeout(),
+                        model_cancel,
+                    )
+                    .await?;
+                    self.offered.store(true, Ordering::SeqCst);
+                }
+                model_clients::complete_text(&self.edges, &self.selection, &request, model_cancel)
+                    .await
+            })
+            .map(|r| r.text)
+        })
+    }
+}
+
+/// The planner for `open_only`: the user already named the app, so nothing is sent anywhere.
+pub struct NamedApp(pub String);
+
+impl PlannerModel for NamedApp {
+    fn complete(&self, _: &str, _: &CancelToken) -> Result<String, PlanError> {
+        Ok(serde_json::json!({"lines": [format!("open \"{}\"", self.0)]}).to_string())
     }
 }
 

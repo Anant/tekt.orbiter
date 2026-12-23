@@ -14,3 +14,24 @@ pub type DriveDesktop<F> = native::drive::WindowsDesktop<F>;
 pub fn assist_capture(exclusions: super::capture::Exclusions) -> super::capture::AssistCapture {
     native::assist_capture(exclusions)
 }
+
+/// Whether Drive can read a window and act in it here. Only Windows has both the accessibility
+/// tree reader (N17) and an input desktop; elsewhere Drive opens and switches apps.
+pub const READS_WINDOWS: bool = cfg!(target_os = "windows");
+
+/// Pinned to no window, so it acts nowhere until `Hands::pin`. The stage replaces the effect with
+/// its own classification, so what is returned here must never be `Other`.
+#[cfg(target_os = "windows")]
+pub fn drive_hands() -> impl crate::assist::drive::stage::Hands + Send {
+    DriveDesktop {
+        pid: 0,
+        window: 0,
+        parameters: |command: &freefall_lines::Command| {
+            Ok((crate::assist::drive::Effect::Unknown, command.raw.clone()))
+        },
+    }
+}
+#[cfg(not(target_os = "windows"))]
+pub fn drive_hands() -> impl crate::assist::drive::stage::Hands + Send {
+    crate::assist::drive::stage::NoHands
+}

@@ -2,6 +2,7 @@ use super::input::{Physical, Signal};
 use super::*;
 use crate::session::CancelToken;
 use std::collections::VecDeque;
+use std::sync::Mutex;
 
 struct Dialog(VecDeque<ConfirmPolicy>);
 impl sealed::Window for Dialog {}
@@ -27,6 +28,23 @@ pub(super) struct Fake {
     pub(super) posted: Vec<Event>,
     interrupt: Option<usize>,
     fail: Option<usize>,
+    pub(super) looks: usize,
+    presented: usize,
+    opened: Vec<String>,
+}
+impl Scene for Fake {
+    fn look(&mut self, _: &CancelToken) -> Result<String, Stop> {
+        self.looks += 1;
+        Ok(format!("screen {}", self.looks))
+    }
+    fn present(&mut self) -> Result<(), Stop> {
+        self.presented += 1;
+        Ok(())
+    }
+    fn open(&mut self, command: &freefall_lines::Command, _: &Target) -> Result<(), Stop> {
+        self.opened.push(command.raw.clone());
+        Ok(())
+    }
 }
 impl Desktop for Fake {
     type Guard = ();
@@ -79,6 +97,9 @@ pub(super) fn fixture(effect: Effect) -> (PlanRequest, Fake) {
             posted: vec![],
             interrupt: None,
             fail: None,
+            looks: 0,
+            presented: 0,
+            opened: vec![],
         },
     )
 }
@@ -100,7 +121,35 @@ fn run(d: &mut Drive<Fake>, line: &str, reply: ConfirmPolicy) -> Result<(), Stop
         mode: Mode::Drive,
         actions: vec![action],
     };
-    d.run(&plan, &mut Dialog([reply].into()))
+    act(d, &plan, &mut Dialog([reply].into()))
+}
+fn act(d: &mut Drive<Fake>, plan: &Plan, window: &mut Dialog) -> Result<(), Stop> {
+    let result = d.step(plan, 1, window).map(|_| ());
+    if result.is_err() {
+        d.controller.end(&d.session, StopReason::KillSwitch);
+    }
+    result
+}
+/// Replies in order and keeps what it was shown.
+struct Script(Mutex<(VecDeque<&'static str>, Vec<String>)>);
+impl Script {
+    fn new(replies: &[&'static str]) -> Self {
+        Self(Mutex::new((replies.iter().copied().collect(), vec![])))
+    }
+    fn shown(&self) -> Vec<String> {
+        self.0.lock().unwrap().1.clone()
+    }
+}
+impl crate::assist::PlannerModel for Script {
+    fn complete(&self, user: &str, _: &CancelToken) -> Result<String, crate::assist::PlanError> {
+        let mut state = self.0.lock().unwrap();
+        state.1.push(user.into());
+        let line = state.0.pop_front().expect("one model call too many");
+        Ok(
+            serde_json::json!({"summary": "", "lines": line.lines().collect::<Vec<_>>()})
+                .to_string(),
+        )
+    }
 }
 #[test]
 fn prefilled_consent_and_expired_yes_are_useless() {
@@ -218,15 +267,10 @@ fn failed_post_rewinds_before_mouse_up() {
 
 #[test]
 fn planner_turn_paces_text_and_never_reuses_a_reply() {
-    struct Model;
-    impl crate::assist::PlannerModel for Model {
-        fn complete(&self, _: &str, _: &CancelToken) -> Result<String, crate::assist::PlanError> {
-            Ok(r#"{"lines":["type \"ab\"","click 10 20"]}"#.into())
-        }
-    }
+    let model = Script::new(&["type \"ab\"", "click 10 20"]);
     let mut d = begin(Effect::Send);
     let started = Instant::now();
-    let result = d.run_turn(&Model, &mut Dialog([ConfirmPolicy::Yes].into()));
+    let result = d.run_turn(&model, &mut Dialog([ConfirmPolicy::Yes].into()));
     assert_eq!(result, Err(Stop::Denied));
     assert!(started.elapsed() >= Duration::from_millis(65));
     assert_eq!(d.desktop.posted, [Event::Type('a'), Event::Type('b')]);
@@ -236,7 +280,7 @@ fn planner_turn_paces_text_and_never_reuses_a_reply() {
 fn target_change_after_pointer_move_never_clicks() {
     let mut d = begin(Effect::Delete);
     let old = d.desktop.target.clone();
-    d.desktop.resolutions = [Ok(old.clone()), Ok(old)].into();
+    d.desktop.resolutions = [Ok(old.clone()), Ok(old.clone()), Ok(old)].into();
     d.desktop.target.element = "new element".into();
     assert_eq!(
         run(&mut d, "click 10 20", ConfirmPolicy::Yes),
@@ -261,7 +305,135 @@ fn forged_proposal_cannot_skip_the_gate() {
         actions: vec![action],
     };
     let mut window = Dialog([ConfirmPolicy::Yes].into());
-    assert_eq!(d.run(&plan, &mut window), Err(Stop::Invalid));
+    assert_eq!(act(&mut d, &plan, &mut window), Err(Stop::Invalid));
     assert_eq!(window.0.len(), 1);
     assert!(d.desktop.posted.is_empty());
+}
+
+fn yes(n: usize) -> Dialog {
+    Dialog((0..n).map(|_| ConfirmPolicy::Yes).collect())
+}
+
+#[test]
+fn every_step_is_chosen_from_a_fresh_look_and_the_rest_of_a_plan_is_dropped() {
+    let mut d = begin(Effect::Other);
+    let model = Script::new(&[
+        "click 10 20\nclick 30 40\ndone",
+        "press ctrl+s",
+        "done \"ok\"",
+    ]);
+    d.run_turn(&model, &mut yes(2)).unwrap();
+    assert_eq!(d.ran, ["click 10 20", "press ctrl+s"]);
+    assert!(!d.desktop.posted.contains(&Event::Move((30, 40))));
+    let shown = model.shown();
+    assert_eq!((shown.len(), d.desktop.looks), (3, 3));
+    assert!(shown[0].contains("screen 1") && shown[0].contains("already run: none"));
+    assert!(shown[2].contains("screen 3") && !shown[2].contains("screen 1"));
+    assert!(shown[2].contains("1. click 10 20") && shown[2].contains("2. press ctrl+s"));
+    assert!(d.report(&Ok(())).contains("click 10 20; press ctrl+s"));
+}
+
+#[test]
+fn a_stopped_task_says_what_ran_and_that_it_was_not_undone() {
+    let mut d = begin(Effect::Other);
+    let model = Script::new(&["click 1 2", "drag 1 2 3 4"]);
+    d.desktop.interrupt = Some(5);
+    let result = d.run_turn(&model, &mut yes(2));
+    assert_eq!(result, Err(Stop::Interrupted));
+    assert_eq!(
+        d.report(&result),
+        "Drive stopped. Stopped by you. Steps that ran: click 1 2. They were not undone. drag 1 2 3 4 may have partly run."
+    );
+    let mut d = begin(Effect::Other);
+    let result = d.run_turn(&Script::new(&["click 1 2"]), &mut Dialog([].into()));
+    assert_eq!(result, Err(Stop::Denied));
+    assert_eq!(
+        d.report(&result),
+        "Drive stopped. The step was not approved. No steps ran."
+    );
+}
+
+#[test]
+fn a_line_the_gate_refuses_never_reaches_a_prompt() {
+    let mut d = begin(Effect::Other);
+    d.request.sensitive_targets = vec!["password".into()];
+    for line in [
+        "type \"my password\"",
+        "type \"rm -rf /\"",
+        "open \"file:///etc\"",
+    ] {
+        let mut window = yes(1);
+        assert!(
+            matches!(
+                d.step(
+                    &Plan {
+                        summary: String::new(),
+                        mode: Mode::Drive,
+                        actions: vec![super::super::review_line(
+                            line,
+                            1,
+                            &d.request,
+                            &mut Rules::new(d.request.platform),
+                        )],
+                    },
+                    1,
+                    &mut window,
+                ),
+                Err(Stop::Refused(_))
+            ),
+            "{line}"
+        );
+        assert_eq!(window.0.len(), 1);
+    }
+    assert!(d.desktop.posted.is_empty() && d.desktop.opened.is_empty());
+}
+
+#[test]
+fn a_covered_window_is_brought_back_once_before_the_prompt_and_after_it() {
+    let mut d = begin(Effect::Other);
+    let old = d.desktop.target.clone();
+    d.desktop.resolutions = [
+        Err(Stop::Changed),
+        Ok(old.clone()),
+        Err(Stop::Changed),
+        Err(Stop::Changed),
+        Ok(old),
+    ]
+    .into();
+    run(&mut d, "click 10 20", ConfirmPolicy::Yes).unwrap();
+    assert_eq!(d.desktop.presented, 2);
+}
+
+#[test]
+fn a_model_that_never_finishes_is_stopped() {
+    let mut d = begin(Effect::Other);
+    let model = Script::new(&["move 1 2"; MAX_STEPS]);
+    let result = d.run_turn(&model, &mut yes(MAX_STEPS));
+    assert!(matches!(result, Err(Stop::Refused(_))));
+    assert_eq!(d.ran.len(), MAX_STEPS);
+}
+
+#[test]
+fn open_only_asks_once_runs_one_open_and_nothing_else() {
+    let start = |window: &mut Dialog| {
+        let (mut request, desktop) = fixture(Effect::Other);
+        request.open_only = true;
+        Drive::begin(Controller::new(1), request, desktop, window).unwrap()
+    };
+    let mut window = yes(2);
+    let mut d = start(&mut window);
+    d.run_turn(&crate::assist::NamedApp("Notepad".into()), &mut window)
+        .unwrap();
+    assert_eq!(window.0.len(), 1);
+    assert_eq!(d.desktop.opened, ["open \"Notepad\""]);
+    assert_eq!(d.desktop.looks, 0);
+    for reply in ["click 1 2", "type \"x\""] {
+        let mut window = yes(1);
+        let mut d = start(&mut window);
+        assert_eq!(
+            d.run_turn(&Script::new(&[reply]), &mut window),
+            Err(Stop::Invalid)
+        );
+        assert!(d.desktop.posted.is_empty());
+    }
 }

@@ -23,7 +23,26 @@ pub enum Effect {
     Pay,
     Install,
     Close,
+    SignIn,
+    /// The classifier could not tell. Treated as risky, never as routine.
+    Unknown,
     Other,
+}
+
+impl Effect {
+    /// Shown on the approval. Routine steps carry no warning, so the ones that do stand out.
+    fn risk(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Send => "This may send something.",
+            Self::Delete => "This may delete something.",
+            Self::Pay => "This may spend money.",
+            Self::Install => "This may install or run something.",
+            Self::Close => "This may close something and lose unsaved work.",
+            Self::SignIn => "This may sign you in or out.",
+            Self::Unknown => "Orbiter cannot tell what this does. Check it yourself.",
+            Self::Other => return None,
+        })
+    }
 }
 
 /// Stable live identities, including any recipient, amount, content hash or
@@ -43,6 +62,8 @@ pub enum Prompt<'a> {
 }
 
 pub mod inline;
+pub mod safety;
+pub mod stage;
 
 mod sealed {
     pub trait Window {}
@@ -57,6 +78,8 @@ pub trait Window: sealed::Window {
         reply: Sender<ConfirmPolicy>,
     );
     fn progress(&mut self, _step: usize, _total: usize) {}
+    /// A fresh cancellable row while the model picks the next step.
+    fn planning(&mut self, _session: &Session) {}
     fn status(&mut self, _phase: &'static str) {}
 }
 
@@ -74,7 +97,28 @@ pub enum Stop {
     Changed,
     Unavailable,
     PostFailed,
+    /// Refused before anything was delivered, with the reason to show.
+    Refused(String),
     Planning(super::PlanError),
+}
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "Orbiter is already listening or driving. Stop that first.",
+            Self::Denied => "The step was not approved.",
+            Self::Interrupted => "Stopped by you.",
+            Self::Invalid => "The step could not be checked, so it did not run.",
+            Self::Stale => "The control on screen went away.",
+            Self::Changed => {
+                "The app or control changed after you saw it, or another window (often Orbiter itself) covers it."
+            }
+            Self::Unavailable => "Orbiter cannot do that step on this computer yet.",
+            Self::PostFailed => "The computer did not accept the input.",
+            Self::Refused(why) => why,
+            Self::Planning(error) => return error.fmt(f),
+        })
+    }
 }
 
 pub trait Desktop {
@@ -93,6 +137,46 @@ pub trait Desktop {
     fn post(&mut self, event: &Event, tag: u32, expected: Option<&Target>) -> Result<(), Stop>;
 }
 
+/// A desktop that can be looked at again after every step.
+pub trait Scene: Desktop {
+    /// What the model may know now. Screen text in it is data, bounded and quoted.
+    fn look(&mut self, token: &super::CancelToken) -> Result<String, Stop>;
+    /// Bring the pinned window back after the user answered in Orbiter's.
+    fn present(&mut self) -> Result<(), Stop>;
+    /// Launch or switch, then act there. Refuses if `approved` is no longer what it resolves to.
+    fn open(&mut self, command: &freefall_lines::Command, approved: &Target) -> Result<(), Stop>;
+}
+
+/// Each step is one model call and one approval. A plan that needs more has lost its way.
+const MAX_STEPS: usize = 12;
+const MAX_HISTORY_CHARS: usize = 120;
+/// The click that approved a step is still moving the pointer. Escape works throughout.
+const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 600 });
+const ARRIVE: Duration = Duration::from_secs(1);
+
+/// Reviews a proposed line again. A proposal claiming less than the gate finds was not reviewed.
+fn gate(
+    request: &PlanRequest,
+    rules: &mut Rules,
+    action: &super::ProposedAction,
+    step: usize,
+) -> Result<(), Stop> {
+    let reviewed = super::review_line(&action.line, step as i64, request, rules);
+    if reviewed.disposition == Disposition::Refused {
+        return Err(Stop::Refused(format!(
+            "Orbiter refused {:?}: {}",
+            reviewed.line, reviewed.reason
+        )));
+    }
+    let asks = |a: &super::ProposedAction| {
+        a.acting && a.requires_confirmation && a.disposition == Disposition::NeedsConfirmation
+    };
+    if !asks(&reviewed) || !asks(action) {
+        return Err(Stop::Invalid);
+    }
+    Ok(())
+}
+
 fn resolve(desktop: &mut impl Desktop, command: &freefall_lines::Command) -> Result<Target, Stop> {
     let target = match desktop.resolve(command, false) {
         Err(Stop::Stale) => desktop.resolve(command, true),
@@ -107,7 +191,7 @@ fn resolve(desktop: &mut impl Desktop, command: &freefall_lines::Command) -> Res
     Ok(target)
 }
 
-pub struct Drive<D: Desktop> {
+pub struct Drive<D: Scene> {
     controller: Controller,
     session: Session,
     request: PlanRequest,
@@ -115,9 +199,13 @@ pub struct Drive<D: Desktop> {
     prompting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     _guard: D::Guard,
     rules: Rules,
+    ran: Vec<String>,
+    /// Began and did not finish: some of it may have been delivered.
+    partial: Option<String>,
+    summary: String,
 }
 
-impl<D: Desktop> Drive<D> {
+impl<D: Scene> Drive<D> {
     pub fn begin(
         controller: Controller,
         mut request: PlanRequest,
@@ -148,29 +236,125 @@ impl<D: Desktop> Drive<D> {
             desktop,
             prompting,
             _guard: guard,
+            ran: Vec::new(),
+            partial: None,
+            summary: String::new(),
         };
-        drive.confirm(window, Prompt::Consent(&drive.request), false)?;
-        window.status("planning");
+        // One `open` with no model has a single approval: the step itself.
+        if !drive.request.open_only {
+            drive.confirm(window, Prompt::Consent(&drive.request), false)?;
+            window.status("done");
+            drive.settle()?;
+            drive.watch();
+        }
         drive.request.drive_consent = true;
         Ok(drive)
     }
 
-    /// Only an explicit turn calls the planner. Takeover also cancels planning.
+    /// Look, take one step, look again. Only an explicit turn calls the planner, and takeover
+    /// cancels it. A failed turn ends consent: a fresh window action is required to resume.
     pub fn run_turn(
         &mut self,
         model: &dyn super::PlannerModel,
         window: &mut impl Window,
     ) -> Result<(), Stop> {
-        let plan = super::plan(model, &self.request, &self.session.token).map_err(|err| {
+        let result = self.steps(model, window);
+        if let Err(error) = &result {
+            window.status("stopped");
             self.controller.end(
                 &self.session,
-                StopReason::Failed("Drive planning failed".into()),
+                StopReason::Failed(format!("Drive stopped: {error}")),
             );
-            Stop::Planning(err)
-        })?;
-        self.run(&plan, window)
+        }
+        result
     }
 
+    fn steps(
+        &mut self,
+        model: &dyn super::PlannerModel,
+        window: &mut impl Window,
+    ) -> Result<(), Stop> {
+        for step in 1..=MAX_STEPS {
+            window.progress(step, 0);
+            window.planning(&self.session);
+            if step > 1 {
+                // What the last step changed is not on screen the instant it returns.
+                self.settle()?;
+            }
+            if !self.request.open_only {
+                self.request.context = self.observation()?;
+            }
+            let plan =
+                super::plan(model, &self.request, &self.session.token).map_err(
+                    |error| match error {
+                        super::PlanError::Cancelled => Stop::Interrupted,
+                        error => Stop::Planning(error),
+                    },
+                )?;
+            self.summary = plan.summary.clone();
+            if !self.step(&plan, step, window)? || self.request.open_only {
+                return Ok(());
+            }
+        }
+        Err(Stop::Refused(format!(
+            "Drive stops after {MAX_STEPS} steps. Start it again to continue."
+        )))
+    }
+
+    fn observation(&mut self) -> Result<String, Stop> {
+        let mut out = self.desktop.look(&self.session.token)?;
+        out.push_str("\nSteps already run: ");
+        out.push_str(if self.ran.is_empty() { "none" } else { "" });
+        for (i, line) in self.ran.iter().enumerate() {
+            let line: String = line.chars().take(MAX_HISTORY_CHARS).collect();
+            out.push_str(&format!("\n{}. {line}", i + 1));
+        }
+        Ok(out)
+    }
+
+    /// What happened, for the user: which steps ran, and that none of them was undone.
+    pub fn report(&self, result: &Result<(), Stop>) -> String {
+        let mut out = match result {
+            Ok(()) => "Drive finished.".to_string(),
+            Err(error) => format!("Drive stopped. {error}"),
+        };
+        out.push_str(&match self.ran.as_slice() {
+            [] => " No steps ran.".to_string(),
+            steps => format!(
+                " Steps that ran: {}.{}",
+                steps.join("; "),
+                if result.is_err() {
+                    " They were not undone."
+                } else {
+                    ""
+                }
+            ),
+        });
+        if let Some(line) = &self.partial {
+            out.push_str(&format!(" {line} may have partly run."));
+        }
+        if result.is_ok() && !self.request.open_only && !self.summary.trim().is_empty() {
+            let summary: String = self.summary.trim().chars().take(200).collect();
+            out.push_str(&format!(" The model said: {summary:?}"));
+        }
+        out
+    }
+
+    fn settle(&self) -> Result<(), Stop> {
+        self.session
+            .token
+            .wait(SETTLE)
+            .map_err(|_| Stop::Interrupted)
+    }
+
+    /// From here a key, a click or a steady movement is the user taking over.
+    fn watch(&self) {
+        self.prompting
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    /// `Ok` leaves the monitor ignoring the hand that just clicked; the caller ends that with
+    /// [`Self::watch`] once the target is back in front.
     fn confirm(
         &self,
         window: &mut impl Window,
@@ -191,85 +375,108 @@ impl<D: Desktop> Drive<D> {
         );
         if result.is_err() {
             window.status("stopped");
+            self.watch();
         }
-        self.prompting
-            .store(false, std::sync::atomic::Ordering::Release);
         result.map(|()| deadline)
     }
 
-    /// A failed turn ends consent. A fresh window action is required to resume.
-    fn run(&mut self, plan: &Plan, window: &mut impl Window) -> Result<(), Stop> {
-        let result = self.execute(plan, window);
-        if let Err(error) = &result {
-            self.controller.end(
-                &self.session,
-                StopReason::Failed(format!("Drive {error:?}")),
-            );
+    /// Resolves the target, bringing its window forward if Orbiter or another is in front.
+    fn arrive(&mut self, command: &freefall_lines::Command) -> Result<Target, Stop> {
+        let until = Instant::now() + ARRIVE;
+        let mut presented = false;
+        loop {
+            match resolve(&mut self.desktop, command) {
+                Err(Stop::Changed) if Instant::now() < until => {
+                    if !presented {
+                        self.desktop.present()?;
+                        presented = true;
+                    }
+                    self.session
+                        .token
+                        .wait(Duration::from_millis(50))
+                        .map_err(|_| Stop::Interrupted)?;
+                }
+                result => return result,
+            }
         }
-        result
     }
 
-    fn execute(&mut self, plan: &Plan, window: &mut impl Window) -> Result<(), Stop> {
+    /// Runs the first acting line and drops the rest: they were planned for a screen this one is
+    /// about to change. `false` when the plan has nothing left to do.
+    fn step(&mut self, plan: &Plan, step: usize, window: &mut impl Window) -> Result<bool, Stop> {
         if plan.mode != Mode::Drive || plan.actions.len() > super::MAX_LINES {
             return Err(Stop::Invalid);
         }
-        for (index, action) in plan.actions.iter().enumerate() {
-            if !self.controller.is_live(&self.session) {
-                return Err(Stop::Interrupted);
-            }
-            let reviewed =
-                super::review_line(&action.line, index as i64, &self.request, &mut self.rules);
-            if reviewed != *action || reviewed.disposition == Disposition::Refused {
-                return Err(Stop::Invalid);
-            }
-            if !reviewed.acting {
-                continue;
-            }
-            if reviewed.disposition != Disposition::NeedsConfirmation
-                || !reviewed.requires_confirmation
-            {
-                return Err(Stop::Invalid);
-            }
-            let line = &action.line;
-            let (w, h) = self.request.bounds.unzip();
-            let Some(super::Parsed::Command(command)) = super::parse_line(
+        let Some(action) = plan
+            .actions
+            .iter()
+            .take_while(|a| a.verb != "done")
+            .find(|a| a.acting || a.disposition == Disposition::Refused)
+        else {
+            return Ok(false);
+        };
+        if !self.controller.is_live(&self.session) {
+            return Err(Stop::Interrupted);
+        }
+        gate(&self.request, &mut self.rules.clone(), action, step)?;
+        let line = &action.line;
+        let (w, h) = self.request.bounds.unzip();
+        let Some(super::Parsed::Command(command)) = super::parse_line(
+            line,
+            w,
+            h,
+            step as i64,
+            None,
+            self.request.platform != super::Platform::Macos,
+        ) else {
+            return Err(Stop::Invalid);
+        };
+        let opens = command.verb == "open";
+        if self.request.open_only && !opens {
+            return Err(Stop::Invalid);
+        }
+        let events = if opens {
+            Vec::new()
+        } else {
+            input::events(&command)?
+        };
+        let target = self.arrive(&command)?;
+        let deadline = self.confirm(
+            window,
+            Prompt::Action {
                 line,
-                w,
-                h,
-                index as i64,
-                None,
-                self.request.platform != super::Platform::Macos,
-            ) else {
-                return Err(Stop::Invalid);
-            };
-            let events = input::events(&command)?;
-            let target = resolve(&mut self.desktop, &command)?;
-            window.progress(index + 1, plan.actions.len());
-            let deadline = self.confirm(
-                window,
-                Prompt::Action {
-                    line,
-                    target: &target,
-                },
-                reversible(&command.verb, &target.effect),
-            )?;
-            window.status("executing");
-            let result = input::play(
+                target: &target,
+            },
+            reversible(&command.verb, &target.effect),
+        )?;
+        window.status("executing");
+        self.settle()?;
+        if !opens && self.arrive(&command)? != target {
+            return Err(Stop::Changed);
+        }
+        self.watch();
+        gate(&self.request, &mut self.rules, action, step)?;
+        self.partial = Some(line.clone());
+        if opens {
+            self.desktop.open(&command, &target)
+        } else {
+            input::play(
                 &mut self.desktop,
                 &self.session.token,
                 &command,
                 &target,
                 events,
                 deadline,
-            );
-            window.status(if result.is_ok() { "done" } else { "stopped" });
-            result?;
-        }
-        Ok(())
+            )
+        }?;
+        self.partial = None;
+        self.ran.push(line.clone());
+        window.status("done");
+        Ok(true)
     }
 }
 
-impl<D: Desktop> Drop for Drive<D> {
+impl<D: Scene> Drop for Drive<D> {
     fn drop(&mut self) {
         self.controller.end(&self.session, StopReason::Finished);
     }

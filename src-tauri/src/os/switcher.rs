@@ -65,6 +65,9 @@ pub trait WindowSwitcher: Send + Sync {
     fn list(&self) -> Result<Vec<WindowInfo>, SwitchError>;
     fn resolve(&self, query: &str) -> Result<WindowInfo, SwitchError>;
     fn focus(&self, query: &str) -> Result<WindowInfo, SwitchError>;
+    /// Focuses exactly this window. A window that closed, or whose id now belongs to another
+    /// process, is `NotFound`; it is never matched again by name.
+    fn focus_window(&self, window: &WindowInfo) -> Result<(), SwitchError>;
 }
 
 pub fn native() -> Option<Box<dyn WindowSwitcher>> {
@@ -113,6 +116,13 @@ pub fn resolve_window<'a>(
         }
         Err(other) => Err(other.into()),
     }
+}
+
+fn still_open(window: &WindowInfo, windows: &[WindowInfo]) -> Result<(), SwitchError> {
+    if windows.contains(window) {
+        return Ok(());
+    }
+    Err(SwitchError::NotFound(window.app_name.clone()))
 }
 
 pub struct FakeWindowSwitcher {
@@ -203,6 +213,14 @@ impl WindowSwitcher for FakeWindowSwitcher {
         }
         Ok(window)
     }
+
+    fn focus_window(&self, window: &WindowInfo) -> Result<(), SwitchError> {
+        still_open(window, &self.list()?)?;
+        if let Ok(mut focused) = self.focused.lock() {
+            *focused = Some(window.id);
+        }
+        Ok(())
+    }
 }
 
 pub struct CatalogSwitcher<B> {
@@ -233,6 +251,11 @@ impl<B: SwitchBackend> WindowSwitcher for CatalogSwitcher<B> {
         let window = resolve_window(query, &self.backend.windows()?)?.clone();
         self.backend.focus_window(&window)?;
         Ok(window)
+    }
+
+    fn focus_window(&self, window: &WindowInfo) -> Result<(), SwitchError> {
+        still_open(window, &self.backend.windows()?)?;
+        self.backend.focus_window(window)
     }
 }
 
@@ -287,6 +310,19 @@ mod tests {
         assert!(fake.focus("chrome; rm -rf /").is_err());
         assert!(fake.focus("../chrome").is_err());
         assert_eq!(fake.focused(), None);
+    }
+
+    #[test]
+    fn an_exact_window_is_focused_even_when_its_name_is_a_tie() {
+        let fake = FakeWindowSwitcher::two_chromes();
+        let second = fake.list().unwrap()[1].clone();
+        fake.focus_window(&second).unwrap();
+        assert_eq!(fake.focused(), Some(5));
+        let reused = WindowInfo { pid: 99, ..second };
+        assert!(matches!(
+            fake.focus_window(&reused),
+            Err(SwitchError::NotFound(_))
+        ));
     }
 
     #[test]

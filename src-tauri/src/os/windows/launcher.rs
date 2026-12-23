@@ -4,7 +4,7 @@
 
 use crate::os::launcher::{
     app_info, deadline_passed, find_on_path, spawn_argv, CatalogLauncher, InstalledApp,
-    LaunchBackend, LaunchError, CATALOG_CAP, LAUNCH_TIMEOUT, SCAN_TIMEOUT,
+    LaunchBackend, LaunchError, CATALOG_CAP, SCAN_TIMEOUT,
 };
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -61,7 +61,7 @@ impl LaunchBackend for WindowsLaunchBackend {
             .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
             && path.is_file()
         {
-            return spawn_argv(path, &[], LAUNCH_TIMEOUT);
+            return spawn_argv(path, &[]);
         }
         shell_open(path)
     }

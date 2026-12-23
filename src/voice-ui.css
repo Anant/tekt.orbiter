@@ -243,6 +243,15 @@
 .drive-log p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 35vh; overflow: auto; }
 .drive-log button { cursor: pointer; padding: 6px 12px; border-radius: 8px; }
 .drive-countdown { margin: 8px 0; height: 4px; background: #34d399; transform-origin: left; animation: drive-time linear forwards; }
+.drive-log .drive-risk { color: #fcd18a; font-weight: 600; }
+.drive-start { display: grid; gap: 8px; margin-top: 12px; font-size: 11px; }
+.drive-start textarea { width: 100%; resize: vertical; padding: 9px 10px; border: 1px solid #ffffff24; border-radius: 9px; background: #10171c; color: #d7e6e3; font: inherit; font-size: 13px; user-select: text; -webkit-user-select: text; }
+.drive-start small { color: #8d9da6; line-height: 1.6; }
+.voice-panel .drive-log strong { font-size: 12px; font-weight: 600; }
+.voice-panel .drive-log summary, .voice-panel .drive-report { font-size: 12px; line-height: 1.6; }
+.voice-panel .drive-log .voice-consent-actions button { border: 1px solid #ffffff24; font-size: 12px; }
+.voice-panel .drive-log .voice-consent-actions button:last-child { background: var(--cyan); border-color: var(--cyan); color: #18312b; font-weight: 700; }
+.voice-panel .drive-stop { width: 100%; margin-top: 10px; color: #2a1712; font-weight: 700; }
 @keyframes drive-time { to { transform: scaleX(0); } }
 
 /* Keep all four tracks independent of the transcript and microphone state. */

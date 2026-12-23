@@ -5,7 +5,7 @@ use crate::os::launcher::{
     LaunchError, CATALOG_CAP, SCAN_TIMEOUT,
 };
 #[cfg(target_os = "linux")]
-use crate::os::launcher::{find_on_path, parse_desktop_exec, spawn_argv, LAUNCH_TIMEOUT};
+use crate::os::launcher::{find_on_path, parse_desktop_exec, spawn_argv};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -149,7 +149,7 @@ fn spawn_desktop(app: &InstalledApp) -> Result<(), LaunchError> {
     })?;
     let argv = parse_desktop_exec(&exec)?;
     let program = resolve_program(&argv[0])?;
-    spawn_argv(&program, &argv[1..], LAUNCH_TIMEOUT)
+    spawn_argv(&program, &argv[1..])
 }
 
 #[cfg(target_os = "linux")]
@@ -242,5 +242,52 @@ mod tests {
         let apps = scan_desktop_dirs(&[user, system]).unwrap();
         assert!(apps.iter().all(|a| a.info.id != "firefox"));
         assert!(apps.iter().any(|a| a.info.id == "slack"));
+    }
+
+    /// The real launcher and switcher behind one approved step each, with no window reader.
+    #[test]
+    #[ignore = "requires an isolated Xvfb display, a window manager and xterm"]
+    fn x11_opens_and_switches_real_apps_and_leaves_them_running() {
+        use crate::assist::drive::{
+            inline::tests::approving,
+            safety::{PreviewSafety, Safety},
+            stage::{NoHands, Stage},
+            Drive,
+        };
+        use crate::assist::{Mode, NamedApp, PlanRequest};
+        use crate::os::{a11y_tree, launcher, switcher};
+        use std::{sync::Arc, time::Duration};
+        let run = |app: &str, may_launch: bool| {
+            let safety: Arc<dyn Safety> = Arc::new(PreviewSafety::default());
+            let stage = Stage::new(
+                NoHands,
+                launcher::native().unwrap(),
+                switcher::native().unwrap(),
+                a11y_tree::native(safety.exclusions().clone()).unwrap(),
+                safety,
+                may_launch,
+            );
+            let mut request = PlanRequest::new(app);
+            request.mode = Mode::Drive;
+            request.open_only = true;
+            let mut window = approving();
+            let mut drive = Drive::begin(Default::default(), request, stage, &mut window).unwrap();
+            let result = drive.run_turn(&NamedApp(app.into()), &mut window);
+            (result.is_ok(), drive.report(&result))
+        };
+        let missing = run("XTerm", false);
+        assert!(
+            !missing.0 && missing.1.contains("XTerm is not open"),
+            "{missing:?}"
+        );
+        let opened = run("XTerm", true);
+        assert!(opened.0, "{opened:?}");
+        // Longer than LAUNCH_TIMEOUT: a launched app must outlive the wait for its window.
+        std::thread::sleep(launcher::LAUNCH_TIMEOUT + Duration::from_secs(2));
+        let windows = switcher::native().unwrap().list().unwrap();
+        assert_eq!(windows.len(), 1, "{windows:?}");
+        let switched = run("XTerm", false);
+        assert!(switched.0, "{switched:?}");
+        assert_eq!(switcher::native().unwrap().list().unwrap().len(), 1);
     }
 }

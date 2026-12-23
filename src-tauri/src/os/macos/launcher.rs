@@ -1,7 +1,7 @@
 //! macOS `/Applications` catalog. Launch is `/usr/bin/open -a` with a catalog name, never a shell.
 
 #[cfg(target_os = "macos")]
-use crate::os::launcher::{app_info, deadline_passed, spawn_argv, LAUNCH_TIMEOUT, SCAN_TIMEOUT};
+use crate::os::launcher::{app_info, deadline_passed, spawn_argv, SCAN_TIMEOUT};
 use crate::os::launcher::{CatalogLauncher, InstalledApp, LaunchBackend, LaunchError, CATALOG_CAP};
 #[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
@@ -36,7 +36,6 @@ impl LaunchBackend for MacLaunchBackend {
             spawn_argv(
                 Path::new("/usr/bin/open"),
                 &["-a".into(), app.info.name.clone()],
-                LAUNCH_TIMEOUT,
             )
         }
         #[cfg(not(target_os = "macos"))]

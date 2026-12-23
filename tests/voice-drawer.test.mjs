@@ -180,3 +180,25 @@ test('voice-row sound bars show while listening and transcribing, and stay hidde
   assert.equal(run.status,0,run.stderr);
   assert.match(run.stdout.match(/data-result="[^"]+"/)?.[0] || '',/data-result="\[true,true,true,true,true,true\]"/);
 });
+
+test('Drive starts from an explicit button and shows risk only while a step waits', async t => {
+  const { createServer } = await import('vite');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const server = await createServer({
+    configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true }, esbuild: { jsx: 'automatic' },
+  });
+  t.after(() => server.close());
+  const { DriveStart } = await server.ssrLoadModule('/src/VoiceDrawer.tsx');
+  const { DriveLog } = await server.ssrLoadModule('/src/DriveLog.tsx');
+  const start = text => renderToStaticMarkup(createElement(DriveStart, { text, change() {}, start() {} }));
+  assert.match(start('  '), /type="submit"[^>]*disabled/);
+  assert.doesNotMatch(start('open Notepad'), /disabled/);
+  assert.match(start('open Notepad'), /open Notepad<\/textarea>/);
+  const log = phase => renderToStaticMarkup(createElement(DriveLog, { log: [{
+    id: 1, session_id: 1, phase, step: 2, total: 0, countdown_ms: null, description: 'click 1 2', risk: 'This may send something.',
+  }] }));
+  assert.match(log('pending'), /This may send something\..*Step 2 · pending.*Deny.*Approve/s);
+  assert.doesNotMatch(log('executing'), /This may send|Approve/);
+});

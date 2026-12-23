@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 pub const MAX_QUERY_LEN: usize = 128;
 pub const CATALOG_CAP: usize = 4096;
+/// How long a caller waits for a launched application to show a window.
 pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(5);
 pub const SCAN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -348,7 +349,8 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-pub fn spawn_argv(program: &Path, args: &[String], timeout: Duration) -> Result<(), LaunchError> {
+/// Starts an application and leaves it running. No timeout applies: the child is the user's app.
+pub fn spawn_argv(program: &Path, args: &[String]) -> Result<(), LaunchError> {
     if program.as_os_str().is_empty() {
         return Err(LaunchError::Backend("launch program is empty".into()));
     }
@@ -359,7 +361,7 @@ pub fn spawn_argv(program: &Path, args: &[String], timeout: Duration) -> Result<
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| LaunchError::Backend(format!("could not start {}: {e}", program.display())))?;
-    reap_later(child, timeout);
+    reap_later(child);
     Ok(())
 }
 
@@ -406,11 +408,12 @@ fn wait_child(
     }
 }
 
-fn reap_later(mut child: Child, timeout: Duration) {
+/// Waits so the exited child leaves no zombie. Never `wait_child`: that kills at its deadline.
+fn reap_later(mut child: Child) {
     let _ = std::thread::Builder::new()
         .name("orbit-launch".into())
         .spawn(move || {
-            let _ = wait_child(&mut child, timeout);
+            let _ = child.wait();
         });
 }
 

@@ -317,15 +317,24 @@ impl X11 {
 }
 fn keysym(k: &str) -> Result<u32, Stop> {
     Ok(match k {
+        // Canonical freefall-lines names: there `delete` is Backspace.
         "control" => 0xffe3,
         "shift" => keys::XK_SHIFT_L,
-        "alt" => 0xffe9,
-        "enter" => 0xff0d,
+        "option" => 0xffe9,
+        "return" => 0xff0d,
         "tab" => keys::XK_TAB,
         "space" => 32,
-        "backspace" => 0xff08,
-        "delete" => 0xffff,
+        "delete" => 0xff08,
+        "forwarddelete" => 0xffff,
         "escape" => keys::XK_ESCAPE,
+        "home" => 0xff50,
+        "left" => 0xff51,
+        "up" => 0xff52,
+        "right" => 0xff53,
+        "down" => 0xff54,
+        "pageup" => 0xff55,
+        "pagedown" => 0xff56,
+        "end" => 0xff57,
         s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => {
             u32::from(s.as_bytes()[0].to_ascii_lowercase())
         }
@@ -417,6 +426,10 @@ mod tests {
     fn refuses_unknown_keys_and_out_of_range_coordinates() {
         assert_eq!(keysym("control"), Ok(0xffe3));
         assert_eq!(keysym("unknown"), Err(Stop::Unavailable));
+        for (name, sym) in [("backspace", 0xff08), ("delete", 0xffff), ("enter", 0xff0d)] {
+            let key = freefall_lines::keys::normalize_key(name, true).unwrap();
+            assert_eq!(keysym(&key), Ok(sym), "{name}");
+        }
         assert_eq!(point((65536, 0)), Err(Stop::Invalid));
     }
     #[test]

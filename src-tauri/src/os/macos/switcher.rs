@@ -38,7 +38,6 @@ impl SwitchBackend for MacSwitchBackend {
             spawn_argv(
                 Path::new("/usr/bin/open"),
                 &["-a".into(), window.app_name.clone()],
-                SWITCH_TIMEOUT,
             )
             .map_err(SwitchError::from)
         }

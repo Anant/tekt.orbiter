@@ -20,12 +20,14 @@ export type DriveEntry = {
   total?: number;
   phase: 'pending' | 'planning' | 'executing' | 'done' | 'stopped';
   countdown_ms: number | null;
+  /** Why this step needs a second look. Absent for routine ones. */
+  risk?: string | null;
 };
 
 export function updateLog(log: DriveEntry[], entry: DriveEntry) {
   const last = log.at(-1);
   if (last && entry.id < last.id) return log;
   if (last?.id === entry.id && (last.phase === 'done' || last.phase === 'stopped' || entry.phase === 'pending')) return log;
-  const history = last?.session_id === entry.session_id ? log.filter(row => row.id !== entry.id) : [];
+  const history = last?.session_id === entry.session_id ? log.filter(row => row.id !== entry.id && row.phase !== 'planning') : [];
   return [...history.slice(-4), entry];
 }
