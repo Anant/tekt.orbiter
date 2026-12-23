@@ -318,6 +318,13 @@ export async function fetchUpdateManifest(url = UPDATE_ENDPOINT, { fetchImpl = g
   }
 }
 
+/** Tauri's missing download target. On Dev this is an unpublished build for this machine. */
+export function isMissingUpdaterPlatform(error) {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /platform `.+` was not found in the response `platforms` object/.test(message)
+    || /None of the fallback platforms `.+` were found in the response `platforms` object/.test(message);
+}
+
 /** What an explicit Check now says. A missed network check stays quiet on the timer, and is said here. */
 export function explicitUpdateFailure(error) {
   if (error instanceof UpdateTimeoutError || error instanceof UpdateFeedError || error instanceof UpdateManifestError) return error.message;

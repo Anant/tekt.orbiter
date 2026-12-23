@@ -2,12 +2,12 @@ Tekt Orbiter
 Copyright (c) 2026 Anant Corporation
 
 This product includes software developed by Anant Corporation:
-Tekt Orbiter (the Orbit desktop companion and the Orbit Link browser extension),
+Tekt Orbiter (the Orbiter desktop companion and the Orbiter Link browser extension),
 https://github.com/Anant/tekt.orbiter
 
 Orbiter is source-available under the Business Source License 1.1 (see LICENSE).
-It is not an open-source license. Product branding is Tekt Orbiter, Orbit, and
-Orbit Link.
+It is not an open-source license. Product branding is Tekt Orbiter, Orbiter, and
+Orbiter Link.
 
 Attribution required. If you distribute this software, a modified version of it, or a product
 that includes substantial portions of it, you must:
@@ -17,7 +17,7 @@ that includes substantial portions of it, you must:
      binary distribution, that it is "Based on Tekt Orbiter by Anant Corporation
      (https://github.com/Anant/tekt.orbiter)", and say which parts you changed.
 
-Trademarks. "Tekt", "Orbit", "Orbit Link" and the robot mark are not licensed to you except to
+Trademarks. "Tekt", "Orbiter", "Orbiter Link" and the robot mark are not licensed to you except to
 state the attribution above. Do not use them to suggest your product is made or endorsed by
 Anant Corporation.
 
@@ -117,8 +117,14 @@ Apache-2.0 OR MIT. Orbiter takes MIT.
 THIRD_PARTY_LICENSES/tauri-MIT.txt
 THIRD_PARTY_LICENSES/Apache-2.0.txt
 
-The UI names DM Sans and Manrope and falls back to the system sans-serif.
-Those font files are not bundled.
+DM Sans and Manrope
+The desktop UI and Orbiter Link bundle the latin variable fonts from
+@fontsource-variable/dm-sans and @fontsource-variable/manrope.
+Copyright 2014 The DM Sans Project Authors.
+Copyright 2019 The Manrope Project Authors.
+SIL Open Font License 1.1.
+THIRD_PARTY_LICENSES/DM-Sans-OFL.txt
+THIRD_PARTY_LICENSES/Manrope-OFL.txt
 
 Rust crates
 -----------
@@ -150,11 +156,17 @@ THIRD_PARTY_LICENSES/Unicode-3.0.txt
 webpki-root-certs
 CDLA-Permissive-2.0. THIRD_PARTY_LICENSES/CDLA-Permissive-2.0.txt
 
-cpal 0.18 (Windows builds only; WASAPI microphone capture, #214)
+cpal 0.18 (microphone capture on Windows, macOS and Linux)
 Copyright The CPAL contributors.
 https://github.com/RustAudio/cpal
 Apache-2.0. THIRD_PARTY_LICENSES/Apache-2.0.txt
 Used as a dependency, unmodified. Orbiter's capture adapter and resampler are written fresh.
+
+sherpa-onnx 2.0.4 (local speech recognition, cargo feature stt-local)
+https://github.com/k2-fsa/sherpa-onnx
+Apache-2.0. THIRD_PARTY_LICENSES/Apache-2.0.txt
+The prebuilt static libraries include ONNX Runtime, MIT.
+THIRD_PARTY_LICENSES/onnxruntime-MIT.txt
 
 subtle, alloc-no-stdlib, alloc-stdlib
 BSD-3-Clause. THIRD_PARTY_LICENSES/subtle-BSD-3-Clause.txt
@@ -226,6 +238,8 @@ THIRD_PARTY_LICENSES/three-MIT.txt
 THIRD_PARTY_LICENSES/lucide-ISC.txt
 THIRD_PARTY_LICENSES/tauri-MIT.txt
 THIRD_PARTY_LICENSES/Apache-2.0.txt
+THIRD_PARTY_LICENSES/DM-Sans-OFL.txt
+THIRD_PARTY_LICENSES/Manrope-OFL.txt
 THIRD_PARTY_LICENSES/MPL-2.0.txt
 THIRD_PARTY_LICENSES/Unicode-3.0.txt
 THIRD_PARTY_LICENSES/ISC.txt

@@ -8,6 +8,7 @@
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from '../orbit.js';
 import { buildImportReport } from './import-report.js';
+import { IMPORT_HEARTBEAT_MS, createImportWriter, staleImportState } from './import-lock.js';
 import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, annotate, asker, coverImport, isIncomplete, isThrottled, isThrottleError, markIncomplete, markThrottled, newContext, notesOf, projectSweep, restoreContext, scannerOrigins, scannersFor, snapshotContext, upgradeImportStamp } from '../providers.js';
 import { onMessage } from './messages.js';
 import { direct, inPage, providerTab } from './page.js';
@@ -15,9 +16,38 @@ import { direct, inPage, providerTab } from './page.js';
 const BATCH = 100;
 let running = false;
 let pendingFullImport = false;
+let heartbeat = null;
+const writer = createImportWriter({
+  get: key => api.storage.local.get(key),
+  set: data => api.storage.local.set(data),
+});
 
 async function report(state) {
-  await api.storage.local.set({ import: { ...state, at: Date.now() } });
+  await writer.write(state);
+}
+
+function startHeartbeat() {
+  stopHeartbeat();
+  writer.begin();
+  heartbeat = setInterval(() => {
+    if (running) void writer.heartbeat().catch(() => {});
+  }, IMPORT_HEARTBEAT_MS);
+}
+
+function stopHeartbeat() {
+  writer.end();
+  if (heartbeat) clearInterval(heartbeat);
+  heartbeat = null;
+}
+
+/** A worker that has just started is not mid-import. A leftover `running: true` is abandoned. */
+export async function recoverAbandonedImport() {
+  if (running) return null;
+  const { import: state } = await stored('import');
+  if (running || state?.running !== true) return state ?? null;
+  const recovered = staleImportState({ ...state, at: 0 });
+  await report(recovered);
+  return recovered;
 }
 
 /**
@@ -199,6 +229,8 @@ async function readScanner(scanner, onProgress, context) {
 }
 
 async function rememberImport(state) {
+  // Stop heartbeat writes before the terminal report is queued, so a late pulse cannot revive running: true.
+  stopHeartbeat();
   await report(state);
   if (upgradeImportStamp(state)) await api.storage.local.set({ importEpoch: IMPORT_EPOCH });
   return state;
@@ -211,6 +243,7 @@ async function rememberImport(state) {
 export async function runImport(providers, options = {}) {
   if (running) return { running: true, skipped: true };
   running = true;
+  startHeartbeat();
   try {
     const port = await findOrbit();
     const { token } = await stored('token');
@@ -255,7 +288,7 @@ export async function runImport(providers, options = {}) {
       else problems.push(`${scanner.label}: permission to read that list was not granted.`);
     }
     const runnableIds = new Set(runnable.map(scanner => scanner.id));
-    let halted = '';
+    const throttledProviders = new Set();
     const outcomes = [];
     // Always cover every scanner in SCANNERS so [chatgpt-*], [gemini-*], [copilot-*] are never silently absent.
     const skipReason = scanner => {
@@ -267,7 +300,10 @@ export async function runImport(providers, options = {}) {
         return `skipped: ${name} is off`;
       }
       if (!runnableIds.has(scanner.id)) return 'skipped: no permission';
-      if (halted) return `skipped: ${halted}`;
+      if (throttledProviders.has(scanner.provider)) {
+        const name = NEW_CHATS.find(provider => provider.id === scanner.provider)?.name ?? scanner.label;
+        return `skipped: ${name} asked to slow down`;
+      }
       return 'skipped: this list was not read.';
     };
     const reportedTrace = () => coverImport(SCANNERS, trace, skipReason);
@@ -320,7 +356,15 @@ export async function runImport(providers, options = {}) {
     }
     // Shared across the lists of one import: a project list often knows which chats belong to it.
     const context = newContext();
+    const noteThrottle = scanner => {
+      throttledProviders.add(scanner.provider);
+      // The next provider has its own limit. Leaving this flag set would skip it as well.
+      context.rateLimited = false;
+      const name = NEW_CHATS.find(provider => provider.id === scanner.provider)?.name ?? scanner.label;
+      problems.push(`${scanner.label}: ${name} asked to slow down. The other providers will still be imported.`);
+    };
     for (const scanner of runnable) {
+      if (throttledProviders.has(scanner.provider)) continue;
       const progress = extra =>
         report({ running: true, provider: scanner.label, added, skipped, linked, renamed, removed, ...extra });
       await progress({ found: 0 });
@@ -337,10 +381,11 @@ export async function runImport(providers, options = {}) {
           // A zero is never silent: it is the one thing that cannot be told apart from a bug.
           // An empty list that finished is still a finished read. One that stopped early already
           // has its own reason, and "nothing came back" would hide that.
-          if (!isIncomplete(result.found) && !result.reason && !(result.notes?.length)) {
+          if (!isIncomplete(result.found) && !result.reason && !(result.notes?.length) && !isThrottled(result.found)) {
             problems.push(`${scanner.label}: nothing came back to import.`);
           }
           record(scanner, result);
+          if (context.rateLimited || isThrottled(result.found)) noteThrottle(scanner);
           continue;
         }
         const sent = await sendInBatches(
@@ -373,12 +418,7 @@ export async function runImport(providers, options = {}) {
           skipped: sent.skipped,
           refused: sent.refused,
         });
-        if (context.rateLimited || isThrottled(result.found)) {
-          context.rateLimited = true;
-          problems.push('That service asked to slow down, so the rest of the import was not read.');
-          halted = 'an earlier service asked to slow down, so this list was not read.';
-          break;
-        }
+        if (context.rateLimited || isThrottled(result.found)) noteThrottle(scanner);
       } catch (failure) {
         if (scanner.provider === 'grok') grokRan.set(scanner.id, { failed: true, incomplete: true });
         trace.push({ scanner: scanner.id, requests: failure.trace ?? [] });
@@ -390,14 +430,8 @@ export async function runImport(providers, options = {}) {
           throttle: slowedMessage(failure),
           accounts: failure.accounts,
         });
-        // The list may already have recorded a throttle, then the save of those rows failed.
-        // That save error is still reported. It does not start the next list.
-        if (context.rateLimited || slowedMessage(failure)) {
-          context.rateLimited = true;
-          problems.push('That service asked to slow down, so the rest of the import was not read.');
-          halted = 'an earlier service asked to slow down, so this list was not read.';
-          break;
-        }
+        // A 429 or any other thrown error stays on this provider. Later providers still run.
+        if (context.rateLimited || slowedMessage(failure)) noteThrottle(scanner);
       }
     }
     let grok;
@@ -416,6 +450,7 @@ export async function runImport(providers, options = {}) {
   } catch (failure) {
     return await rememberImport({ running: false, error: failure.message });
   } finally {
+    stopHeartbeat();
     running = false;
     if (pendingFullImport) {
       pendingFullImport = false;
@@ -425,6 +460,7 @@ export async function runImport(providers, options = {}) {
 }
 
 export function registerImport() {
+  void recoverAbandonedImport();
   onMessage('import', (_message, _sender, respond) => {
     const already = running;
     if (already) pendingFullImport = true;

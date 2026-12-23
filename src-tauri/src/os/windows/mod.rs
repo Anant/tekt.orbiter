@@ -20,6 +20,8 @@
 //! and is compiled and tested on every OS; `wgc.rs` is the Win32 half and exists only on Windows.
 //! Both are reached only through `assist_capture`, whose gate opens nothing until assist is on.
 
+#[cfg(target_os = "windows")]
+mod a11y_tree;
 pub mod audio;
 pub mod capture;
 #[cfg(target_os = "windows")]
@@ -29,8 +31,12 @@ mod identity;
 mod insert;
 mod kill;
 #[cfg(target_os = "windows")]
+mod launcher;
+#[cfg(target_os = "windows")]
 mod native;
 mod overlay;
+#[cfg(target_os = "windows")]
+mod switcher;
 #[cfg(target_os = "windows")]
 mod wasapi;
 #[cfg(target_os = "windows")]
@@ -72,6 +78,38 @@ pub fn text_input() -> Option<Box<dyn super::TextInput>> {
 
 #[cfg(not(target_os = "windows"))]
 pub fn text_input() -> Option<Box<dyn super::TextInput>> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn app_launcher() -> Option<Box<dyn super::launcher::AppLauncher>> {
+    Some(Box::new(launcher::windows_app_launcher()))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn app_launcher() -> Option<Box<dyn super::launcher::AppLauncher>> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn window_switcher() -> Option<Box<dyn super::switcher::WindowSwitcher>> {
+    Some(Box::new(switcher::windows_window_switcher()))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn window_switcher() -> Option<Box<dyn super::switcher::WindowSwitcher>> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn ui_tree_reader() -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
+    Some(Box::new(a11y_tree::WindowsUiTreeReader::new(
+        super::capture::Exclusions::default(),
+    )))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn ui_tree_reader() -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
     None
 }
 

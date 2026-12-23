@@ -2,6 +2,8 @@
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, linkUrl, readApps, searchChats, sendChats, stored } from './orbit.js';
 import { visibleImportLines, formatImportReport } from './background/import-report.js';
+import { importIsLive, staleImportState } from './background/import-lock.js';
+import { linkSurfaceState, signedOutProvider } from './background/link-state.js';
 import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannerOrigins, scannersFor } from './providers.js';
 import { splitFindPrompt } from './prime.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
@@ -10,8 +12,8 @@ import { launchList, grantProvidersLabel, isRecentList, missingHostOrigins, open
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
   ['title', 'message', 'status-text', 'dot', 'queue', 'progress', 'diagnostics'].map(el);
-const [saveButton, pairButton, connectButton, grantProvidersButton, importButton, reportButton] =
-  ['save', 'pair', 'connect', 'grant-providers', 'import', 'report'].map(el);
+const [saveButton, pairButton, connectButton, grantProvidersButton, importButton, reportButton, retryButton, signInButton] =
+  ['save', 'pair', 'connect', 'grant-providers', 'import', 'report', 'retry', 'sign-in'].map(el);
 
 let current = null; // The saveable conversation in the active tab, if any.
 let port = null;    // Where Orbiter answered.
@@ -121,7 +123,16 @@ function reportText(state) {
   return lines.join('\n');
 }
 
+function liveImport(state) {
+  if (!state?.running) return state;
+  if (importIsLive(state)) return state;
+  const recovered = staleImportState(state);
+  void api.storage.local.set({ import: recovered });
+  return recovered;
+}
+
 function renderImport(state) {
+  state = liveImport(state);
   if (!state) return;
   progress.hidden = false;
   if (state.running) {
@@ -159,6 +170,34 @@ function watchImport() {
   polling = setInterval(async () => renderImport((await stored('import')).import), 600);
 }
 
+let signedOut = null;
+let bridgeSettled = false;
+
+function paintLinkState() {
+  if (!bridgeSettled) return { kind: 'looking' };
+  if (connectButton && connectButton.hidden === false) {
+    if (retryButton) retryButton.hidden = true;
+    if (signInButton) signInButton.hidden = true;
+    return { kind: 'permission' };
+  }
+  const state = linkSurfaceState({ port, token, signedOut: port && token ? signedOut : null });
+  if (retryButton) retryButton.hidden = state.kind !== 'offline';
+  if (signInButton) {
+    signInButton.hidden = state.kind !== 'signed-out';
+    if (state.kind === 'signed-out') {
+      signInButton.textContent = state.actionLabel;
+      signInButton.dataset.url = state.provider?.url ?? '';
+    }
+  }
+  if (state.kind === 'offline' || state.kind === 'unpaired' || state.kind === 'signed-out') {
+    findHint.textContent = state.message;
+    setStatus(state.message, 'warn');
+  }
+  if (state.kind === 'unpaired') pairButton.hidden = false;
+  if (state.kind === 'offline') pairButton.hidden = true;
+  return state;
+}
+
 function applyShell(partial) {
   if (partial.trayOpen != null && !barePrompt) setTray(partial.trayOpen);
   if (partial.token !== undefined) token = partial.token;
@@ -190,6 +229,9 @@ function applyShell(partial) {
     drawTools();
     if (dropped) void runFind();
   }
+  if (partial.refreshing === true) bridgeSettled = false;
+  if (partial.refreshing === false) bridgeSettled = true;
+  paintLinkState();
   const renamesHint = el('renames');
   if (partial.renamesSummary != null && renamesHint) {
     renamesHint.hidden = partial.renamesSummary.length === 0;
@@ -254,6 +296,20 @@ async function providersWithSavedChats() {
   }
   return saved;
 }
+
+retryButton?.addEventListener('click', async () => {
+  retryButton.disabled = true;
+  try {
+    await beginOpen();
+  } finally {
+    retryButton.disabled = false;
+  }
+});
+
+signInButton?.addEventListener('click', () => {
+  const url = signInButton.dataset.url;
+  if (typeof url === 'string' && url.startsWith('https://')) void api.tabs.create({ url });
+});
 
 connectButton.addEventListener('click', async () => {
   try {
@@ -396,6 +452,7 @@ saveButton.addEventListener('click', async () => {
 void (async () => {
   try {
     const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    signedOut = signedOutProvider(tab?.url);
     current = conversation(tab);
     title.value = tab.title || 'Saved conversation';
     el('service').textContent = NEW_CHATS.find(app => app.id === current.provider)?.name || current.hostname;
@@ -403,6 +460,7 @@ void (async () => {
   } catch {
     // Ordinary tabs have no save action.
   }
+  paintLinkState();
 })();
 
 const findInput = el('find');
@@ -442,7 +500,7 @@ el('full').addEventListener('click', async () => {
       findHint.textContent = 'Full search is unavailable in this version.';
       return;
     }
-    url.searchParams.set('q', splitFindPrompt(findInput.value).query);
+    await api.storage.local.set({ pendingSearch: findInput.value });
     await api.tabs.create({ url: url.href });
   } catch {
     findHint.textContent = 'Could not open full search.';
@@ -557,7 +615,7 @@ async function runFind() {
   drawMatches([]);
   el('heading').textContent = query || findProvider !== 'all' ? 'Search results' : 'Recent chats';
   if (!port || !token) {
-    findHint.textContent = 'Pair this browser to search what Orbiter has saved.';
+    paintLinkState();
     results.replaceChildren();
     return;
   }

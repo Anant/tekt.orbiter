@@ -16,6 +16,7 @@ test('a Claude account whose first organization refuses the chat list still impo
   assert.equal(found[0].id, 'claude-abc');
   assert.equal(found[0].title, 'Orbit architecture');
   assert.equal(found[0].type, 'chat');
+  assert.equal(found[0].accountId, CHAT_ORG);
   const note = notesOf(found).join(' ');
   assert.match(note, /Console has no claude.ai chats/);
   assert.doesNotMatch(note, /sign in/);

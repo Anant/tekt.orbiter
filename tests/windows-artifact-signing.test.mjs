@@ -78,7 +78,7 @@ test('the committed Tauri config does not embed a Windows sign command or certif
 test('release signing is gated, uses OIDC, and keeps updater signing separate', () => {
   const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.match(release, /node scripts\/windows-artifact-signing\.mjs configure/);
-  assert.match(release, /azure\/login@v2/);
+  assert.match(release, /azure\/login@v3/);
   assert.match(release, /id-token: write/);
   assert.match(release, /scripts\/verify-windows-authenticode\.ps1/);
   assert.match(release, /TAURI_SIGNING_PRIVATE_KEY/);
