@@ -54,6 +54,12 @@ environment_variables:
 ci:
   file: .github/workflows/ci.yml
   runs: frontend build, node tests, cargo test, cargo fmt, unsigned installers as artifacts
+  note: >
+    Linux x64 and Windows x64 run on every code change. macOS Apple Silicon is
+    required on main PRs, main pushes, and workflow_dispatch on main. A PR that
+    targets dev, a push to dev, or a manual run off main skips that job; CI Gate
+    then requires cargo-deny and the Linux/Windows matrix. Tagged releases still
+    build Apple Silicon and Intel.
 release:
   file: .github/workflows/release.yml
   trigger: a pushed tag (git tag v0.2.0 && git push origin v0.2.0)

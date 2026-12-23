@@ -90,7 +90,8 @@ jobs:
             bundles: nsis,msi
           # PR CI skips macOS Intel. Tagged releases still build x86_64-apple-darwin.
           # macOS Apple Silicon is a separate job so a no-runner cancel cannot hide a
-          # cancelled Linux or Windows build.
+          # cancelled Linux or Windows build. Off main, that job is skipped; main still
+          # requires it.
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -196,7 +197,9 @@ jobs:
   build-macos:
     name: macOS Apple Silicon
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # Apple Silicon is required on main. A PR to dev, a push to dev, or a manual
+    # run on any other branch skips this job so CI Gate can pass on Linux and Windows.
+    if: ${{ needs.changes.outputs.code == 'true' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
@@ -261,7 +264,7 @@ jobs:
   build-macos-retry:
     name: macOS Apple Silicon retry
     needs: [changes, build, build-macos]
-    if: ${{ always() && !cancelled() && needs.changes.outputs.code == 'true' && needs.build.result == 'success' && (needs.build-macos.result == 'cancelled' || needs.build-macos.result == 'abandoned') }}
+    if: ${{ always() && !cancelled() && needs.changes.outputs.code == 'true' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) && needs.build.result == 'success' && (needs.build-macos.result == 'cancelled' || needs.build-macos.result == 'abandoned') }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
@@ -347,6 +350,20 @@ jobs:
           if [ "${{ needs.deny.result }}" != "success" ] || [ "${{ needs.build.result }}" != "success" ]; then
             echo "code changed, but deny=${{ needs.deny.result }} linux_windows=${{ needs.build.result }} macos=${{ needs.build-macos.result }} macos_retry=${{ needs.build-macos-retry.result }}" >&2
             exit 1
+          fi
+          macos_required=false
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.base_ref }}" = "main" ]; then
+            macos_required=true
+          elif { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; } && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            macos_required=true
+          fi
+          if [ "$macos_required" != "true" ]; then
+            if [ "${{ needs.build-macos.result }}" != "skipped" ] || [ "${{ needs.build-macos-retry.result }}" != "skipped" ]; then
+              echo "off main, macOS Apple Silicon must be skipped, but macos=${{ needs.build-macos.result }} macos_retry=${{ needs.build-macos-retry.result }}" >&2
+              exit 1
+            fi
+            echo "cargo-deny and Linux/Windows builds succeeded; macOS Apple Silicon is skipped off main"
+            exit 0
           fi
           if [ "${{ needs.build-macos.result }}" = "success" ]; then
             echo "cargo-deny and platform builds succeeded"
