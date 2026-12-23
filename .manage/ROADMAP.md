@@ -23,6 +23,7 @@ Never archived. Sequence and dependencies; the detail is in the issue file each 
 
 ## In progress
 
+- [ ] `issue.draft.find-results-above-the-fold.md` — Find and Projects open on five rows at the default size
 - [ ] `issue.0150.widget-resize-pair-settings.md` — resize grips, a Pair bubble when unpaired, apps under the list, setup-first settings that borrow a larger frame
 - [ ] `issue.0087.preferences-groups.md`, `issue.0088.copyable-mcp-link.md` — Preferences
       grouped into Connect Link, MCP, and Save, and a copyable loopback MCP URL.

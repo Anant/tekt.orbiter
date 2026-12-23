@@ -18,8 +18,9 @@ sizing:
   layouts: >
     src/footprint.mjs, one per monitor. normal; compact below SITE PROFILE.window.compact_below_width
     — a tighter layout, not a smaller font alone; tiny when also on a work area under
-    SITE PROFILE.window.short_below_height, with a smaller robot and pill. Chosen by the sizing pass,
-    never from the window's own size, which changes on every open and close.
+    SITE PROFILE.window.short_below_height, or when the open window is shorter than the design height,
+    with a smaller robot and pill. Chosen from the open size, remembered or fitted, in both states, so
+    opening and closing never changes it. A grip drag of the open window chooses again when it ends.
   collapsed: >
     only as wide as the pill with its labels (354, or 318 compact and tiny) — a closed window is
     transparent but always on top and still takes the clicks under it. Height 270, 205 or 180, less
@@ -79,14 +80,21 @@ views:
 row_density:
   rule: >
     One line per entry. The same screen area that shows 10 threads in Claude or ChatGPT must show
-    about as many here; an early build showed four.
+    about as many here; an early build showed four. 30px a row, 28 compact: icon, title, then service,
+    browser and note. Under 480px wide the text after the title gives way to the browser mark, and the
+    tooltip carries it.
 project_detail_actions: [Add related chat, Open project, Open coding tool (code providers only)]
 find_and_projects:
+  chrome: >
+    One search line (count and Collapse in it), one control bar (scope, sort, Save chat), the rows,
+    then the footer. No heading. 123px in all, so the default 620×540 window and the 330×430 floor
+    both open on five whole rows. The > hint is one line, only while a prompt is typed. Held by
+    tests/find-layout.test.mjs.
   apps_filter: >
-    The provider chips (Apps) sit under the saved list, so chats, projects, and bots are the
-    first rows. The list shrinks and scrolls; the chips stay at the bottom of the panel, on
-    screen in the default open layout, including the 330×430 floor. On the compact layout the
-    chips stay on one row and scroll sideways.
+    The provider chips (Apps) sit under the saved list, in the panel footer beside Settings, so
+    chats, projects, and bots are the first rows. The list shrinks and scrolls; the chips stay on
+    screen in every open layout, including the 330×430 floor. They keep to one row: under 480px
+    wide they are icons, and at a larger UI scale they scroll sideways.
 resize_affordance: >
   No decorations, and the window is resizable. Edges and corners draw a grip. The bottom-right
   corner is the clear one. A grip calls startResizeDragging. The footprint pass still owns

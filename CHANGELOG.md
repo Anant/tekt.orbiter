@@ -10,6 +10,9 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Changed
 
+- **Find opens on results.** At the default widget size Find and Projects show five saved entries
+  without a resize; they showed none. The heading is gone, the count is in the search box, scope,
+  sort and Save chat share one bar, the tool filter is in the footer, and each entry is one line.
 - **An alpha is the Latest download** ([#45](https://github.com/Anant/tekt.orbiter/issues/45)).
   A version tag is published as a normal release marked Latest, so
   `https://github.com/Anant/tekt.orbiter/releases/latest` and its direct downloads resolve.
