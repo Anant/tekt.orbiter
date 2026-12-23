@@ -152,7 +152,11 @@ voice_intent_routing:
     recipient is confirmed. Dispatch is bound to that same recipient. Local model is the
     suggested path; CLI and own key stay explicit. Invalid model output falls back to local
     search. A failed path is a clear error, never retried on another billing source. Session
-    cancel aborts inference (#234). Grammar is intent::resolve (#217).
+    cancel aborts inference (#234). Grammar is voice/intent.rs (#217, #331):
+    parse is pure, execute takes the Host. src/voice-routing.mjs mirrors it, held to it by
+    tests/fixtures/voice-grammar.json, which both suites run.
+  host: "{ memory: Option<Arc<dyn MemoryIndex>>, drive }; memory None answers 'No saved chats yet', never Drive"
+  screen_verbs: refused unless the Drive panel is open
   intents: [search, open, focus]
   urls: copied from an index hit; never taken from the utterance or the model
 
@@ -162,6 +166,11 @@ events_emitted:
   chats-added:   items the service added or re-linked, so the window merges rather than re-reads
   source-browsers-changed: Link stored a source browser for at least one indexed item
   voice-status:  the voice session started, stopped or changed phase
+  voice-command: speech for the window's own panels (Guide, Drive), or addressed to Orbiter
+  voice-find:    show matches; carries query, provider, scope, the prompt apart from the query, and
+                 ids when a bot's alias chose the rows, since no index holds an alias
+  voice-open:    open one saved link; carries a prompt when one was spoken, which is never sent
+  voice-new-chat: start a chat with a provider; the prompt is placed, never sent
 ```
 
 ## Companion service
@@ -197,6 +206,19 @@ routes:
       Link also sends `browser` (`{ "name" }`) on this route and on /apps, /search,
       and /renames, so a browser that paired before the report existed is named
       on its next call. `/health` does not carry it.
+  POST /primes/claim:
+    auth: token + extension-or-headless caller, loopback Host
+    body: "{ id }"
+    returns: "{ prime: { id, provider, url, prompt } }, once. 404 after that, or after a minute."
+    note: >
+      A prompt typed in desktop Find. The window opens the chat with
+      `#orbiter-prime=<id>` on the link and Orbiter Link claims it from that tab. The
+      prompt is in memory only (`src-tauri/src/handoff.rs`), never in the link or the
+      database, and no route lists the ones that are waiting.
+  POST /primes/result:
+    auth: token + extension-or-headless caller, loopback Host
+    body: "{ id, ok, report }"
+    note: "Emits `prime-result`, which the window shows. 409 when that prompt was not claimed."
 caller_classification:
   Extension: an extension origin
   Headless:  no Origin header — the shape Firefox sends once the host permission is held

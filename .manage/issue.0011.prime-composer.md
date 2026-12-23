@@ -78,8 +78,10 @@ Rahul, on the three open questions:
 2. **Yes, as an option — the extension may type into an open composer.** The setting is
    **Type into an open chat**, under Settings → Behavior, **off** by default. The off state and
    the on state are both written on the switch. It never presses Enter. Orbiter Link does the
-   typing, because only the extension can leave the tab in the background. The desktop Find box
-   tells the person to open that chat from Orbiter Link instead of typing from the window.
+   typing, because only the extension can reach the page. The desktop Find box opens the chat and
+   hands the prompt to Orbiter Link
+   ([#354](issue.0354.desktop-find-prompt-handoff.md)). It used to tell the person to repeat the
+   query in Orbiter Link, which left them nowhere.
 3. **No provider is skipped silently.** Claude, ChatGPT, Grok, and Gemini each have one composer
    selector for in-thread typing. Copilot, Codex, and Claude Code report that they have no safe
    composer. A new Grok, Gemini, or Copilot chat says why `q` was not used.
