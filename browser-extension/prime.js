@@ -61,6 +61,43 @@ export function sameConversation(left, right) {
   }
 }
 
+// The desktop puts this in the link it opens, with a one-time id. `src-tauri/src/handoff.rs`
+// writes the same name. The prompt is never in the link.
+const HANDOFF = /^#orbiter-prime=(ph-[0-9a-f]{32})$/;
+
+/** The id of the prompt the desktop queued for this tab, or ''. */
+export function handoffId(raw) {
+  try {
+    return HANDOFF.exec(new URL(raw).hash)?.[1] ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** The link without that id, so a chat saved from the tab is the chat and not a second copy of it. */
+export function withoutHandoff(raw) {
+  if (!handoffId(raw)) return raw;
+  const url = new URL(raw);
+  url.hash = '';
+  return url.href;
+}
+
+/**
+ * Whether a tab is on the chat it was opened for. Providers move the front of the path:
+ * chatgpt.com/c/<id> becomes /g/<project>/c/<id>, and Gemini adds /u/1. The last part is the
+ * chat, and a sign-in page or another chat does not share it.
+ */
+export function landedOn(at, wanted) {
+  try {
+    const a = new URL(at);
+    const b = new URL(wanted);
+    const last = url => url.pathname.replace(/\/$/, '').split('/').pop();
+    return a.origin === b.origin && last(a) === last(b);
+  } catch {
+    return false;
+  }
+}
+
 function pathOf(url) {
   const parsed = new URL(url);
   return { parsed, host: parsed.hostname, path: parsed.pathname.replace(/\/$/, '') || '/' };
@@ -98,7 +135,7 @@ function stopped(url, report) {
 
 /**
  * What to do with a prompt. `surface` is `desktop` or `extension`. Only the extension can type
- * into a page, and it is the one that can leave the tab inactive.
+ * into a page, so the desktop opens the chat and hands the prompt to it.
  * `settingsKnown` is false until Orbiter Link has read the setting. It does not guess that the
  * setting is on.
  * @param {{ provider?: string, url?: string, prompt?: string, insertEnabled?: boolean, surface?: string, settingsKnown?: boolean }} [request]
@@ -131,14 +168,7 @@ export function decidePrime({ provider, url, prompt, insertEnabled = false, surf
       return { mode: 'insert', url: safeUrl, selector, open: true, submitted: false, report: '' };
     }
     if (insertEnabled && selector) {
-      return {
-        mode: 'needs-link',
-        url: safeUrl,
-        selector,
-        open: false,
-        submitted: false,
-        report: `${why} Orbiter Link can type it into the composer instead, and will not send it. Open the new chat from Orbiter Link. Nothing was sent from this window.`,
-      };
+      return { mode: 'handoff', url: safeUrl, selector, open: true, submitted: false, report: '' };
     }
     return { mode: 'refused', url: safeUrl, selector: null, open: true, submitted: false, report: `${why} The page will open without the prompt. Paste it. Nothing was sent.` };
   }
@@ -154,14 +184,7 @@ export function decidePrime({ provider, url, prompt, insertEnabled = false, surf
     return { mode: 'unsupported', url: safeUrl, selector: null, open: true, submitted: false, report: `${why} Nothing was sent.` };
   }
   if (surface !== 'extension') {
-    return {
-      mode: 'needs-link',
-      url: safeUrl,
-      selector,
-      open: false,
-      submitted: false,
-      report: 'In-thread typing is on. Orbiter Link types into the composer and leaves the tab in the background. Open this chat from Orbiter Link with the same > prompt. Nothing was sent from this window.',
-    };
+    return { mode: 'handoff', url: safeUrl, selector, open: true, submitted: false, report: '' };
   }
   return { mode: 'insert', url: safeUrl, selector, open: true, submitted: false, report: '' };
 }

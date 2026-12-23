@@ -1,7 +1,7 @@
 // Open a provider tab in the background and, when the setting allows, type into its composer.
 // The prompt is not stored. A failure report does not repeat it.
 import { api } from '../orbit.js';
-import { decidePrime, primeComposer, sameConversation } from '../prime.js';
+import { decidePrime, landedOn, primeComposer, sameConversation } from '../prime.js';
 import { onMessage } from './messages.js';
 
 const FAILED = 'Orbiter Link could not place that prompt. Nothing was sent.';
@@ -124,6 +124,29 @@ export async function placePrime(browser, request = {}) {
     submitted: false,
     report: withBackground(typed?.report || FAILED, created),
   };
+}
+
+/**
+ * Type a prompt the desktop handed over into the tab the desktop opened. That setting was on when
+ * the desktop queued it. The tab stays where it is: the person opened it and is looking at it.
+ * @param {{ tabs: { get: Function }, scripting?: { executeScript: Function } }} browser
+ * @param {number} tabId
+ * @param {{ provider?: string, url?: string, prompt?: string }} request
+ */
+export async function placeInTab(browser, tabId, { provider, url, prompt } = {}) {
+  const decision = decidePrime({ provider, url, prompt, insertEnabled: true, surface: 'extension' });
+  if (decision.mode !== 'insert') return quiet(FAILED);
+  const tab = await whenLoaded(browser, tabId);
+  if (!tab) return quiet('That tab closed before the prompt was placed. Nothing was sent.');
+  if (!landedOn(tab.url, url)) {
+    return quiet('The browser went to a different page than that chat, so nothing was typed. Sign in if it asks, then paste the prompt. Nothing was sent.');
+  }
+  try {
+    const typed = await typeInTab(browser, tabId, decision.selector, String(prompt).trim());
+    return { ok: typed.ok === true, code: typed.code || 'failed', submitted: false, report: typed.report || FAILED };
+  } catch {
+    return quiet('Orbiter Link could not type into that page. Nothing was sent.');
+  }
 }
 
 export function registerPrime() {

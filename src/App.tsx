@@ -8,6 +8,7 @@ import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, Lo
 import { listen } from '@tauri-apps/api/event';
 import { appSettings, chatSort, filterApps, isBot, launchApps, providers, searchItems, validateChatUrl } from './providers.mjs';
 import { decidePrime, splitFindPrompt } from '../browser-extension/prime.js';
+import { handOffPrime } from './prime-handoff.mjs';
 import ProviderMark from './provider-mark';
 import { footprint, monitorFootprint, keptClosed, restoreAt } from './footprint.mjs';
 import { nextHome, screenKey } from './settings-frame.mjs';
@@ -647,7 +648,8 @@ export default function App() {
       const url=event.payload.url||'';
       if(url)openVoiceUrl.current(url);
     });
-    return()=>{void subscription.then(unlisten=>unlisten());void found.then(unlisten=>unlisten());void opened.then(unlisten=>unlisten());};
+    const placed=listen<{report?:string}>('prime-result',event=>{if(event.payload.report)setNotice(event.payload.report);});
+    return()=>{void subscription.then(unlisten=>unlisten());void found.then(unlisten=>unlisten());void opened.then(unlisten=>unlisten());void placed.then(unlisten=>unlisten());};
   },[]);
   useEffect(()=>{
     if(!native)return;
@@ -897,6 +899,7 @@ export default function App() {
     const browser=explicit===undefined?openingBrowser(data.settings,provider):keptDefaultBrowser(explicit);
     return openChosen(url,browser);
   };
+  const handOff=(url:string,provider:string,prompt:string,open:(url:string)=>Promise<boolean>)=>handOffPrime({url,provider,prompt,native,open,notice:setNotice,queue:request=>invoke<{id:string;url:string}>('prime_handoff',request),withdraw:id=>invoke<string>('prime_withdraw',{id})});
   const openItem=async(item:Item, promptText='')=>{
     const prompt=promptText;
     if(item.type==='project'){
@@ -910,7 +913,8 @@ export default function App() {
     }
     const decision=decidePrime({provider:item.provider,url:item.url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
     if(!decision.open){setNotice(decision.report);return;}
-    const opened=await openLink(decision.url,item.provider);
+    const open=(url:string)=>openLink(url,item.provider);
+    const opened=await(decision.mode==='handoff'?handOff(decision.url,item.provider,prompt,open):open(decision.url));
     if(!opened)return;
     updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
     if(decision.report)setNotice(decision.report);
@@ -926,7 +930,9 @@ export default function App() {
   const launchPrimed=async(provider:{id:string;url:string})=>{
     const decision=decidePrime({provider:provider.id,url:provider.url,prompt:launchPrompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
     if(!decision.open){setNotice(decision.report);return;}
-    const opened=await openChosen(decision.url,openingBrowser(data.settings,provider.id));
+    const open=(url:string)=>openChosen(url,openingBrowser(data.settings,provider.id));
+    if(decision.mode==='handoff'){await handOff(decision.url,provider.id,launchPrompt,open);return;}
+    const opened=await open(decision.url);
     if(opened&&decision.report)setNotice(decision.report);
   };
   const showAdd=(type:'chat'|'project')=>{
