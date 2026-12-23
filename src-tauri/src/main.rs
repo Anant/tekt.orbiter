@@ -10,6 +10,7 @@ mod index;
 mod install_page;
 mod link_browser;
 mod mcp;
+mod message_text;
 mod model_clients;
 mod model_commands;
 mod os;
@@ -445,6 +446,30 @@ fn search_index(
         },
     )?;
     Ok(hits.into_iter().map(|hit| hit.id).collect())
+}
+
+/// Which providers may store message text, and how much is stored. Off for all by default.
+#[tauri::command]
+fn message_text_status(db: State<Database>) -> Result<Vec<message_text::ProviderText>, String> {
+    let db = db.0.lock().map_err(|e| e.to_string())?;
+    message_text::status(&db)
+}
+
+/// One provider at a time. Turning it off deletes that provider's text and keeps its chats.
+#[tauri::command]
+fn message_text_set(
+    provider: String,
+    on: bool,
+    db: State<Database>,
+) -> Result<Vec<message_text::ProviderText>, String> {
+    let db = db.0.lock().map_err(|e| e.to_string())?;
+    message_text::set_provider(&db, &provider, on).map_err(|fail| fail.message)
+}
+
+#[tauri::command]
+fn recall(query: String, db: State<Database>) -> Result<message_text::Recall, String> {
+    let db = db.0.lock().map_err(|e| e.to_string())?;
+    message_text::recall(&db, &query, None, message_text::RECALL_LIMIT).map_err(|fail| fail.message)
 }
 
 #[tauri::command]
@@ -1282,7 +1307,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![settings_window::show_settings, settings_snapshot::settings_snapshot, capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, start_pairing, stop_pairing, prime_handoff, prime_withdraw, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::drive::drive_browser, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send, voice_host::voice_run, voice_host::set_drive_open])
+        .invoke_handler(tauri::generate_handler![settings_window::show_settings, settings_snapshot::settings_snapshot, capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, message_text_status, message_text_set, recall, start_pairing, stop_pairing, prime_handoff, prime_withdraw, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::drive::drive_browser, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send, voice_host::voice_run, voice_host::set_drive_open])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

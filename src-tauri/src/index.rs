@@ -324,6 +324,10 @@ fn rebuild_fts(conn: &Connection) -> Result<(), String> {
 }
 
 fn tags_joined(conn: &Connection, id: &str) -> Result<String, String> {
+    Ok(tag_list(conn, id)?.join(" "))
+}
+
+fn tag_list(conn: &Connection, id: &str) -> Result<Vec<String>, String> {
     let mut statement = conn
         .prepare("SELECT tag FROM item_tags WHERE item_id = ?1 ORDER BY tag")
         .map_err(|e| e.to_string())?;
@@ -332,7 +336,7 @@ fn tags_joined(conn: &Connection, id: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    Ok(tags.join(" "))
+    Ok(tags)
 }
 
 fn tags_for(conn: &Connection) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
@@ -540,6 +544,33 @@ fn recent(
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
+}
+
+/// One saved entry as the public index shows it.
+pub fn public_row(conn: &Connection, id: &str) -> Result<Option<Value>, String> {
+    let row = conn
+        .query_row(
+            "SELECT type, title, provider, url, note, pinned, updated, project_id
+             FROM items WHERE id = ?1",
+            [id],
+            |row| {
+                Ok(serde_json::json!({
+                    "id": id,
+                    "type": row.get::<_, String>(0)?,
+                    "title": row.get::<_, String>(1)?,
+                    "provider": row.get::<_, String>(2)?,
+                    "url": row.get::<_, String>(3)?,
+                    "note": row.get::<_, String>(4)?,
+                    "pinned": row.get::<_, bool>(5)?,
+                    "updated": row.get::<_, i64>(6)?,
+                    "projectId": row.get::<_, String>(7)?,
+                }))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    row.map(|item| Ok(public_item(&item, &tag_list(conn, id)?)))
+        .transpose()
 }
 
 fn list_hits(conn: &Connection, query: &SearchQuery) -> Result<Vec<Hit>, String> {
@@ -758,7 +789,7 @@ fn substring_only(text: &str) -> bool {
     fts_tokens(text).is_empty()
 }
 
-fn fts_tokens(text: &str) -> Vec<String> {
+pub(crate) fn fts_tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|token| !token.is_empty())
         .map(str::to_lowercase)
@@ -767,7 +798,7 @@ fn fts_tokens(text: &str) -> Vec<String> {
 
 /// Quoted prefix terms. User punctuation never reaches MATCH, so `"`, `*`, `-`, `:`, and
 /// `AND` cannot become FTS syntax.
-fn fts_match(text: &str) -> Option<String> {
+pub(crate) fn fts_match(text: &str) -> Option<String> {
     let tokens = fts_tokens(text);
     if tokens.is_empty() {
         return None;

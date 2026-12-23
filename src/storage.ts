@@ -257,6 +257,21 @@ export function watchWorkspace(onChange: (change: WorkspaceChange) => void): () 
   return () => { stopped = true; clearInterval(timer); };
 }
 
+export type ProviderText = { provider: string; on: boolean; enabledAt: number | null; chats: number; chatsWithText: number; messages: number; purgePending: boolean };
+export type RecallSource = { item: Item; matchedIn: ('text' | 'title')[]; snippets: { role: 'user' | 'assistant'; text: string }[] };
+export type Recall = { query: string; terms: string[]; sources: RecallSource[]; titlesOnly: boolean; note: string };
+
+/** Message text never rides in the workspace document, so it has its own calls. They are the
+ *  desktop's own commands: the HTTP routes need the pairing token, and a page is never given it. */
+async function textCall<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauri()) throw Error('Message text is only available in the Orbiter desktop app.');
+  return invoke<T>(command, args);
+}
+
+export const messageTextStatus = () => textCall<ProviderText[]>('message_text_status');
+export const setMessageText = (provider: string, on: boolean) => textCall<ProviderText[]>('message_text_set', { provider, on });
+export const recall = (query: string) => textCall<Recall>('recall', { query });
+
 export async function openDestination(url: string, browser = '') {
   if(isTauri()){
     if(browser) return await invoke<{ browser: string; fallback: string | null; warning: string | null }>('open_in_browser',{url,browser});
