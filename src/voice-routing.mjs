@@ -102,6 +102,9 @@ function providerPrefix(words) {
   return null;
 }
 
+/** Said as "in projects", so a miss stays a miss. Absent for a bare kind, as Rust sends it. */
+const STRICT = { strict: true };
+
 function subject(text) {
   const words = toWords(tidy(text));
   let provider = takeProviderSuffix(words);
@@ -135,7 +138,7 @@ function subject(text) {
       joinDot(words);
     }
   }
-  return { name: tidy(words.join(' ')), provider, scope };
+  return { name: tidy(words.join(' ')), provider, scope, ...(suffix && STRICT) };
 }
 
 /** Drops what only separates a prompt from the words before it. "-5 degrees" and ".NET" keep theirs. */
@@ -203,7 +206,7 @@ function opensBrowser(target) {
 /**
  * The same command `voice/intent.rs` parses, in the same shape.
  * @returns {{intent: string, query?: string, target?: string, request?: string, provider?: string | null,
- *   scope?: string, prompt?: string, verb?: string, spoken?: string}}
+ *   scope?: string, strict?: boolean, prompt?: string, verb?: string, spoken?: string}}
  */
 export function parseCommand(utterance) {
   const addressed = address(utterance);
@@ -221,14 +224,14 @@ export function parseCommand(utterance) {
   const opened = stripWord(text, 'open');
   if (opened !== null) {
     if (opensBrowser(opened)) return { intent: 'drive' };
-    const { name, provider, scope } = subject(opened);
-    return name || provider ? { intent: 'open', target: name, provider, scope } : { intent: 'empty', verb: 'open' };
+    const { name, ...rest } = subject(opened);
+    return name || rest.provider ? { intent: 'open', target: name, ...rest } : { intent: 'empty', verb: 'open' };
   }
   for (const verb of FIND_VERBS) {
     const rest = stripPhrase(text, verb);
     if (rest === null) continue;
-    const { name, provider, scope } = subject(stripWord(rest, 'for') ?? rest);
-    return name || provider ? { intent: 'find', query: name, provider, scope } : { intent: 'empty', verb };
+    const { name, ...kind } = subject(stripWord(rest, 'for') ?? rest);
+    return name || kind.provider ? { intent: 'find', query: name, ...kind } : { intent: 'empty', verb };
   }
   if (addressed === null) return { intent: 'unresolved' };
   const words = toWords(text);
@@ -260,7 +263,7 @@ export function drawerRequest(command, { query, filter, preferred }) {
  * `run` goes back to Rust, which has the index and knows whether there is a clear winner.
  * `drive` is whether the Drive panel is open. Without it nothing may act on the screen.
  * @returns {{kind:'idle'|'guide'|'drive'|'clarify'|'run'} | {kind:'blocked', message:string} |
- *   {kind:'local', scope:'all'|'chat'|'project'|'bot', query:string, provider:string}}
+ *   {kind:'local', scope:'all'|'chat'|'project'|'bot', query:string, provider:string, strict?:boolean}}
  */
 export function routeCommand(command, clarified = false, drive = false) {
   const text = (address(command) ?? command).trim();
@@ -278,6 +281,7 @@ export function routeCommand(command, clarified = false, drive = false) {
       scope: /** @type {'all'|'chat'|'project'|'bot'} */ (parsed.scope),
       query: parsed.query ?? '',
       provider: parsed.provider ?? 'all',
+      ...(parsed.strict && STRICT),
     };
     default: return { kind: 'run' };
   }
@@ -285,17 +289,19 @@ export function routeCommand(command, clarified = false, drive = false) {
 
 /**
  * Searches to try in order, as in `voice/intent.rs`: "dot matrix" may be the title rather than
- * ".matrix", and "project" may be a word in it rather than its kind.
+ * ".matrix", and "project" may be a word in it rather than its kind. A strict kind, said as
+ * "in projects", never leaves its scope.
  * @template {string} S
  * @param {string} query
  * @param {S} scope
+ * @param {boolean} [strict]
  * @returns {{query: string, scope: S | 'all'}[]}
  */
-export function findSpellings(query, scope) {
+export function findSpellings(query, scope, strict = false) {
   /** @type {{query: string, scope: S | 'all'}[]} */
   const tries = [{ query, scope }];
   if (query.startsWith('.')) tries.push({ query: 'dot ' + query.slice(1), scope });
-  if (scope !== 'all' && query) tries.push({ query: query + ' ' + scope, scope: 'all' });
+  if (scope !== 'all' && !strict && query) tries.push({ query: query + ' ' + scope, scope: 'all' });
   return tries;
 }
 

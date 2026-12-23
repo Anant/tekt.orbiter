@@ -238,9 +238,9 @@ export default function App() {
     setQuery(words);setFilter(provider);setScope(target);
     setProject(null);setView(target==='project'?'projects':'find');setExpanded(true);
   };
-  const drawer=useVoiceDrawer({query,filter,preferred:data.settings.defaultApp},()=>setExpanded(true),(target,words,provider,onlyAName)=>{
+  const drawer=useVoiceDrawer({query,filter,preferred:data.settings.defaultApp},()=>setExpanded(true),(target,words,provider,onlyAName,strict)=>{
     if(!data.items.length)setNotice(NO_SAVED_CHATS);
-    const tries=findSpellings(words,target);
+    const tries=findSpellings(words,target,strict);
     const match=tries.find(next=>searchItems(data.items,next.query,provider,next.scope).length);
     if(!match&&onlyAName&&data.items.length)setNotice(nothingNamed(words));
     const found=match??tries[0];

@@ -27,6 +27,9 @@ GitHub issue #363. This file is our reading of it, with two things asked for alo
 ## What was built
 
 - `take_scope_suffix`: `in [my|the|saved] [provider] chat(s)|project(s)|bot(s)`.
+- That suffix is strict: a miss is a miss. `Command` carries `strict`, because "project Apollo" and
+  "Apollo in projects" otherwise parse the same. A bare kind may be a word in the title, so "Apollo
+  project" is still tried in every kind (#331).
 - `look for`, `look up`, `show me` and `show` are `find`.
 - `NOT_A_COMMAND` answers speech no verb claims. Addressed speech is still searched as a name first;
   when nothing has that name, the window says so and that Orbiter cannot run other apps.
@@ -35,6 +38,9 @@ GitHub issue #363. This file is our reading of it, with two things asked for alo
 ## Ruled out
 
 - **Reading a plural without "in" as a kind.** "Side projects" is a title.
+- **Retrying a suffix outside its kind.** "Open Apollo in projects" opened a chat called "Apollo
+  Project". The cost: a chat titled "Lessons in projects" is found by "find lessons", not by its
+  whole title.
 - **Dropping a different kind before the suffix.** In "project Apollo in chats" the name is
   "project Apollo". Only a repeated kind ("chats about gtd in chats") is redundant.
 - **A list of verbs Orbiter cannot do** ("calculate", "play", ...). It would never be complete, and

@@ -322,11 +322,13 @@ fn execute_model(intent: ModelIntent, query: String, host: &Host, via: Via) -> R
             query: query.clone(),
             provider: None,
             scope: Scope::All,
+            strict: false,
         },
         ModelIntent::Open | ModelIntent::Focus => Command::Open {
             target: query.clone(),
             provider: None,
             scope: Scope::All,
+            strict: false,
         },
     };
     match from_outcome(intent::execute(command, &query, host), via) {

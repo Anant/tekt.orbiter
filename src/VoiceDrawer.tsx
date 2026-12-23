@@ -24,7 +24,7 @@ export function ChromeReview({ provider, choose, review }: {
   </>;
 }
 
-export function useVoiceDrawer(context: { query: string; filter: string; preferred: string }, open: () => void, find: (scope: Scope, query: string, provider: string, onlyAName: boolean) => void, say: (message: string) => void) {
+export function useVoiceDrawer(context: { query: string; filter: string; preferred: string }, open: () => void, find: (scope: Scope, query: string, provider: string, onlyAName: boolean, strict: boolean) => void, say: (message: string) => void) {
   const [error, setError] = useState('');
   const [mode, setMode] = useState<Mode | null>(null);
   const [request, setRequest] = useState({ text: '', browser: '', provider: '' });
@@ -51,7 +51,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
       setClarify(true);
     } else if (route.kind === 'local') {
       close();
-      find(route.scope, route.query, route.provider, !clarify && saysOnlyAName(text));
+      find(route.scope, route.query, route.provider, !clarify && saysOnlyAName(text), !!route.strict);
     } else if (route.kind === 'run') {
       close();
       void invoke('voice_run', {text}).catch(reason => say(String(reason)));

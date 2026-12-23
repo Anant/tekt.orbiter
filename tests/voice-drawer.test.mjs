@@ -34,11 +34,11 @@ test('widget searches stay local, and an unqualified one searches every kind', (
 test('a kind after "in" picks the tab, whichever verb asked', () => {
   for (const verb of ['find', 'search', 'look for', 'look up', 'show me', 'show']) {
     for (const [kind, scope] of [['chats','chat'],['my projects','project'],['saved bots','bot']]) {
-      assert.deepEqual(routeCommand(`${verb} gtd in ${kind}`), {kind:'local',scope,provider:'all',query:'gtd'}, `${verb} ${kind}`);
+      assert.deepEqual(routeCommand(`${verb} gtd in ${kind}`), {kind:'local',scope,provider:'all',query:'gtd',strict:true}, `${verb} ${kind}`);
     }
     assert.deepEqual(routeCommand(`${verb} gtd`), {kind:'local',scope:'all',provider:'all',query:'gtd'}, verb);
   }
-  assert.deepEqual(routeCommand('look for gtd in claude chats'), {kind:'local',scope:'chat',provider:'claude',query:'gtd'});
+  assert.deepEqual(routeCommand('look for gtd in claude chats'), {kind:'local',scope:'chat',provider:'claude',query:'gtd',strict:true});
 });
 
 test('an instruction no verb claims is told apart from a search', () => {
@@ -79,6 +79,18 @@ test('a literal dot or a kind in the title is tried after the usual reading', ()
   assert.deepEqual(findSpellings('.matrix', 'project'), [
     {query:'.matrix', scope:'project'}, {query:'dot matrix', scope:'project'}, {query:'.matrix project', scope:'all'},
   ]);
+});
+
+test('a kind said after "in" is not retried in the others, and a bare kind is', () => {
+  const tries = said => {
+    const { query, scope, strict } = routeCommand(said);
+    return findSpellings(query, scope, strict);
+  };
+  assert.deepEqual(tries('look for Apollo in projects'), [{query:'Apollo', scope:'project'}]);
+  assert.deepEqual(tries('look for Apollo project'), [{query:'Apollo', scope:'project'}, {query:'Apollo project', scope:'all'}]);
+  assert.deepEqual(tries('look for dot matrix in projects'), [{query:'.matrix', scope:'project'}, {query:'dot matrix', scope:'project'}]);
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.ok(app.includes('findSpellings(words,target,strict)'), 'the window drops the strict kind');
 });
 
 test('All tools without a default requires a provider choice before Chrome review', async t => {
