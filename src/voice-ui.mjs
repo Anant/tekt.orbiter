@@ -155,6 +155,39 @@ export function smoothLevel(previous, target, dt) {
   return from + (to - from) * (1 - Math.exp(-step / tau));
 }
 
+/** Five bars in the expanding pill. Weights keep the centre taller; the floor keeps a quiet mic visible. */
+export const VOICE_BAR_WEIGHTS = Object.freeze([0.62, 0.86, 1, 0.8, 0.58]);
+export const VOICE_BAR_FLOOR = 0.2;
+export const VOICE_BAR_VARS = Object.freeze(VOICE_BAR_WEIGHTS.map((_, i) => `--voice-bar-${i}`));
+
+export function voiceBarsVisible(phase) {
+  return phase === 'arming' || phase === 'listening' || phase === 'transcribing';
+}
+
+function clamp01(value) {
+  return Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
+}
+
+/** Per-bar scale 0.2..1 from the live level, a short trail, and a staggered cadence.
+ *  `motion: false` drops the trail and the wobble so reduced-motion stays a plain meter. */
+export function voiceBarScales(level, atMs = 0, trail = [], motion = true) {
+  const live = clamp01(level);
+  const at = Number.isFinite(atMs) ? atMs : 0;
+  return VOICE_BAR_WEIGHTS.map((weight, i) => {
+    const delayed = motion && Array.isArray(trail) ? clamp01(trail[i]) : live;
+    const mix = motion ? 0.58 * live + 0.42 * delayed : live;
+    const wobble = motion ? 0.84 + 0.16 * Math.sin((at / 1000) * (6.2 + i * 0.85) + i * 0.9) : 1;
+    const scale = VOICE_BAR_FLOOR + (1 - VOICE_BAR_FLOOR) * mix * weight * wobble;
+    return Math.min(1, Math.max(VOICE_BAR_FLOOR, scale));
+  });
+}
+
+export function paintVoiceBars(style, scales) {
+  if (!style || typeof style.setProperty !== 'function') return;
+  const values = Array.isArray(scales) ? scales : voiceBarScales(0, 0, [], false);
+  VOICE_BAR_VARS.forEach((name, i) => style.setProperty(name, clamp01(values[i] ?? VOICE_BAR_FLOOR).toFixed(3)));
+}
+
 /** The tooltip, from the chord label and the mode the gesture actually uses.
  *  Hold: "Hold Ctrl Alt Space to talk · tap to lock".
  *  Toggle: "Press Ctrl Alt Space to talk · press again to send". */
