@@ -106,7 +106,7 @@ fn tools() -> Value {
         },
         {
             "name": "index_search",
-            "description": "Search titles, links, notes and tags. There is no message content to search.",
+            "description": "Search titles, links, notes and tags. Message text is never searched here, even when the person has turned it on in Orbiter.",
             "inputSchema": {
                 "type": "object",
                 "required": ["query"],

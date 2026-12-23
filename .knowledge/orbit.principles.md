@@ -48,8 +48,9 @@ The index is stepped, and each step is a separate decision:
 
 - **L0 — Phase 1.** Titles, names and URLs (plus notes and tags), ranked search. This is all that
   voice search and dictation index.
-- **L1 — deferred to v0.6, opt-in.** Request and reply text, opt-in **per provider**, kept local,
-  encrypted when synced.
+- **L1 — opt-in, pulled forward by #329.** Request and reply text, off until turned on **per
+  provider**, kept local, encrypted when synced. The store and recall exist; nothing captures
+  text yet. It is not encrypted on disk, and Settings says so.
 - **L2 — deferred to v0.6, opt-in.** Model-made compacted chats (which also needs a model path the
   user turned on, principle 1).
 
@@ -80,8 +81,9 @@ A provider link only opens for whoever owns that session, so sharing an entry gr
 
 *Decided:* 2026-12-20, Rahul (#205, #206): "progressively… chat titles, names, urls, then text of
 requests/replies, then compacted chat". L0 in Phase 1; L1/L2 deferred to v0.6 as opt-in.
-The written record is [content.indexing.md](content.indexing.md) (#62).
-*Rules out:* message text in Phase 1; L1/L2 mixed into the L0 tables; L1 turned on for all
+The written record is [content.indexing.md](content.indexing.md) (#62). 2026-12-22, Rahul (#329): L1
+earlier than v0.6, for voice recall.
+*Rules out:* message text in the L0 index, MCP or a backup; L1/L2 mixed into the L0 tables; L1 turned on for all
 providers at once; storing audio, transcripts or screen frames; a voice-query history.
 
 ## 3. Local by default, and local stays sufficient

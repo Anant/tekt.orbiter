@@ -5,6 +5,7 @@
 //! one answers the app itself. A page that is not the app is refused before any read or write,
 //! and it is not given `Access-Control-Allow-Origin`. Nothing here is a pairing token.
 
+use crate::message_text::{self, Fail};
 use crate::store;
 use crate::Database;
 use serde::Serialize;
@@ -130,6 +131,15 @@ where
                 &admission,
             ),
         },
+        (Method::Get, "/message-text") => answer(
+            with_db(db, message_text::status).map_err(Fail::from),
+            &admission,
+        ),
+        (Method::Put, "/message-text") => {
+            answer(put_message_text_choice(db, &mut request), &admission)
+        }
+        (Method::Put, "/message-text/chat") => answer(put_chat_text(db, &mut request), &admission),
+        (Method::Get, "/recall") => answer(get_recall(db, &raw), &admission),
         _ => reply(
             404,
             serde_json::json!({ "error": "Not found." }).to_string(),
@@ -138,6 +148,104 @@ where
         ),
     };
     let _ = request.respond(response);
+}
+
+fn answer<T: Serialize>(
+    outcome: Result<T, Fail>,
+    admission: &Admission,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    let (status, body) = match outcome {
+        Ok(value) => (200, serde_json::json!(value)),
+        Err(fail) => (fail.status, serde_json::json!({ "error": fail.message })),
+    };
+    reply(
+        status,
+        body.to_string(),
+        "application/json; charset=utf-8",
+        admission,
+    )
+}
+
+fn bad(message: &str) -> Fail {
+    Fail {
+        status: 400,
+        message: message.into(),
+    }
+}
+
+/// The reason never quotes the body: it can be a conversation.
+fn read_body(request: &mut Request) -> Result<Value, Fail> {
+    let mut body = String::new();
+    let read = request
+        .as_reader()
+        .take(BODY_LIMIT as u64 + 1)
+        .read_to_string(&mut body);
+    if body.len() > BODY_LIMIT {
+        return Err(Fail {
+            status: 413,
+            message: "That is too much data for one request.".into(),
+        });
+    }
+    read.map_err(|_| bad("Could not read that request."))?;
+    serde_json::from_str(&body).map_err(|_| bad("Could not read that request as JSON."))
+}
+
+/// `{ provider, on }`. One provider per request: there is no switch for all of them.
+fn put_message_text_choice(
+    db: &Mutex<rusqlite::Connection>,
+    request: &mut Request,
+) -> Result<Vec<message_text::ProviderText>, Fail> {
+    let body = read_body(request)?;
+    let (Some(provider), Some(on)) = (body["provider"].as_str(), body["on"].as_bool()) else {
+        return Err(bad("Send one provider, and on as true or false."));
+    };
+    let db = lock(db)?;
+    message_text::set_provider(&db, provider, on)
+}
+
+/// `{ itemId, messages: [{ role, text }] }`. Replaces that chat's text; an empty list deletes it.
+fn put_chat_text(db: &Mutex<rusqlite::Connection>, request: &mut Request) -> Result<Value, Fail> {
+    let body = read_body(request)?;
+    let item_id = body["itemId"]
+        .as_str()
+        .ok_or_else(|| bad("Send the itemId of a saved chat."))?;
+    let messages = message_text::parse_messages(&body["messages"])?;
+    let db = lock(db)?;
+    let saved = message_text::replace_chat(&db, item_id, &messages)?;
+    Ok(serde_json::json!({ "saved": saved }))
+}
+
+fn get_recall(db: &Mutex<rusqlite::Connection>, raw: &str) -> Result<message_text::Recall, Fail> {
+    let query = raw.split_once('?').map(|(_, query)| query).unwrap_or("");
+    let param = |name: &str| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let provider = param("provider").filter(|provider| provider != "all");
+    let limit = match param("limit") {
+        None => message_text::RECALL_LIMIT,
+        Some(raw) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|limit| (1..=40).contains(limit))
+            .ok_or_else(|| bad("limit must be a number from 1 to 40."))?,
+    };
+    let db = lock(db)?;
+    message_text::recall(
+        &db,
+        &param("q").unwrap_or_default(),
+        provider.as_deref(),
+        limit,
+    )
+}
+
+fn lock(
+    db: &Mutex<rusqlite::Connection>,
+) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, String> {
+    db.lock()
+        .map_err(|_| "Orbiter could not reach its own storage.".to_string())
 }
 
 const LAUNCH: &[&str] = &["claude", "chatgpt", "grok", "gemini", "copilot"];
@@ -429,10 +537,7 @@ fn with_db<T>(
     db: &Mutex<rusqlite::Connection>,
     read: fn(&rusqlite::Connection) -> Result<T, String>,
 ) -> Result<T, String> {
-    let db = db
-        .lock()
-        .map_err(|_| "Orbiter could not reach its own storage.".to_string())?;
-    read(&db)
+    read(&*lock(db)?)
 }
 
 #[derive(Serialize)]
@@ -947,6 +1052,125 @@ mod tests {
         assert!(!headers.contains(&token), "{headers}");
 
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn message_text_is_refused_until_one_provider_is_turned_on() {
+        const PAGE: Option<&str> = Some("http://127.0.0.1:1420");
+        const CANARY: &str = "zxqvcanary";
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        store::save_window(
+            &conn,
+            &serde_json::json!({ "items": [{
+                "id": "c1", "type": "chat", "title": "Tuesday", "provider": "claude",
+                "url": "https://claude.ai/chat/c1", "updated": 4
+            }] }),
+            &[],
+        )
+        .unwrap();
+        let db = Arc::new(Mutex::new(conn));
+        let server = Server::http(format!("{BIND_HOST}:0")).expect("bind");
+        let port = server.server_addr().to_ip().expect("loopback").port();
+        let served = db.clone();
+        std::thread::spawn(move || {
+            while let Ok(request) = server.recv() {
+                respond(
+                    &served,
+                    &|_, _| panic!("message text must not be broadcast"),
+                    request,
+                );
+            }
+        });
+        let ask = |method: &str, path: &str, origin: Option<&str>, body: Option<&str>| {
+            let (status, _, body) = exchange(port, method, path, origin, None, None, None, body);
+            (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+        };
+        let claude = |rows: &Value| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["provider"] == "claude")
+                .unwrap()
+                .clone()
+        };
+        let text = serde_json::json!({
+            "itemId": "c1",
+            "messages": [{ "role": "assistant", "text": format!("The answer is {CANARY}.") }]
+        })
+        .to_string();
+
+        let (status, rows) = ask("GET", "/message-text", PAGE, None);
+        assert_eq!(status, 200);
+        assert!(rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["on"] == false));
+
+        let (status, refused) = ask("PUT", "/message-text/chat", PAGE, Some(&text));
+        assert_eq!(status, 403);
+        assert!(!refused.to_string().contains(CANARY), "{refused}");
+
+        // One provider, one real boolean. A list or a truthy string is not consent.
+        for vague in [
+            r#"{"on":true}"#,
+            r#"{"provider":["claude"],"on":true}"#,
+            r#"{"provider":"claude","on":"true"}"#,
+            r#"{"provider":"all","on":true}"#,
+            "not json",
+        ] {
+            assert_eq!(ask("PUT", "/message-text", PAGE, Some(vague)).0, 400);
+        }
+        let on = r#"{"provider":"claude","on":true}"#;
+        for origin in [Some("null"), Some("https://example.com")] {
+            assert_eq!(ask("PUT", "/message-text", origin, Some(on)).0, 403);
+            assert_eq!(ask("GET", "/recall?q=answer", origin, None).0, 403);
+        }
+        assert_eq!(
+            claude(&ask("GET", "/message-text", PAGE, None).1)["on"],
+            false
+        );
+
+        let (status, rows) = ask("PUT", "/message-text", PAGE, Some(on));
+        assert_eq!(status, 200);
+        assert_eq!(claude(&rows)["on"], true);
+        let (status, saved) = ask("PUT", "/message-text/chat", PAGE, Some(&text));
+        assert_eq!((status, &saved["saved"]), (200, &Value::from(1)));
+
+        let (status, answer) = ask("GET", &format!("/recall?q=what+is+{CANARY}"), PAGE, None);
+        assert_eq!(status, 200);
+        assert_eq!(answer["sources"][0]["item"]["id"], "c1");
+        assert_eq!(answer["sources"][0]["matchedIn"][0], "text");
+        assert_eq!(answer["titlesOnly"], false);
+        let (_, answer) = ask(
+            "GET",
+            &format!("/recall?q={CANARY}&provider=grok"),
+            PAGE,
+            None,
+        );
+        assert_eq!(answer["sources"], serde_json::json!([]));
+        assert_eq!(answer["titlesOnly"], true);
+        for wrong in [
+            "/recall",
+            "/recall?q=",
+            "/recall?q=a&limit=0",
+            "/recall?q=a&limit=41",
+            "/recall?q=a&limit=many",
+        ] {
+            assert_eq!(ask("GET", wrong, PAGE, None).0, 400, "{wrong}");
+        }
+        assert!(!ask("GET", "/workspace", PAGE, None)
+            .1
+            .to_string()
+            .contains(CANARY));
+
+        let off = r#"{"provider":"claude","on":false}"#;
+        let (status, rows) = ask("PUT", "/message-text", PAGE, Some(off));
+        assert_eq!(status, 200);
+        assert_eq!(claude(&rows)["messages"], 0);
+        assert_eq!(claude(&rows)["chats"], 1);
     }
 
     fn exchange(

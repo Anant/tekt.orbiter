@@ -340,6 +340,7 @@ fn bury(conn: &Connection, id: &str, reason: &str, at: i64) -> Result<(), String
     conn.execute("DELETE FROM item_tags WHERE item_id = ?1", [id])
         .map_err(|e| e.to_string())?;
     crate::index::drop_item(conn, id)?;
+    crate::message_text::forget_chat(conn, id)?;
     conn.execute(
         "UPDATE items SET project_id = '' WHERE project_id = ?1",
         [id],

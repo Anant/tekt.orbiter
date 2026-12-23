@@ -34,6 +34,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Message text can be indexed, one provider at a time** ([#329](https://github.com/Anant/tekt.orbiter/issues/329)).
+  Off for every provider. Settings → Providers & Sync has a switch for each, and turning one
+  off deletes its text and keeps its saved chats. Recall answers with the saved chats it found and
+  says when only titles were searched. MCP, Find and backups never include the text. It is stored
+  unencrypted on this computer. Orbiter Link does not send message text yet, so a provider that is
+  on stays empty until something does.
 - **Dictation inserts into the focused field** ([#218](https://github.com/Anant/tekt.orbiter/issues/218)).
   On Windows, recognised text is typed in paced Unicode into the window and control that had
   focus when dictation started. The clipboard is left untouched. Password fields are

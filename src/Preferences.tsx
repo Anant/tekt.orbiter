@@ -16,6 +16,7 @@ import { defaultBrowserOptions, keptProviderBrowsers, providerBrowserOptions, re
 import ProviderMark from './provider-mark';
 import VoiceSection from './settings/VoiceSection';
 import ModelsSection, {ModelPickers} from './settings/ModelsSection';
+import MessageTextSection from './settings/MessageTextSection';
 
 import type { Item, LaunchId, PillPlace, Settings } from './types';
 
@@ -31,7 +32,7 @@ type SettingsFocus = { tab?: string; section: string; nonce: number } | null;
 const pages = [
   {name:'Setup Wizard', sections:[]},
   {name:'AI & Voice', sections:['voice','ai-models','shortcuts']},
-  {name:'Providers & Sync', sections:['providers','sync','behavior']},
+  {name:'Providers & Sync', sections:['providers','sync','message-text','behavior']},
   {name:'Browser & MCP', sections:['pairing','connection']},
   {name:'Pill & Robot', sections:['appearance']},
   {name:'Updates', sections:['advanced']},
@@ -332,6 +333,7 @@ export default function Preferences({
       </div>
       {restoreArmed && <p id="restore-warning" className="pref-note" role="status">{RESTORE_WARNING}</p>}
     </>;
+    if (id === 'message-text') return <MessageTextSection onOpen={onOpen}/>;
     if (id === 'appearance') return <>
       <label className="choice-row"><span>UI Scale</span><Dropdown aria-label="UI Scale" value={String(zoom)} onChange={e=>setScale(Number(e.target.value))}>
         {[100,115,125].map(n=><option key={n} value={String(n)}>{n}%</option>)}

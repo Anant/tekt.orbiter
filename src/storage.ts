@@ -257,6 +257,35 @@ export function watchWorkspace(onChange: (change: WorkspaceChange) => void): () 
   return () => { stopped = true; clearInterval(timer); };
 }
 
+export type ProviderText = { provider: string; on: boolean; enabledAt: number | null; chats: number; chatsWithText: number; messages: number };
+export type RecallSource = { item: Item; matchedIn: ('text' | 'title')[]; snippets: { role: 'user' | 'assistant'; text: string }[] };
+export type Recall = { query: string; terms: string[]; sources: RecallSource[]; titlesOnly: boolean; note: string };
+
+/** Message text never rides in the workspace document, so it has its own calls. A preview page
+ *  with no desktop app behind it has nowhere to keep text, and says so. */
+async function textCall<T>(path: string, body?: unknown): Promise<T> {
+  const chosen = await bind();
+  if (chosen.kind !== 'http') throw Error('Message text needs the Orbiter desktop app.');
+  const response = await fetch(`http://127.0.0.1:${chosen.port}${path}`, body === undefined
+    ? { cache: 'no-store' }
+    : { method: 'PUT', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const answer = await response.json();
+  if (!response.ok) throw Error(answer.error);
+  return answer;
+}
+
+export async function messageTextStatus(): Promise<ProviderText[]> {
+  return isTauri() ? invoke('message_text_status') : textCall('/message-text');
+}
+
+export async function setMessageText(provider: string, on: boolean): Promise<ProviderText[]> {
+  return isTauri() ? invoke('message_text_set', { provider, on }) : textCall('/message-text', { provider, on });
+}
+
+export async function recall(query: string): Promise<Recall> {
+  return isTauri() ? invoke('recall', { query }) : textCall(`/recall?q=${encodeURIComponent(query)}`);
+}
+
 export async function openDestination(url: string, browser = '') {
   if(isTauri()){
     if(browser) return await invoke<{ browser: string; fallback: string | null; warning: string | null }>('open_in_browser',{url,browser});

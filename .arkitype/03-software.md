@@ -278,6 +278,21 @@ open_decisions:
       the project, and updated did not move.
     affects: [01, 03, 04]
     see: .manage/issue.0007.workspace-api.md
+  - id: message-text
+    decided: 2026-12-22
+    decision: >
+      Message text has its own routes on the workspace API and its own commands. GET /message-text
+      is the state per provider. PUT /message-text { provider, on } changes one provider.
+      PUT /message-text/chat { itemId, messages: [{ role, text }] } replaces one saved chat's text
+      and is refused with 403 while that provider is off. GET /recall?q=&provider=&limit= returns
+      sources, titlesOnly and a note saying what was searched. The commands are
+      message_text_status, message_text_set and recall. Nothing sends text yet.
+    rules_out: >
+      Text in GET /workspace, workspace-changed, MCP or the companion service. An error that
+      quotes the text it refused.
+    open: The workspace API has no token (#323), so any local program can call these routes.
+    affects: [02, 03, 04]
+    see: .manage/issue.0329.message-text-index.md
   - id: read-endpoint
     question: May the extension read the workspace, not only write to it?
     needed_for: searching Orbit from the browser, and priming a chat from a found entry
