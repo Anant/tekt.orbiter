@@ -4,6 +4,8 @@ name: Dev prerelease
 # still in flight. This workflow never marks Latest and never writes updater/latest.json.
 # A rerun of an older stamp stops before the live tag or its assets move.
 # Dev-channel installs poll updater-dev/latest.json.
+# Linux x64 and Windows x64 publish even when the Apple Silicon runner is cancelled,
+# abandoned, or fails. Tagged releases stay strict in release.yml.
 on:
   push:
     branches: [dev]
@@ -66,11 +68,8 @@ jobs:
           - name: Windows x64
             os: windows-latest
             args: --bundles nsis
-          - name: macOS Apple Silicon
-            os: macos-latest
-            target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin --bundles app,dmg
           # Dev prereleases skip macOS Intel. Tagged releases still build x86_64-apple-darwin.
+          # Apple Silicon is publish-macos, so a missing Mac runner cannot skip this matrix.
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -132,25 +131,6 @@ jobs:
         run: |
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
           Install-Module -Name ArtifactSigning -RequiredVersion 0.1.24 -Force -Scope CurrentUser
-
-      - name: Enable macOS signing when configured
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          if [ -n "$APPLE_CERTIFICATE" ]; then
-            for key in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-              echo "$key=${!key}" >> "$GITHUB_ENV"
-            done
-          else
-            echo "No Apple signing secrets; building an unsigned app."
-          fi
 
       - name: Decide whether updater artifacts can be signed
         id: updater_sign
@@ -218,9 +198,6 @@ jobs:
             src-tauri/target/**/release/bundle/appimage/*.AppImage.sig
             src-tauri/target/**/release/bundle/nsis/*.exe
             src-tauri/target/**/release/bundle/nsis/*.exe.sig
-            src-tauri/target/**/release/bundle/dmg/*.dmg
-            src-tauri/target/**/release/bundle/macos/*.app.tar.gz
-            src-tauri/target/**/release/bundle/macos/*.app.tar.gz.sig
             dist-release/*.tar.gz
           if-no-files-found: error
 
@@ -231,10 +208,123 @@ jobs:
           path: updater-fragment.json
           if-no-files-found: error
 
+  # Hosted Apple Silicon capacity has cancelled this job with runner_id 0 while
+  # Linux and Windows had already uploaded. Downstream jobs use always() and the
+  # upload flags below, not this job's result, so a failed or cancelled Mac build
+  # cannot skip publishing the platforms that did finish.
+  publish-macos:
+    needs: prepare
+    if: needs.prepare.outputs.proceed == 'true'
+    name: macOS Apple Silicon
+    runs-on: macos-latest
+    outputs:
+      dmg_uploaded: ${{ steps.mark_macos.outputs.dmg_uploaded }}
+      fragment_uploaded: ${{ steps.mark_macos.outputs.fragment_uploaded }}
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: aarch64-apple-darwin
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Stamp the same version the prepare job chose
+        shell: bash
+        run: node scripts/stamp-release-version.mjs --dev-channel "$GITHUB_RUN_NUMBER"
+
+      - name: Enable macOS signing when configured
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            for key in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              echo "$key=${!key}" >> "$GITHUB_ENV"
+            done
+          else
+            echo "No Apple signing secrets; building an unsigned app."
+          fi
+
+      - name: Decide whether updater artifacts can be signed
+        id: updater_sign
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "config_arg=" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_REPOSITORY" = "Anant/tekt.orbiter" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY is required on Anant/tekt.orbiter so the updater artifacts can be signed." >&2
+            exit 1
+          else
+            echo "No updater signing key on this fork; building installers without updater artifacts."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "config_arg= --config src-tauri/tauri.unsigned-updater.conf.json" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          includeUpdaterJson: false
+          args: --target aarch64-apple-darwin --bundles app,dmg${{ steps.updater_sign.outputs.config_arg }}
+
+      - name: Save this platform's updater signature
+        if: steps.updater_sign.outputs.ready == 'true'
+        shell: bash
+        run: node scripts/updater-fragment.mjs dev-latest updater-fragment.json
+
+      - id: bundle_upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-macOS Apple Silicon
+          path: |
+            src-tauri/target/**/release/bundle/dmg/*.dmg
+            src-tauri/target/**/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/**/release/bundle/macos/*.app.tar.gz.sig
+          if-no-files-found: error
+
+      - id: fragment_upload
+        if: steps.updater_sign.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: updater-macOS Apple Silicon
+          path: updater-fragment.json
+          if-no-files-found: error
+
+      - name: Record whether Mac artifacts uploaded
+        id: mark_macos
+        if: always()
+        run: |
+          echo "dmg_uploaded=${{ steps.bundle_upload.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
+          echo "fragment_uploaded=${{ steps.fragment_upload.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
+
   assets:
     name: Upload versioned assets beside the live ones
-    needs: [prepare, publish]
-    if: needs.prepare.outputs.proceed == 'true'
+    needs: [prepare, publish, publish-macos]
+    if: ${{ always() && !cancelled() && needs.prepare.outputs.proceed == 'true' && needs.publish.result == 'success' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -245,6 +335,17 @@ jobs:
         with:
           pattern: bundle-*
           path: bundles
+      - name: Note when Apple Silicon is omitted from this stamp
+        run: |
+          node scripts/dev-macos-artifacts.mjs bundle "${{ needs.publish-macos.outputs.dmg_uploaded }}" bundles
+          if [ "${{ needs.publish-macos.outputs.dmg_uploaded }}" != "true" ]; then
+            {
+              echo "## macOS Apple Silicon omitted"
+              echo
+              echo "The Apple Silicon job finished as \`${{ needs.publish-macos.result }}\` without recording a DMG upload."
+              echo "Linux x64, Windows x64, the Orbiter Link zip, and \`updater-dev/latest.json\` still publish for the platforms that built."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Open the rolling prerelease without moving live assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -273,8 +374,8 @@ jobs:
 
   extension:
     name: Orbiter Link extension
-    needs: [prepare, assets]
-    if: needs.prepare.outputs.proceed == 'true'
+    needs: [prepare, publish, assets]
+    if: ${{ always() && !cancelled() && needs.prepare.outputs.proceed == 'true' && needs.publish.result == 'success' && needs.assets.result == 'success' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -303,7 +404,7 @@ jobs:
 
   manifest:
     name: Dev update manifest
-    needs: [prepare, publish, assets]
+    needs: [prepare, publish, publish-macos, assets]
     if: ${{ always() && !cancelled() && needs.prepare.outputs.proceed == 'true' && needs.publish.result == 'success' && needs.assets.result == 'success' }}
     runs-on: ubuntu-22.04
     steps:
@@ -326,6 +427,17 @@ jobs:
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Note when Apple Silicon is omitted from the Dev feed
+        if: steps.signed.outputs.ready == 'true'
+        run: |
+          node scripts/dev-macos-artifacts.mjs fragment "${{ needs.publish-macos.outputs.fragment_uploaded }}" "updater-fragments/updater-macOS Apple Silicon/updater-fragment.json"
+          if [ "${{ needs.publish-macos.outputs.fragment_uploaded }}" != "true" ]; then
+            {
+              echo "## macOS Apple Silicon omitted from the Dev feed"
+              echo
+              echo "\`publish-macos\` finished as \`${{ needs.publish-macos.result }}\` without recording a fragment upload. \`latest.json\` lists the platforms whose fragments were downloaded."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Install minisign
         if: steps.signed.outputs.ready == 'true'
         run: |
@@ -339,7 +451,8 @@ jobs:
         run: |
           node scripts/stamp-release-version.mjs --dev-channel "$GITHUB_RUN_NUMBER"
           previous=$(node --input-type=module -e 'import { readDevFeedVersion } from "./scripts/publish-dev-updater-feed.mjs"; import { execFileSync } from "node:child_process"; const gh = args => args.includes("--json") ? execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }) : (execFileSync("gh", args, { stdio: ["ignore", "ignore", "inherit"] }), ""); process.stdout.write(readDevFeedVersion({ gh, missing: "empty" }) || "");')
-          # --dev: Intel is not built on this channel, so darwin-x86_64 may be absent.
+          # --dev: Intel is not built on this channel, and Apple Silicon may be absent
+          # when the hosted Mac runner never started. Linux and Windows stay required.
           node scripts/assemble-update-manifest.mjs updater-fragments latest.json --dev
           node scripts/verify-update-signatures.mjs latest.json --dev
           node scripts/publish-dev-updater-feed.mjs dev-latest latest.json
