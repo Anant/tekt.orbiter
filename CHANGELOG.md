@@ -38,8 +38,9 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   Type or say what to do and press Start Drive. On Windows it reads the app's controls, proposes
   one step, waits for your approval, runs it, and looks again. On Linux (X11) and macOS it opens
   and switches apps only. "Open Notepad" and "switch to Slack" use no model. Stop, double Esc, or
-  using the mouse or keyboard ends it, and the report names the steps that ran. The risk check is
-  a first version, so this stays labelled a preview.
+  using the mouse or keyboard ends it, and the report names the steps that ran. In an AI chat Drive
+  only types: it never sends. With a hosted model the first approval says the provider may retain
+  what it is sent. The risk check is a first version, so this stays labelled a preview.
 
 - **Dictation inserts into the focused field** ([#218](https://github.com/Anant/tekt.orbiter/issues/218)).
   On Windows, recognised text is typed in paced Unicode into the window and control that had

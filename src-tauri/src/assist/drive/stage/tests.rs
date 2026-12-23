@@ -1,7 +1,7 @@
 use super::*;
 use crate::assist::drive::safety::{tests::command, PreviewSafety};
 use crate::os::a11y_tree::{A11yError, BoundingBox, FakeUiTreeReader};
-use crate::os::launcher::LaunchError;
+use crate::os::launcher::{Go, LaunchError};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -13,6 +13,8 @@ struct World {
     launched: Vec<String>,
     read: Vec<u64>,
     tree: Option<UiTree>,
+    /// Stop pressed while windows are listed, after this many more listings.
+    stop: Option<(usize, CancelToken)>,
 }
 type Shared = Arc<Mutex<World>>;
 
@@ -24,19 +26,26 @@ impl AppLauncher for Launcher {
     fn resolve(&self, query: &str) -> Result<AppInfo, LaunchError> {
         self.1.resolve(query)
     }
-    fn launch(&self, query: &str) -> Result<AppInfo, LaunchError> {
-        let app = self.1.launch(query)?;
+    fn launch_app(&self, app: &AppInfo, go: Go<'_>) -> Result<(), LaunchError> {
+        self.1.launch_app(app, go)?;
         let mut world = self.0.lock().unwrap();
         world.launched.push(app.name.clone());
         let new = std::mem::take(&mut world.appears);
         world.windows.extend(new);
-        Ok(app)
+        Ok(())
     }
 }
 struct Switcher(Shared);
 impl WindowSwitcher for Switcher {
     fn list(&self) -> Result<Vec<WindowInfo>, SwitchError> {
-        Ok(self.0.lock().unwrap().windows.clone())
+        let mut world = self.0.lock().unwrap();
+        if let Some((left, token)) = &mut world.stop {
+            if *left == 0 {
+                token.cancel();
+            }
+            *left = left.saturating_sub(1);
+        }
+        Ok(world.windows.clone())
     }
     fn resolve(&self, query: &str) -> Result<WindowInfo, SwitchError> {
         Ok(resolve_window(query, &self.list()?)?.clone())
@@ -44,7 +53,11 @@ impl WindowSwitcher for Switcher {
     fn focus(&self, _: &str) -> Result<WindowInfo, SwitchError> {
         panic!("Drive focuses the window it approved, never a name")
     }
-    fn focus_window(&self, window: &WindowInfo) -> Result<(), SwitchError> {
+    fn focus_window(&self, window: &WindowInfo, go: Go<'_>) -> Result<(), SwitchError> {
+        self.list()?;
+        if !go() {
+            return Err(SwitchError::Cancelled);
+        }
         self.0.lock().unwrap().focused.push(window.id);
         Ok(())
     }
@@ -99,7 +112,7 @@ fn stage(world: World, may_launch: bool) -> (Stage<Pinned>, Shared, Arc<Mutex<Ve
     let pins = Arc::default();
     let launcher = crate::os::launcher::FakeAppLauncher::from_names(&[
         ("notepad", "Notepad"),
-        ("notepad++", "Notepad++ Editor"),
+        ("notepad++", "Notepad++"),
         ("chrome", "Google Chrome"),
         ("bitwarden", "Bitwarden"),
         ("vault-shortcut", "KeePassXC"),
@@ -121,7 +134,7 @@ fn stage(world: World, may_launch: bool) -> (Stage<Pinned>, Shared, Arc<Mutex<Ve
 fn open(stage: &mut Stage<Pinned>, app: &str) -> Result<Target, Stop> {
     let command = command(&format!("open \"{app}\""));
     let target = stage.resolve(&command, false)?;
-    stage.open(&command, &target)?;
+    stage.open(&command, &target, &CancelToken::new())?;
     Ok(target)
 }
 
@@ -140,7 +153,7 @@ fn a_running_app_is_switched_to_and_pinned_by_its_exact_window() {
         Err(Stop::Refused(_))
     ));
     assert_eq!(open(&mut stage, "Notepad").unwrap().window, "1");
-    stage.present().unwrap();
+    stage.present(&CancelToken::new()).unwrap();
     let scene = stage.look(&CancelToken::new()).unwrap();
     let world = world.lock().unwrap();
     assert_eq!((&world.focused, &world.read), (&vec![1, 1], &vec![1]));
@@ -200,7 +213,7 @@ fn a_better_installed_match_is_not_answered_by_a_similar_open_window() {
         let command = command(&format!("open \"{app}\""));
         stage.describe_open(&command).unwrap().0
     };
-    assert_eq!(target("Notepad++ Editor").window, "new");
+    assert_eq!(target("Notepad++").window, "new");
     assert_eq!(target("Notepad").window, "1");
 }
 
@@ -255,6 +268,75 @@ fn excluded_apps_are_not_listed_opened_or_launched() {
 }
 
 #[test]
+fn stop_at_any_point_before_delivery_opens_nothing() {
+    for windows in [vec![], vec![window(1, "notepad.exe", "Notepad", 11)]] {
+        // One listing to revalidate, one more right before the launch or the switch.
+        for listings in [0, 1] {
+            let (mut stage, world, pins) = stage(
+                World {
+                    windows: windows.clone(),
+                    ..World::default()
+                },
+                true,
+            );
+            let command = command("open \"Notepad\"");
+            let target = stage.resolve(&command, false).unwrap();
+            let token = CancelToken::new();
+            world.lock().unwrap().stop = Some((listings, token.clone()));
+            assert_eq!(
+                stage.open(&command, &target, &token),
+                Err(Stop::Interrupted)
+            );
+            let world = world.lock().unwrap();
+            assert!(world.launched.is_empty() && world.focused.is_empty());
+            assert!(pins.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_control_on_a_left_or_upper_screen_is_listed_and_found_again() {
+    let on = |x, y| BoundingBox {
+        x,
+        y,
+        width: 40,
+        height: 20,
+    };
+    let mut tree = FakeUiTreeReader::sample();
+    tree.root.bounds = Some(BoundingBox {
+        x: -1920,
+        y: -200,
+        width: 1900,
+        height: 1000,
+    });
+    tree.root.children = vec![UiNode {
+        role: "Button".into(),
+        name: "Delete".into(),
+        value: None,
+        bounds: Some(on(-920, -110)),
+        password: false,
+        children: vec![],
+    }];
+    let (mut stage, ..) = stage(
+        World {
+            windows: vec![window(1, "notepad.exe", "Notepad", 11)],
+            tree: Some(tree),
+            ..World::default()
+        },
+        true,
+    );
+    open(&mut stage, "Notepad").unwrap();
+    let scene = stage.look(&CancelToken::new()).unwrap();
+    assert!(scene.contains(r#""x":-900,"y":-100"#), "{scene}");
+    let Some(freefall_lines::Parsed::Command(click)) =
+        freefall_lines::parse_desktop_line("click -900 -100", 0, true)
+    else {
+        panic!("the position Drive was shown was refused")
+    };
+    assert_eq!(stage.resolve(&click, false).unwrap().effect, Effect::Delete);
+}
+
+#[test]
 fn an_approved_window_that_was_replaced_is_not_focused() {
     let (mut stage, world, _) = stage(
         World {
@@ -266,7 +348,10 @@ fn an_approved_window_that_was_replaced_is_not_focused() {
     let command = command("open \"Notepad\"");
     let target = stage.resolve(&command, false).unwrap();
     world.lock().unwrap().windows = vec![window(9, "notepad.exe", "Notepad", 99)];
-    assert_eq!(stage.open(&command, &target), Err(Stop::Changed));
+    assert_eq!(
+        stage.open(&command, &target, &CancelToken::new()),
+        Err(Stop::Changed)
+    );
     assert!(world.lock().unwrap().focused.is_empty());
 }
 

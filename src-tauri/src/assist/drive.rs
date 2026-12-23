@@ -142,9 +142,16 @@ pub trait Scene: Desktop {
     /// What the model may know now. Screen text in it is data, bounded and quoted.
     fn look(&mut self, token: &super::CancelToken) -> Result<String, Stop>;
     /// Bring the pinned window back after the user answered in Orbiter's.
-    fn present(&mut self) -> Result<(), Stop>;
+    fn present(&mut self, token: &super::CancelToken) -> Result<(), Stop>;
     /// Launch or switch, then act there. Refuses if `approved` is no longer what it resolves to.
-    fn open(&mut self, command: &freefall_lines::Command, approved: &Target) -> Result<(), Stop>;
+    /// Checks `token` last, after everything slow. `Interrupted` and `Changed` promise that
+    /// nothing was started or switched.
+    fn open(
+        &mut self,
+        command: &freefall_lines::Command,
+        approved: &Target,
+        token: &super::CancelToken,
+    ) -> Result<(), Stop>;
 }
 
 /// Each step is one model call and one approval. A plan that needs more has lost its way.
@@ -388,7 +395,7 @@ impl<D: Scene> Drive<D> {
             match resolve(&mut self.desktop, command) {
                 Err(Stop::Changed) if Instant::now() < until => {
                     if !presented {
-                        self.desktop.present()?;
+                        self.desktop.present(&self.session.token)?;
                         presented = true;
                     }
                     self.session
@@ -420,15 +427,9 @@ impl<D: Scene> Drive<D> {
         }
         gate(&self.request, &mut self.rules.clone(), action, step)?;
         let line = &action.line;
-        let (w, h) = self.request.bounds.unzip();
-        let Some(super::Parsed::Command(command)) = super::parse_line(
-            line,
-            w,
-            h,
-            step as i64,
-            None,
-            self.request.platform != super::Platform::Macos,
-        ) else {
+        let Some(super::Parsed::Command(command)) =
+            super::parse_request_line(line, step as i64, &self.request)
+        else {
             return Err(Stop::Invalid);
         };
         let opens = command.verb == "open";
@@ -458,7 +459,11 @@ impl<D: Scene> Drive<D> {
         gate(&self.request, &mut self.rules, action, step)?;
         self.partial = Some(line.clone());
         if opens {
-            self.desktop.open(&command, &target)
+            let opened = self.desktop.open(&command, &target, &self.session.token);
+            if matches!(opened, Err(Stop::Interrupted | Stop::Changed)) {
+                self.partial = None;
+            }
+            opened
         } else {
             input::play(
                 &mut self.desktop,
@@ -471,6 +476,8 @@ impl<D: Scene> Drive<D> {
         }?;
         self.partial = None;
         self.ran.push(line.clone());
+        // Stopped while the app was already opening: the step ran, the task did not finish.
+        self.session.token.check().map_err(|_| Stop::Interrupted)?;
         window.status("done");
         Ok(true)
     }

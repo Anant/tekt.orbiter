@@ -216,6 +216,14 @@ impl<H: Hands> Stage<H> {
     }
 }
 
+/// A switch or launch that `go` held back delivered nothing, and the report must not guess.
+fn undelivered(error: impl Into<SwitchError>) -> Stop {
+    match error.into() {
+        SwitchError::Cancelled => Stop::Interrupted,
+        error => refused(error),
+    }
+}
+
 fn refused(error: impl std::fmt::Display) -> Stop {
     let text = error.to_string();
     let mut chars = text.chars();
@@ -237,14 +245,17 @@ impl<H: Hands> Desktop for Stage<H> {
         if command.verb == "open" {
             return Ok(self.describe_open(command)?.0);
         }
-        if !matches!(self.pin, Pin::Window(_)) {
+        let Pin::Window(window) = &self.pin else {
             return Err(Stop::Refused("Drive has to open an app first.".into()));
-        }
+        };
+        let app = format!("{} {}", window.app_id, window.app_name);
         let mut target = self.hands.resolve(command, refresh)?;
         target.effect = self.safety.classify(&Step {
             command,
             element: &target.element,
             node: self.node(command),
+            app: &app,
+            tree: self.tree.as_ref(),
         })?;
         target.parameters = command.raw.clone();
         Ok(target)
@@ -295,21 +306,35 @@ impl<H: Hands> Scene for Stage<H> {
         Ok(scene)
     }
 
-    fn present(&mut self) -> Result<(), Stop> {
+    fn present(&mut self, token: &CancelToken) -> Result<(), Stop> {
         match &self.pin {
-            Pin::Window(window) => self.switcher.focus_window(window).map_err(refused),
+            Pin::Window(window) => self
+                .switcher
+                .focus_window(window, &|| !token.is_cancelled())
+                .map_err(undelivered),
             _ => Ok(()),
         }
     }
 
-    fn open(&mut self, command: &Command, approved: &Target) -> Result<(), Stop> {
+    fn open(
+        &mut self,
+        command: &Command,
+        approved: &Target,
+        token: &CancelToken,
+    ) -> Result<(), Stop> {
+        let go = || !token.is_cancelled();
         let (target, open) = self.describe_open(command)?;
+        if !go() {
+            return Err(Stop::Interrupted);
+        }
         if target != *approved {
             return Err(Stop::Changed);
         }
         match open {
             Open::Switch(window) => {
-                self.switcher.focus_window(&window).map_err(refused)?;
+                self.switcher
+                    .focus_window(&window, &go)
+                    .map_err(undelivered)?;
                 self.set(window);
             }
             Open::Launch(app) => {
@@ -318,13 +343,7 @@ impl<H: Hands> Scene for Stage<H> {
                     Err(SwitchError::Unsupported(_)) => HashSet::new(),
                     Err(error) => return Err(refused(error)),
                 };
-                let started = self
-                    .launcher
-                    .launch(command.args["text"].as_str().ok_or(Stop::Invalid)?)
-                    .map_err(refused)?;
-                if started != app {
-                    return Err(Stop::Changed);
-                }
+                self.launcher.launch_app(&app, &go).map_err(undelivered)?;
                 self.tree = None;
                 self.pin = Pin::Launching {
                     query: app.name,

@@ -97,10 +97,17 @@ pub async fn drive_start(
 }
 
 fn disclosure(recipient: &model_clients::Recipient) -> String {
-    format!(
+    let mut text = format!(
         "Before each step, {} ({}) receives your request, the names of open apps, and the names, positions and text of the controls in the app being driven. Password fields and excluded apps are left out. {}",
         recipient.name, recipient.destination, recipient.billing_note
-    )
+    );
+    if recipient.billing != model_clients::Billing::Local {
+        text.push_str(&format!(
+            " {} may retain your request and this screen text under its own retention policy. Orbiter cannot delete it there.",
+            recipient.name
+        ));
+    }
+    text
 }
 
 fn stage<H: Hands>(
@@ -137,9 +144,13 @@ where
         .controller
         .clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Before the first approval: microphone consent is what usually arms this, and Drive does
+        // not need the microphone.
+        let escape = super::DriveEscape::hold(&app);
         let controls = app.state::<Controls>().inner().clone();
-        let mut window = Inline::new(controls, move |entry| {
-            app.emit_to("main", "drive:action", entry).is_ok()
+        let emitter = app.clone();
+        let mut window = Inline::new(controls, escape.armed, move |entry| {
+            emitter.emit_to("main", "drive:action", entry).is_ok()
         });
         let mut drive =
             Drive::begin(controller, request, desktop, &mut window).map_err(|e| e.to_string())?;
@@ -196,9 +207,11 @@ pub async fn drive_browser(
         .map_err(|_| "Finish speaking first.")?;
     controller.set_phase(&session, Phase::Working);
     tauri::async_runtime::spawn_blocking(move || {
+        let escape = super::DriveEscape::hold(&app);
         let controls = app.state::<Controls>().inner().clone();
-        let mut view = Inline::new(controls, move |entry| {
-            app.emit_to("main", "drive:action", entry).is_ok()
+        let emitter = app.clone();
+        let mut view = Inline::new(controls, escape.armed, move |entry| {
+            emitter.emit_to("main", "drive:action", entry).is_ok()
         });
         let target = Target {
             app: "Chrome".into(),
@@ -277,5 +290,27 @@ mod tests {
             assert!(text.contains(part.as_str()), "{part}");
         }
         assert!(text.contains("text of the controls"));
+    }
+
+    #[test]
+    fn a_hosted_model_comes_with_a_retention_notice_and_a_local_one_does_not() {
+        let mut recipient = model_clients::recipient(&Selection {
+            path: ModelPath::OwnKey {
+                vendor: KeyVendor::Anthropic,
+                model: "claude-sonnet-5-6".into(),
+            },
+            billing: Billing::OwnApiKey,
+            confirmed_recipient: None,
+        })
+        .unwrap();
+        for billing in [Billing::OwnApiKey, Billing::Subscription] {
+            recipient.billing = billing;
+            assert!(disclosure(&recipient).contains(&format!(
+                "{} may retain your request and this screen text",
+                recipient.name
+            )));
+        }
+        recipient.billing = Billing::Local;
+        assert!(!disclosure(&recipient).contains("retain"));
     }
 }

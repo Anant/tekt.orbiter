@@ -54,9 +54,15 @@ pub enum LaunchError {
         candidates: Vec<String>,
     },
     Timeout,
+    /// Stopped before anything was started.
+    Cancelled,
     Unsupported(&'static str),
     Backend(String),
 }
+
+/// Asked last, right before the platform is told to act. Reading a catalog or a window list takes
+/// long enough for the user to press Stop.
+pub type Go<'a> = &'a dyn Fn() -> bool;
 
 impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -79,6 +85,7 @@ impl fmt::Display for LaunchError {
                 )
             }
             Self::Timeout => write!(f, "the application catalog or launch timed out"),
+            Self::Cancelled => write!(f, "stopped before the application was started"),
             Self::Unsupported(why) => write!(f, "{why}"),
             Self::Backend(why) => write!(f, "{why}"),
         }
@@ -88,7 +95,14 @@ impl fmt::Display for LaunchError {
 pub trait AppLauncher: Send + Sync {
     fn list(&self) -> Result<Vec<AppInfo>, LaunchError>;
     fn resolve(&self, query: &str) -> Result<AppInfo, LaunchError>;
-    fn launch(&self, query: &str) -> Result<AppInfo, LaunchError>;
+    /// Starts exactly this application. One that left the catalog is `NotFound`; it is never
+    /// matched again by name.
+    fn launch_app(&self, app: &AppInfo, go: Go<'_>) -> Result<(), LaunchError>;
+    fn launch(&self, query: &str) -> Result<AppInfo, LaunchError> {
+        let app = self.resolve(query)?;
+        self.launch_app(&app, &|| true)?;
+        Ok(app)
+    }
 }
 
 pub fn native() -> Option<Box<dyn AppLauncher>> {
@@ -120,10 +134,12 @@ pub fn sanitize_query(query: &str) -> Result<String, LaunchError> {
     Ok(trimmed.to_string())
 }
 
+/// `+` and `#` stay: they are the whole difference between Notepad and Notepad++. Speech and Linux
+/// window classes spell the first one out.
 pub fn normalize_name(raw: &str) -> String {
     raw.chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() {
+            if c.is_ascii_alphanumeric() || SUFFIXES.contains(&c) {
                 c.to_ascii_lowercase()
             } else {
                 ' '
@@ -133,7 +149,11 @@ pub fn normalize_name(raw: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+        .replace(" plus plus", "++")
+        .replace(" ++", "++")
 }
+
+const SUFFIXES: [char; 2] = ['+', '#'];
 
 pub fn canonical_query(query: &str) -> String {
     let normalized = normalize_name(query);
@@ -154,6 +174,13 @@ fn score_against(query: &str, candidate: &str) -> u32 {
     }
     if query == candidate {
         return 1000;
+    }
+    // Asking for Notepad++ is never answered by Notepad, even when nothing else is installed.
+    let another = query
+        .strip_prefix(candidate)
+        .is_some_and(|rest| rest.starts_with(SUFFIXES));
+    if another {
+        return 0;
     }
     if candidate.starts_with(query) || query.starts_with(candidate) {
         return 800 + (query.len().min(candidate.len()) as u32).min(50);
@@ -231,6 +258,16 @@ pub fn resolve_installed<'a>(
         .iter()
         .find(|a| a.info.id == winner.id)
         .ok_or_else(|| LaunchError::NotFound(query.trim().to_string()))
+}
+
+fn exactly<'a>(
+    app: &AppInfo,
+    catalog: &'a [InstalledApp],
+) -> Result<&'a InstalledApp, LaunchError> {
+    catalog
+        .iter()
+        .find(|installed| installed.info == *app)
+        .ok_or_else(|| LaunchError::NotFound(app.name.clone()))
 }
 
 /// Desktop `Exec` without a shell. Field codes (`%f`, `%U`, …) are dropped.
@@ -491,12 +528,18 @@ impl AppLauncher for FakeAppLauncher {
         Ok(resolve_installed(query, &self.catalog)?.info.clone())
     }
 
-    fn launch(&self, query: &str) -> Result<AppInfo, LaunchError> {
-        let app = self.resolve(query)?;
+    fn launch_app(&self, app: &AppInfo, go: Go<'_>) -> Result<(), LaunchError> {
+        if let Some(e) = &self.fail {
+            return Err(e.clone());
+        }
+        exactly(app, &self.catalog)?;
+        if !go() {
+            return Err(LaunchError::Cancelled);
+        }
         if let Ok(mut launched) = self.launched.lock() {
             launched.push(app.id.clone());
         }
-        Ok(app)
+        Ok(())
     }
 }
 
@@ -531,11 +574,13 @@ impl<B: LaunchBackend> AppLauncher for CatalogLauncher<B> {
             .clone())
     }
 
-    fn launch(&self, query: &str) -> Result<AppInfo, LaunchError> {
+    fn launch_app(&self, app: &AppInfo, go: Go<'_>) -> Result<(), LaunchError> {
         let catalog = self.backend.catalog()?;
-        let app = resolve_installed(query, &catalog)?.clone();
-        self.backend.spawn(&app)?;
-        Ok(app.info)
+        let installed = exactly(app, &catalog)?;
+        if !go() {
+            return Err(LaunchError::Cancelled);
+        }
+        self.backend.spawn(installed)
     }
 }
 
@@ -571,6 +616,68 @@ mod tests {
         let cat = catalog();
         assert_eq!(resolve_app("note", &cat).unwrap().id, "notepad");
         assert_eq!(resolve_app("chro", &cat).unwrap().id, "chrome");
+    }
+
+    #[test]
+    fn punctuation_that_names_another_app_is_kept() {
+        let both = [app_info("notepad", "Notepad"), app_info("npp", "Notepad++")];
+        for (query, id) in [
+            ("Notepad", "notepad"),
+            ("notepad", "notepad"),
+            ("Notepad++", "npp"),
+            ("notepad ++", "npp"),
+            ("Notepad plus plus", "npp"),
+        ] {
+            assert_eq!(resolve_app(query, &both).unwrap().id, id, "{query}");
+        }
+        for (query, only) in [
+            ("Notepad++", "Notepad"),
+            ("C#", "C"),
+            ("Notepad++ 8", "Notepad"),
+        ] {
+            assert!(
+                matches!(
+                    resolve_app(query, &[app_info("only", only)]),
+                    Err(LaunchError::NotFound(_))
+                ),
+                "{query} was answered by {only}"
+            );
+        }
+    }
+
+    struct Slow<'a>(&'a std::sync::atomic::AtomicBool, Mutex<Vec<String>>);
+    impl LaunchBackend for Slow<'_> {
+        fn catalog(&self) -> Result<Vec<InstalledApp>, LaunchError> {
+            // The user presses Stop while the catalog is being read.
+            self.0.store(true, std::sync::atomic::Ordering::Release);
+            Ok(vec![InstalledApp {
+                info: app_info("notepad", "Notepad"),
+                target: "/fake/notepad".into(),
+            }])
+        }
+        fn spawn(&self, app: &InstalledApp) -> Result<(), LaunchError> {
+            self.1.lock().unwrap().push(app.info.id.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stop_during_the_catalog_scan_starts_nothing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stopped = AtomicBool::new(false);
+        let launcher = CatalogLauncher::new(Slow(&stopped, Mutex::default()));
+        let app = app_info("notepad", "Notepad");
+        assert_eq!(
+            launcher.launch_app(&app, &|| !stopped.load(Ordering::Acquire)),
+            Err(LaunchError::Cancelled)
+        );
+        assert!(launcher.backend.1.lock().unwrap().is_empty());
+        assert!(matches!(
+            launcher.launch_app(&app_info("other", "Notepad"), &|| true),
+            Err(LaunchError::NotFound(_))
+        ));
+        launcher.launch_app(&app, &|| true).unwrap();
+        assert_eq!(*launcher.backend.1.lock().unwrap(), ["notepad"]);
     }
 
     #[test]

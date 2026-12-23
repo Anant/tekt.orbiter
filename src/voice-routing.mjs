@@ -19,6 +19,18 @@ export function drawerRequest(command, { query, filter, preferred }) {
   return { browser, provider, text };
 }
 
+/**
+ * Whether the words ask for a provider's page in Chrome. Everything else that says Chrome, from
+ * "open Chrome" to a task inside it, is Drive's: a handoff only ever opens a provider's home.
+ * @param {string} command
+ */
+export function chromeHandoff(command) {
+  const spoken = command.trim().replace(/\s+/g, ' ');
+  const asked = /^(?:please )?(?:drive )?(do|open|launch|show|continue|resume|find|search)\b(.*) in (?:google )?chrome(?:,? please)?[.!?]?$/i.exec(spoken);
+  if (!asked) return false;
+  return /\b(?:claude|chatgpt|grok(?:bot)?|gemini|copilot|it|this|that|chats?|projects?|bots?)$/i.test(asked[2]);
+}
+
 // The host has already matched the wake word and checked consent.
 // Keep this decision independent of result count and model availability.
 /**

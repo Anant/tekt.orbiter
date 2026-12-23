@@ -22,6 +22,8 @@ export type DriveEntry = {
   countdown_ms: number | null;
   /** Why this step needs a second look. Absent for routine ones. */
   risk?: string | null;
+  /** Escape twice works from any application, not only while Orbiter has focus. */
+  escape?: boolean;
 };
 
 export function updateLog(log: DriveEntry[], entry: DriveEntry) {

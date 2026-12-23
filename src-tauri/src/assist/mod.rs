@@ -22,7 +22,7 @@ use crate::model_clients::{
 };
 use crate::session::CancelToken;
 use freefall_gate::{deny_text, normalize_for_deny, Action, Platform, Rules};
-use freefall_lines::{parse_line, Parsed};
+use freefall_lines::{parse_desktop_line, parse_line, Parsed};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -386,13 +386,19 @@ fn parse_model_plan(reply: &str) -> Result<(String, Vec<String>), PlanError> {
     Ok((raw.summary, raw.lines))
 }
 
-fn review_line(line: &str, index: i64, request: &PlanRequest, rules: &mut Rules) -> ProposedAction {
+/// The one reading of a planner line, for its review and again for the step that runs it.
+/// A screenshot has an edge; the desktop Drive acts on also extends left of and above zero.
+fn parse_request_line(line: &str, index: i64, request: &PlanRequest) -> Option<Parsed> {
     let windows_keys = request.platform != Platform::Macos;
-    let (w, h) = match request.bounds {
-        Some((w, h)) => (Some(w), Some(h)),
-        None => (None, None),
-    };
-    match parse_line(line, w, h, index, None, windows_keys) {
+    if request.mode == Mode::Drive && request.bounds.is_none() {
+        return parse_desktop_line(line, index, windows_keys);
+    }
+    let (w, h) = request.bounds.unzip();
+    parse_line(line, w, h, index, None, windows_keys)
+}
+
+fn review_line(line: &str, index: i64, request: &PlanRequest, rules: &mut Rules) -> ProposedAction {
+    match parse_request_line(line, index, request) {
         None => ProposedAction {
             line: line.to_string(),
             verb: String::new(),

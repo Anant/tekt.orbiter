@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { DriveLog } from './DriveLog';
 import { updateLog, type DriveEntry } from './live-events';
 import { LAUNCH_IDS, providers } from './providers.mjs';
-import { drawerRequest, routeCommand } from './voice-routing.mjs';
+import { chromeHandoff, drawerRequest, routeCommand } from './voice-routing.mjs';
 
 type Mode = 'Guide' | 'Drive';
 type Scope = 'chat' | 'project' | 'bot';
@@ -100,8 +100,8 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
     ? entry.phase === 'executing' ? 'Drive Preview' + (app ? ' in ' + app : '') + ' · Step ' + (entry.step ?? log.length) + (entry.total ? ' of ' + entry.total : '')
       : label + ' · ' + entry.phase
     : label;
-  // "Switch to Chrome" names the app itself. Anything else that says Chrome is opening a page in it.
-  const handoff = app === 'Chrome' && isTauri() && !/^(?:please )?(?:drive )?(?:switch to|focus)\b/i.test(request.text.trim());
+  // `task` is what was said. `request.text` can start with the search the words referred to.
+  const handoff = app === 'Chrome' && isTauri() && chromeHandoff(task);
   const launch = () => {
     if (!handoff || !provider) return;
     setError('');
@@ -120,7 +120,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
       .finally(() => setRunning(false));
   };
   const halt = () => void invoke('voice_stop').catch(reason => setError(String(reason)));
-  const panel = (partial: string, stop: () => void) => <section className="panel voice-panel" aria-label="Voice">
+  const panel = (partial: string, back: () => void, stop: () => void) => <section className="panel voice-panel" aria-label="Voice">
     <div className="panel-body">
       <div className="voice-path"><b>In Orbiter</b> → <b className={mode === 'Drive' ? 'amber' : ''}>{label}</b></div>
       <div className="scope-switch">{(['Guide','Drive'] as const).map(tab =>
@@ -137,7 +137,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
         ? <button type="button" className="outline-button danger drive-stop" onClick={halt}>Stop Drive</button>
         : <DriveStart text={task} change={setTask} start={start}/>)}
     </div>
-    <footer className="panel-footer"><button onClick={stop}>← Back to Orbiter</button><button onClick={stop}>Stop</button></footer>
+    <footer className="panel-footer"><button onClick={back}>← Back to Orbiter</button><button onClick={stop}>Stop</button></footer>
   </section>;
-  return { mode, show, close, clarify, panel, status };
+  return { mode, show, close, clarify, panel, status, busy };
 }

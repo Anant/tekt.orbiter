@@ -31,17 +31,28 @@ pub(super) struct Fake {
     pub(super) looks: usize,
     presented: usize,
     opened: Vec<String>,
+    /// Stop arrives while the app is being found (`Err`) or while it opens (`Ok`).
+    stop_opening: Option<Result<(), Stop>>,
 }
 impl Scene for Fake {
     fn look(&mut self, _: &CancelToken) -> Result<String, Stop> {
         self.looks += 1;
         Ok(format!("screen {}", self.looks))
     }
-    fn present(&mut self) -> Result<(), Stop> {
+    fn present(&mut self, _: &CancelToken) -> Result<(), Stop> {
         self.presented += 1;
         Ok(())
     }
-    fn open(&mut self, command: &freefall_lines::Command, _: &Target) -> Result<(), Stop> {
+    fn open(
+        &mut self,
+        command: &freefall_lines::Command,
+        _: &Target,
+        token: &CancelToken,
+    ) -> Result<(), Stop> {
+        if let Some(result) = self.stop_opening.take() {
+            token.cancel();
+            result?;
+        }
         self.opened.push(command.raw.clone());
         Ok(())
     }
@@ -100,6 +111,7 @@ pub(super) fn fixture(effect: Effect) -> (PlanRequest, Fake) {
             looks: 0,
             presented: 0,
             opened: vec![],
+            stop_opening: None,
         },
     )
 }
@@ -411,6 +423,112 @@ fn a_model_that_never_finishes_is_stopped() {
     let result = d.run_turn(&model, &mut yes(MAX_STEPS));
     assert!(matches!(result, Err(Stop::Refused(_))));
     assert_eq!(d.ran.len(), MAX_STEPS);
+}
+
+#[test]
+fn stop_while_opening_never_reads_as_finished() {
+    for (stop, opened, report) in [
+        (
+            Err(Stop::Interrupted),
+            0,
+            "Drive stopped. Stopped by you. No steps ran.",
+        ),
+        (
+            Ok(()),
+            1,
+            "Drive stopped. Stopped by you. Steps that ran: open \"Notepad\". They were not undone.",
+        ),
+    ] {
+        let (mut request, mut desktop) = fixture(Effect::Other);
+        request.open_only = true;
+        desktop.stop_opening = Some(stop);
+        let mut window = yes(1);
+        let mut d = Drive::begin(Controller::new(1), request, desktop, &mut window).unwrap();
+        let result = d.run_turn(&crate::assist::NamedApp("Notepad".into()), &mut window);
+        assert_eq!(result, Err(Stop::Interrupted));
+        assert_eq!(d.desktop.opened.len(), opened);
+        assert_eq!(d.report(&result), report);
+    }
+}
+
+#[test]
+fn a_key_that_moves_focus_is_still_released_and_the_next_look_sees_the_change() {
+    for (line, down) in [("press tab", "tab"), ("press enter", "return")] {
+        let mut d = begin(Effect::Other);
+        let old = d.desktop.target.clone();
+        // Before the prompt, after it, and before the key goes down. Then focus is elsewhere.
+        d.desktop.resolutions = [Ok(old.clone()), Ok(old.clone()), Ok(old.clone())].into();
+        d.desktop.target.element = "next field".into();
+        let model = Script::new(&[line, "done"]);
+        d.run_turn(&model, &mut yes(1)).unwrap();
+        assert_eq!(
+            d.desktop.posted,
+            [Event::KeyDown(down.into()), Event::KeyUp(down.into())]
+        );
+        assert_eq!((d.ran.len(), d.desktop.looks), (1, 2));
+        assert_eq!(model.shown().len(), 2);
+    }
+    // A second key going down still needs the control that was approved.
+    let mut d = begin(Effect::Other);
+    let old = d.desktop.target.clone();
+    d.desktop.resolutions = [Ok(old.clone()), Ok(old.clone()), Ok(old)].into();
+    d.desktop.target.element = "next field".into();
+    assert_eq!(
+        run(&mut d, "press ctrl+a", ConfirmPolicy::Yes),
+        Err(Stop::Changed)
+    );
+    assert_eq!(
+        d.desktop.posted,
+        [
+            Event::KeyDown("control".into()),
+            Event::KeyUp("control".into())
+        ]
+    );
+}
+
+#[test]
+fn controls_left_of_and_above_the_primary_screen_can_be_used() {
+    use Event::*;
+    for (line, expected) in [
+        (
+            "click -900 400",
+            vec![
+                Move((-900, 400)),
+                MouseDown("left".into(), (-900, 400)),
+                MouseUp("left".into(), (-900, 400)),
+            ],
+        ),
+        ("move 10 -300", vec![Move((10, -300))]),
+        (
+            "scroll -900 -20 0 120",
+            vec![Move((-900, -20)), Scroll((-900, -20), 0, 120)],
+        ),
+        (
+            "drag -900 400 -100 -5",
+            vec![
+                Move((-900, 400)),
+                MouseDown("left".into(), (-900, 400)),
+                Move((-100, -5)),
+                MouseUp("left".into(), (-100, -5)),
+            ],
+        ),
+    ] {
+        let mut d = begin(Effect::Other);
+        run(&mut d, line, ConfirmPolicy::Yes).unwrap();
+        assert_eq!(d.desktop.posted, expected, "{line}");
+    }
+    // A screenshot has no negative side, and Guide points into one.
+    let mut guide = PlanRequest::new("test");
+    guide.mode = Mode::Guide;
+    let action = |line: &str| {
+        super::super::review_line(line, 0, &guide, &mut Rules::new(guide.platform)).disposition
+    };
+    assert_eq!(action("click -900 400"), Disposition::Refused);
+    assert_eq!(
+        super::super::parse_request_line("click -900 400", 0, &guide)
+            .map(|p| matches!(p, super::super::Parsed::Rejected(_))),
+        Some(true)
+    );
 }
 
 #[test]

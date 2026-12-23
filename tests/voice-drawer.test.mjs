@@ -5,7 +5,7 @@ import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { place } from '../src/placement.mjs';
-import { drawerRequest, routeCommand, voiceFrame } from '../src/voice-routing.mjs';
+import { chromeHandoff, drawerRequest, routeCommand, voiceFrame } from '../src/voice-routing.mjs';
 import { CONSENT_ALLOW, CONSENT_DENY, CONSENT_BODY, CONSENT_TITLE } from '../src/voice-ui.mjs';
 
 test('widget searches stay local, including unmatched terms and bot names', () => {
@@ -70,6 +70,15 @@ test('search text cannot override the chosen provider or browser', () => {
   });
   assert.equal(drawerRequest('Do it in Chrome', {...context, filter:'all'}).provider, 'grok');
   assert.equal(drawerRequest('open ChatGPT in Chrome', context).provider, 'chatgpt');
+});
+
+test('only a request for a provider page is handed to Chrome', () => {
+  for (const text of ['open Claude in Chrome', 'Do it in Chrome', 'do it in Google Chrome.', 'open my GTM chat in Chrome', 'please open ChatGPT in chrome, please']) {
+    assert.equal(chromeHandoff(text), true, text);
+  }
+  for (const text of ['open Chrome', 'launch Google Chrome', 'switch to Chrome', 'focus Chrome', 'open Chrome and type hello', 'open Gmail in Chrome', 'open Claude in Chrome and type hello', 'open Claude in Firefox', '']) {
+    assert.equal(chromeHandoff(text), false, text);
+  }
 });
 
 test('then only sequences actions when followed by a verb', () => {
@@ -201,4 +210,10 @@ test('Drive starts from an explicit button and shows risk only while a step wait
   }] }));
   assert.match(log('pending'), /This may send something\..*Step 2 · pending.*Deny.*Approve/s);
   assert.doesNotMatch(log('executing'), /This may send|Approve/);
+  // Escape outside Orbiter is promised only where something is listening for it.
+  assert.doesNotMatch(log('pending'), /Esc twice to stop/);
+  assert.match(log('pending'), /Cancel stops Drive/);
+  assert.match(renderToStaticMarkup(createElement(DriveLog, { log: [{
+    id: 1, session_id: 1, phase: 'pending', countdown_ms: null, description: 'open Notepad', escape: true,
+  }] })), /Esc twice to stop/);
 });

@@ -20,6 +20,8 @@ pub(crate) struct Entry {
     description: String,
     countdown_ms: Option<u64>,
     risk: Option<&'static str>,
+    /// Escape twice stops this from any application, not only while Orbiter has focus.
+    escape: bool,
 }
 
 struct Active {
@@ -67,12 +69,18 @@ pub(crate) struct Inline {
     controls: Controls,
     progress: (usize, usize),
     id: u64,
+    escape: bool,
 }
 
 impl Inline {
-    pub(crate) fn new(controls: Controls, emit: impl Fn(Entry) -> bool + 'static) -> Self {
+    pub(crate) fn new(
+        controls: Controls,
+        escape: bool,
+        emit: impl Fn(Entry) -> bool + 'static,
+    ) -> Self {
         Self {
             emit: Box::new(emit),
+            escape,
             controls,
             id: 0,
             progress: (0, 0),
@@ -86,6 +94,7 @@ impl Inline {
         self.id = NEXT.fetch_add(1, Ordering::Relaxed);
         entry.id = self.id;
         entry.session_id = session.id.0;
+        entry.escape = self.escape;
         (entry.step, entry.total) = self.progress;
         let Ok(mut state) = self.controls.0.lock() else {
             return;
@@ -175,7 +184,7 @@ pub(crate) mod tests {
     pub(crate) fn approving() -> Inline {
         let controls = Controls::default();
         let answers = controls.clone();
-        Inline::new(controls, move |entry| {
+        Inline::new(controls, true, move |entry| {
             entry.phase != "pending" || answers.respond(entry.id, "approve").is_ok()
         })
     }
@@ -193,6 +202,7 @@ pub(crate) mod tests {
                 phase: "pending",
                 countdown_ms: safe.then_some(3000),
                 risk: None,
+                escape: true,
             },
             token,
             reply: Some(tx),
@@ -317,7 +327,7 @@ pub(crate) mod tests {
     fn a_late_click_on_one_row_never_answers_the_next() {
         let controls = Controls::default();
         let session = Controller::default().begin(SessionKind::Drive).unwrap();
-        let mut window = Inline::new(controls.clone(), |_| true);
+        let mut window = Inline::new(controls.clone(), true, |_| true);
         window.planning(&session);
         let planning = window.id;
         assert!(controls.respond(planning, "approve").is_err());
@@ -356,6 +366,7 @@ pub(crate) mod tests {
         let mut window = Inline {
             controls,
             id: 0,
+            escape: true,
             progress: (0, 0),
             emit: Box::new(move |entry| {
                 tx.send(entry.phase).unwrap();

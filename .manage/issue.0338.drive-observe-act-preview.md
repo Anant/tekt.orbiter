@@ -50,12 +50,29 @@ else has to move.
 - **Letting the classifier wave a step through.** It only raises risk. Only pointer moves and scrolls
   over a control with no risky name count down; every click, key and typed text is approved by hand.
 - **Undoing on Stop.** Drive cannot undo. The report names the steps that ran, and any that may have
-  partly run.
+  partly run. Every Stop keeps the drawer open for that report; Back is the way to leave it.
+- **Sending in an AI chat, even with approval.** Principle 5. In Claude, ChatGPT, Grok, Gemini and
+  Copilot, as apps or as pages, Drive scrolls, types, clicks into text fields and starts a new chat.
+  Enter, Space, Send and suggestion chips are refused. A browser page whose address cannot be read is
+  treated as a chat, so in a browser with a non-English interface Drive only types.
+- **Asking for the last check before the slow part.** Finding an app or a window takes long enough to
+  press Stop. The launcher and switcher ask once more right before the platform acts.
+- **Matching a name that differs only by `+` or `#`.** Notepad never answers for Notepad++, even when
+  nothing else is installed.
+- **Trusting `open` on macOS.** It succeeds when it hands the request over. The switch counts once
+  `lsappinfo` says the app is in front.
+- **Tying the Escape hook to the microphone.** It is on while voice is on, or while a Drive approval
+  is open, and off otherwise. Where nothing can observe keys outside Orbiter (Wayland, or macOS
+  without Input Monitoring) the approval says so instead of promising it.
+- **Rejecting negative positions in Drive.** A screen left of or above the primary one has them. Guide
+  still refuses them, because a screenshot has no negative side.
 
 ## Bugs found on the way
 
 - The launcher killed an app five seconds after opening it: the wait for a window doubled as a
   process timeout.
+- The macOS switcher expected `lsappinfo` fields in an order and spelling it does not use, so a real
+  list could come back empty. It now reads both spellings, and a test on macOS checks the live output.
 - Both input adapters read `delete` as forward delete, and did not know `return` or `option`, the
   names the line parser produces for Backspace, Enter and Alt.
 - The Windows wheel ran backwards.
@@ -67,6 +84,8 @@ else has to move.
   hostile page can still influence what it *proposes*. It cannot approve anything.
 - Stop from the tray. Stop in the panel, double Esc, and taking the mouse or keyboard do work.
 - Tree readers for macOS and Linux.
+- An AI chat running inside a terminal. Drive sees a terminal, so Enter there is an approval that
+  says the effect is unknown, not a refusal.
 
 ## How we know it is done
 
