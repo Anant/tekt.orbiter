@@ -10,7 +10,23 @@ function versionFromAsset(name) {
   return match ? match[0] : '';
 }
 
-export function pruneDevAssetAction(name, { current, previous }) {
+function isAppleSiliconAsset(name) {
+  return /aarch64/.test(String(name));
+}
+
+/** Newest versioned Apple Silicon installer still on the rolling release. */
+export function newestAppleSiliconVersion(assets) {
+  let newest = '';
+  for (const name of assets) {
+    if (!isAppleSiliconAsset(name)) continue;
+    const version = versionFromAsset(name);
+    if (!version) continue;
+    if (!newest || compareSemver(version, newest) > 0) newest = version;
+  }
+  return newest;
+}
+
+export function pruneDevAssetAction(name, { current, previous, newestMac = '' }) {
   const version = versionFromAsset(name);
   if (!version) {
     // Unversioned Mac updater archives belong to the feed that named them.
@@ -20,13 +36,17 @@ export function pruneDevAssetAction(name, { current, previous }) {
   }
   if (version === current || version === previous) return 'keep';
   if (compareSemver(version, current) > 0) return 'keep';
+  // A partial Linux/Windows stamp must not delete the last Mac installer set.
+  // The newer manifest does not advertise that older signed payload.
+  if (newestMac && version === newestMac && isAppleSiliconAsset(name)) return 'keep';
   return 'delete';
 }
 
 export function pruneDevReleaseAssets({ current, previous = '', assets, gh }) {
+  const newestMac = newestAppleSiliconVersion(assets);
   const deleted = [];
   for (const name of assets) {
-    if (pruneDevAssetAction(name, { current, previous }) !== 'delete') continue;
+    if (pruneDevAssetAction(name, { current, previous, newestMac }) !== 'delete') continue;
     gh(['release', 'delete-asset', 'dev-latest', name, '--yes']);
     deleted.push(name);
   }

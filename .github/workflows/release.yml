@@ -74,7 +74,7 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -82,10 +82,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 11
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -121,7 +121,7 @@ jobs:
 
       - name: Azure login for Artifact Signing
         if: runner.os == 'Windows' && steps.windows_signing.outputs.mode == 'sign'
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -209,7 +209,7 @@ jobs:
 
             Orbiter checks for an update when it opens and every 6 hours after that. Install and restart, or Not now. Orbiter Link stays a zip you load yourself; Orbiter says when a newer one is on the release.
 
-            Orbiter uses your own Claude / ChatGPT sign-ins in your browser and never asks for API keys.
+            Orbiter uses your own Claude / ChatGPT sign-ins in your browser. A default install asks for no API key. Optional AI and Voice features can use a local model or your own key.
           releaseDraft: false
           # A version tag is a normal release, alpha included. GitHub hides a prerelease from
           # /releases/latest, and that URL is what the docs and install scripts download.
@@ -249,7 +249,7 @@ jobs:
         shell: bash
         run: node scripts/updater-fragment.mjs "$GITHUB_REF_NAME" updater-fragment.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: updater-${{ matrix.name }}
           path: updater-fragment.json
@@ -261,11 +261,11 @@ jobs:
     needs: publish
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v5
         with:
           version: 11
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -298,7 +298,7 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Mark this release Latest when it is not older
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -311,7 +311,7 @@ jobs:
     if: ${{ always() && !cancelled() && (github.event_name == 'workflow_dispatch' || needs.publish.result == 'success') }}
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Rebuild fragments from the signatures on the release
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -331,7 +331,7 @@ jobs:
           node scripts/updater-fragment.mjs "$RELEASE_TAG" updater-fragment.json "$dir"
           mkdir -p updater-fragments/release
           mv updater-fragment.json updater-fragments/release/
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         if: github.event_name == 'push'
         with:
           pattern: updater-*

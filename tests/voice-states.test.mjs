@@ -20,8 +20,14 @@ import {
   smoothLevel,
   TAP_LOCK_MS,
   talkHint,
+  VOICE_BAR_FLOOR,
+  VOICE_BAR_VARS,
+  VOICE_BAR_WEIGHTS,
   VOICE_COLORS,
+  paintVoiceBars,
   voiceAttrs,
+  voiceBarScales,
+  voiceBarsVisible,
   voiceView,
 } from '../src/voice-ui.mjs';
 
@@ -202,6 +208,49 @@ test('the level maps -50..-10 dBFS, rises fast and falls slowly', () => {
   assert.equal(smoothLevel(0.4, 0.9, 0), 0.4);
 });
 
+test('sound bars follow the live level, stay off the floor and the ceiling, and hide when idle', () => {
+  assert.deepEqual([...VOICE_BAR_WEIGHTS], [0.62, 0.86, 1, 0.8, 0.58]);
+  assert.equal(VOICE_BAR_FLOOR, 0.2);
+  assert.deepEqual([...VOICE_BAR_VARS], ['--voice-bar-0', '--voice-bar-1', '--voice-bar-2', '--voice-bar-3', '--voice-bar-4']);
+  assert.equal(voiceBarsVisible('arming'), true);
+  assert.equal(voiceBarsVisible('listening'), true);
+  assert.equal(voiceBarsVisible('transcribing'), true);
+  for (const phase of ['idle', 'ready', 'error', 'denied', 'stopped']) assert.equal(voiceBarsVisible(phase), false, phase);
+  const quiet = voiceBarScales(0, 0, [0, 0, 0, 0, 0]);
+  assert.equal(quiet.length, 5);
+  for (const scale of quiet) assert.equal(scale, VOICE_BAR_FLOOR);
+  const loud = voiceBarScales(1, 180, [0.9, 0.7, 1, 0.8, 0.6]);
+  assert.ok(loud[2] > loud[0] && loud[2] > loud[4], `centre ${loud[2]} sides ${loud[0]} ${loud[4]}`);
+  for (const scale of loud) {
+    assert.ok(scale > VOICE_BAR_FLOOR, `stuck low ${scale}`);
+    assert.ok(scale <= 1, `over max ${scale}`);
+  }
+  const later = voiceBarScales(1, 420, [0.9, 0.7, 1, 0.8, 0.6]);
+  assert.notDeepEqual(loud, later);
+  const still = voiceBarScales(0.5, 0, [1, 1, 1, 1, 1], false);
+  const stillLater = voiceBarScales(0.5, 900, [0, 0, 0, 0, 0], false);
+  assert.deepEqual(still, stillLater);
+  assert.ok(still[2] > still[0]);
+  const painted = {};
+  paintVoiceBars({ setProperty: (name, value) => { painted[name] = value; } }, quiet);
+  assert.equal(painted['--voice-bar-0'], '0.200');
+  const chrome = read('../src/VoiceChrome.tsx');
+  const app = read('../src/App.tsx');
+  const css = read('../src/voice-ui.css');
+  assert.match(chrome, /requestAnimationFrame\(step\)/);
+  assert.match(chrome, /setProperty\('--voice-level'/);
+  assert.match(chrome, /paintVoiceBars\(root, voiceBarScales/);
+  assert.equal(chrome.includes('useState(0)'), false);
+  assert.match(chrome, /aria-hidden="true"/);
+  assert.match(app, /<VoiceBars phase=\{voice\.view\.phase\}\/>/);
+  assert.match(css, /\.voice-bars/);
+  assert.match(css, /--voice-bar-2/);
+  assert.match(css, /voice-bar-work/);
+  const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(reduced, /\.voice-bars i > span/);
+  assert.match(reduced, /--voice-level/);
+});
+
 test('the tooltip reads the saved chord and the effective mode', () => {
   assert.equal(talkHint('Ctrl + Alt + Space'), 'Hold Ctrl Alt Space to talk · tap to lock');
   assert.equal(talkHint('Ctrl + Alt + Space', 'hold'), 'Hold Ctrl Alt Space to talk · tap to lock');
@@ -257,6 +306,7 @@ test('the pill carries the mic as the first button, and the overlay is folded in
   const app = read('../src/App.tsx');
   const chrome = read('../src/VoiceChrome.tsx');
   assert.match(app, /\{voice\.mic\}\s*\{\(\[\['new','New chat',Plus\],\['find','Find',Search\],\['projects','Projects',Folder\]\]/);
+  assert.match(app, /<VoiceBars phase=\{voice\.view\.phase\}\/>/);
   assert.match(app, /<Robot active=\{expanded\} voice=\{voice\.view\} level=\{voice\.level\}\/>/);
   assert.match(app, /data-surface=\{data\.settings\.robot\?'robot':'circle'\}/);
   assert.equal(chrome.includes('voice-overlay'), false);

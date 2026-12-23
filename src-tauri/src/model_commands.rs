@@ -6,14 +6,15 @@
 
 use crate::disclosure::{self, DisclosureLine};
 use crate::model_clients::{
-    self, check_guide, complete_multimodal, complete_text, list_models, synthetic_guide_screen,
-    CancelToken, Edges, KeyVendor, ModelError, ModelErrorDto, MultimodalRequest, OsKeychain,
-    ReqwestHttp, Selection, SystemCli, TextRequest, TEST_MAX_TOKENS,
+    self, check_guide, complete_multimodal, complete_text, list_model_catalog, list_ollama_models,
+    synthetic_guide_screen, CancelToken, Edges, KeyVendor, ListedModel, ModelError, ModelErrorDto,
+    MultimodalRequest, OsKeychain, ReqwestHttp, Selection, SystemCli, TextRequest, TEST_MAX_TOKENS,
 };
 use crate::stt::{select_hosted, HostedStt};
 use crate::voice_settings::{self, ModelSettings, SttEngine, VoiceSettings, STT_OPENAI_RECIPIENT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{Manager, State};
 
@@ -124,11 +125,50 @@ pub async fn model_verify_key(vendor: KeyVendor) -> KeyVerification {
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct ModelList {
-    pub vendor: KeyVendor,
+    pub vendor: String,
     pub key_present: bool,
     pub models: Vec<String>,
+    /// Present only for ids whose catalog metadata named vision support.
+    pub vision: BTreeMap<String, bool>,
     pub intent: Option<Selection>,
     pub guide: Option<Selection>,
+}
+
+fn catalog_list(
+    vendor: &str,
+    listed: Vec<ListedModel>,
+    key_present: bool,
+    models: &ModelSettings,
+) -> ModelList {
+    let mut vision = BTreeMap::new();
+    let mut ids = Vec::new();
+    for model in listed {
+        if let Some(flag) = model.vision {
+            vision.insert(model.id.clone(), flag);
+        }
+        ids.push(model.id);
+    }
+    ModelList {
+        vendor: vendor.into(),
+        key_present,
+        models: ids,
+        vision,
+        intent: models.intent.clone(),
+        guide: models.guide.clone(),
+    }
+}
+
+fn parse_list_vendor(vendor: &str) -> Result<KeyVendor, ModelError> {
+    match vendor {
+        "anthropic" => Ok(KeyVendor::Anthropic),
+        "openai" => Ok(KeyVendor::Openai),
+        "openai-responses" => Ok(KeyVendor::OpenaiResponses),
+        "deepseek-chat" => Ok(KeyVendor::DeepseekChat),
+        "openrouter" => Ok(KeyVendor::Openrouter),
+        other => Err(ModelError::InvalidSelection(format!(
+            "Unknown model vendor {other}."
+        ))),
+    }
 }
 
 /// Lists one vendor's models. The window calls this only when the user clicks.
@@ -138,19 +178,21 @@ pub async fn run_model_list(
     vendor: KeyVendor,
     models: &ModelSettings,
 ) -> Result<ModelList, ModelError> {
-    let listed = list_models(edges, vendor).await?;
-    Ok(ModelList {
-        vendor,
-        key_present: true,
-        models: listed,
-        intent: models.intent.clone(),
-        guide: models.guide.clone(),
-    })
+    let listed = list_model_catalog(edges, vendor).await?;
+    Ok(catalog_list(vendor.id(), listed, true, models))
+}
+
+pub async fn run_ollama_list(
+    edges: &Edges<'_>,
+    models: &ModelSettings,
+) -> Result<ModelList, ModelError> {
+    let listed = list_ollama_models(edges.http).await?;
+    Ok(catalog_list("ollama", listed, true, models))
 }
 
 #[tauri::command]
 pub async fn model_list(
-    vendor: KeyVendor,
+    vendor: String,
     db: State<'_, crate::Database>,
 ) -> Result<ModelList, ModelErrorDto> {
     let models = {
@@ -160,6 +202,12 @@ pub async fn model_list(
         voice_settings::load_models(&conn)
             .map_err(|e| ModelErrorDto::from(ModelError::Unavailable(e)))?
     };
+    if vendor == "ollama" {
+        return run_ollama_list(&real_edges(), &models)
+            .await
+            .map_err(Into::into);
+    }
+    let vendor = parse_list_vendor(&vendor).map_err(ModelErrorDto::from)?;
     run_model_list(&real_edges(), vendor, &models)
         .await
         .map_err(Into::into)
@@ -671,6 +719,101 @@ mod tests {
         assert!(headers
             .iter()
             .all(|(_, value)| !value.contains("from-environment")));
+        assert!(listed.vision.is_empty());
+    }
+
+    #[tokio::test]
+    async fn model_list_records_vision_when_the_catalog_names_it() {
+        let fake = Fake {
+            http_reply: Mutex::new(Some((
+                200,
+                serde_json::json!({ "data": [
+                    { "id": "openai/gpt-6-luna", "architecture": { "input_modalities": ["text", "image"] } },
+                    { "id": "plain-text", "architecture": { "modality": "text->text" } }
+                ] }),
+            ))),
+            ..Fake::with_key(KeyVendor::Openrouter, "sk-or-from-keychain")
+        };
+        let listed = run_model_list(
+            &fake.edges(),
+            KeyVendor::Openrouter,
+            &ModelSettings::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(listed.models, vec!["openai/gpt-6-luna", "plain-text"]);
+        assert_eq!(listed.vision.get("openai/gpt-6-luna"), Some(&true));
+        assert_eq!(listed.vision.get("plain-text"), Some(&false));
+    }
+
+    #[tokio::test]
+    async fn ollama_list_reads_loopback_tags_without_a_key() {
+        let fake = Fake {
+            http_reply: Mutex::new(Some((
+                200,
+                serde_json::json!({ "models": [
+                    { "name": "qwen3-vl:4b-instruct", "capabilities": ["completion", "vision"] },
+                    { "name": "llama3.2", "details": { "family": "llama", "families": ["llama"] } }
+                ] }),
+            ))),
+            ..Default::default()
+        };
+        let listed = run_ollama_list(&fake.edges(), &ModelSettings::default())
+            .await
+            .unwrap();
+        assert_eq!(listed.vendor, "ollama");
+        assert_eq!(listed.models, vec!["qwen3-vl:4b-instruct", "llama3.2"]);
+        assert_eq!(listed.vision.get("qwen3-vl:4b-instruct"), Some(&true));
+        assert_eq!(listed.vision.get("llama3.2"), Some(&false));
+        assert_eq!(fake.key_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.gets.load(Ordering::SeqCst), 1);
+        let (url, headers) = fake.got.lock().unwrap()[0].clone();
+        assert_eq!(url, "http://127.0.0.1:11434/api/tags");
+        assert!(headers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ollama_list_keeps_completion_models_and_drops_embed_and_cloud() {
+        let fake = Fake {
+            http_reply: Mutex::new(Some((
+                200,
+                serde_json::json!({ "models": [
+                    { "name": "llama3.2", "capabilities": ["completion"] },
+                    { "name": "nomic-embed-text", "capabilities": ["embedding"] },
+                    { "name": "gpt-oss:cloud", "capabilities": ["completion"], "remote_host": "https://ollama.com", "remote_model": "gpt-oss" },
+                    { "name": "llava:latest", "capabilities": ["completion", "vision"] }
+                ] }),
+            ))),
+            ..Default::default()
+        };
+        let listed = run_ollama_list(&fake.edges(), &ModelSettings::default())
+            .await
+            .unwrap();
+        assert_eq!(listed.models, vec!["llama3.2", "llava:latest"]);
+        assert_eq!(listed.vision.get("llava:latest"), Some(&true));
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn ollama_list_uses_show_or_embed_fallback_when_tags_omit_capabilities() {
+        let fake = Fake {
+            http_reply: Mutex::new(Some((
+                200,
+                serde_json::json!({ "models": [
+                    { "name": "nomic-embed-text", "details": { "family": "nomic-bert" } },
+                    { "name": "llama3.2", "details": { "family": "llama" } }
+                ] }),
+            ))),
+            ..Default::default()
+        };
+        let listed = run_ollama_list(&fake.edges(), &ModelSettings::default())
+            .await
+            .unwrap();
+        assert_eq!(listed.models, vec!["llama3.2"]);
+        assert!(fake.posts.load(Ordering::SeqCst) >= 1);
+        let (url, _, body) = fake.posted.lock().unwrap()[0].clone();
+        assert_eq!(url, "http://127.0.0.1:11434/api/show");
+        assert_eq!(body["name"], "nomic-embed-text");
     }
 
     #[tokio::test]
