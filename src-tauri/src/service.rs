@@ -791,7 +791,7 @@ fn respond(
 mod bridge {
     use super::*;
     use crate::session::{Controller, Phase, Session, SessionKind, StopReason};
-    use crate::voice::intent::{self, CurrentIndex};
+    use crate::voice::intent::{self, Hit, MemoryIndex, SearchQuery};
     use crate::voice_host::{window_link, VoiceHost};
     use serde::Deserialize;
     use serde_json::{json, Value};
@@ -870,6 +870,30 @@ mod bridge {
                     host.stop(StopReason::UserInput);
                 }
             }
+        }
+    }
+
+    /// The window's own connection. Refuses rather than waiting on a save in progress.
+    struct WindowIndex(AppHandle);
+
+    impl WindowIndex {
+        fn with<T>(
+            &self,
+            read: impl FnOnce(&Connection) -> Result<T, String>,
+        ) -> Result<T, String> {
+            let db = self.0.state::<Database>();
+            let conn = db.0.try_lock().map_err(|_| "The index is busy.")?;
+            read(&conn)
+        }
+    }
+
+    impl MemoryIndex for WindowIndex {
+        fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String> {
+            self.with(|conn| crate::voice::memory::search(conn, query))
+        }
+
+        fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String> {
+            self.with(|conn| crate::voice::memory::lookup_url(conn, url))
         }
     }
 
@@ -1163,10 +1187,13 @@ mod bridge {
                     let handle = app.clone();
                     let worker = controller
                         .spawn(&session, move |cancel| {
-                            let db = handle.state::<Database>();
-                            let conn = db.0.try_lock().ok()?;
                             cancel.check().ok()?;
-                            Some(intent::resolve(&text, &CurrentIndex { conn: &conn }))
+                            // The paired browser cannot open Drive, so it never unlocks the screen.
+                            let host = intent::Host {
+                                memory: Some(Arc::new(WindowIndex(handle))),
+                                drive: false,
+                            };
+                            Some(intent::resolve(&text, &host))
                         })
                         .map_err(|_| 503u16)?;
                     use crate::session::Outcome;
@@ -1174,7 +1201,9 @@ mod bridge {
                         Outcome::Done(Some(intent::Outcome::Open { hit })) => {
                             Payload::Open { url: hit.url }
                         }
-                        Outcome::Done(Some(intent::Outcome::Search { hits, .. })) => {
+                        Outcome::Done(Some(intent::Outcome::Search { hits, prompt, .. }))
+                            if prompt.is_empty() =>
+                        {
                             Payload::ShowResults {
                                 ids: hits
                                     .into_iter()
@@ -1183,15 +1212,17 @@ mod bridge {
                                     .collect(),
                             }
                         }
-                        Outcome::Done(Some(intent::Outcome::ZeroHits { .. })) => {
-                            Payload::ShowResults { ids: vec![] }
-                        }
+                        Outcome::Done(Some(
+                            intent::Outcome::ZeroHits { .. } | intent::Outcome::NoSavedChats { .. },
+                        )) => Payload::ShowResults { ids: vec![] },
                         Outcome::Cancelled => return Err(410),
                         Outcome::Pending
                         | Outcome::Done(None)
                         | Outcome::Done(Some(intent::Outcome::IndexError { .. })) => {
                             return Err(503)
                         }
+                        // Anything with a prompt lands here too. The queue carries no text, and
+                        // opening the page without the prompt would look like it was typed.
                         _ => return Err(422),
                     }
                 }

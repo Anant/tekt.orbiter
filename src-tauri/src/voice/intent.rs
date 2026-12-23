@@ -1,33 +1,85 @@
-//! Fixed-phrase voice search (#217, W7-1.4a). Deterministic grammar, no model call.
+//! The voice grammar (#217, #331, #358). One grammar, no model call, no index.
 //!
-//! `"find <query>"`, `"open <target>"` and `"search <query> in <provider>"` resolve against a
-//! `SearchIndex`. A URL on an open result is copied from the hit; nothing here builds one.
-//! Unmatched speech stays unresolved so #234 can route it later, and only after the user opts in.
+//! `parse` is pure: text in, `Command` out. It reads no index, disk or network, so voice works
+//! with nothing saved. `resolve` runs a command against `Host`, whose `memory` is `None` when
+//! there is no index. The verb is the action: `find` lists, `open` launches a clear winner and
+//! lists anything less, `ask` fills a composer and never sends, `new chat` starts one.
+//!
+//! `src/voice-routing.mjs` mirrors `parse` for the window. Both run
+//! `tests/fixtures/voice-grammar.json`, so neither can change alone.
 //!
 //! No desktop-shell type and no platform: the index is a trait, and opening a link is the
-//! caller's job.
+//! caller's job. A URL is copied from a hit; nothing here builds one. Unaddressed speech that
+//! matches nothing stays unresolved so #234 can route it, and only after the user opts in.
 
-// The UI caller arrives with the rest of W7-1.x; until then the tests are the caller.
+// Some of this is reached from tests first; the launcher (#333) joins `Host` later.
 #![allow(dead_code)]
 
-use rusqlite::Connection;
+use serde::Serialize;
 use serde_json::Value;
+use std::sync::Arc;
 
-/// How many hits a voice search asks the index for. Matches the popup's open path.
+/// How many hits a voice search shows. Matches the popup's open path.
 pub const HIT_LIMIT: usize = 30;
+/// A winner is only clear when every match was looked at, so `open` does not stop at `HIT_LIMIT`.
+const EVERY_HIT: usize = i64::MAX as usize;
 
-/// L0 search the grammar talks to. #211's FTS5 index implements this; tests use a fake.
-pub trait SearchIndex {
+pub const NO_SAVED_CHATS: &str = "No saved chats yet. Import some?";
+pub const SCREEN_CONTROL_OFF: &str = "Screen control is off. Open Drive to use it.";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    #[default]
+    All,
+    Chat,
+    Project,
+    Bot,
+}
+
+impl Scope {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Chat => "chat",
+            Self::Project => "project",
+            Self::Bot => "bot",
+        }
+    }
+
+    fn spoken(word: &str) -> Option<Self> {
+        match bare(word).as_str() {
+            "chat" | "chats" => Some(Self::Chat),
+            "project" | "projects" => Some(Self::Project),
+            "bot" | "bots" => Some(Self::Bot),
+            _ => None,
+        }
+    }
+}
+
+/// The saved index as voice sees it. Titles and links only: message text would need a separate
+/// trait, so nobody can add it here by accident (principle 2).
+pub trait MemoryIndex: Send + Sync {
     fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String>;
     /// Exact saved-link lookup. `open` of a URL uses this, not substring search, so a note
     /// that mentions someone else's link cannot win.
     fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String>;
 }
 
+/// What a command may reach.
+#[derive(Clone, Default)]
+pub struct Host {
+    /// `None`: there is no index. Voice still works, and a memory command says so.
+    pub memory: Option<Arc<dyn MemoryIndex>>,
+    /// Drive is open. Commands that act on the screen are refused without it.
+    pub drive: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchQuery {
     pub text: String,
     pub provider: Option<String>,
+    pub scope: Scope,
     pub limit: usize,
 }
 
@@ -44,98 +96,117 @@ pub struct Hit {
 impl Hit {
     /// Builds a hit from a public index item. A missing URL stays empty rather than guessed.
     pub fn from_public_item(item: &Value) -> Option<Self> {
-        let id = item.get("id")?.as_str()?.to_string();
+        let field = |name: &str| {
+            item.get(name)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let id = field("id");
         if id.is_empty() {
             return None;
         }
+        let tagged_bot = item["tags"]
+            .as_array()
+            .is_some_and(|tags| tags.iter().any(|tag| tag == "bot"));
+        // A bot is stored as a project with a tag. A chat someone labelled bot stays a chat.
+        let kind = match field("type") {
+            kind if kind == "project" && tagged_bot => "bot".into(),
+            kind => kind,
+        };
         Some(Self {
             id,
-            kind: item
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            title: item
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            provider: item
-                .get("provider")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            url: item
-                .get("url")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
+            kind,
+            title: field("title"),
+            provider: field("provider"),
+            url: field("url"),
         })
     }
 }
 
-/// Ranked L0 search. The grammar stays the same; hits come from `index::search`.
-pub struct CurrentIndex<'a> {
-    pub conn: &'a Connection,
-}
-
-impl SearchIndex for CurrentIndex<'_> {
-    fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String> {
-        let hits = crate::index::search(
-            self.conn,
-            &crate::index::SearchQuery {
-                text: query.text.clone(),
-                provider: query.provider.clone(),
-                limit: Some(query.limit),
-                ..crate::index::SearchQuery::default()
-            },
-        )?;
-        Ok(hits
-            .iter()
-            .filter_map(|hit| Hit::from_public_item(&hit.item))
-            .collect())
-    }
-
-    fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String> {
-        let rows = crate::index::list(self.conn, None, None, usize::MAX)?;
-        Ok(rows
-            .iter()
-            .filter_map(Hit::from_public_item)
-            .filter(|hit| hit.url == url)
-            .collect())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Intent {
-    Find { query: String },
-    Open { target: String },
-    SearchIn { query: String, provider: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Parse {
-    Intent(Intent),
-    EmptyQuery { verb: &'static str },
-    UnknownProvider { spoken: String },
+/// What was said. The wire shape is the shared fixture's, so the window's mirror can be compared.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "intent", rename_all = "snake_case")]
+pub enum Command {
+    Find {
+        query: String,
+        provider: Option<String>,
+        scope: Scope,
+    },
+    Open {
+        target: String,
+        provider: Option<String>,
+        scope: Scope,
+    },
+    /// Who and what are split when it runs, because only the index knows the bots' names.
+    Ask {
+        request: String,
+    },
+    NewChat {
+        provider: Option<String>,
+        prompt: String,
+    },
+    Guide,
+    /// Opens Drive, or hands a page to a browser. Both have their own confirmation.
+    Drive,
+    /// Acts on the screen. Runs only while Drive is open.
+    Screen,
+    Empty {
+        verb: &'static str,
+    },
+    UnknownProvider {
+        spoken: String,
+    },
     Unresolved,
 }
 
-/// What running a resolved intent produced. Every variant is local; none of them is a model reply.
+/// What running a command produced. Every variant is local; none of them is a model reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    /// `prompt` is set when `ask` found more than one match, so choosing one keeps the text.
+    /// `by_name`: some hits came from a bot's spoken alias, which is in no index, so searching
+    /// for `query` again would miss them. Show `hits` themselves.
     Search {
         query: String,
         provider: Option<String>,
+        scope: Scope,
+        prompt: String,
+        by_name: bool,
         hits: Vec<Hit>,
     },
     /// `hit.url` is the index item's link, copied, never constructed from the utterance.
     Open {
         hit: Hit,
     },
+    /// Open `hit` and put `prompt` in its composer. Never sent (principle 5).
+    Prime {
+        hit: Hit,
+        prompt: String,
+    },
+    /// Start a chat. `prompt` goes in the composer and is never sent.
+    NewChat {
+        provider: Option<String>,
+        prompt: String,
+    },
+    /// Guide and Drive belong to the window.
+    Handoff {
+        utterance: String,
+    },
+    ScreenControlOff {
+        message: String,
+    },
+    /// `query` and `prompt` are what `ask` was given. A prompt is only said once, so no answer
+    /// drops it.
+    NoSavedChats {
+        query: String,
+        prompt: String,
+        message: String,
+    },
     ZeroHits {
         query: String,
         provider: Option<String>,
+        scope: Scope,
+        prompt: String,
         message: String,
     },
     EmptyQuery {
@@ -148,6 +219,7 @@ pub enum Outcome {
     /// The saved item has no link. Opening is refused rather than inventing one.
     MissingUrl {
         hit: Hit,
+        prompt: String,
         message: String,
     },
     Unresolved {
@@ -158,120 +230,497 @@ pub enum Outcome {
     },
 }
 
-/// Provider ids the index already stores, plus the spoken forms STT is likely to emit.
+/// Provider ids the index stores, and the spoken forms speech recognition is likely to emit.
+/// "cloud" is left out: it is a common word in titles, and a wrong filter hides the right chat.
 const PROVIDERS: &[(&str, &str)] = &[
     ("claude", "claude"),
+    ("claud", "claude"),
     ("chatgpt", "chatgpt"),
     ("chat gpt", "chatgpt"),
+    ("chat g p t", "chatgpt"),
+    ("gpt", "chatgpt"),
     ("grok", "grok"),
+    ("groq", "grok"),
+    ("grokbot", "grok"),
+    ("grok bot", "grok"),
     ("gemini", "gemini"),
+    ("google gemini", "gemini"),
     ("copilot", "copilot"),
+    ("co pilot", "copilot"),
+    ("microsoft copilot", "copilot"),
     ("codex", "codex"),
     ("claude code", "claude-code"),
-    ("claude-code", "claude-code"),
+];
+/// The longest alias above, in words.
+const PROVIDER_WORDS: usize = 4;
+
+const BROWSERS: &[&str] = &["chrome", "safari", "firefox", "edge", "browser"];
+
+const SCREEN_VERBS: &[&str] = &[
+    "launch", "export", "send", "click", "delete", "pay", "type", "download", "upload", "scroll",
+    "press", "paste", "copy", "save", "print",
 ];
 
-fn normalize(utterance: &str) -> String {
-    utterance
-        .trim()
-        .trim_end_matches(['.', '?', '!'])
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+/// Generic endings people drop when they say a bot's name.
+const BOT_SUFFIXES: &[&str] = &["bot", "gpt", "assistant", "agent", "ai"];
+
+/// Words that end the name and begin the prompt when no saved bot settles it.
+const ASK_SPLITS: &[&str] = &[
+    "to", "about", "what", "how", "why", "when", "where", "who", "which", "if", "whether", "can",
+    "is", "are", "does", "do",
+];
+
+fn is_separator(c: char) -> bool {
+    c.is_whitespace() || c.is_ascii_punctuation() || matches!(c, '—' | '–' | '…')
 }
 
-fn strip_verb<'a>(lower: &'a str, original: &'a str, verb: &str) -> Option<&'a str> {
-    if lower == verb {
-        return Some("");
-    }
-    let prefix = format!("{verb} ");
-    if lower.starts_with(&prefix) {
-        Some(original[prefix.len()..].trim())
-    } else {
-        None
-    }
+/// Speech recognition ends a phrase with one of these. Left on, it hides "in ChatGPT".
+fn tidy(text: &str) -> &str {
+    text.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '.' | '?' | '!' | ',' | ';' | ':' | '…')
+    })
+    .trim_start()
+}
+
+fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Lowercase words with punctuation as a break: "Co-pilot." is "co pilot".
+fn plain(text: &str) -> String {
+    let spaced: String = text
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    collapse(&spaced.to_lowercase())
+}
+
+/// One word without the punctuation around it. "Claude's" and ".projects" keep theirs.
+fn bare(word: &str) -> String {
+    tidy(word).to_lowercase()
+}
+
+/// A title or a spoken name, ignoring case, punctuation and a leading article.
+fn name_key(text: &str) -> String {
+    let plain = plain(text);
+    ["the ", "my ", "a "]
+        .iter()
+        .find_map(|article| plain.strip_prefix(article))
+        .unwrap_or(&plain)
+        .to_string()
 }
 
 fn canonical_provider(spoken: &str) -> Option<&'static str> {
-    let key = spoken.trim().to_lowercase();
+    let key = plain(spoken);
     PROVIDERS
         .iter()
         .find(|(alias, _)| *alias == key)
         .map(|(_, id)| *id)
 }
 
-/// Parse a fixed phrase. Case, extra spaces and a trailing stop are ignored.
-pub fn parse(utterance: &str) -> Parse {
-    let original = normalize(utterance);
-    if original.is_empty() {
-        return Parse::Unresolved;
+/// `word` at the start of `text`, on a word boundary, and what follows it. A period belonging
+/// to the next word survives, so "open .inbox" and "open . inbox" keep their dot.
+fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let head = text.get(..word.len())?;
+    let rest = &text[word.len()..];
+    let boundary = |c: char| is_separator(c) && !matches!(c, '\'' | '-' | '_' | '/');
+    if !head.eq_ignore_ascii_case(word) || (!rest.is_empty() && !rest.starts_with(boundary)) {
+        return None;
     }
-    let lower = original.to_lowercase();
-
-    if let Some(rest) = strip_verb(&lower, &original, "find") {
-        return if rest.is_empty() {
-            Parse::EmptyQuery { verb: "find" }
-        } else {
-            Parse::Intent(Intent::Find {
-                query: rest.to_string(),
-            })
-        };
-    }
-    if let Some(rest) = strip_verb(&lower, &original, "open") {
-        return if rest.is_empty() {
-            Parse::EmptyQuery { verb: "open" }
-        } else {
-            Parse::Intent(Intent::Open {
-                target: rest.to_string(),
-            })
-        };
-    }
-    if let Some(rest) = strip_verb(&lower, &original, "search") {
-        if rest.is_empty() {
-            return Parse::EmptyQuery { verb: "search" };
+    let mut rest = rest;
+    let mut spaced = false;
+    while let Some(c) = rest.chars().next().filter(|c| is_separator(*c)) {
+        let after = &rest[c.len_utf8()..];
+        if c == '.' && spaced && after.trim_start().starts_with(char::is_alphanumeric) {
+            break;
         }
-        let words: Vec<&str> = rest.split_whitespace().collect();
-        let Some(in_at) = words
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(i, word)| *i > 0 && word.eq_ignore_ascii_case("in"))
-            .map(|(i, _)| i)
-        else {
-            return Parse::Unresolved;
-        };
-        let query = words[..in_at].join(" ");
-        let spoken = words[in_at + 1..].join(" ");
-        if query.is_empty() {
-            return Parse::EmptyQuery { verb: "search" };
-        }
-        if spoken.is_empty() {
-            return Parse::Unresolved;
-        }
-        return match canonical_provider(&spoken) {
-            Some(provider) => Parse::Intent(Intent::SearchIn {
-                query,
-                provider: provider.to_string(),
-            }),
-            None => Parse::UnknownProvider { spoken },
-        };
+        spaced |= c.is_whitespace();
+        rest = after;
     }
-    Parse::Unresolved
+    Some(rest)
 }
 
-fn query_for(intent: &Intent) -> SearchQuery {
-    match intent {
-        Intent::Find { query } | Intent::Open { target: query } => SearchQuery {
-            text: query.clone(),
-            provider: None,
-            limit: HIT_LIMIT,
-        },
-        Intent::SearchIn { query, provider } => SearchQuery {
-            text: query.clone(),
-            provider: Some(provider.clone()),
-            limit: HIT_LIMIT,
-        },
+fn strip_phrase<'a>(text: &'a str, phrase: &str) -> Option<&'a str> {
+    phrase
+        .split(' ')
+        .try_fold(text, |rest, word| strip_word(rest, word))
+}
+
+/// Speech that starts with Orbiter's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Address<'a> {
+    pub command: &'a str,
+    /// "Orbiter", or "hey" and any form. The other forms are what recognition makes of it, and
+    /// they also start ordinary sentences: "orbital mechanics is hard".
+    pub certain: bool,
+}
+
+/// Strips the optional prefix. Being addressed keeps a command in the workspace: unmatched text
+/// is a search, never a guess at an app or a model call.
+pub fn address(text: &str) -> Option<Address<'_>> {
+    let text = text.trim();
+    let hey = strip_word(text, "hey");
+    let named = hey.unwrap_or(text);
+    ["orbiter", "orbital", "orbit", "or bit"]
+        .iter()
+        .find_map(|name| Some((*name, strip_phrase(named, name)?)))
+        .map(|(name, command)| Address {
+            command,
+            certain: hey.is_some() || name == "orbiter",
+        })
+}
+
+/// "dot inbox" and ". inbox" are how ".inbox" comes back from speech recognition.
+fn join_dot(words: &mut Vec<String>) {
+    if words.len() > 1 && (words[0].eq_ignore_ascii_case("dot") || words[0] == ".") {
+        words.remove(0);
+        words[0].insert(0, '.');
     }
+}
+
+/// The provider named by the last words after "in", which are then removed.
+fn take_provider_suffix(words: &mut Vec<String>) -> Option<&'static str> {
+    (1..=PROVIDER_WORDS).rev().find_map(|n| {
+        let at = words.len().checked_sub(n + 1)?;
+        if bare(&words[at]) != "in" {
+            return None;
+        }
+        let id = canonical_provider(&words[at + 1..].join(" "))?;
+        words.truncate(at);
+        Some(id)
+    })
+}
+
+/// The provider named by the first words, and how many it took.
+fn provider_prefix(words: &[String]) -> Option<(&'static str, usize)> {
+    (1..=PROVIDER_WORDS.min(words.len()))
+        .rev()
+        .find_map(|n| Some((canonical_provider(&words[..n].join(" "))?, n)))
+}
+
+fn to_words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_string).collect()
+}
+
+/// What `find` and `open` act on: a name, and optionally a kind and a provider.
+fn subject(text: &str) -> (String, Option<String>, Scope) {
+    let mut words = to_words(tidy(text));
+    let mut provider = take_provider_suffix(&mut words);
+    for determiners in [["my", "the"].as_slice(), &["saved"]] {
+        if words.len() > 1 && determiners.contains(&bare(&words[0]).as_str()) {
+            words.remove(0);
+        }
+    }
+    join_dot(&mut words);
+    let mut scope = Scope::All;
+    if let Some(leading) = words.first().and_then(|word| Scope::spoken(word)) {
+        scope = leading;
+        words.remove(0);
+        if words.len() > 1 && ["on", "for", "about"].contains(&bare(&words[0]).as_str()) {
+            words.remove(0);
+        }
+        join_dot(&mut words);
+    } else if words.len() > 1 {
+        // Singular only: "Side projects" is a title, "Apollo project" names a project.
+        let last = bare(&words[words.len() - 1]);
+        if let Some(trailing) = Scope::spoken(&last).filter(|scope| scope.word() == last) {
+            scope = trailing;
+            words.pop();
+        }
+    }
+    if provider.is_none() {
+        let skip = usize::from(words.len() > 1 && bare(&words[0]) == "on");
+        if let Some((id, n)) = provider_prefix(&words[skip..]) {
+            let next = words.get(skip + n);
+            if next.is_none_or(|word| bare(word) == "on") {
+                provider = Some(id);
+                words.drain(..(skip + n + 1).min(words.len()));
+                join_dot(&mut words);
+            }
+        }
+    }
+    let name = words.join(" ");
+    (tidy(&name).to_string(), provider.map(str::to_string), scope)
+}
+
+/// Drops what only separates a prompt from the words before it. Punctuation that belongs to the
+/// prompt stays: "-5 degrees", ".NET", "#331".
+fn skip_delimiters(text: &str) -> &str {
+    let mut text = text.trim_start();
+    while let Some(c) = text.chars().next() {
+        let after = &text[c.len_utf8()..];
+        let delimits = match c {
+            ',' | ';' | ':' | '?' | '!' | '…' => true,
+            '.' => !after.starts_with(char::is_alphanumeric),
+            '—' | '–' => !after.starts_with(|c: char| c.is_ascii_digit()),
+            '-' => {
+                let after = after.trim_start_matches('-');
+                after.is_empty() || after.starts_with(char::is_whitespace)
+            }
+            _ => false,
+        };
+        if !delimits {
+            break;
+        }
+        text = after.trim_start();
+    }
+    text
+}
+
+/// The text for a composer, without the word that joined it to the name.
+fn prompt_text(words: &[String]) -> String {
+    let text = words.join(" ");
+    let text = skip_delimiters(&text);
+    let joined = ["to", "about", "saying"].iter().find_map(|joiner| {
+        strip_word(text, joiner)?;
+        Some(skip_delimiters(&text[joiner.len()..]))
+    });
+    joined.unwrap_or(text).to_string()
+}
+
+/// "new chat", "start a new chat in Claude about pricing", "new Gemini chat". "open new chat" is
+/// left to `open`, because providers title untitled chats "New chat".
+fn parse_new_chat(said: &str) -> Option<Command> {
+    let words = to_words(said);
+    let is = |at: usize, options: &[&str]| {
+        words
+            .get(at)
+            .is_some_and(|word| options.contains(&bare(word).as_str()))
+    };
+    let verb = is(0, &["start", "begin", "create", "make", "open"]);
+    let mut at = usize::from(verb);
+    let article = is(at, &["a"]);
+    if article && !verb || is(0, &["open"]) && !article {
+        return None;
+    }
+    at += usize::from(article);
+    if is(at, &["new"]) {
+        at += 1;
+    } else if !is(0, &["start", "begin"]) {
+        return None;
+    }
+    let mut provider = None;
+    if let Some((id, n)) = provider_prefix(&words[at..]) {
+        if is(at + n, &["chat", "conversation"]) {
+            provider = Some(id);
+            at += n;
+        }
+    }
+    if !is(at, &["chat", "conversation"]) {
+        return None;
+    }
+    let mut rest = words[at + 1..].to_vec();
+    if provider.is_none() {
+        if rest
+            .first()
+            .is_some_and(|word| ["in", "on", "with", "using"].contains(&bare(word).as_str()))
+        {
+            if let Some((id, n)) = provider_prefix(&rest[1..]) {
+                provider = Some(id);
+                rest.drain(..=n);
+            } else if bare(&rest[0]) != "on" {
+                let spoken = tidy(&rest[1..].join(" ")).to_string();
+                return Some(Command::UnknownProvider { spoken });
+            } else {
+                rest.remove(0);
+            }
+        }
+        if provider.is_none() {
+            provider = take_provider_suffix(&mut rest);
+        }
+    }
+    Some(Command::NewChat {
+        provider: provider.map(str::to_string),
+        prompt: prompt_text(&rest),
+    })
+}
+
+fn is_screen_command(text: &str) -> bool {
+    strip_phrase(text, "switch to").is_some()
+        || SCREEN_VERBS
+            .iter()
+            .any(|verb| strip_word(text, verb).is_some())
+}
+
+/// "find GTM then export it" is a plan. "then" inside a title is not, so a verb has to follow.
+fn has_second_step(text: &str) -> bool {
+    text.match_indices(' ').any(|(at, _)| {
+        strip_word(&text[at + 1..], "then").is_some_and(|step| {
+            is_screen_command(step)
+                || ["open", "find", "search", "drive", "do it in"]
+                    .iter()
+                    .any(|verb| strip_phrase(step, verb).is_some())
+        })
+    })
+}
+
+/// "open Claude in Chrome". The browser has to come last, so "open edge cases" stays a title.
+fn opens_browser(target: &str) -> bool {
+    let words = plain(target);
+    let words: Vec<&str> = words.split(' ').collect();
+    let Some((browser, before)) = words.split_last() else {
+        return false;
+    };
+    let before = match before {
+        [rest @ .., "google"] if *browser == "chrome" => rest,
+        [rest @ .., "my" | "the" | "a"] => rest,
+        rest => rest,
+    };
+    BROWSERS.contains(browser) && matches!(before, [] | [.., "in" | "using" | "with"])
+}
+
+/// Parse one utterance. Pure: no index, disk, network or model. Case, extra spaces, a leading
+/// "please" and trailing punctuation are ignored.
+pub fn parse(utterance: &str) -> Command {
+    let addressed = address(utterance);
+    let heard = collapse(addressed.map_or(utterance, |address| address.command));
+    let heard = strip_word(&heard, "please").unwrap_or(&heard);
+    let text = tidy(heard);
+    if text.is_empty() {
+        return Command::Unresolved;
+    }
+    if strip_word(text, "guide").is_some() {
+        return Command::Guide;
+    }
+    if strip_word(text, "drive").is_some() || strip_phrase(text, "do it in").is_some() {
+        return Command::Drive;
+    }
+    // A prompt keeps its own punctuation, and its words are never read as commands.
+    if let Some(command) = parse_new_chat(heard) {
+        return command;
+    }
+    if let Some(request) = strip_word(heard, "ask") {
+        return if tidy(request).is_empty() {
+            Command::Empty { verb: "ask" }
+        } else {
+            Command::Ask {
+                request: request.to_string(),
+            }
+        };
+    }
+    if is_screen_command(text) || has_second_step(text) {
+        return Command::Screen;
+    }
+    if let Some(rest) = strip_word(text, "open") {
+        if opens_browser(rest) {
+            return Command::Drive;
+        }
+        let (target, provider, scope) = subject(rest);
+        return if target.is_empty() && provider.is_none() {
+            Command::Empty { verb: "open" }
+        } else {
+            Command::Open {
+                target,
+                provider,
+                scope,
+            }
+        };
+    }
+    for verb in ["find", "search"] {
+        if let Some(rest) = strip_word(text, verb) {
+            let (query, provider, scope) = subject(strip_word(rest, "for").unwrap_or(rest));
+            return if query.is_empty() && provider.is_none() {
+                Command::Empty { verb }
+            } else {
+                Command::Find {
+                    query,
+                    provider,
+                    scope,
+                }
+            };
+        }
+    }
+    if addressed.is_none() {
+        return Command::Unresolved;
+    }
+    // A name on its own. The kind stays literal: nobody said find, so "project Apollo" may be
+    // the whole title.
+    let mut words = to_words(text);
+    let provider = take_provider_suffix(&mut words).map(str::to_string);
+    join_dot(&mut words);
+    Command::Find {
+        query: tidy(&words.join(" ")).to_string(),
+        provider,
+        scope: Scope::All,
+    }
+}
+
+/// "RoadmapBot" is said "roadmap bot", and "GTMPlanner" is said "GTM planner".
+fn split_camel(title: &str) -> String {
+    let chars: Vec<char> = title.chars().collect();
+    let mut out = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        if i > 0 && c.is_uppercase() {
+            let before = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(|c| c.is_lowercase());
+            if before.is_lowercase() || (before.is_uppercase() && next_lower) {
+                out.push(' ');
+            }
+        }
+        out.push(*c);
+    }
+    out
+}
+
+fn without_bot_suffix(name: &str) -> &str {
+    let mut name = name;
+    while let Some((rest, _)) = name
+        .rsplit_once(' ')
+        .filter(|(_, last)| BOT_SUFFIXES.contains(last))
+    {
+        name = rest;
+    }
+    name
+}
+
+/// What a person may call a bot, derived from its title: the whole name, the name without
+/// "bot" or "GPT", and the initials of three words or more. A provider's own name is never an
+/// alias, so "ask Claude" means Claude.
+pub fn bot_aliases(title: &str) -> Vec<String> {
+    let full = name_key(title);
+    let split = name_key(&split_camel(title));
+    let core = without_bot_suffix(&split).to_string();
+    let initials = if core.split(' ').count() >= 3 {
+        core.split(' ').filter_map(|w| w.chars().next()).collect()
+    } else {
+        String::new()
+    };
+    let mut aliases: Vec<String> = Vec::new();
+    for alias in [full, split, core, initials] {
+        if alias.chars().count() > 1
+            && canonical_provider(&alias).is_none()
+            && !aliases.contains(&alias)
+        {
+            aliases.push(alias);
+        }
+    }
+    aliases
+}
+
+/// Spaces are where recognition differs most: "g t m", "road map".
+fn compact(name: &str) -> String {
+    name.split(' ').collect()
+}
+
+/// The bots `spoken` names. A whole title beats an alias, so "Research" is not "Research GPT".
+fn named_bots(bots: &[Hit], spoken: &str) -> Vec<Hit> {
+    let said = name_key(spoken);
+    let forms = [compact(&said), compact(without_bot_suffix(&said))];
+    if forms[0].is_empty() || canonical_provider(&said).is_some() {
+        return Vec::new();
+    }
+    let pick = |matches: &dyn Fn(&Hit) -> bool| -> Vec<Hit> {
+        bots.iter().filter(|bot| matches(bot)).cloned().collect()
+    };
+    let exact = pick(&|bot| compact(&name_key(&bot.title)) == forms[0]);
+    if !exact.is_empty() {
+        return exact;
+    }
+    pick(&|bot| {
+        bot_aliases(&bot.title)
+            .iter()
+            .any(|alias| forms.contains(&compact(alias)))
+    })
 }
 
 fn zero_hits_message(query: &str, provider: Option<&str>) -> String {
@@ -281,306 +730,874 @@ fn zero_hits_message(query: &str, provider: Option<&str>) -> String {
     }
 }
 
+fn no_saved_chats(query: &str, prompt: &str) -> Outcome {
+    Outcome::NoSavedChats {
+        query: query.to_string(),
+        prompt: prompt.to_string(),
+        message: NO_SAVED_CHATS.into(),
+    }
+}
+
 fn looks_like_url(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://")
 }
 
-fn open_hit(hit: Hit) -> Outcome {
+fn open_hit(hit: Hit, prompt: &str) -> Outcome {
     if hit.url.trim().is_empty() {
         Outcome::MissingUrl {
             message: format!("'{}' has no saved link.", hit.title),
             hit,
+            prompt: prompt.to_string(),
         }
-    } else {
+    } else if prompt.is_empty() {
         Outcome::Open { hit }
-    }
-}
-
-fn execute(intent: Intent, index: &dyn SearchIndex) -> Outcome {
-    if let Intent::Open { target } = &intent {
-        if looks_like_url(target) {
-            let hits = match index.lookup_url(target) {
-                Ok(hits) => hits,
-                Err(message) => return Outcome::IndexError { message },
-            };
-            return match hits.into_iter().next() {
-                Some(hit) => open_hit(hit),
-                None => Outcome::ZeroHits {
-                    message: zero_hits_message(target, None),
-                    query: target.clone(),
-                    provider: None,
-                },
-            };
+    } else {
+        Outcome::Prime {
+            hit,
+            prompt: prompt.to_string(),
         }
     }
-    let search = query_for(&intent);
-    let hits = match index.search(&search) {
-        Ok(hits) => hits,
-        Err(message) => return Outcome::IndexError { message },
+}
+
+/// The searches to try, in order. "dot matrix" may be a title rather than ".matrix", and
+/// "project" may be a word in the title rather than its kind.
+fn spellings(query: &str, scope: Scope) -> Vec<(String, Scope)> {
+    let mut tries = vec![(query.to_string(), scope)];
+    if let Some(rest) = query.strip_prefix('.') {
+        tries.push((format!("dot {rest}"), scope));
+    }
+    if scope != Scope::All && !query.is_empty() {
+        tries.push((format!("{query} {}", scope.word()), Scope::All));
+    }
+    tries
+}
+
+fn search(
+    index: &dyn MemoryIndex,
+    text: &str,
+    provider: Option<&str>,
+    scope: Scope,
+    limit: usize,
+) -> Result<Vec<Hit>, String> {
+    index.search(&SearchQuery {
+        text: text.to_string(),
+        provider: provider.map(str::to_string),
+        scope,
+        limit,
+    })
+}
+
+struct Found {
+    query: String,
+    scope: Scope,
+    hits: Vec<Hit>,
+}
+
+fn gather(
+    index: &dyn MemoryIndex,
+    query: &str,
+    provider: Option<&str>,
+    scope: Scope,
+    limit: usize,
+) -> Result<Found, String> {
+    for (query, scope) in spellings(query, scope) {
+        let hits = search(index, &query, provider, scope, limit)?;
+        if !hits.is_empty() {
+            return Ok(Found { query, scope, hits });
+        }
+    }
+    Ok(Found {
+        query: query.to_string(),
+        scope,
+        hits: Vec::new(),
+    })
+}
+
+/// Nothing matched. An index with nothing in it is a different answer from a wrong name.
+fn nothing(
+    index: &dyn MemoryIndex,
+    query: &str,
+    provider: Option<&str>,
+    scope: Scope,
+    prompt: &str,
+) -> Result<Outcome, String> {
+    if search(index, "", None, Scope::All, 1)?.is_empty() {
+        return Ok(no_saved_chats(query, prompt));
+    }
+    Ok(Outcome::ZeroHits {
+        message: zero_hits_message(query, provider),
+        query: query.to_string(),
+        provider: provider.map(str::to_string),
+        scope,
+        prompt: prompt.to_string(),
+    })
+}
+
+fn run_find(
+    index: &dyn MemoryIndex,
+    query: &str,
+    provider: Option<&str>,
+    scope: Scope,
+) -> Result<Outcome, String> {
+    let found = gather(index, query, provider, scope, HIT_LIMIT)?;
+    if found.hits.is_empty() {
+        return nothing(index, query, provider, scope, "");
+    }
+    Ok(Outcome::Search {
+        query: found.query,
+        provider: provider.map(str::to_string),
+        scope: found.scope,
+        prompt: String::new(),
+        by_name: false,
+        hits: found.hits,
+    })
+}
+
+/// The one hit whose title is what was said: as written first, then ignoring punctuation.
+/// `Err` holds the ties, because two chats with one title are not a clear winner.
+fn by_title<'a>(hits: &'a [Hit], target: &str, scope: Scope) -> Option<Result<&'a Hit, ()>> {
+    let said = target.trim().to_lowercase();
+    let key = name_key(target);
+    // "Support bot" is parsed as a bot called Support, but its title may be the whole phrase.
+    let with_kind = name_key(&format!("{target} {}", scope.word()));
+    let one = |matches: &dyn Fn(&Hit) -> bool| {
+        let mut same = hits.iter().filter(|hit| matches(hit));
+        let first = same.next()?;
+        Some(if same.next().is_some() {
+            Err(())
+        } else {
+            Ok(first)
+        })
     };
-    if hits.is_empty() {
-        return Outcome::ZeroHits {
-            message: zero_hits_message(&search.text, search.provider.as_deref()),
-            query: search.text,
-            provider: search.provider,
-        };
-    }
-    match intent {
-        Intent::Find { query } => Outcome::Search {
-            query,
-            provider: None,
-            hits,
-        },
-        Intent::SearchIn { query, provider } => Outcome::Search {
-            query,
-            provider: Some(provider),
-            hits,
-        },
-        Intent::Open { .. } => open_hit(hits.into_iter().next().expect("non-empty")),
-    }
+    one(&|hit| hit.title.trim().to_lowercase() == said).or_else(|| {
+        one(&|hit| {
+            let title = name_key(&hit.title);
+            !key.is_empty() && (title == key || (scope != Scope::All && title == with_kind))
+        })
+    })
 }
 
-/// Default path: parse the fixed phrase and run it on the local index. No model client is a
-/// parameter, so this function cannot invoke one.
-pub fn resolve(utterance: &str, index: &dyn SearchIndex) -> Outcome {
-    match parse(utterance) {
-        Parse::Intent(intent) => execute(intent, index),
-        Parse::EmptyQuery { verb } => Outcome::EmptyQuery {
-            message: format!("Say {verb} and then what to look for."),
-        },
-        Parse::UnknownProvider { spoken } => Outcome::UnknownProvider {
-            message: format!("'{spoken}' is not a known service."),
-            spoken,
-        },
-        Parse::Unresolved => Outcome::Unresolved {
-            utterance: normalize(utterance),
-        },
+/// Launches only a clear winner: the one exact title, or the only match. Anything less is a list.
+fn run_open(
+    index: &dyn MemoryIndex,
+    target: &str,
+    provider: Option<&str>,
+    scope: Scope,
+    prompt: &str,
+) -> Result<Outcome, String> {
+    if looks_like_url(target) {
+        return Ok(match index.lookup_url(target)?.into_iter().next() {
+            Some(hit) => open_hit(hit, prompt),
+            None => nothing(index, target, None, scope, prompt)?,
+        });
     }
+    let mut found = gather(index, target, provider, scope, EVERY_HIT)?;
+    let mut by_name = false;
+    // "open Claude" names a service, not a chat, so a lone chat there is not what was asked for.
+    if !target.is_empty() {
+        let titled = by_title(&found.hits, target, scope);
+        if let Some(Ok(hit)) = titled {
+            return Ok(open_hit(hit.clone(), prompt));
+        }
+        if titled.is_none() && matches!(scope, Scope::All | Scope::Bot) {
+            let bots = search(index, "", provider, Scope::Bot, EVERY_HIT)?;
+            let named = named_bots(&bots, target);
+            if let (Scope::Bot, [bot]) = (scope, named.as_slice()) {
+                return Ok(open_hit(bot.clone(), prompt));
+            }
+            // Ahead of the text matches, so `HIT_LIMIT` never cuts the ones that were named.
+            by_name = !named.is_empty();
+            found
+                .hits
+                .retain(|hit| !named.iter().any(|bot| bot.id == hit.id));
+            found.hits.splice(0..0, named);
+        }
+        if found.hits.len() == 1 {
+            return Ok(open_hit(found.hits.remove(0), prompt));
+        }
+    }
+    if found.hits.is_empty() {
+        return nothing(index, target, provider, scope, prompt);
+    }
+    found.hits.truncate(HIT_LIMIT);
+    Ok(Outcome::Search {
+        query: found.query,
+        provider: provider.map(str::to_string),
+        scope: found.scope,
+        prompt: prompt.to_string(),
+        by_name,
+        hits: found.hits,
+    })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store;
-    use rusqlite::Connection;
-    use serde_json::json;
-    use std::cell::Cell;
-
-    /// Records every query. A model client would sit beside this; the grammar never sees one.
-    struct MemoryIndex {
-        items: Vec<Hit>,
-        queries: std::cell::RefCell<Vec<SearchQuery>>,
-        url_lookups: std::cell::RefCell<Vec<String>>,
-    }
-
-    impl MemoryIndex {
-        fn new(items: Vec<Hit>) -> Self {
-            Self {
-                items,
-                queries: std::cell::RefCell::new(Vec::new()),
-                url_lookups: std::cell::RefCell::new(Vec::new()),
+/// Bots first, by the longest name that starts the request; then a provider, which starts a
+/// chat; then any saved item. The prompt is typed, never sent.
+fn run_ask(memory: Option<&dyn MemoryIndex>, request: &str) -> Result<Outcome, String> {
+    let words = to_words(request);
+    if let Some(index) = memory {
+        let bots = search(index, "", None, Scope::Bot, EVERY_HIT)?;
+        for n in (1..=words.len()).rev() {
+            let spoken = words[..n].join(" ");
+            let named = named_bots(&bots, &spoken);
+            let prompt = prompt_text(&words[n..]);
+            match named.as_slice() {
+                [] => continue,
+                [bot] => return Ok(open_hit(bot.clone(), &prompt)),
+                _ => {
+                    return Ok(Outcome::Search {
+                        query: tidy(&spoken).to_string(),
+                        provider: None,
+                        scope: Scope::Bot,
+                        prompt,
+                        by_name: true,
+                        hits: named.into_iter().take(HIT_LIMIT).collect(),
+                    })
+                }
             }
         }
     }
+    if let Some((provider, n)) = provider_prefix(&words) {
+        return Ok(Outcome::NewChat {
+            provider: Some(provider.to_string()),
+            prompt: prompt_text(&words[n..]),
+        });
+    }
+    let split = (1..words.len())
+        .find(|at| {
+            words[at - 1].ends_with([',', ':']) || ASK_SPLITS.contains(&bare(&words[*at]).as_str())
+        })
+        .unwrap_or(words.len());
+    let (target, provider, scope) = subject(&words[..split].join(" "));
+    let prompt = prompt_text(&words[split..]);
+    match memory {
+        Some(index) => run_open(index, &target, provider.as_deref(), scope, &prompt),
+        None => Ok(no_saved_chats(&target, &prompt)),
+    }
+}
 
-    impl SearchIndex for MemoryIndex {
-        fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String> {
-            self.queries.borrow_mut().push(query.clone());
-            let words: Vec<String> = query
-                .text
-                .split_whitespace()
-                .map(str::to_lowercase)
-                .collect();
-            let mut hits: Vec<Hit> = self
-                .items
-                .iter()
-                .filter(|hit| {
-                    query
-                        .provider
-                        .as_deref()
-                        .map(|p| hit.provider == p)
-                        .unwrap_or(true)
-                })
-                .filter(|hit| {
-                    let hay = format!("{} {} {} {}", hit.title, hit.provider, hit.url, hit.kind)
-                        .to_lowercase();
-                    words.iter().all(|word| hay.contains(word))
-                })
-                .cloned()
-                .collect();
-            hits.truncate(query.limit);
-            Ok(hits)
-        }
+/// Runs one command. Nothing here falls through: with no index a memory command says so, and a
+/// screen command without Drive is refused rather than searched for.
+pub fn execute(command: Command, utterance: &str, host: &Host) -> Outcome {
+    let memory = host.memory.as_deref();
+    let result = match command {
+        Command::Find {
+            query,
+            provider,
+            scope,
+        } => match memory {
+            Some(index) => run_find(index, &query, provider.as_deref(), scope),
+            None => Ok(no_saved_chats(&query, "")),
+        },
+        Command::Open {
+            target,
+            provider,
+            scope,
+        } => match memory {
+            Some(index) => run_open(index, &target, provider.as_deref(), scope, ""),
+            None => Ok(no_saved_chats(&target, "")),
+        },
+        Command::Ask { request } => run_ask(memory, &request),
+        Command::NewChat { provider, prompt } => Ok(Outcome::NewChat { provider, prompt }),
+        Command::Screen if !host.drive => Ok(Outcome::ScreenControlOff {
+            message: SCREEN_CONTROL_OFF.into(),
+        }),
+        Command::Guide | Command::Drive | Command::Screen => Ok(Outcome::Handoff {
+            utterance: collapse(utterance),
+        }),
+        Command::Empty { verb } => Ok(Outcome::EmptyQuery {
+            message: if verb == "ask" {
+                "Say ask, then who, then what to ask.".into()
+            } else {
+                format!("Say {verb} and then what to look for.")
+            },
+        }),
+        Command::UnknownProvider { spoken } => Ok(Outcome::UnknownProvider {
+            message: format!("'{spoken}' is not a known service."),
+            spoken,
+        }),
+        Command::Unresolved => Ok(Outcome::Unresolved {
+            utterance: tidy(&collapse(utterance)).to_string(),
+        }),
+    };
+    result.unwrap_or_else(|message| Outcome::IndexError { message })
+}
 
-        fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String> {
-            self.url_lookups.borrow_mut().push(url.to_string());
-            Ok(self
-                .items
-                .iter()
-                .filter(|hit| hit.url == url)
-                .cloned()
-                .collect())
+/// Default path: parse the phrase and run it. No model client is a parameter, so this function
+/// cannot invoke one.
+pub fn resolve(utterance: &str, host: &Host) -> Outcome {
+    execute(parse(utterance), utterance, host)
+}
+
+#[cfg(test)]
+pub(crate) mod fake {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Matches every word on the title, provider and link, like the real index does.
+    pub struct FakeIndex {
+        pub items: Vec<Hit>,
+        pub queries: Mutex<Vec<SearchQuery>>,
+        pub url_lookups: Mutex<Vec<String>>,
+    }
+
+    impl FakeIndex {
+        pub fn new(items: Vec<Hit>) -> Arc<Self> {
+            Arc::new(Self {
+                items,
+                queries: Mutex::default(),
+                url_lookups: Mutex::default(),
+            })
         }
     }
 
-    fn hit(id: &str, title: &str, provider: &str, url: &str) -> Hit {
+    impl MemoryIndex for FakeIndex {
+        fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String> {
+            self.queries.lock().unwrap().push(query.clone());
+            let text = query.text.to_lowercase();
+            Ok(self
+                .items
+                .iter()
+                .filter(|hit| query.provider.as_ref().is_none_or(|p| hit.provider == *p))
+                .filter(|hit| query.scope == Scope::All || hit.kind == query.scope.word())
+                .filter(|hit| {
+                    let hay = format!("{} {} {}", hit.title, hit.provider, hit.url).to_lowercase();
+                    text.split_whitespace().all(|word| hay.contains(word))
+                })
+                .take(query.limit)
+                .cloned()
+                .collect())
+        }
+
+        fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String> {
+            self.url_lookups.lock().unwrap().push(url.to_string());
+            let same = self.items.iter().filter(|hit| hit.url == url);
+            Ok(same.cloned().collect())
+        }
+    }
+
+    pub fn item(kind: &str, id: &str, title: &str, provider: &str, url: &str) -> Hit {
         Hit {
             id: id.into(),
-            kind: "chat".into(),
+            kind: kind.into(),
             title: title.into(),
             provider: provider.into(),
             url: url.into(),
         }
     }
 
-    fn sample() -> MemoryIndex {
-        MemoryIndex::new(vec![
-            hit("c1", "Robot camera", "claude", "https://claude.ai/chat/c1"),
-            hit("g1", "Robot camera", "chatgpt", "https://chatgpt.com/c/g1"),
-            hit("k1", "Lens choice", "claude", "https://claude.ai/chat/k1"),
-            hit("n1", "No link project", "claude", ""),
+    pub fn host(memory: &Arc<FakeIndex>) -> Host {
+        Host {
+            memory: Some(memory.clone()),
+            drive: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::{host, item, FakeIndex};
+    use super::*;
+    use crate::store;
+    use crate::voice::memory::SavedIndex;
+    use rusqlite::Connection;
+    use serde_json::json;
+
+    fn sample() -> Arc<FakeIndex> {
+        let link = |id: &str| format!("https://claude.ai/chat/{id}");
+        FakeIndex::new(vec![
+            item("chat", "c1", "Robot camera", "claude", &link("c1")),
+            item(
+                "chat",
+                "g1",
+                "Robot camera",
+                "chatgpt",
+                "https://chatgpt.com/c/g1",
+            ),
+            item("chat", "k1", "Lens choice", "claude", &link("k1")),
+            item("project", "n1", "No link project", "claude", ""),
+            item(
+                "project",
+                "i1",
+                ".inbox",
+                "claude",
+                "https://claude.ai/project/i1",
+            ),
+            item(
+                "project",
+                "p1",
+                ".projects",
+                "chatgpt",
+                "https://chatgpt.com/g/p1",
+            ),
+            item(
+                "chat",
+                "p2",
+                "Side .projects notes",
+                "chatgpt",
+                "https://chatgpt.com/c/p2",
+            ),
+            item(
+                "project",
+                "a1",
+                "Apollo",
+                "chatgpt",
+                "https://chatgpt.com/g/a1",
+            ),
+            item("chat", "a2", "Apollo budget", "claude", &link("a2")),
+            item(
+                "bot",
+                "b1",
+                "RoadmapBot",
+                "chatgpt",
+                "https://chatgpt.com/g/b1",
+            ),
+            item(
+                "bot",
+                "b2",
+                "Go To Market GPT",
+                "chatgpt",
+                "https://chatgpt.com/g/b2",
+            ),
+            item(
+                "bot",
+                "b3",
+                "Claude Helper",
+                "chatgpt",
+                "https://chatgpt.com/g/b3",
+            ),
+            item("chat", "r1", "Roadmap", "claude", &link("r1")),
+            item("chat", "d1", "Dot matrix printer", "claude", &link("d1")),
         ])
     }
 
-    /// Would fire if the default path ever grew a model hook and called it.
-    struct CountingModel {
-        calls: Cell<u32>,
+    fn say(utterance: &str) -> Outcome {
+        resolve(utterance, &host(&sample()))
     }
 
-    impl CountingModel {
-        fn invoke(&self) {
-            self.calls.set(self.calls.get() + 1);
+    fn opened(utterance: &str) -> String {
+        match say(utterance) {
+            Outcome::Open { hit } => hit.id,
+            other => panic!("{utterance:?} did not open: {other:?}"),
+        }
+    }
+
+    fn listed(utterance: &str) -> Vec<String> {
+        match say(utterance) {
+            Outcome::Search { hits, .. } => hits.into_iter().map(|hit| hit.id).collect(),
+            other => panic!("{utterance:?} did not list: {other:?}"),
         }
     }
 
     #[test]
-    fn grammar_intents_resolve_with_zero_model_calls() {
-        let model = CountingModel {
-            calls: Cell::new(0),
-        };
-        let index = sample();
-        assert!(matches!(
-            resolve("find robot camera", &index),
-            Outcome::Search { .. }
-        ));
-        assert!(matches!(
-            resolve("open robot camera", &index),
-            Outcome::Open { .. }
-        ));
-        assert!(matches!(
-            resolve("search lens in claude", &index),
-            Outcome::Search { .. }
-        ));
-        // resolve() takes only the utterance and the index. A model client sitting next to
-        // the call is never invoked, which is the default-install rule.
-        assert_eq!(
-            model.calls.get(),
-            0,
-            "a grammar intent invoked a model client"
-        );
-        let _ = CountingModel::invoke;
+    fn the_shared_fixture_parses_the_same_here_and_in_the_window() {
+        let fixture = include_str!("../../../tests/fixtures/voice-grammar.json");
+        let rows: Vec<Value> = serde_json::from_str(fixture).unwrap();
+        assert!(rows.len() > 60);
+        let wrong: Vec<String> = rows
+            .iter()
+            .filter_map(|row| {
+                let got = serde_json::to_value(parse(row["said"].as_str().unwrap())).unwrap();
+                (got != row["command"]).then(|| format!("{} -> {got}", row["said"]))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 
+    #[test]
+    fn the_grammar_names_no_index_and_no_model() {
         let src = include_str!("intent.rs");
         let production = src.split("#[cfg(test)]").next().unwrap();
         for bad in [
+            "rusqlite",
+            "Connection",
+            "crate::index",
+            "crate::store",
             "model_clients",
-            "ModelClient",
             "reqwest",
-            "openai",
-            "anthropic",
         ] {
-            assert!(
-                !production.contains(bad),
-                "the grammar mentions {bad}, so a model call could hide here"
+            assert!(!production.contains(bad), "the grammar mentions {bad}");
+        }
+        assert!(production.contains("pub fn parse(utterance: &str) -> Command"));
+        assert!(production.contains("pub fn resolve(utterance: &str, host: &Host) -> Outcome"));
+    }
+
+    /// A new field here is a decision about message text, not a convenience (principle 2).
+    #[test]
+    fn a_hit_carries_titles_and_links_only() {
+        let Hit {
+            id: _,
+            kind: _,
+            title: _,
+            provider: _,
+            url: _,
+        } = item("chat", "c", "t", "claude", "");
+    }
+
+    #[test]
+    fn without_an_index_memory_commands_say_so_and_everything_else_works() {
+        let none = Host::default();
+        for utterance in [
+            "find robot camera",
+            "search lens in claude",
+            "open robot camera",
+            "open Notepad",
+            "Orbiter, open .inbox in Claude.",
+            "open https://claude.ai/chat/c1",
+            "Orbiter, Roadmap Helper",
+            "ask my Apollo project to summarise risks",
+        ] {
+            match resolve(utterance, &none) {
+                Outcome::NoSavedChats { message, .. } => {
+                    assert_eq!(message, "No saved chats yet. Import some?");
+                }
+                other => panic!("{utterance}: {other:?}"),
+            }
+        }
+        for (utterance, provider, prompt) in [
+            ("new chat", None, ""),
+            ("new chat in Claude", Some("claude"), ""),
+            ("ask Claude to plan it", Some("claude"), "plan it"),
+        ] {
+            assert_eq!(
+                resolve(utterance, &none),
+                Outcome::NewChat {
+                    provider: provider.map(str::to_string),
+                    prompt: prompt.into()
+                }
             );
         }
+        for utterance in ["guide me", "drive", "open Claude in Chrome"] {
+            assert!(matches!(resolve(utterance, &none), Outcome::Handoff { .. }));
+        }
+        assert!(matches!(
+            resolve("click OK", &none),
+            Outcome::ScreenControlOff { .. }
+        ));
+        assert!(matches!(resolve("find", &none), Outcome::EmptyQuery { .. }));
+        assert!(matches!(
+            resolve("show me the robot", &none),
+            Outcome::Unresolved { .. }
+        ));
+    }
+
+    #[test]
+    fn an_index_with_nothing_in_it_is_not_a_wrong_name() {
+        let empty = FakeIndex::new(Vec::new());
+        for utterance in ["find robot", "open robot", "ask robot to help"] {
+            assert!(
+                matches!(
+                    resolve(utterance, &host(&empty)),
+                    Outcome::NoSavedChats { .. }
+                ),
+                "{utterance}"
+            );
+        }
+    }
+
+    #[test]
+    fn screen_commands_need_drive() {
+        let index = sample();
+        let mut host = host(&index);
+        for utterance in [
+            "click OK",
+            "Orbit, type hello",
+            "switch to Slack",
+            "find GTM then export it",
+        ] {
+            match resolve(utterance, &host) {
+                Outcome::ScreenControlOff { message } => {
+                    assert!(message.starts_with("Screen control is off"));
+                }
+                other => panic!("{utterance} ran without Drive: {other:?}"),
+            }
+        }
         assert!(
-            production.contains("pub fn resolve(utterance: &str, index: &dyn SearchIndex)"),
-            "resolve must not take a model client"
+            index.queries.lock().unwrap().is_empty(),
+            "a refused command searched"
+        );
+        host.drive = true;
+        assert_eq!(
+            resolve("click OK", &host),
+            Outcome::Handoff {
+                utterance: "click OK".into()
+            }
         );
     }
 
     #[test]
-    fn find_open_and_provider_search_are_deterministic() {
-        let index = sample();
+    fn find_lists_every_kind_and_never_opens() {
+        assert_eq!(listed("find lens choice"), ["k1"]);
+        assert_eq!(listed("find apollo"), ["a1", "a2"]);
+        assert_eq!(listed("find roadmap"), ["b1", "r1"]);
+        assert_eq!(listed("search robot camera in chat gpt."), ["g1"]);
+        assert_eq!(listed("find project apollo"), ["a1"]);
+    }
 
-        match resolve("Find  Robot Camera.", &index) {
-            Outcome::Search {
-                query,
-                provider,
-                hits,
-            } => {
-                assert_eq!(query, "Robot Camera");
-                assert_eq!(provider, None);
-                assert_eq!(hits.len(), 2);
-                assert_eq!(hits[0].id, "c1");
-                assert_eq!(hits[1].id, "g1");
-            }
-            other => panic!("find did not search: {other:?}"),
+    #[test]
+    fn open_finds_a_dotted_name_however_it_was_heard() {
+        for utterance in [
+            "open .projects in ChatGPT",
+            "open dot projects in chatgpt.",
+            "Orbiter, open dot projects in Chat GPT?",
+            "or bit open . projects, in chat-gpt!",
+        ] {
+            assert_eq!(opened(utterance), "p1", "{utterance}");
         }
+        assert_eq!(opened("open dot inbox in Claude."), "i1");
+        assert_eq!(opened("open inbox"), "i1");
+        // A title that really says "dot" is still found.
+        assert_eq!(opened("open dot matrix"), "d1");
+    }
 
-        match resolve("open lens choice", &index) {
-            Outcome::Open { hit } => {
-                assert_eq!(hit.id, "k1");
-                assert_eq!(hit.url, "https://claude.ai/chat/k1");
-            }
-            other => panic!("open did not return the saved thread: {other:?}"),
-        }
+    #[test]
+    fn open_launches_only_a_clear_winner() {
+        assert_eq!(opened("open lens"), "k1");
+        assert_eq!(opened("open Apollo"), "a1");
+        assert_eq!(opened("open my Apollo project"), "a1");
+        assert_eq!(opened("open robot camera in claude"), "c1");
+        assert_eq!(listed("open robot camera"), ["c1", "g1"]);
+        assert_eq!(opened("open side"), "p2");
+    }
 
-        match resolve("search robot camera in chatgpt", &index) {
-            Outcome::Search {
-                query,
-                provider,
-                hits,
-            } => {
-                assert_eq!(query, "robot camera");
-                assert_eq!(provider.as_deref(), Some("chatgpt"));
+    #[test]
+    fn a_service_name_alone_lists_its_items() {
+        let one = FakeIndex::new(vec![item(
+            "chat",
+            "c",
+            "Only chat",
+            "claude",
+            "https://claude.ai/chat/c",
+        )]);
+        match resolve("open Claude", &host(&one)) {
+            Outcome::Search { provider, hits, .. } => {
+                assert_eq!(provider.as_deref(), Some("claude"));
                 assert_eq!(hits.len(), 1);
-                assert_eq!(hits[0].id, "g1");
-                assert_eq!(hits[0].provider, "chatgpt");
             }
-            other => panic!("provider search missed: {other:?}"),
+            other => panic!("a service name opened a chat: {other:?}"),
         }
+    }
 
-        match resolve("search robot camera in chat gpt", &index) {
-            Outcome::Search { hits, provider, .. } => {
-                assert_eq!(provider.as_deref(), Some("chatgpt"));
-                assert_eq!(hits[0].id, "g1");
+    #[test]
+    fn a_tie_past_the_list_limit_is_still_a_tie() {
+        let url = |i: usize| format!("https://claude.ai/chat/{i}");
+        let mut items: Vec<Hit> = (0..HIT_LIMIT + 5)
+            .map(|i| {
+                item(
+                    "chat",
+                    &i.to_string(),
+                    &format!("Weekly {i}"),
+                    "claude",
+                    &url(i),
+                )
+            })
+            .collect();
+        items[0].title = "Weekly".into();
+        items.last_mut().unwrap().title = "Weekly".into();
+        match resolve("open weekly", &host(&FakeIndex::new(items))) {
+            Outcome::Search { hits, .. } => assert_eq!(hits.len(), HIT_LIMIT),
+            other => panic!("a hidden duplicate was ignored: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bots_that_share_an_alias_are_all_listed_by_name() {
+        let mut items: Vec<Hit> = (0..HIT_LIMIT + 5)
+            .map(|n| {
+                item(
+                    "chat",
+                    &format!("t{n}"),
+                    &format!("GTM note {n}"),
+                    "claude",
+                    "u",
+                )
+            })
+            .collect();
+        for id in ["b1", "b2"] {
+            items.push(item(
+                "bot",
+                id,
+                "Go To Market GPT",
+                "chatgpt",
+                "https://chatgpt.com/g/b",
+            ));
+        }
+        let index = FakeIndex::new(items);
+        for said in [
+            "ask GTM to list the launch risks",
+            "open GTM",
+            "open bot GTM",
+        ] {
+            match resolve(said, &host(&index)) {
+                Outcome::Search { by_name, hits, .. } => {
+                    assert!(by_name, "{said}");
+                    assert_eq!([&hits[0].id, &hits[1].id], ["b1", "b2"], "{said}");
+                    assert!(hits.len() <= HIT_LIMIT);
+                }
+                other => panic!("{said}: {other:?}"),
             }
-            other => panic!("spoken provider alias missed: {other:?}"),
+        }
+        match say("find robot camera") {
+            Outcome::Search { by_name, .. } => assert!(!by_name),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_miss_keeps_the_kind_that_was_asked_for() {
+        for (said, kind) in [
+            ("open project lens choice", Scope::Project),
+            ("find bot lens choice", Scope::Bot),
+            ("open chat nowhere", Scope::Chat),
+            ("open nowhere", Scope::All),
+        ] {
+            match say(said) {
+                Outcome::ZeroHits { scope, .. } => assert_eq!(scope, kind, "{said}"),
+                other => panic!("{said}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_prompt_keeps_the_punctuation_that_belongs_to_it() {
+        for (said, expected) in [
+            ("about -5 degrees", "-5 degrees"),
+            ("-5 degrees", "-5 degrees"),
+            ("about –5 degrees", "–5 degrees"),
+            ("about: -$5 a day", "-$5 a day"),
+            ("about .NET", ".NET"),
+            ("saying \"hi\" to Sam", "\"hi\" to Sam"),
+            ("about - pricing", "pricing"),
+            ("— about, pricing", "pricing"),
+            ("to: plan", "plan"),
+        ] {
+            assert_eq!(prompt_text(&to_words(said)), expected, "{said}");
+        }
+        match say("ask Claude about -5 degrees") {
+            Outcome::NewChat { prompt, .. } => assert_eq!(prompt, "-5 degrees"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn ask_keeps_its_prompt_when_there_is_nothing_to_open() {
+        let said = "ask Zebra to summarize next week's milestones";
+        let kept = ("Zebra", "summarize next week's milestones");
+        match say(said) {
+            Outcome::ZeroHits { query, prompt, .. } => {
+                assert_eq!((query.as_str(), prompt.as_str()), kept);
+            }
+            other => panic!("{other:?}"),
+        }
+        for host in [Host::default(), host(&FakeIndex::new(vec![]))] {
+            match resolve(said, &host) {
+                Outcome::NoSavedChats { query, prompt, .. } => {
+                    assert_eq!((query.as_str(), prompt.as_str()), kept);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        match say("ask no link project to plan") {
+            Outcome::MissingUrl { hit, prompt, .. } => {
+                assert_eq!((hit.id.as_str(), prompt.as_str()), ("n1", "plan"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_title_that_ends_with_its_kind_is_still_found() {
+        match say("open no link project") {
+            Outcome::MissingUrl { hit, message, .. } => {
+                assert_eq!(hit.id, "n1");
+                assert_eq!(message, "'No link project' has no saved link.");
+            }
+            other => panic!("{other:?}"),
+        }
+        let index = FakeIndex::new(vec![item(
+            "chat",
+            "x",
+            "Export project",
+            "claude",
+            "https://claude.ai/chat/x",
+        )]);
+        assert!(matches!(
+            resolve("open export project", &host(&index)),
+            Outcome::Open { .. }
+        ));
+    }
+
+    #[test]
+    fn bots_get_spoken_aliases_from_their_titles() {
+        assert_eq!(
+            bot_aliases("Go To Market GPT"),
+            ["go to market gpt", "go to market", "gtm"]
+        );
+        assert_eq!(
+            bot_aliases("RoadmapBot"),
+            ["roadmapbot", "roadmap bot", "roadmap"]
+        );
+        assert_eq!(bot_aliases("🚀 The Sales-Coach"), ["sales coach"]);
+        assert_eq!(bot_aliases("Claude Bot"), ["claude bot"]);
+        assert_eq!(bot_aliases("Bot"), ["bot"]);
+        assert!(bot_aliases("🤖").is_empty());
+        assert_eq!(opened("open bot G T M"), "b2");
+        assert_eq!(opened("open go to market"), "b2");
+        // The chat is titled exactly that. The bot is only called that.
+        assert_eq!(opened("open roadmap"), "r1");
+    }
+
+    #[test]
+    fn ask_prefers_bots_and_never_sends() {
+        let primed = |utterance: &str| match say(utterance) {
+            Outcome::Prime { hit, prompt } => (hit.id, prompt),
+            other => panic!("{utterance:?} did not fill a composer: {other:?}"),
+        };
+        let pair = |id: &str, prompt: &str| (id.to_string(), prompt.to_string());
+        assert_eq!(
+            primed("ask roadmap to list the risks?"),
+            pair("b1", "list the risks?")
+        );
+        assert_eq!(
+            primed("Orbiter, ask my roadmap bot what is next"),
+            pair("b1", "what is next")
+        );
+        assert_eq!(primed("ask GTM about pricing"), pair("b2", "pricing"));
+        assert_eq!(
+            primed("ask my Apollo project to delete it then send"),
+            pair("a1", "delete it then send")
+        );
+        assert_eq!(opened("ask roadmap"), "b1");
+        assert_eq!(
+            say("ask Claude to write a haiku"),
+            Outcome::NewChat {
+                provider: Some("claude".into()),
+                prompt: "write a haiku".into()
+            }
+        );
+        match say("ask robot camera to zoom") {
+            Outcome::Search { hits, prompt, .. } => {
+                assert_eq!(hits.len(), 2);
+                assert_eq!(prompt, "zoom");
+            }
+            other => panic!("a tie was not listed: {other:?}"),
         }
     }
 
     #[test]
     fn zero_hits_says_so() {
-        let index = sample();
-        match resolve("find warp drive", &index) {
-            Outcome::ZeroHits {
-                query,
-                provider,
-                message,
-            } => {
-                assert_eq!(query, "warp drive");
-                assert_eq!(provider, None);
-                assert_eq!(message, "No saved chats match 'warp drive'.");
+        for (utterance, expected) in [
+            ("find warp drive", "No saved chats match 'warp drive'."),
+            ("open warp drive", "No saved chats match 'warp drive'."),
+            (
+                "search warp drive in claude",
+                "No saved chats in claude match 'warp drive'.",
+            ),
+        ] {
+            match say(utterance) {
+                Outcome::ZeroHits { message, .. } => assert_eq!(message, expected),
+                other => panic!("zero hits was silent: {other:?}"),
             }
-            other => panic!("zero hits was silent: {other:?}"),
-        }
-        match resolve("search warp drive in claude", &index) {
-            Outcome::ZeroHits {
-                provider, message, ..
-            } => {
-                assert_eq!(provider.as_deref(), Some("claude"));
-                assert_eq!(message, "No saved chats in claude match 'warp drive'.");
-            }
-            other => panic!("scoped zero hits was silent: {other:?}"),
-        }
-        match resolve("open warp drive", &index) {
-            Outcome::ZeroHits { message, .. } => {
-                assert_eq!(message, "No saved chats match 'warp drive'.");
-            }
-            other => panic!("open with no hits invented a thread: {other:?}"),
         }
     }
 
@@ -588,182 +1605,104 @@ mod tests {
     fn no_arbitrary_url_is_invented() {
         let index = sample();
         let spoken = "https://evil.example/phish";
-        match resolve(&format!("open {spoken}"), &index) {
+        match resolve(&format!("open {spoken}"), &host(&index)) {
             Outcome::ZeroHits { query, .. } => assert_eq!(query, spoken),
-            Outcome::Open { hit } => panic!("opened an invented url {}", hit.url),
             other => panic!("unexpected {other:?}"),
         }
-        match resolve("open robot camera", &index) {
-            Outcome::Open { hit } => {
-                assert_eq!(hit.url, "https://claude.ai/chat/c1");
-                assert_ne!(hit.url, "robot camera");
-                assert!(!hit.url.contains("evil"));
-            }
-            other => panic!("open lost the index url: {other:?}"),
-        }
-        match resolve("open no link project", &index) {
-            Outcome::MissingUrl { hit, message } => {
-                assert_eq!(hit.id, "n1");
-                assert!(hit.url.is_empty());
-                assert_eq!(message, "'No link project' has no saved link.");
-            }
-            Outcome::Open { hit } => panic!("invented a url for a hit with none: {}", hit.url),
-            other => panic!("unexpected {other:?}"),
-        }
+        assert_eq!(*index.url_lookups.lock().unwrap(), [spoken]);
         assert!(
-            index.url_lookups.borrow().iter().any(|url| url == spoken),
-            "open of a spoken url must look up the saved link, not treat the utterance as one"
-        );
-        assert!(
-            index.queries.borrow().iter().all(|q| q.text != spoken),
+            index
+                .queries
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|q| q.text != spoken),
             "open of a url must not fall through to substring search"
         );
     }
 
     #[test]
-    fn open_of_a_url_requires_an_exact_saved_link() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
-            .unwrap();
-        store::save_window(
-            &conn,
-            &json!({
-                "items": [
-                    {"id":"a","type":"chat","title":"Notes","provider":"claude","url":"https://claude.ai/chat/a","note":"see https://claude.ai/chat/b","pinned":true,"updated":9},
-                    {"id":"b","type":"chat","title":"Exact","provider":"claude","url":"https://claude.ai/chat/b","note":"","pinned":false,"updated":1}
-                ]
-            }),
-            &[],
-        )
-        .unwrap();
-        let index = CurrentIndex { conn: &conn };
-
-        match resolve("open https://claude.ai/chat/b", &index) {
-            Outcome::Open { hit } => {
-                assert_eq!(hit.id, "b");
-                assert_eq!(hit.url, "https://claude.ai/chat/b");
-            }
-            other => panic!("exact saved link lost to a note match: {other:?}"),
-        }
-        match resolve("open https://claude.ai/chat/missing", &index) {
-            Outcome::ZeroHits { query, .. } => {
-                assert_eq!(query, "https://claude.ai/chat/missing");
-            }
-            Outcome::Open { hit } => panic!("opened {} for a url no item saved", hit.url),
-            other => panic!("unexpected {other:?}"),
-        }
-
-        store::save_window(
-            &conn,
-            &json!({
-                "items": [
-                    {"id":"a","type":"chat","title":"Notes","provider":"claude","url":"https://claude.ai/chat/a","note":"see https://claude.ai/chat/b","pinned":true,"updated":9}
-                ]
-            }),
-            &["b".into()],
-        )
-        .unwrap();
-        match resolve("open https://claude.ai/chat/b", &index) {
-            Outcome::ZeroHits { .. } => {}
-            Outcome::Open { hit } => {
-                panic!("note mention opened {} instead of zero hits", hit.id)
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    #[test]
-    fn unmatched_speech_stays_unresolved_and_empty_phrases_say_so() {
+    fn empty_phrases_and_unmatched_speech_run_nothing() {
         let index = sample();
+        let host = host(&index);
         assert_eq!(
-            resolve("please show me the robot", &index),
+            resolve("please show me the robot.", &host),
             Outcome::Unresolved {
                 utterance: "please show me the robot".into()
             }
         );
         assert_eq!(
-            resolve("search robot camera", &index),
-            Outcome::Unresolved {
-                utterance: "search robot camera".into()
+            resolve("find", &host),
+            Outcome::EmptyQuery {
+                message: "Say find and then what to look for.".into()
             }
         );
-        match resolve("find", &index) {
-            Outcome::EmptyQuery { message } => {
-                assert_eq!(message, "Say find and then what to look for.");
+        assert_eq!(
+            resolve("new chat in yahoo", &host),
+            Outcome::UnknownProvider {
+                spoken: "yahoo".into(),
+                message: "'yahoo' is not a known service.".into()
             }
-            other => panic!("empty find searched anyway: {other:?}"),
-        }
-        match resolve("search lens in yahoo", &index) {
-            Outcome::UnknownProvider { spoken, message } => {
-                assert_eq!(spoken, "yahoo");
-                assert_eq!(message, "'yahoo' is not a known service.");
-            }
-            other => panic!("unknown provider was accepted: {other:?}"),
-        }
-        assert!(index.queries.borrow().is_empty());
+        );
+        assert!(index.queries.lock().unwrap().is_empty());
     }
 
-    #[test]
-    fn current_index_adapter_reads_saved_items_and_keeps_their_urls() {
+    fn saved(items: Value) -> Host {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
             .unwrap();
-        store::save_window(
-            &conn,
-            &json!({
-                "items": [
-                    {"id":"a","type":"chat","title":"Robot arm","provider":"claude","url":"https://claude.ai/chat/a","note":"firmware","pinned":false,"updated":2},
-                    {"id":"b","type":"chat","title":"Robot arm","provider":"chatgpt","url":"https://chatgpt.com/c/b","note":"","pinned":false,"updated":1}
-                ]
-            }),
-            &[],
-        )
-        .unwrap();
-        let index = CurrentIndex { conn: &conn };
-
-        match resolve("find robot firmware", &index) {
-            Outcome::Search { hits, .. } => {
-                assert_eq!(hits.len(), 1);
-                assert_eq!(hits[0].id, "a");
-                assert_eq!(hits[0].url, "https://claude.ai/chat/a");
-            }
-            other => panic!("adapter find failed: {other:?}"),
-        }
-        match resolve("search robot arm in chatgpt", &index) {
-            Outcome::Search { hits, provider, .. } => {
-                assert_eq!(provider.as_deref(), Some("chatgpt"));
-                assert_eq!(hits.len(), 1);
-                assert_eq!(hits[0].url, "https://chatgpt.com/c/b");
-            }
-            other => panic!("adapter scoped search failed: {other:?}"),
-        }
-        match resolve("open robot firmware", &index) {
-            Outcome::Open { hit } => {
-                assert_eq!(hit.id, "a");
-                assert_eq!(hit.url, "https://claude.ai/chat/a");
-            }
-            other => panic!("adapter open failed: {other:?}"),
-        }
-        match resolve("find missing thread", &index) {
-            Outcome::ZeroHits { message, .. } => {
-                assert_eq!(message, "No saved chats match 'missing thread'.");
-            }
-            other => panic!("adapter zero hits failed: {other:?}"),
+        store::save_window(&conn, &json!({ "items": items }), &[]).unwrap();
+        Host {
+            memory: Some(Arc::new(SavedIndex::new(conn))),
+            drive: false,
         }
     }
 
     #[test]
-    fn parse_keeps_query_text_that_contains_in() {
-        match parse("search notes in progress in claude") {
-            Parse::Intent(Intent::SearchIn { query, provider }) => {
-                assert_eq!(query, "notes in progress");
-                assert_eq!(provider, "claude");
+    fn open_of_a_url_requires_an_exact_saved_link() {
+        let host = saved(json!([
+            {"id":"a","type":"chat","title":"Notes","provider":"claude","url":"https://claude.ai/chat/a","note":"see https://claude.ai/chat/c","pinned":true,"updated":9},
+            {"id":"b","type":"chat","title":"Exact","provider":"claude","url":"https://claude.ai/chat/b","note":"","pinned":false,"updated":1}
+        ]));
+        match resolve("open https://claude.ai/chat/b", &host) {
+            Outcome::Open { hit } => assert_eq!(hit.id, "b"),
+            other => panic!("exact saved link lost: {other:?}"),
+        }
+        match resolve("open https://claude.ai/chat/c", &host) {
+            Outcome::ZeroHits { query, .. } => assert_eq!(query, "https://claude.ai/chat/c"),
+            other => panic!("a note mention opened something: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_saved_index_keeps_kinds_links_and_notes() {
+        let host = saved(json!([
+            {"id":"a","type":"chat","title":"Robot arm","provider":"claude","url":"https://claude.ai/chat/a","note":"firmware","pinned":false,"updated":4},
+            {"id":"b","type":"chat","title":"Robot arm","provider":"chatgpt","url":"https://chatgpt.com/c/b","note":"","pinned":false,"updated":3},
+            {"id":"p","type":"project","title":".projects","provider":"chatgpt","url":"https://chatgpt.com/g/g-p-p/project","note":"","pinned":false,"updated":2},
+            {"id":"q","type":"project","title":"Robot Planner GPT","provider":"chatgpt","url":"https://chatgpt.com/g/g-q","note":"","pinned":false,"updated":1,"tags":["bot"]}
+        ]));
+        let ids = |utterance: &str| match resolve(utterance, &host) {
+            Outcome::Search { hits, .. } => hits.into_iter().map(|hit| hit.id).collect::<Vec<_>>(),
+            Outcome::Open { hit } | Outcome::Prime { hit, .. } => vec![hit.id],
+            other => panic!("{utterance}: {other:?}"),
+        };
+        assert_eq!(ids("find robot firmware"), ["a"]);
+        assert_eq!(ids("open robot firmware"), ["a"]);
+        assert_eq!(ids("search robot arm in chatgpt"), ["b"]);
+        assert_eq!(ids("open dot projects in ChatGPT."), ["p"]);
+        assert_eq!(ids("find bot robot"), ["q"]);
+        assert_eq!(ids("ask robot planner to plan"), ["q"]);
+        assert_eq!(ids("find projects in chatgpt"), ["p"]);
+        match resolve("find missing thread", &host) {
+            Outcome::ZeroHits { message, .. } => {
+                assert_eq!(message, "No saved chats match 'missing thread'.");
             }
-            other => panic!("last 'in <provider>' was not used: {other:?}"),
+            other => panic!("{other:?}"),
         }
-        match parse("FIND lens") {
-            Parse::Intent(Intent::Find { query }) => assert_eq!(query, "lens"),
-            other => panic!("case was not ignored: {other:?}"),
-        }
+        assert!(matches!(
+            resolve("find anything", &saved(json!([]))),
+            Outcome::NoSavedChats { .. }
+        ));
     }
 }

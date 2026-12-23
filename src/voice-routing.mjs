@@ -1,11 +1,217 @@
-const outsideAction = /^(?:drive|do it in|open|launch|export|send|click|delete|pay|type|switch to|download|upload|scroll|paste|copy|save|print)\b/i;
-const browserOpen = /^open (?:.*\b(?:in|using|with) )?(?:google )?(?:chrome|safari|firefox|edge|browser)\b/i;
+// The window's mirror of the voice grammar in src-tauri/src/voice/intent.rs. Rust owns the rules.
+// Both run tests/fixtures/voice-grammar.json, so change that file first, then both sides.
+// Nothing here looks at saved items: whether there is a clear winner is the index's to say.
 
-// "Open project Apollo" and "open my Apollo project" use the same local scope.
-function savedSearch(text) {
-  const title = text.replace(/^open(?: my)?(?: saved)?\b\s*/i, '');
-  const trailing = /^(.+) (chat|project|bot)$/i.exec(title);
-  return 'find ' + (trailing ? trailing[2] + ' ' + trailing[1] : title);
+export const NO_SAVED_CHATS = 'No saved chats yet. Import some?';
+export const SCREEN_CONTROL_OFF = 'Screen control is off. Open Drive to use it.';
+
+const PROVIDERS = {
+  claude: 'claude', claud: 'claude', 'claude code': 'claude-code',
+  chatgpt: 'chatgpt', 'chat gpt': 'chatgpt', 'chat g p t': 'chatgpt', gpt: 'chatgpt',
+  grok: 'grok', groq: 'grok', grokbot: 'grok', 'grok bot': 'grok',
+  gemini: 'gemini', 'google gemini': 'gemini',
+  copilot: 'copilot', 'co pilot': 'copilot', 'microsoft copilot': 'copilot',
+  codex: 'codex',
+};
+const PROVIDER_WORDS = 4;
+const BROWSERS = ['chrome', 'safari', 'firefox', 'edge', 'browser'];
+const SCREEN_VERBS = ['switch to', 'launch', 'export', 'send', 'click', 'delete', 'pay', 'type', 'download',
+  'upload', 'scroll', 'press', 'paste', 'copy', 'save', 'print'];
+const SCOPES = { chat: 'chat', chats: 'chat', project: 'project', projects: 'project', bot: 'bot', bots: 'bot' };
+
+const SEPARATOR = /[\s!-/:-@[-`{-~—–…]/;
+const tidy = text => text.replace(/[\s.?!,;:…]+$/, '').trimStart();
+const collapse = text => text.trim().split(/\s+/).join(' ');
+const plain = text => collapse(text.replace(/[^\p{L}\p{N}]/gu, ' ').toLowerCase());
+const bare = word => tidy(word ?? '').toLowerCase();
+const toWords = text => text.split(/\s+/).filter(Boolean);
+const providerId = spoken => {
+  const key = plain(spoken);
+  return Object.hasOwn(PROVIDERS, key) ? PROVIDERS[key] : null;
+};
+const scopeOf = word => (Object.hasOwn(SCOPES, word) ? SCOPES[word] : null);
+
+/** `word` at the start of `text`, and what follows. A period that belongs to the next word stays. */
+function stripWord(text, word) {
+  if (text === null || text.slice(0, word.length).toLowerCase() !== word) return null;
+  let rest = text.slice(word.length);
+  if (rest && (!SEPARATOR.test(rest[0]) || /['\-_/]/.test(rest[0]))) return null;
+  let spaced = false;
+  while (rest && SEPARATOR.test(rest[0])) {
+    if (rest[0] === '.' && spaced && /^\s*[\p{L}\p{N}]/u.test(rest.slice(1))) break;
+    spaced ||= /\s/.test(rest[0]);
+    rest = rest.slice(1);
+  }
+  return rest;
+}
+const stripPhrase = (text, phrase) => phrase.split(' ').reduce(stripWord, text);
+
+/** What follows "Orbiter", or one of the forms recognition makes of it. Null when unaddressed. */
+function address(text) {
+  const spoken = text.trim();
+  const named = stripWord(spoken, 'hey') ?? spoken;
+  for (const name of ['orbiter', 'orbital', 'orbit', 'or bit']) {
+    const command = stripPhrase(named, name);
+    if (command !== null) return command;
+  }
+  return null;
+}
+
+function joinDot(words) {
+  if (words.length > 1 && (words[0].toLowerCase() === 'dot' || words[0] === '.')) {
+    words.splice(0, 2, '.' + words[1]);
+  }
+}
+
+function takeProviderSuffix(words) {
+  for (let n = PROVIDER_WORDS; n > 0; n--) {
+    const at = words.length - n - 1;
+    const id = at >= 0 && bare(words[at]) === 'in' ? providerId(words.slice(at + 1).join(' ')) : null;
+    if (id) {
+      words.length = at;
+      return id;
+    }
+  }
+  return null;
+}
+
+function providerPrefix(words) {
+  for (let n = Math.min(PROVIDER_WORDS, words.length); n > 0; n--) {
+    const id = providerId(words.slice(0, n).join(' '));
+    if (id) return { id, n };
+  }
+  return null;
+}
+
+function subject(text) {
+  const words = toWords(tidy(text));
+  let provider = takeProviderSuffix(words);
+  for (const determiners of [['my', 'the'], ['saved']]) {
+    if (words.length > 1 && determiners.includes(bare(words[0]))) words.shift();
+  }
+  joinDot(words);
+  let scope = 'all';
+  const leading = scopeOf(bare(words[0]));
+  const last = bare(words.at(-1));
+  if (leading) {
+    scope = leading;
+    words.shift();
+    if (words.length > 1 && ['on', 'for', 'about'].includes(bare(words[0]))) words.shift();
+    joinDot(words);
+  } else if (words.length > 1 && scopeOf(last) === last) {
+    scope = last;
+    words.pop();
+  }
+  if (!provider) {
+    const skip = words.length > 1 && bare(words[0]) === 'on' ? 1 : 0;
+    const found = providerPrefix(words.slice(skip));
+    const next = found && words[skip + found.n];
+    if (found && (next === undefined || bare(next) === 'on')) {
+      provider = found.id;
+      words.splice(0, skip + found.n + 1);
+      joinDot(words);
+    }
+  }
+  return { name: tidy(words.join(' ')), provider, scope };
+}
+
+/** Drops what only separates a prompt from the words before it. "-5 degrees" and ".NET" keep theirs. */
+const skipDelimiters = text => text.replace(/^(?:[\s,;:?!…]|\.(?![\p{L}\p{N}])|[—–](?![0-9])|-+(?=\s|$))+/u, '');
+
+function promptText(words) {
+  const text = skipDelimiters(words.join(' '));
+  const joiner = ['to', 'about', 'saying'].find(word => stripWord(text, word) !== null);
+  return joiner ? skipDelimiters(text.slice(joiner.length)) : text;
+}
+
+function parseNewChat(said) {
+  const words = toWords(said);
+  const is = (at, options) => options.includes(bare(words[at]));
+  const verb = is(0, ['start', 'begin', 'create', 'make', 'open']);
+  let at = verb ? 1 : 0;
+  const article = is(at, ['a']);
+  if ((article && !verb) || (is(0, ['open']) && !article)) return null;
+  if (article) at++;
+  if (is(at, ['new'])) at++;
+  else if (!is(0, ['start', 'begin'])) return null;
+  let provider = null;
+  const named = providerPrefix(words.slice(at));
+  if (named && is(at + named.n, ['chat', 'conversation'])) {
+    provider = named.id;
+    at += named.n;
+  }
+  if (!is(at, ['chat', 'conversation'])) return null;
+  const rest = words.slice(at + 1);
+  if (!provider) {
+    if (['in', 'on', 'with', 'using'].includes(bare(rest[0]))) {
+      const found = providerPrefix(rest.slice(1));
+      if (found) {
+        provider = found.id;
+        rest.splice(0, found.n + 1);
+      } else if (bare(rest[0]) !== 'on') {
+        return { intent: 'unknown_provider', spoken: tidy(rest.slice(1).join(' ')) };
+      } else {
+        rest.shift();
+      }
+    }
+    provider ??= takeProviderSuffix(rest);
+  }
+  return { intent: 'new_chat', provider, prompt: promptText(rest) };
+}
+
+const isScreenCommand = text => SCREEN_VERBS.some(verb => stripPhrase(text, verb) !== null);
+
+// "then" inside a title is literal. Only "then" and a verb make a second step.
+const hasSecondStep = text => [...text.matchAll(/ /g)].some(({ index }) => {
+  const step = stripWord(text.slice(index + 1), 'then');
+  return step !== null && (isScreenCommand(step)
+    || ['open', 'find', 'search', 'drive', 'do it in'].some(verb => stripPhrase(step, verb) !== null));
+});
+
+function opensBrowser(target) {
+  const before = plain(target).split(' ');
+  const browser = before.pop();
+  if (!BROWSERS.includes(browser)) return false;
+  if (browser === 'chrome' && before.at(-1) === 'google') before.pop();
+  else if (['my', 'the', 'a'].includes(before.at(-1))) before.pop();
+  return !before.length || ['in', 'using', 'with'].includes(before.at(-1));
+}
+
+/**
+ * The same command `voice/intent.rs` parses, in the same shape.
+ * @returns {{intent: string, query?: string, target?: string, request?: string, provider?: string | null,
+ *   scope?: string, prompt?: string, verb?: string, spoken?: string}}
+ */
+export function parseCommand(utterance) {
+  const addressed = address(utterance);
+  const said = collapse(addressed ?? utterance);
+  const heard = stripWord(said, 'please') ?? said;
+  const text = tidy(heard);
+  if (!text) return { intent: 'unresolved' };
+  if (stripWord(text, 'guide') !== null) return { intent: 'guide' };
+  if (stripWord(text, 'drive') !== null || stripPhrase(text, 'do it in') !== null) return { intent: 'drive' };
+  const started = parseNewChat(heard);
+  if (started) return started;
+  const request = stripWord(heard, 'ask');
+  if (request !== null) return tidy(request) ? { intent: 'ask', request } : { intent: 'empty', verb: 'ask' };
+  if (isScreenCommand(text) || hasSecondStep(text)) return { intent: 'screen' };
+  const opened = stripWord(text, 'open');
+  if (opened !== null) {
+    if (opensBrowser(opened)) return { intent: 'drive' };
+    const { name, provider, scope } = subject(opened);
+    return name || provider ? { intent: 'open', target: name, provider, scope } : { intent: 'empty', verb: 'open' };
+  }
+  for (const verb of ['find', 'search']) {
+    const rest = stripWord(text, verb);
+    if (rest === null) continue;
+    const { name, provider, scope } = subject(stripWord(rest, 'for') ?? rest);
+    return name || provider ? { intent: 'find', query: name, provider, scope } : { intent: 'empty', verb };
+  }
+  if (addressed === null) return { intent: 'unresolved' };
+  const words = toWords(text);
+  const provider = takeProviderSuffix(words);
+  joinDot(words);
+  return { intent: 'find', query: tidy(words.join(' ')), provider, scope: 'all' };
 }
 
 // Resolve the destination before adding the search title to the transcript.
@@ -19,42 +225,49 @@ export function drawerRequest(command, { query, filter, preferred }) {
   return { browser, provider, text };
 }
 
-// The host has already matched the wake word and checked consent.
-// Keep this decision independent of result count and model availability.
 /**
- * @returns {{kind:'idle'|'guide'|'drive'|'clarify'} |
- *   {kind:'local', scope:'chat'|'project'|'bot', query:string, provider:string}}
+ * What the window does with a command. Consent is already checked, and only speech addressed to
+ * Orbiter arrives here, so text that matches nothing is a search of the workspace.
+ * `run` goes back to Rust, which has the index and knows whether there is a clear winner.
+ * `drive` is whether the Drive panel is open. Without it nothing may act on the screen.
+ * @returns {{kind:'idle'|'guide'|'drive'|'clarify'|'run'} | {kind:'blocked', message:string} |
+ *   {kind:'local', scope:'all'|'chat'|'project'|'bot', query:string, provider:string}}
  */
-export function routeCommand(command, clarified = false) {
-  const text = command.trim().replace(/\s+/g, ' ').replace(/^please /i, '');
-  if (!text) return { kind: 'idle' };
-  if (/^guide( me)?\b/i.test(text)) return { kind: 'guide' };
-  if (browserOpen.test(text)) return { kind: 'drive' };
-  let search = text;
-  if (/^open\b/i.test(text)) search = savedSearch(text);
-  else if (clarified && /^(chats?|projects?|bots?)\b/i.test(text)) search = 'find ' + text;
-
-  // A conjunction inside a search title is literal. Require an explicit "then"
-  // followed by an action before leaving the local index.
-  const sequence = /^(find|search)\b/i.test(search) ? /\bthen\s+/i : /\b(?:then|and)\s+/i;
-  const steps = search.split(sequence).slice(1);
-  if (outsideAction.test(search) || steps.some(step => outsideAction.test(step) || /^(find|search)\b/i.test(step))) {
-    return { kind: 'drive' };
+export function routeCommand(command, clarified = false, drive = false) {
+  const text = (address(command) ?? command).trim();
+  // "Which chat, project or bot?" is answered with a kind and a name, and no verb.
+  const answer = clarified && /^(?:chat|project|bot)s?\b/i.test(text);
+  const parsed = parseCommand('Orbiter ' + (answer ? 'find ' : '') + text);
+  switch (parsed.intent) {
+    case 'unresolved': return { kind: 'idle' };
+    case 'guide': return { kind: 'guide' };
+    case 'drive': return { kind: 'drive' };
+    case 'screen': return drive ? { kind: 'drive' } : { kind: 'blocked', message: SCREEN_CONTROL_OFF };
+    case 'empty': return { kind: clarified ? 'guide' : 'clarify' };
+    case 'find': return {
+      kind: 'local',
+      scope: /** @type {'all'|'chat'|'project'|'bot'} */ (parsed.scope),
+      query: parsed.query ?? '',
+      provider: parsed.provider ?? 'all',
+    };
+    default: return { kind: 'run' };
   }
-  const match = /^(?:find|search)(?: for)?(?: (chats?|projects?|bots?))?(?: (?:on |for )?(.+))?$/i.exec(search);
-  if (!match) return { kind: 'local', scope: 'bot', query: text, provider: 'all' };
-  let query = match[2] || '';
-  const suffix = / in (claude|grok(?:bot)?|chatgpt|gemini|copilot)$/i.exec(query);
-  const provider = suffix || /^(claude|grok(?:bot)?|chatgpt|gemini|copilot)(?: on |$)/i.exec(query);
-  if (suffix) query = query.slice(0, suffix.index);
-  else if (provider) query = query.slice(provider[0].length);
-  if (!query && !provider) return { kind: clarified ? 'guide' : 'clarify' };
-  return {
-    kind: 'local',
-    scope: /^project/i.test(match[1]) ? 'project' : /^bot/i.test(match[1]) ? 'bot' : 'chat',
-    provider: provider ? provider[1].toLowerCase().replace('grokbot', 'grok') : 'all',
-    query,
-  };
+}
+
+/**
+ * Searches to try in order, as in `voice/intent.rs`: "dot matrix" may be the title rather than
+ * ".matrix", and "project" may be a word in it rather than its kind.
+ * @template {string} S
+ * @param {string} query
+ * @param {S} scope
+ * @returns {{query: string, scope: S | 'all'}[]}
+ */
+export function findSpellings(query, scope) {
+  /** @type {{query: string, scope: S | 'all'}[]} */
+  const tries = [{ query, scope }];
+  if (query.startsWith('.')) tries.push({ query: 'dot ' + query.slice(1), scope });
+  if (scope !== 'all' && query) tries.push({ query: query + ' ' + scope, scope: 'all' });
+  return tries;
 }
 
 export function voiceFrame(size, extra, available) {
