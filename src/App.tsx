@@ -29,7 +29,7 @@ import { loadData, saveData, openDestination, emptyData, sanitizeData, watchWork
 import Preferences from './Preferences';
 import { consentOf, useVoice, VoiceRig } from './VoiceChrome';
 import { watchVoiceWorkspace } from './settings/voice-preview';
-import { APP_CHECK_MS, APP_VERSION, UPDATE_INTERVAL_MS, UpdateFeedError, UpdateTimeoutError, explicitUpdateFailure, extensionOffer, fetchUpdateManifest, isUpdateTimeout, releaseChannel, timeoutMessage, updateEndpoint, updateFailure, withTimeout } from './updates.mjs';
+import { APP_CHECK_MS, APP_VERSION, UPDATE_INTERVAL_MS, UpdateFeedError, UpdateTimeoutError, explicitUpdateFailure, extensionOffer, fetchUpdateManifest, isMissingUpdaterPlatform, isUpdateTimeout, releaseChannel, timeoutMessage, updateEndpoint, updateFailure, withTimeout } from './updates.mjs';
 import type { Item } from './types';
 
 // Loaded only when the robot is on, so Three.js is never fetched or parsed when it is off.
@@ -754,7 +754,9 @@ export default function App() {
         }
         setCheckedAt(Date.now());
       }catch(error){
-        report(error);
+        if(channel==='dev'&&isMissingUpdaterPlatform(error)){
+          setAvailableUpdate('');setUpdateOffer('');setCheckedAt(Date.now());
+        }else report(error);
       }
     }finally{setChecking(false);}
   };
@@ -783,7 +785,13 @@ export default function App() {
       const {Update}=await import('@tauri-apps/plugin-updater');
       const {relaunch}=await import('@tauri-apps/plugin-process');
       const channel=releaseChannel(dataRef.current.settings.updateChannel,version);
-      const metadata=await withTimeout(()=>invoke<{rid:number;currentVersion:string;version:string;date?:string;body?:string;rawJson:Record<string,unknown>}|null>('check_channel_update',{channel,timeoutMs:APP_CHECK_MS}),APP_CHECK_MS);
+      let metadata=null;
+      try{
+        metadata=await withTimeout(()=>invoke<{rid:number;currentVersion:string;version:string;date?:string;body?:string;rawJson:Record<string,unknown>}|null>('check_channel_update',{channel,timeoutMs:APP_CHECK_MS}),APP_CHECK_MS);
+      }catch(error){
+        if(channel==='dev'&&isMissingUpdaterPlatform(error)){setUpdateOffer('');return;}
+        throw error;
+      }
       if(!metadata){setUpdateOffer('');return;}
       const update=new Update(metadata);
       await update.downloadAndInstall();

@@ -32,12 +32,14 @@ import {
   updateFailure,
   validateUpdateManifest,
   withTimeout,
+  isMissingUpdaterPlatform,
 } from '../src/updates.mjs';
 import { DEV_FEED_TAG, DEV_RELEASE_TAG, publishDevUpdaterFeed, readDevFeedVersion } from '../scripts/publish-dev-updater-feed.mjs';
 import { publishedDevVersion } from '../scripts/stamp-release-version.mjs';
 import { devReleaseAction } from '../scripts/dev-release-gate.mjs';
 import { stagedDevAssetName } from '../scripts/stage-dev-release-assets.mjs';
-import { pruneDevAssetAction } from '../scripts/prune-dev-release-assets.mjs';
+import { newestAppleSiliconVersion, pruneDevAssetAction, pruneDevReleaseAssets } from '../scripts/prune-dev-release-assets.mjs';
+import { macBundleCheck, macFragmentCheck } from '../scripts/dev-macos-artifacts.mjs';
 import { UpdateSignatureError, signedVersion, verifyUpdateManifest } from '../scripts/verify-update-signatures.mjs';
 import { assembleFromDirectory, readFragments } from '../scripts/assemble-update-manifest.mjs';
 import { publishUpdaterFeed, UPDATER_TITLE } from '../scripts/publish-updater-feed.mjs';
@@ -573,6 +575,13 @@ test('a bad signature or a malformed manifest is shown word for word; a missed c
   assert.match(updateFailure(feed), /HTTP 404/);
   assert.match(explicitUpdateFailure(feed), new RegExp(FEED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(explicitUpdateFailure(feed), /Check now to try again/);
+  assert.equal(isMissingUpdaterPlatform('the platform `darwin-aarch64` was not found in the response `platforms` object'), true);
+  assert.equal(isMissingUpdaterPlatform('None of the fallback platforms `["darwin-aarch64"]` were found in the response `platforms` object'), true);
+  assert.equal(isMissingUpdaterPlatform('missing field `platforms` at line 1 column 42'), false);
+  assert.equal(isMissingUpdaterPlatform('error decoding response body for url (https://github.com/Anant/tekt.orbiter/releases/download/updater-dev/latest.json)'), false);
+  assert.equal(updateFailure('the platform `darwin-aarch64` was not found in the response `platforms` object'), 'the platform `darwin-aarch64` was not found in the response `platforms` object');
+  const appCheck = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(appCheck, /channel==='dev'&&isMissingUpdaterPlatform\(error\)/);
   assert.equal(updateFailure('Could not fetch a valid release JSON from the remote'), 'Could not fetch a valid release JSON from the remote');
   assert.equal(updateFailure('operation timed out'), '', 'the timer classifier stays quiet; Check now says it');
   assert.match(explicitUpdateFailure('operation timed out'), /within 15 seconds/);
@@ -1106,10 +1115,14 @@ test('the dev updater feed never writes the stable updater release or Latest', (
   assert.match(workflow, /updater-dev\/latest\.json/);
   assert.match(workflow, /needs\.prepare\.outputs\.proceed == 'true'/);
   assert.match(workflow, /publish-macos:/);
-  assert.match(workflow, /continue-on-error: true/);
+  assert.doesNotMatch(workflow, /publish-macos:[\s\S]*?continue-on-error: true[\s\S]*?assets:/);
+  assert.match(workflow, /dmg_uploaded:/);
+  assert.match(workflow, /fragment_uploaded:/);
+  assert.match(workflow, /dev-macos-artifacts\.mjs bundle/);
+  assert.match(workflow, /dev-macos-artifacts\.mjs fragment/);
   assert.match(workflow, /needs: \[prepare, publish, publish-macos\]/);
   assert.match(workflow, /always\(\) && !cancelled\(\) && needs\.prepare\.outputs\.proceed == 'true' && needs\.publish\.result == 'success'/);
-  assert.match(workflow, /macOS Apple Silicon was omitted from this Dev prerelease/);
+  assert.match(workflow, /macOS Apple Silicon was omitted from this Dev prerelease|without recording a DMG upload/);
   assert.doesNotMatch(workflow, /matrix:[\s\S]*macOS Apple Silicon[\s\S]*runs-on: \$\{\{ matrix\.os \}\}/);
   const pruneAt = workflow.indexOf('prune-dev-release-assets.mjs');
   const publishAt = workflow.indexOf('publish-dev-updater-feed.mjs');
@@ -1285,4 +1298,50 @@ test('superseded dev assets stay until they are older than the previous publishe
   assert.equal(pruneDevAssetAction('Orbiter_0.3.0-dev.10_x64-setup.exe', { current: '0.3.0-dev.12', previous: '0.3.0-dev.11' }), 'delete');
   assert.equal(pruneDevAssetAction('Orbiter_aarch64.app.tar.gz', { current: '0.3.0-dev.12', previous: '0.3.0-dev.11' }), 'keep');
   assert.equal(pruneDevAssetAction('Orbiter_0.3.0-dev.12_aarch64.app.tar.gz', { current: '0.3.0-dev.12', previous: '0.3.0-dev.11' }), 'keep');
+});
+
+test('two partial Dev releases keep the last Apple Silicon installer set', () => {
+  const assets = [
+    'Orbiter_0.3.0-dev.12_aarch64.dmg',
+    'Orbiter_0.3.0-dev.12_aarch64.app.tar.gz',
+    'Orbiter_0.3.0-dev.12_aarch64.app.tar.gz.sig',
+    'Orbiter_0.3.0-dev.12_amd64.AppImage',
+    'Orbiter_0.3.0-dev.13_amd64.AppImage',
+    'Orbiter_0.3.0-dev.13_x64-setup.exe',
+    'Orbiter_0.3.0-dev.14_amd64.AppImage',
+    'Orbiter_0.3.0-dev.14_x64-setup.exe',
+  ];
+  assert.equal(newestAppleSiliconVersion(assets), '0.3.0-dev.12');
+  const newestMac = newestAppleSiliconVersion(assets);
+  assert.equal(pruneDevAssetAction('Orbiter_0.3.0-dev.12_aarch64.dmg', { current: '0.3.0-dev.14', previous: '0.3.0-dev.13', newestMac }), 'keep');
+  assert.equal(pruneDevAssetAction('Orbiter_0.3.0-dev.12_aarch64.app.tar.gz', { current: '0.3.0-dev.14', previous: '0.3.0-dev.13', newestMac }), 'keep');
+  assert.equal(pruneDevAssetAction('Orbiter_0.3.0-dev.12_aarch64.app.tar.gz.sig', { current: '0.3.0-dev.14', previous: '0.3.0-dev.13', newestMac }), 'keep');
+  assert.equal(pruneDevAssetAction('Orbiter_0.3.0-dev.12_amd64.AppImage', { current: '0.3.0-dev.14', previous: '0.3.0-dev.13', newestMac }), 'delete');
+  const deleted = [];
+  pruneDevReleaseAssets({
+    current: '0.3.0-dev.14',
+    previous: '0.3.0-dev.13',
+    assets,
+    gh(args) { deleted.push(args[3]); },
+  });
+  assert.deepEqual(deleted, ['Orbiter_0.3.0-dev.12_amd64.AppImage']);
+});
+
+test('a Mac failure before or after the DMG upload does not block a Dev stamp', () => {
+  assert.deepEqual(macBundleCheck({ uploaded: '', present: false }), {
+    ok: true,
+    include: false,
+    message: 'macOS Apple Silicon was omitted from this Dev prerelease. Linux x64 and Windows x64 still publish.',
+  });
+  assert.equal(macBundleCheck({ uploaded: 'true', present: false }).ok, false);
+  assert.equal(macBundleCheck({ uploaded: 'true', present: true }).include, true);
+  assert.equal(macFragmentCheck({ uploaded: '', present: false }).ok, true);
+  assert.equal(macFragmentCheck({ uploaded: 'true', present: false }).ok, false);
+  assert.equal(macFragmentCheck({ uploaded: '', present: true }).include, true);
+  const before = spawnSync(process.execPath, ['scripts/dev-macos-artifacts.mjs', 'bundle', '', 'no-such-bundles'], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    encoding: 'utf8',
+  });
+  assert.equal(before.status, 0, before.stderr);
+  assert.match(`${before.stdout}${before.stderr}`, /omitted from this Dev prerelease/);
 });

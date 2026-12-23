@@ -209,15 +209,17 @@ jobs:
           if-no-files-found: error
 
   # Hosted Apple Silicon capacity has cancelled this job with runner_id 0 while
-  # Linux and Windows had already uploaded. continue-on-error keeps that from
-  # failing the run after those installers publish. assets still waits, so a
-  # successful Mac build is included.
+  # Linux and Windows had already uploaded. Downstream jobs use always() and the
+  # upload flags below, not this job's result, so a failed or cancelled Mac build
+  # cannot skip publishing the platforms that did finish.
   publish-macos:
     needs: prepare
     if: needs.prepare.outputs.proceed == 'true'
     name: macOS Apple Silicon
     runs-on: macos-latest
-    continue-on-error: true
+    outputs:
+      dmg_uploaded: ${{ steps.mark_macos.outputs.dmg_uploaded }}
+      fragment_uploaded: ${{ steps.mark_macos.outputs.fragment_uploaded }}
     permissions:
       contents: write
       id-token: write
@@ -294,7 +296,8 @@ jobs:
         shell: bash
         run: node scripts/updater-fragment.mjs dev-latest updater-fragment.json
 
-      - uses: actions/upload-artifact@v4
+      - id: bundle_upload
+        uses: actions/upload-artifact@v4
         with:
           name: bundle-macOS Apple Silicon
           path: |
@@ -303,12 +306,20 @@ jobs:
             src-tauri/target/**/release/bundle/macos/*.app.tar.gz.sig
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - id: fragment_upload
         if: steps.updater_sign.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
         with:
           name: updater-macOS Apple Silicon
           path: updater-fragment.json
           if-no-files-found: error
+
+      - name: Record whether Mac artifacts uploaded
+        id: mark_macos
+        if: always()
+        run: |
+          echo "dmg_uploaded=${{ steps.bundle_upload.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
+          echo "fragment_uploaded=${{ steps.fragment_upload.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
 
   assets:
     name: Upload versioned assets beside the live ones
@@ -326,18 +337,12 @@ jobs:
           path: bundles
       - name: Note when Apple Silicon is omitted from this stamp
         run: |
-          if [ "${{ needs.publish-macos.result }}" = "success" ]; then
-            if [ -z "$(find bundles -name '*.dmg' -print -quit)" ]; then
-              echo "macOS Apple Silicon succeeded, but no DMG was downloaded." >&2
-              exit 1
-            fi
-            echo "macOS Apple Silicon artifacts are included in this stamp."
-          else
-            echo "::warning::macOS Apple Silicon was omitted from this Dev prerelease (publish-macos ${{ needs.publish-macos.result }}). Linux x64 and Windows x64 still publish."
+          node scripts/dev-macos-artifacts.mjs bundle "${{ needs.publish-macos.outputs.dmg_uploaded }}" bundles
+          if [ "${{ needs.publish-macos.outputs.dmg_uploaded }}" != "true" ]; then
             {
               echo "## macOS Apple Silicon omitted"
               echo
-              echo "The Apple Silicon job finished as \`${{ needs.publish-macos.result }}\`, often because GitHub had no hosted Mac runner."
+              echo "The Apple Silicon job finished as \`${{ needs.publish-macos.result }}\` without recording a DMG upload."
               echo "Linux x64, Windows x64, the Orbiter Link zip, and \`updater-dev/latest.json\` still publish for the platforms that built."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -425,17 +430,12 @@ jobs:
       - name: Note when Apple Silicon is omitted from the Dev feed
         if: steps.signed.outputs.ready == 'true'
         run: |
-          if [ "${{ needs.publish-macos.result }}" = "success" ]; then
-            if [ ! -f "updater-fragments/updater-macOS Apple Silicon/updater-fragment.json" ]; then
-              echo "macOS Apple Silicon succeeded, but its updater fragment was not downloaded." >&2
-              exit 1
-            fi
-          else
-            echo "::warning::macOS Apple Silicon was omitted from this Dev prerelease (publish-macos ${{ needs.publish-macos.result }}). Publishing latest.json for the platforms that signed."
+          node scripts/dev-macos-artifacts.mjs fragment "${{ needs.publish-macos.outputs.fragment_uploaded }}" "updater-fragments/updater-macOS Apple Silicon/updater-fragment.json"
+          if [ "${{ needs.publish-macos.outputs.fragment_uploaded }}" != "true" ]; then
             {
               echo "## macOS Apple Silicon omitted from the Dev feed"
               echo
-              echo "\`publish-macos\` finished as \`${{ needs.publish-macos.result }}\`. \`latest.json\` lists the platforms whose fragments were downloaded."
+              echo "\`publish-macos\` finished as \`${{ needs.publish-macos.result }}\` without recording a fragment upload. \`latest.json\` lists the platforms whose fragments were downloaded."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Install minisign
