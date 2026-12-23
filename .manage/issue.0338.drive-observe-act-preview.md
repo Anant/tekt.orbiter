@@ -89,6 +89,9 @@ else has to move.
 
 ## How we know it is done
 
-Tests cover the loop, the gate, the stage and the safety hook with fakes. An ignored test opens and
+Tests cover the loop, the gate, the stage and the safety hook with fakes. `tests/drive-stop.test.mjs`
+runs the real App in Chrome against a pretend Tauri bridge. It tests a production build, not the Vite
+dev server: there, a lazy import that fails while the page runs blanks the whole App. On CI a missing
+Chrome fails it, because skipping had let Windows and macOS look tested. An ignored test opens and
 switches a real app under Xvfb. The Windows loop has been type-checked, not run: it needs a pass on a
 real desktop (open Notepad, type a line, Stop halfway) before the preview label is discussed.

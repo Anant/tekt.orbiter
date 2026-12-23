@@ -1,19 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const chrome = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']
-  .find(name => !spawnSync('which', [name]).status);
+const { env, platform } = process;
+const chrome = platform === 'win32'
+  ? [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean)
+    .map(root => join(root, 'Google', 'Chrome', 'Application', 'chrome.exe')).find(existsSync)
+  : platform === 'darwin'
+    ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)
+    : ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'].find(name => spawnSync('which', [name]).status === 0);
 const REPORT = 'Drive stopped. Stopped by you. Steps that ran: open "Notepad". They were not undone.';
 
 /** Runs in the page: the real App on a Tauri bridge that only plays the Drive worker. */
 function drive(report) {
   const callbacks = new Map(), listeners = [];
   let next = 1, worker = null, entry = null;
-  const calls = [];
+  const calls = [], errors = [];
+  window.addEventListener('error', event => errors.push(String(event.error?.stack ?? event.message)));
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason?.stack ?? event.reason)));
   const emit = (event, payload) => listeners.filter(l => l.event === event).forEach(l => callbacks.get(l.handler)({ event, id: 0, payload }));
   const row = fields => emit('drive:action', entry = { id: 7, session_id: 1, step: 2, total: 0, countdown_ms: null, description: 'type "milk"', escape: true, ...fields });
   const answers = {
@@ -39,8 +46,8 @@ function drive(report) {
 
   const wait = ms => new Promise(done => setTimeout(done, ms));
   const until = async (what, find) => {
-    for (let i = 0; i < 200; i++, await wait(25)) { const found = find(); if (found) return found; }
-    throw new Error('never saw ' + what + ': ' + document.body.innerText.slice(0, 600));
+    for (const end = Date.now() + 15_000; Date.now() < end; await wait(25)) { const found = find(); if (found) return found; }
+    throw new Error('never saw ' + what + '. The page shows: ' + (document.body.innerText.slice(0, 600) || 'nothing') + '\nPage errors: ' + (errors.join('\n') || 'none'));
   };
   const drawer = () => document.querySelector('.voice-panel');
   const button = (name, root = drawer()) => [...root?.querySelectorAll('button') ?? []].find(b => b.textContent.trim() === name);
@@ -81,29 +88,45 @@ function drive(report) {
   });
 }
 
-test('Stop keeps the drawer until Drive says what ran, and "open Chrome" is Drive\'s', { skip: !chrome }, async t => {
-  const { createServer } = await import('vite');
-  let report;
+// Skipping is for a developer without Chrome. On CI it would pass a platform nobody tested.
+test('Stop keeps the drawer until Drive says what ran, and "open Chrome" is Drive\'s', { skip: !chrome && !env.CI }, async t => {
+  assert.ok(chrome, 'Google Chrome is not where this test looks for it on ' + platform);
+  const { build, preview } = await import('vite');
+  const temp = mkdtempSync(join(tmpdir(), 'drive-stop-'));
+  let report, page;
   const seen = new Promise(done => { report = done; });
-  const server = await createServer({
-    configFile: false, logLevel: 'error', server: { port: 0, host: '127.0.0.1', hmr: false, watch: null },
-    esbuild: { jsx: 'automatic' },
+  // A build, because the dev server prepares dependencies while the page runs, and a lazy import that
+  // fails there takes the whole App with it. No robot either: it needs WebGL and has no part in this.
+  const config = {
+    configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
+    build: { outDir: join(temp, 'app'), emptyOutDir: true },
+    preview: { host: '127.0.0.1' },
     plugins: [{
       name: 'drive-stop',
-      configureServer: ({ middlewares }) => { middlewares.use('/seen', (request, response) => {
+      load: id => /\/src\/Robot\.tsx$/.test(id) ? 'export default () => null;' : null,
+      configurePreviewServer: ({ middlewares }) => { middlewares.use('/seen', (request, response) => {
         let body = '';
         request.on('data', part => { body += part; });
         request.on('end', () => { response.end(); report(JSON.parse(body)); });
       }); },
       transformIndexHtml: () => [{ tag: 'script', injectTo: 'head-prepend', children: `(${drive})(${JSON.stringify(REPORT)})` }],
     }],
+  };
+  await build(config);
+  const server = await preview(config);
+  t.after(async () => {
+    if (page?.pid && page.exitCode === null) { page.kill(); await new Promise(done => page.once('exit', done)); }
+    await server.close();
+    // Chrome's helpers can hold the profile open for a moment after it exits.
+    try { rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* the system clears its temp folder */ }
   });
-  t.after(() => server.close());
-  await server.listen();
-  const page = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--no-proxy-server',
-    '--user-data-dir=' + mkdtempSync(join(tmpdir(), 'drive-stop-')), '--window-size=800,800', server.resolvedUrls.local[0]], { stdio: 'ignore' });
-  t.after(() => page.kill());
-  const result = await Promise.race([seen, new Promise((_, fail) => setTimeout(fail, 90_000, new Error('the page never reported')).unref())]);
+  const failed = new Promise((_, fail) => {
+    page = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--no-proxy-server',
+      '--use-mock-keychain', '--password-store=basic', '--user-data-dir=' + join(temp, 'profile'), '--window-size=800,800', server.resolvedUrls.local[0]], { stdio: 'ignore' });
+    page.once('error', fail);
+    setTimeout(fail, 90_000, new Error('the page never reported')).unref();
+  });
+  const result = await Promise.race([seen, failed]);
   assert.equal(result.error, undefined);
   assert.deepEqual(result, {
     'open Chrome': { start: true, provider: false },
