@@ -32,8 +32,9 @@ export function DriveLog({ log }: { log: DriveEntry[] }) {
   const active = pending || entry.phase === 'executing' || entry.phase === 'planning';
   return <section className="voice-consent drive-log" aria-label="Drive action log">
     <div role="log">
+      {pending && entry.risk && <p className="drive-risk">{entry.risk}</p>}
       <p>{entry.description}</p>
-      <strong>{entry.total ? `Step ${entry.step} of ${entry.total} · ` : ''}{entry.phase}</strong>
+      <strong>{entry.total ? `Step ${entry.step} of ${entry.total} · ` : entry.step ? `Step ${entry.step} · ` : ''}{entry.phase}</strong>
     </div>
     {pending && entry.countdown_ms && <div key={entry.id} className="drive-countdown" style={{ animationDuration: entry.countdown_ms + 'ms' }}/>}
     {active && <div className="voice-consent-actions">
@@ -43,7 +44,7 @@ export function DriveLog({ log }: { log: DriveEntry[] }) {
         : <><button type="button" onClick={() => respond('deny')}>Deny</button>
           <button type="button" onClick={() => respond('approve')}>Approve</button></>)}
     </div>}
-    {active && <small>{failed === entry.id && 'Drive could not confirm your choice. '}Esc twice to stop</small>}
+    {active && <small>{failed === entry.id && 'Drive could not confirm your choice. '}{entry.escape ? 'Esc twice to stop' : 'Cancel stops Drive. On this computer Esc twice works only while Orbiter has focus.'}</small>}
     {log.length > 1 && <details><summary>Earlier steps</summary>
       {log.slice(0, -1).reverse().map(row => <p key={row.id}>{row.phase} · {row.description}</p>)}
     </details>}

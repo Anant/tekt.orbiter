@@ -2,11 +2,18 @@
 use crate::assist::{
     drive::{
         inline::{Controls, Inline},
-        Desktop, Drive, Stop, Window,
+        safety::{PreviewSafety, Safety},
+        stage::{app_only, Hands, NoHands, Stage},
+        Drive, Scene, Stop, Window,
     },
-    PlanRequest,
+    DriveModel, Mode, NamedApp, PlanRequest, PlannerModel,
 };
+use crate::model_clients;
+use crate::os::{a11y_tree, launcher, platform, switcher};
+use std::sync::Arc;
 use tauri::{Emitter, Manager};
+
+const MAX_REQUEST_CHARS: usize = 500;
 
 #[tauri::command]
 pub fn drive_reply(
@@ -33,36 +40,127 @@ pub fn drive_cancel(
     controls.respond(id, "cancel")
 }
 
-/// Trusted callers provide a pinned desktop and planner. Never accept a target,
-/// effect classification or input events from the webview.
-#[allow(dead_code)]
-pub async fn run_inline<D, M>(
+/// The preview's one entry point. The window supplies the words of the request and nothing else:
+/// app, window, model and risk are all resolved here.
+#[tauri::command]
+pub async fn drive_start(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    request: String,
+) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Drive is available in the companion only.".into());
+    }
+    let request = request.trim();
+    if request.is_empty() {
+        return Err("Tell Drive what to do first.".into());
+    }
+    if request.chars().count() > MAX_REQUEST_CHARS {
+        return Err(format!(
+            "Keep the request under {MAX_REQUEST_CHARS} characters."
+        ));
+    }
+    let safety: Arc<dyn Safety> = Arc::new(PreviewSafety::default());
+    let mut plan = PlanRequest::new(request);
+    plan.mode = Mode::Drive;
+    plan.platform = freefall_gate::Platform::host();
+    plan.sensitive_targets = safety.sensitive().iter().map(|s| s.to_string()).collect();
+    if let Some((name, may_launch)) = app_only(request) {
+        plan.open_only = true;
+        let desktop = stage(NoHands, safety, may_launch)?;
+        return run_inline(app, plan, desktop, NamedApp(name)).await;
+    }
+    if !platform::READS_WINDOWS {
+        return Err("On this computer the Drive preview can only open an app or switch to it. Try “open” or “switch to” and the app's name.".into());
+    }
+    let selection = {
+        let db = app
+            .try_state::<crate::Database>()
+            .ok_or("Settings are not ready yet.")?;
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        crate::voice_settings::load_models(&conn)?.guide
+    }
+    .ok_or("Choose a Guide & Drive model in Settings first.")?;
+    let recipient = model_clients::recipient(&selection).map_err(|e| e.to_string())?;
+    if selection.confirmed_recipient.as_deref() != Some(recipient.id.as_str()) {
+        return Err("Confirm the Guide & Drive model in Settings first.".into());
+    }
+    plan.disclosure = disclosure(&recipient);
+    let desktop = stage(platform::drive_hands(), safety, true)?;
+    run_inline(
+        app,
+        plan,
+        desktop,
+        DriveModel::new(super::live_edges(), selection),
+    )
+    .await
+}
+
+fn disclosure(recipient: &model_clients::Recipient) -> String {
+    let mut text = format!(
+        "Before each step, {} ({}) receives your request, the names of open apps, and the names, positions and text of the controls in the app being driven. Password fields and excluded apps are left out. {}",
+        recipient.name, recipient.destination, recipient.billing_note
+    );
+    if recipient.billing != model_clients::Billing::Local {
+        text.push_str(&format!(
+            " {} may retain your request and this screen text under its own retention policy. Orbiter cannot delete it there.",
+            recipient.name
+        ));
+    }
+    text
+}
+
+fn stage<H: Hands>(
+    hands: H,
+    safety: Arc<dyn Safety>,
+    may_launch: bool,
+) -> Result<Stage<H>, String> {
+    let missing = "Opening apps is not available on this computer.";
+    Ok(Stage::new(
+        hands,
+        launcher::native().ok_or(missing)?,
+        switcher::native().ok_or(missing)?,
+        a11y_tree::native(safety.exclusions().clone()).ok_or(missing)?,
+        safety,
+        may_launch,
+    ))
+}
+
+/// Trusted callers provide the desktop and planner. Never accept a target, effect classification
+/// or input events from the webview. Both outcomes say which steps ran.
+async fn run_inline<D, M>(
     app: tauri::AppHandle,
     request: PlanRequest,
     desktop: D,
     model: M,
-) -> Result<(), Stop>
+) -> Result<String, String>
 where
-    D: Desktop + Send + 'static,
-    M: crate::assist::PlannerModel + 'static,
+    D: Scene + Send + 'static,
+    M: PlannerModel + 'static,
 {
-    ensure_controls(&app)?;
+    ensure_controls(&app).map_err(|e| e.to_string())?;
     let controller = app
         .state::<crate::voice_host::VoiceHost>()
         .controller
         .clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Before the first approval: microphone consent is what usually arms this, and Drive does
+        // not need the microphone.
+        let escape = super::DriveEscape::hold(&app);
         let controls = app.state::<Controls>().inner().clone();
-        let mut window = Inline::new(controls, move |entry| {
-            app.emit_to("main", "drive:action", entry).is_ok()
+        let emitter = app.clone();
+        let mut window = Inline::new(controls, escape.armed, move |entry| {
+            emitter.emit_to("main", "drive:action", entry).is_ok()
         });
-        let mut drive = Drive::begin(controller, request, desktop, &mut window)?;
+        let mut drive =
+            Drive::begin(controller, request, desktop, &mut window).map_err(|e| e.to_string())?;
         let result = drive.run_turn(&model, &mut window);
         window.status(if result.is_ok() { "done" } else { "stopped" });
-        result
+        let report = drive.report(&result);
+        result.map(|()| report.clone()).map_err(|_| report)
     })
     .await
-    .map_err(|_| Stop::Unavailable)?
+    .map_err(|_| "Drive ended unexpectedly. Check the app before you continue.".to_string())?
 }
 
 fn ensure_controls(app: &tauri::AppHandle) -> Result<(), Stop> {
@@ -109,9 +207,11 @@ pub async fn drive_browser(
         .map_err(|_| "Finish speaking first.")?;
     controller.set_phase(&session, Phase::Working);
     tauri::async_runtime::spawn_blocking(move || {
+        let escape = super::DriveEscape::hold(&app);
         let controls = app.state::<Controls>().inner().clone();
-        let mut view = Inline::new(controls, move |entry| {
-            app.emit_to("main", "drive:action", entry).is_ok()
+        let emitter = app.clone();
+        let mut view = Inline::new(controls, escape.armed, move |entry| {
+            emitter.emit_to("main", "drive:action", entry).is_ok()
         });
         let target = Target {
             app: "Chrome".into(),
@@ -163,4 +263,54 @@ pub async fn drive_browser(
     })
     .await
     .map_err(|_| "Browser worker unavailable.")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model_clients::{Billing, KeyVendor, ModelPath, Selection};
+
+    #[test]
+    fn the_consent_names_who_receives_what_and_who_pays() {
+        let selection = Selection {
+            path: ModelPath::OwnKey {
+                vendor: KeyVendor::Anthropic,
+                model: "claude-sonnet-5-6".into(),
+            },
+            billing: Billing::OwnApiKey,
+            confirmed_recipient: None,
+        };
+        let recipient = model_clients::recipient(&selection).unwrap();
+        let text = disclosure(&recipient);
+        for part in [
+            &recipient.name,
+            &recipient.destination,
+            &recipient.billing_note,
+        ] {
+            assert!(text.contains(part.as_str()), "{part}");
+        }
+        assert!(text.contains("text of the controls"));
+    }
+
+    #[test]
+    fn a_hosted_model_comes_with_a_retention_notice_and_a_local_one_does_not() {
+        let mut recipient = model_clients::recipient(&Selection {
+            path: ModelPath::OwnKey {
+                vendor: KeyVendor::Anthropic,
+                model: "claude-sonnet-5-6".into(),
+            },
+            billing: Billing::OwnApiKey,
+            confirmed_recipient: None,
+        })
+        .unwrap();
+        for billing in [Billing::OwnApiKey, Billing::Subscription] {
+            recipient.billing = billing;
+            assert!(disclosure(&recipient).contains(&format!(
+                "{} may retain your request and this screen text",
+                recipient.name
+            )));
+        }
+        recipient.billing = Billing::Local;
+        assert!(!disclosure(&recipient).contains("retain"));
+    }
 }

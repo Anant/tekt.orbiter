@@ -129,6 +129,14 @@ impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Desktop for WindowsDe
     }
 }
 
+impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> crate::assist::drive::stage::Hands
+    for WindowsDesktop<F>
+{
+    fn pin(&mut self, pid: u32, window: u64) {
+        (self.pid, self.window) = (pid, window);
+    }
+}
+
 fn foreground(pid: u32, window: u64) -> Result<HWND, Stop> {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -185,15 +193,24 @@ fn encode(event: &Event) -> Result<Vec<INPUT>, Stop> {
             .collect(),
         Event::KeyDown(k) | Event::KeyUp(k) => {
             let vk = match k.as_str() {
+                // Canonical freefall-lines names: there `delete` is Backspace.
                 "control" => VK_CONTROL,
                 "shift" => VK_SHIFT,
-                "alt" => VK_MENU,
-                "enter" => VK_RETURN,
+                "option" => VK_MENU,
+                "return" => VK_RETURN,
                 "tab" => VK_TAB,
                 "space" => VK_SPACE,
-                "backspace" => VK_BACK,
-                "delete" => VK_DELETE,
+                "delete" => VK_BACK,
+                "forwarddelete" => VK_DELETE,
                 "escape" => VK_ESCAPE,
+                "home" => VK_HOME,
+                "end" => VK_END,
+                "pageup" => VK_PRIOR,
+                "pagedown" => VK_NEXT,
+                "left" => VK_LEFT,
+                "right" => VK_RIGHT,
+                "up" => VK_UP,
+                "down" => VK_DOWN,
                 s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => {
                     VIRTUAL_KEY(s.as_bytes()[0].to_ascii_uppercase() as u16)
                 }
@@ -203,7 +220,11 @@ fn encode(event: &Event) -> Result<Vec<INPUT>, Stop> {
             if matches!(event, Event::KeyUp(_)) {
                 flags |= KEYEVENTF_KEYUP;
             }
-            if vk == VK_DELETE {
+            if [
+                VK_DELETE, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN,
+            ]
+            .contains(&vk)
+            {
                 flags |= KEYEVENTF_EXTENDEDKEY;
             }
             vec![key(vk, 0, flags)]
@@ -239,7 +260,9 @@ fn encode(event: &Event) -> Result<Vec<INPUT>, Stop> {
         }
         Event::Scroll(_, dx, dy) => {
             let mut out = vec![];
-            for (delta, flags) in [(*dx, MOUSEEVENTF_HWHEEL), (*dy, MOUSEEVENTF_WHEEL)] {
+            // The line's positive Y scrolls down the page. A positive wheel delta scrolls up.
+            let up = dy.checked_neg().ok_or(Stop::Invalid)?;
+            for (delta, flags) in [(*dx, MOUSEEVENTF_HWHEEL), (up, MOUSEEVENTF_WHEEL)] {
                 if delta != 0 {
                     out.push(mouse(
                         0,
@@ -334,6 +357,28 @@ impl Drop for Hooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positive_y_scrolls_down_the_page() {
+        let inputs = encode(&Event::Scroll((1, 2), 0, 120)).unwrap();
+        assert_eq!(unsafe { inputs[0].Anonymous.mi.mouseData } as i32, -120);
+    }
+
+    #[test]
+    fn parsed_key_names_reach_the_key_the_line_named() {
+        use freefall_lines::keys::normalize_key;
+        for (name, vk) in [
+            ("backspace", VK_BACK),
+            ("delete", VK_DELETE),
+            ("enter", VK_RETURN),
+            ("alt", VK_MENU),
+            ("pagedown", VK_NEXT),
+        ] {
+            let key = normalize_key(name, true).unwrap();
+            let inputs = encode(&Event::KeyDown(key)).unwrap();
+            assert_eq!(unsafe { inputs[0].Anonymous.ki.wVk }, vk, "{name}");
+        }
+    }
 
     #[test]
     fn every_native_edge_including_surrogates_and_releases_is_tagged() {

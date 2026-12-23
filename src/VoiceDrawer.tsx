@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { DriveLog } from './DriveLog';
 import { updateLog, type DriveEntry } from './live-events';
 import { LAUNCH_IDS, providers } from './providers.mjs';
-import { drawerRequest, routeCommand, saysOnlyAName } from './voice-routing.mjs';
+import { chromeHandoff, drawerRequest, routeCommand, saysOnlyAName } from './voice-routing.mjs';
 
 type Mode = 'Guide' | 'Drive';
 type Scope = 'all' | 'chat' | 'project' | 'bot';
@@ -24,17 +24,37 @@ export function ChromeReview({ provider, choose, review }: {
   </>;
 }
 
+export function DriveStart({ text, change, start }: {
+  text: string;
+  change: (text: string) => void;
+  start: () => void;
+}) {
+  return <form className="drive-start" onSubmit={event => { event.preventDefault(); start(); }}>
+    <label htmlFor="drive-request">What should Drive do?</label>
+    <textarea id="drive-request" rows={2} maxLength={500} value={text} placeholder="Open Notepad and type a shopping list"
+      onChange={event => change(event.target.value)}
+      onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); start(); } }}/>
+    <button type="submit" className="primary-button" disabled={!text.trim()}>Start Drive</button>
+    <small>Each step waits for your approval here. Between approvals, leave the mouse and keyboard alone: using them stops Drive.</small>
+  </form>;
+}
+
 export function useVoiceDrawer(context: { query: string; filter: string; preferred: string }, open: () => void, find: (scope: Scope, query: string, provider: string, onlyAName: boolean, strict: boolean) => void, say: (message: string) => void) {
   const [error, setError] = useState('');
   const [mode, setMode] = useState<Mode | null>(null);
   const [request, setRequest] = useState({ text: '', browser: '', provider: '' });
   const [clarify, setClarify] = useState(false);
   const [log, setLog] = useState<DriveEntry[]>([]);
+  const [task, setTask] = useState('');
+  const [running, setRunning] = useState(false);
+  const [report, setReport] = useState('');
   const command = useRef<(text: string) => void>(() => {});
   const show = (next: Mode, text = '') => {
     setClarify(false);
     setLog([]);
     setError('');
+    setReport('');
+    setTask(text.replace(/^drive\b[\s,:]*/i, ''));
     setMode(next);
     setRequest(drawerRequest(text, context));
     open();
@@ -44,6 +64,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
     setRequest({ text: '', browser: '', provider: '' });
     setClarify(false);
     setLog([]);
+    setReport('');
   };
   command.current = text => {
     const route = routeCommand(text, clarify, mode === 'Drive');
@@ -82,20 +103,34 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
     if (isTauri()) void invoke('set_drive_open', {open: mode === 'Drive'}).catch(reason => setError(String(reason)));
   }, [mode]);
   const entry = log.at(-1);
-  const busy = !!entry && !['done','stopped'].includes(entry.phase);
+  const busy = running || !!entry && !['done','stopped'].includes(entry.phase);
   const { browser: app, provider } = request;
   const label = mode + ' Preview' + (app ? ' · ' + app : '');
   const status = entry && mode === 'Drive'
     ? entry.phase === 'executing' ? 'Drive Preview' + (app ? ' in ' + app : '') + ' · Step ' + (entry.step ?? log.length) + (entry.total ? ' of ' + entry.total : '')
       : label + ' · ' + entry.phase
     : label;
-  const handoff = app === 'Chrome' && isTauri();
+  // `task` is what was said. `request.text` can start with the search the words referred to.
+  const handoff = app === 'Chrome' && isTauri() && chromeHandoff(task);
   const launch = () => {
     if (!handoff || !provider) return;
     setError('');
     void invoke('drive_browser', {provider}).catch(reason => setError(String(reason)));
   };
-  const panel = (partial: string, stop: () => void) => <section className="panel voice-panel" aria-label="Voice">
+  const start = () => {
+    const request = task.trim();
+    if (!isTauri() || !request || busy) return;
+    setError('');
+    setReport('');
+    setLog([]);
+    setRunning(true);
+    // Both outcomes carry the list of steps that ran.
+    void invoke<string>('drive_start', {request})
+      .then(setReport, reason => setError(String(reason)))
+      .finally(() => setRunning(false));
+  };
+  const halt = () => void invoke('voice_stop').catch(reason => setError(String(reason)));
+  const panel = (partial: string, back: () => void, stop: () => void) => <section className="panel voice-panel" aria-label="Voice">
     <div className="panel-body">
       <div className="voice-path"><b>In Orbiter</b> → <b className={mode === 'Drive' ? 'amber' : ''}>{label}</b></div>
       <div className="scope-switch">{(['Guide','Drive'] as const).map(tab =>
@@ -105,10 +140,14 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
       {mode === 'Guide' ? <p role="log">You control the next step. Say “Orbiter, find GTM in Claude” to search, or “Orbiter, open GTM” to open it.</p>
         : entry ? <DriveLog log={log}/> : handoff ?
           <ChromeReview provider={provider} choose={id => setRequest({...request, provider: id})} review={launch}/>
-          : <p role="log">No actions have run. To open a provider, say “Orbiter, open Claude in Chrome”.</p>}
-      {error&&<p role="alert">{error}</p>}
+          : <p role="log">{isTauri() ? 'No actions have run.' : 'Drive runs in the desktop app.'}</p>}
+      {report&&<p className="drive-report" role="status">{report}</p>}
+      {error&&<p className="drive-report" role="alert">{error}</p>}
+      {mode === 'Drive' && isTauri() && !handoff && (busy
+        ? <button type="button" className="outline-button danger drive-stop" onClick={halt}>Stop Drive</button>
+        : <DriveStart text={task} change={setTask} start={start}/>)}
     </div>
-    <footer className="panel-footer"><button onClick={stop}>← Back to Orbiter</button><button onClick={stop}>Stop</button></footer>
+    <footer className="panel-footer"><button onClick={back}>← Back to Orbiter</button><button onClick={stop}>Stop</button></footer>
   </section>;
-  return { mode, show, close, clarify, panel, status };
+  return { mode, show, close, clarify, panel, status, busy };
 }

@@ -250,13 +250,16 @@ export default function App() {
   const rowHeight=drawer.mode?32:capturing||drawer.clarify?52:0;
   const transientHeight=useRef(0);
   transientHeight.current=rowHeight;
+  // Every Stop also stops Drive, whose last word is which steps already ran. The drawer stays for it.
   voice.onStop.current=()=>{
+    if(drawer.busy)return;
     if(drawer.mode)setExpanded(false);
     drawer.close();
   };
+  const leaveDrawer=()=>{setExpanded(false);drawer.close();voice.stop();};
   voice.onExpand.current=()=>drawer.show('Guide');
   useEffect(()=>{
-    if(!expanded&&drawer.mode)voice.stop();
+    if(!expanded&&drawer.mode)leaveDrawer();
   },[expanded,drawer.mode]);
   const seenEscape=useRef(-1);
   const onEscapeRef=useRef<(event:KeyboardEvent)=>void>(()=>{});
@@ -1064,7 +1067,7 @@ export default function App() {
       <div className="robot-stage" data-tauri-drag-region data-surface={data.settings.robot?'robot':'circle'}><div className="robot-halo"/><VoiceRig view={voice.view}/><button className="robot-button" aria-label={expanded?'Collapse companion':'Open companion'} title={native?`Click to open or close.${caps?.tray?' Double-click to hide in the tray.':''} Drag to move.`:undefined} onMouseDown={e=>{if(native&&e.button===0)drag.current={x:e.screenX,y:e.screenY,moved:false};}} onMouseMove={e=>{const d=drag.current;if(!d||d.moved||Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)<5)return;d.moved=true;void getCurrentWindow().startDragging();}} onClick={e=>{const d=drag.current;drag.current=null;if(d?.moved)return;const tray=native&&!!caps?.tray;window.clearTimeout(clickTimer.current);if(tray&&e.detail>1){void getCurrentWindow().hide();return;}if(expanded){setExpanded(false);return;}clickTimer.current=window.setTimeout(()=>setExpanded(true),tray?DOUBLE_CLICK_MS:0);}}>{data.settings.robot?<Suspense fallback={<span className="robot-glyph" aria-hidden="true">◉</span>}><Robot active={expanded} voice={voice.view} level={voice.level}/></Suspense>:<span className="robot-glyph" aria-hidden="true">◉</span>}</button><span className="robot-caption"><span/> ORBITER / 360</span>{showPair&&<button type="button" className="pair-badge pair-badge-bot" aria-label="Pair Orbiter Link" onMouseDown={event=>event.stopPropagation()} onClick={askPair}>{PAIR_BADGE_LABEL}</button>}</div>
       <nav className={`pill ${expanded?'open':''}`} aria-label="Companion actions" style={{'--row-height':rowHeight+'px'} as CSSProperties}>
         {voice.mic}
-        {([['new','New chat',Plus],['find','Find',Search],['projects','Projects',Folder]] as const).map(([id,label,Icon])=><button key={id} aria-label={label} className={!drawer.mode&&view===id&&expanded?'selected':''} onClick={()=>{if(drawer.mode){voice.stop();navigate(id);}else if(view===id&&expanded&&!project)setExpanded(false);else navigate(id);}}><Icon size={17}/><span>{label}</span></button>)}{rowHeight ? <div className="voice-row" onMouseDown={e=>e.preventDefault()}>
+        {([['new','New chat',Plus],['find','Find',Search],['projects','Projects',Folder]] as const).map(([id,label,Icon])=><button key={id} aria-label={label} className={!drawer.mode&&view===id&&expanded?'selected':''} onClick={()=>{if(drawer.mode){leaveDrawer();navigate(id);}else if(view===id&&expanded&&!project)setExpanded(false);else navigate(id);}}><Icon size={17}/><span>{label}</span></button>)}{rowHeight ? <div className="voice-row" onMouseDown={e=>e.preventDefault()}>
           {!drawer.mode&&<b>In Orbiter</b>}
           <VoiceBars phase={voice.view.phase}/>
           <div role="status" ref={element=>{if(element)element.scrollTop=element.scrollHeight;}}>{drawer.mode?drawer.status:voice.previewLine||(drawer.clarify?'Which chat, project or bot?':voice.view.line||'Listening…')}</div>
@@ -1072,7 +1075,7 @@ export default function App() {
           <button onClick={voice.stop}>Stop</button>
         </div>:voice.view.asksConsent?null:voice.voiceLine}
       </nav>
-      {expanded&&drawer.mode&&drawer.panel(voice.liveText,voice.stop)}
+      {expanded&&drawer.mode&&drawer.panel(voice.liveText,leaveDrawer,voice.stop)}
       {!drawer.mode&&panelMounted(expanded)&&<section className={`panel${listView?' list-panel':''}`} aria-label={listView?(scope==='project'?'Projects':'Find'):undefined} onMouseDown={e=>{if(native&&e.button===0&&!(e.target as Element).closest('button,a,input,select,textarea,label,summary,.result-row'))void getCurrentWindow().startDragging();}}>
         {!listView&&<div className="panel-heading"><div><div className="eyebrow">{project?'PROJECT SPACE':view==='settings'?'MAKE IT YOURS':'PICK YOUR NEXT CONVERSATION'}</div><h2>{project?project.title:view==='new'?'Where shall we begin?':'Preferences.'}</h2></div><button className="icon-button" aria-label="Collapse panel" onClick={()=>setExpanded(false)}><Minimize2 size={17}/></button></div>}
         <div className="panel-body">

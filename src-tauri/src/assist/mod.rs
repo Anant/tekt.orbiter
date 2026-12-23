@@ -22,7 +22,7 @@ use crate::model_clients::{
 };
 use crate::session::CancelToken;
 use freefall_gate::{deny_text, normalize_for_deny, Action, Platform, Rules};
-use freefall_lines::{parse_line, Parsed};
+use freefall_lines::{parse_desktop_line, parse_line, Parsed};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,6 +72,10 @@ pub struct PlanRequest {
     pub sensitive_targets: Vec<String>,
     /// Optional permitted capture dimensions `(width, height)` for coordinate bounds checking.
     pub bounds: Option<(i64, i64)>,
+    /// Who receives what, shown in the Drive consent before anything is sent (principle 8).
+    pub disclosure: String,
+    /// Drive may open or switch to one app and stop. No model is asked.
+    pub open_only: bool,
 }
 
 impl PlanRequest {
@@ -84,6 +88,8 @@ impl PlanRequest {
             drive_consent: false,
             sensitive_targets: Vec::new(),
             bounds: None,
+            disclosure: String::new(),
+            open_only: false,
         }
     }
 }
@@ -221,6 +227,55 @@ impl MultimodalPlannerModel for ClientsModel<'_> {
     }
 }
 
+/// Drive's planner: one text-only call per step. Before the first, it asks the provider whether
+/// the selected model is still offered, so no model id is ever assumed here.
+pub struct DriveModel {
+    edges: Edges<'static>,
+    selection: Selection,
+    offered: AtomicBool,
+}
+
+impl DriveModel {
+    pub fn new(edges: Edges<'static>, selection: Selection) -> Self {
+        Self {
+            edges,
+            selection,
+            offered: AtomicBool::new(false),
+        }
+    }
+}
+
+impl PlannerModel for DriveModel {
+    fn complete(&self, user: &str, cancel: &CancelToken) -> Result<String, PlanError> {
+        let request = TextRequest::drive(user);
+        run_with_cancel(cancel, |model_cancel| {
+            block_on(async {
+                if !self.offered.load(Ordering::SeqCst) {
+                    model_clients::bounded(
+                        model_clients::check_offered(&self.edges, &self.selection),
+                        request.timeout(),
+                        model_cancel,
+                    )
+                    .await?;
+                    self.offered.store(true, Ordering::SeqCst);
+                }
+                model_clients::complete_text(&self.edges, &self.selection, &request, model_cancel)
+                    .await
+            })
+            .map(|r| r.text)
+        })
+    }
+}
+
+/// The planner for `open_only`: the user already named the app, so nothing is sent anywhere.
+pub struct NamedApp(pub String);
+
+impl PlannerModel for NamedApp {
+    fn complete(&self, _: &str, _: &CancelToken) -> Result<String, PlanError> {
+        Ok(serde_json::json!({"lines": [format!("open \"{}\"", self.0)]}).to_string())
+    }
+}
+
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     match tokio::runtime::Handle::try_current() {
         Ok(h) => tokio::task::block_in_place(|| h.block_on(fut)),
@@ -331,13 +386,19 @@ fn parse_model_plan(reply: &str) -> Result<(String, Vec<String>), PlanError> {
     Ok((raw.summary, raw.lines))
 }
 
-fn review_line(line: &str, index: i64, request: &PlanRequest, rules: &mut Rules) -> ProposedAction {
+/// The one reading of a planner line, for its review and again for the step that runs it.
+/// A screenshot has an edge; the desktop Drive acts on also extends left of and above zero.
+fn parse_request_line(line: &str, index: i64, request: &PlanRequest) -> Option<Parsed> {
     let windows_keys = request.platform != Platform::Macos;
-    let (w, h) = match request.bounds {
-        Some((w, h)) => (Some(w), Some(h)),
-        None => (None, None),
-    };
-    match parse_line(line, w, h, index, None, windows_keys) {
+    if request.mode == Mode::Drive && request.bounds.is_none() {
+        return parse_desktop_line(line, index, windows_keys);
+    }
+    let (w, h) = request.bounds.unzip();
+    parse_line(line, w, h, index, None, windows_keys)
+}
+
+fn review_line(line: &str, index: i64, request: &PlanRequest, rules: &mut Rules) -> ProposedAction {
+    match parse_request_line(line, index, request) {
         None => ProposedAction {
             line: line.to_string(),
             verb: String::new(),

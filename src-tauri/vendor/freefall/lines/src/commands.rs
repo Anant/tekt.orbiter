@@ -438,14 +438,19 @@ fn element_line(
 }
 
 /// The screenshot bounds a point must fall in (None: any non-negative point).
+/// `desktop`: any point at all, since a screen can sit left of or above the origin.
 #[derive(Debug, Clone, Copy)]
 pub struct Bounds {
     pub width: Option<i64>,
     pub height: Option<i64>,
+    pub desktop: bool,
 }
 
 impl Bounds {
     pub fn contains(&self, x: i64, y: i64) -> bool {
+        if self.desktop {
+            return true;
+        }
         match (self.width, self.height) {
             (Some(w), Some(h)) => 0 <= x && x < w && 0 <= y && y < h,
             _ => x >= 0 && y >= 0,
@@ -460,6 +465,23 @@ pub fn parse_line(
     line: &str,
     width: Option<i64>,
     height: Option<i64>,
+    index: i64,
+    elements: Option<&Elements>,
+    windows_keys: bool,
+) -> Option<Parsed> {
+    let bounds = Bounds { width, height, desktop: false };
+    parse_within(line, bounds, index, elements, windows_keys)
+}
+
+/// Parse one line whose points are virtual-desktop pixels, which may be negative.
+pub fn parse_desktop_line(line: &str, index: i64, windows_keys: bool) -> Option<Parsed> {
+    let bounds = Bounds { width: None, height: None, desktop: true };
+    parse_within(line, bounds, index, None, windows_keys)
+}
+
+fn parse_within(
+    line: &str,
+    bounds: Bounds,
     index: i64,
     elements: Option<&Elements>,
     windows_keys: bool,
@@ -479,7 +501,6 @@ pub fn parse_line(
     }
     let raw = s.as_str();
     let bad = |reason: String| rejected(raw, reason, index);
-    let bounds = Bounds { width, height };
 
     if verb == "ink" {
         let sub = r.verb.match_(&rest);

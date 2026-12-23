@@ -10,7 +10,7 @@ use std::sync::{
 pub(super) const COUNTDOWN: Duration = Duration::from_secs(3);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, Default, serde::Serialize)]
 pub(crate) struct Entry {
     id: u64,
     session_id: u64,
@@ -19,6 +19,9 @@ pub(crate) struct Entry {
     phase: &'static str,
     description: String,
     countdown_ms: Option<u64>,
+    risk: Option<&'static str>,
+    /// Escape twice stops this from any application, not only while Orbiter has focus.
+    escape: bool,
 }
 
 struct Active {
@@ -66,15 +69,45 @@ pub(crate) struct Inline {
     controls: Controls,
     progress: (usize, usize),
     id: u64,
+    escape: bool,
 }
 
 impl Inline {
-    pub(crate) fn new(controls: Controls, emit: impl Fn(Entry) -> bool + 'static) -> Self {
+    pub(crate) fn new(
+        controls: Controls,
+        escape: bool,
+        emit: impl Fn(Entry) -> bool + 'static,
+    ) -> Self {
         Self {
             emit: Box::new(emit),
+            escape,
             controls,
             id: 0,
             progress: (0, 0),
+        }
+    }
+}
+
+impl Inline {
+    /// Every row has its own id. A second click on the last Approve must not answer this one.
+    fn put(&mut self, session: &Session, mut entry: Entry, reply: Option<Sender<ConfirmPolicy>>) {
+        self.id = NEXT.fetch_add(1, Ordering::Relaxed);
+        entry.id = self.id;
+        entry.session_id = session.id.0;
+        entry.escape = self.escape;
+        (entry.step, entry.total) = self.progress;
+        let Ok(mut state) = self.controls.0.lock() else {
+            return;
+        };
+        *state = Some(Active {
+            entry: entry.clone(),
+            token: session.token.clone(),
+            reply,
+            visible: false,
+        });
+        drop(state);
+        if !(self.emit)(entry) {
+            self.status("stopped");
         }
     }
 }
@@ -92,33 +125,31 @@ impl Window for Inline {
         safe: bool,
         reply: Sender<ConfirmPolicy>,
     ) {
+        let mut risk = None;
         let description = match prompt {
-            Prompt::Consent(req) => format!("Allow Drive for this session? Pointer moves and scrolling run after a countdown.\nRequest: {:?}", req.request),
-            Prompt::Action { line, target } => format!("{:?} · {:?} · window {:?}\nElement: {:?}\nParameters: {:?}\nCommand: {:?}", target.effect, target.app, target.window, target.element, target.parameters, line),
+            Prompt::Consent(req) => format!("Allow Drive for this session? Each step asks you first. Pointer moves and scrolling run after a countdown.\n{}\nRequest: {:?}", req.disclosure, req.request),
+            Prompt::Action { line, target } => {
+                risk = target.effect.risk();
+                format!("{:?} · {:?} · window {:?}\nElement: {:?}\nParameters: {:?}\nCommand: {:?}", target.effect, target.app, target.window, target.element, target.parameters, line)
+            }
         };
-        self.id = NEXT.fetch_add(1, Ordering::Relaxed);
         let entry = Entry {
-            id: self.id,
-            session_id: session.id.0,
-            step: self.progress.0,
-            total: self.progress.1,
             phase: "pending",
             description,
             countdown_ms: safe.then_some(COUNTDOWN.as_millis() as u64),
+            risk,
+            ..Entry::default()
         };
-        let Ok(mut state) = self.controls.0.lock() else {
-            return;
+        self.put(session, entry, Some(reply));
+    }
+
+    fn planning(&mut self, session: &Session) {
+        let entry = Entry {
+            phase: "planning",
+            description: "Choosing the next step.".into(),
+            ..Entry::default()
         };
-        *state = Some(Active {
-            entry: entry.clone(),
-            token: session.token.clone(),
-            reply: Some(reply),
-            visible: false,
-        });
-        drop(state);
-        if !(self.emit)(entry) {
-            self.status("stopped");
-        }
+        self.put(session, entry, None);
     }
 
     fn status(&mut self, phase: &'static str) {
@@ -146,8 +177,17 @@ impl Drop for Inline {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Answers every prompt yes through the same IPC path the window uses.
+    pub(crate) fn approving() -> Inline {
+        let controls = Controls::default();
+        let answers = controls.clone();
+        Inline::new(controls, true, move |entry| {
+            entry.phase != "pending" || answers.respond(entry.id, "approve").is_ok()
+        })
+    }
 
     fn pending(safe: bool, token: CancelToken) -> (Controls, mpsc::Receiver<ConfirmPolicy>) {
         let (tx, rx) = mpsc::channel();
@@ -161,6 +201,8 @@ mod tests {
                 description: String::new(),
                 phase: "pending",
                 countdown_ms: safe.then_some(3000),
+                risk: None,
+                escape: true,
             },
             token,
             reply: Some(tx),
@@ -179,7 +221,10 @@ mod tests {
                 Effect::Pay,
                 Effect::Install,
                 Effect::Close,
+                Effect::SignIn,
+                Effect::Unknown,
             ] {
+                assert!(effect.risk().is_some());
                 assert!(!reversible(verb, &effect));
             }
         }
@@ -279,16 +324,39 @@ mod tests {
     }
 
     #[test]
+    fn a_late_click_on_one_row_never_answers_the_next() {
+        let controls = Controls::default();
+        let session = Controller::default().begin(SessionKind::Drive).unwrap();
+        let mut window = Inline::new(controls.clone(), true, |_| true);
+        window.planning(&session);
+        let planning = window.id;
+        assert!(controls.respond(planning, "approve").is_err());
+        let (tx, rx) = mpsc::channel();
+        window.put(&session, Entry::default(), Some(tx));
+        assert_ne!(window.id, planning);
+        assert!(controls.respond(planning, "cancel").is_err());
+        assert!(rx.try_recv().is_err() && !session.token.is_cancelled());
+        window.planning(&session);
+        controls.respond(window.id, "cancel").unwrap();
+        assert!(session.token.is_cancelled());
+    }
+
+    #[test]
     fn inline_worker_logs_consent_then_executes_only_the_confirmed_step() {
         use super::super::tests::fixture;
         struct Model;
         impl crate::assist::PlannerModel for Model {
             fn complete(
                 &self,
-                _: &str,
+                user: &str,
                 _: &CancelToken,
             ) -> Result<String, crate::assist::PlanError> {
-                Ok(r#"{"lines":["move 10 20","click 10 20"]}"#.into())
+                Ok(if user.contains("1. move 10 20") {
+                    r#"{"lines":["click 10 20"]}"#
+                } else {
+                    r#"{"lines":["move 10 20"]}"#
+                }
+                .into())
             }
         }
         let (request, desktop) = fixture(Effect::Other);
@@ -298,11 +366,12 @@ mod tests {
         let mut window = Inline {
             controls,
             id: 0,
+            escape: true,
             progress: (0, 0),
             emit: Box::new(move |entry| {
                 tx.send(entry.phase).unwrap();
                 if entry.phase == "executing" {
-                    assert_eq!((entry.step, entry.total), (1, 2));
+                    assert_eq!((entry.step, entry.total), (1, 0));
                 }
                 if entry.phase == "pending" {
                     let decision = if entry.description.starts_with("Allow Drive") {
@@ -324,10 +393,12 @@ mod tests {
             rx.try_iter().collect::<Vec<_>>(),
             [
                 "pending",
+                "done",
                 "planning",
                 "pending",
                 "executing",
                 "done",
+                "planning",
                 "pending",
                 "stopped"
             ]

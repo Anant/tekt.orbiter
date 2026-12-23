@@ -205,7 +205,10 @@ pub(super) fn play(
                 .map_err(|_| Stop::Interrupted)?;
         }
         token.check().map_err(|_| Stop::Interrupted)?;
-        if resolve(held.desktop, command)? != *target {
+        // Tab moves focus, and Enter can close the window, as the key goes down. The key still has
+        // to come up, and only a key this step holds is ever released.
+        let release = matches!(event, Event::KeyUp(_));
+        if !release && resolve(held.desktop, command)? != *target {
             return Err(Stop::Changed);
         }
         token.check().map_err(|_| Stop::Interrupted)?;
@@ -218,7 +221,10 @@ pub(super) fn play(
         if matches!(event, Event::KeyDown(_) | Event::MouseDown(..)) {
             held.downs.push(event.clone());
         }
-        if let Err(error) = held.desktop.post(&event, EVENT_TAG, Some(target)) {
+        if let Err(error) = held
+            .desktop
+            .post(&event, EVENT_TAG, (!release).then_some(target))
+        {
             // A rejected precondition delivered nothing. Only an ambiguous
             // native post failure needs a compensating up for this edge.
             if error != Stop::PostFailed
