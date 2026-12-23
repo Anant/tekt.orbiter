@@ -17,7 +17,7 @@ use crate::model_clients::{
     self, Billing, Edges, IntentRequest, LocalApi, ModelError, ModelPath, Recipient, Selection,
 };
 use crate::session::CancelToken;
-use crate::voice::intent::{self, Hit, SearchIndex, SearchQuery, HIT_LIMIT};
+use crate::voice::intent::{self, Command, Hit, Host, Scope};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -61,6 +61,7 @@ pub enum Routed {
     Search {
         query: String,
         provider: Option<String>,
+        scope: Scope,
         hits: Vec<Hit>,
         via: Via,
     },
@@ -85,6 +86,9 @@ pub enum Routed {
         spoken: String,
         message: String,
     },
+    /// Everything only the grammar can produce: a prompt, a new chat, Guide, Drive, or a refusal.
+    /// The model is never offered these, so it cannot start a chat or reach the screen.
+    Command(intent::Outcome),
     /// Grammar could not resolve it, and AI routing is off. No model was called.
     Unresolved {
         utterance: String,
@@ -263,44 +267,24 @@ impl Drop for CancelBridge {
     }
 }
 
-fn normalize(utterance: &str) -> String {
-    utterance
-        .trim()
-        .trim_end_matches(['.', '?', '!'])
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn zero_hits_message(query: &str, provider: Option<&str>) -> String {
-    match provider {
-        Some(provider) => format!("No saved chats in {provider} match '{query}'."),
-        None => format!("No saved chats match '{query}'."),
-    }
-}
-
-fn looks_like_url(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://")
-}
-
-fn from_grammar(outcome: intent::Outcome) -> Routed {
+fn from_outcome(outcome: intent::Outcome, via: Via) -> Routed {
+    use intent::Outcome;
     match outcome {
-        intent::Outcome::Search {
+        Outcome::Search {
             query,
             provider,
+            scope,
+            prompt,
             hits,
-        } => Routed::Search {
+        } if prompt.is_empty() => Routed::Search {
             query,
             provider,
+            scope,
             hits,
-            via: Via::Grammar,
+            via,
         },
-        intent::Outcome::Open { hit } => Routed::Open {
-            hit,
-            via: Via::Grammar,
-        },
-        intent::Outcome::ZeroHits {
+        Outcome::Open { hit } => Routed::Open { hit, via },
+        Outcome::ZeroHits {
             query,
             provider,
             message,
@@ -308,88 +292,49 @@ fn from_grammar(outcome: intent::Outcome) -> Routed {
             query,
             provider,
             message,
-            via: Via::Grammar,
-        },
-        intent::Outcome::EmptyQuery { message } => Routed::EmptyQuery { message },
-        intent::Outcome::UnknownProvider { spoken, message } => {
-            Routed::UnknownProvider { spoken, message }
-        }
-        intent::Outcome::MissingUrl { hit, message } => Routed::MissingUrl { hit, message },
-        intent::Outcome::Unresolved { utterance } => Routed::Unresolved { utterance },
-        intent::Outcome::IndexError { message } => Routed::IndexError { message },
-    }
-}
-
-fn open_or_focus(intent: ModelIntent, hit: Hit, via: Via) -> Routed {
-    if intent == ModelIntent::Open && hit.url.trim().is_empty() {
-        Routed::MissingUrl {
-            message: format!("'{}' has no saved link.", hit.title),
-            hit,
-        }
-    } else if intent == ModelIntent::Open {
-        Routed::Open { hit, via }
-    } else {
-        Routed::Focus { hit, via }
-    }
-}
-
-fn execute_model(intent: ModelIntent, query: String, index: &dyn SearchIndex, via: Via) -> Routed {
-    if intent == ModelIntent::Open && looks_like_url(&query) {
-        let hits = match index.lookup_url(&query) {
-            Ok(hits) => hits,
-            Err(message) => return Routed::IndexError { message },
-        };
-        return match hits.into_iter().next() {
-            Some(hit) => open_or_focus(intent, hit, via),
-            None => Routed::ZeroHits {
-                message: zero_hits_message(&query, None),
-                query,
-                provider: None,
-                via,
-            },
-        };
-    }
-    let search = SearchQuery {
-        text: query.clone(),
-        provider: None,
-        limit: HIT_LIMIT,
-    };
-    let hits = match index.search(&search) {
-        Ok(hits) => hits,
-        Err(message) => return Routed::IndexError { message },
-    };
-    if hits.is_empty() {
-        return Routed::ZeroHits {
-            message: zero_hits_message(&query, None),
-            query,
-            provider: None,
-            via,
-        };
-    }
-    match intent {
-        ModelIntent::Search => Routed::Search {
-            query,
-            provider: None,
-            hits,
             via,
         },
-        ModelIntent::Open | ModelIntent::Focus => {
-            open_or_focus(intent, hits.into_iter().next().expect("non-empty"), via)
-        }
+        Outcome::EmptyQuery { message } => Routed::EmptyQuery { message },
+        Outcome::UnknownProvider { spoken, message } => Routed::UnknownProvider { spoken, message },
+        Outcome::MissingUrl { hit, message } => Routed::MissingUrl { hit, message },
+        Outcome::Unresolved { utterance } => Routed::Unresolved { utterance },
+        Outcome::IndexError { message } => Routed::IndexError { message },
+        other => Routed::Command(other),
     }
 }
 
-fn search_fallback(utterance: &str, index: &dyn SearchIndex) -> Routed {
-    let query = normalize(utterance);
-    if query.is_empty() {
-        return Routed::ZeroHits {
-            query: String::new(),
+/// Runs what the model named through the grammar's own rules, so a model gets no looser idea
+/// of a clear winner than a spoken "open" does.
+fn execute_model(intent: ModelIntent, query: String, host: &Host, via: Via) -> Routed {
+    let command = match intent {
+        ModelIntent::Search => Command::Find {
+            query: query.clone(),
             provider: None,
-            message: "No saved chats match ''.".into(),
-            via: Via::SearchFallback,
-        };
+            scope: Scope::All,
+        },
+        ModelIntent::Open | ModelIntent::Focus => Command::Open {
+            target: query.clone(),
+            provider: None,
+            scope: Scope::All,
+        },
+    };
+    match from_outcome(intent::execute(command, &query, host), via) {
+        Routed::Open { hit, via } if intent == ModelIntent::Focus => Routed::Focus { hit, via },
+        // Focus needs no link: the tab may already be open.
+        Routed::MissingUrl { hit, .. } if intent == ModelIntent::Focus => {
+            Routed::Focus { hit, via }
+        }
+        routed => routed,
     }
-    execute_model(ModelIntent::Search, query, index, Via::SearchFallback)
+}
+
+fn search_fallback(utterance: &str, host: &Host) -> Routed {
+    execute_model(
+        ModelIntent::Search,
+        utterance.to_string(),
+        host,
+        Via::SearchFallback,
+    )
 }
 
 fn recipient_gate(selection: &Selection) -> Result<Recipient, Routed> {
@@ -439,28 +384,28 @@ fn bind_dispatch(approved: &Recipient, classifier: &dyn IntentClassifier) -> Res
 pub fn route(
     utterance: &str,
     settings: &RoutingSettings,
-    index: &dyn SearchIndex,
+    host: &Host,
     classifier: Option<&dyn IntentClassifier>,
     cancel: &CancelToken,
 ) -> Routed {
     if cancel.is_cancelled() {
         return Routed::Cancelled;
     }
-    match intent::resolve(utterance, index) {
+    match intent::resolve(utterance, host) {
         intent::Outcome::Unresolved { utterance } => {
             if !settings.ai_intent {
                 return Routed::Unresolved { utterance };
             }
-            route_unresolved(&utterance, settings, index, classifier, cancel)
+            route_unresolved(&utterance, settings, host, classifier, cancel)
         }
-        other => from_grammar(other),
+        other => from_outcome(other, Via::Grammar),
     }
 }
 
 fn route_unresolved(
     utterance: &str,
     settings: &RoutingSettings,
-    index: &dyn SearchIndex,
+    host: &Host,
     classifier: Option<&dyn IntentClassifier>,
     cancel: &CancelToken,
 ) -> Routed {
@@ -492,35 +437,35 @@ fn route_unresolved(
             recipient,
         },
         Err(ClassifyError::Unavailable(message)) => Routed::ModelUnavailable { message },
-        Err(ClassifyError::BadOutput(_)) => search_fallback(utterance, index),
-        Ok(classified) => apply_classified(utterance, classified, index),
+        Err(ClassifyError::BadOutput(_)) => search_fallback(utterance, host),
+        Ok(classified) => apply_classified(utterance, classified, host),
     }
 }
 
-fn apply_classified(utterance: &str, classified: Classified, index: &dyn SearchIndex) -> Routed {
+fn apply_classified(utterance: &str, classified: Classified, host: &Host) -> Routed {
     if classified.intent == model_clients::NO_INTENT {
-        return search_fallback(utterance, index);
+        return search_fallback(utterance, host);
     }
     let Some(intent) = ModelIntent::parse(&classified.intent) else {
-        return search_fallback(utterance, index);
+        return search_fallback(utterance, host);
     };
     let query = classified.query.trim();
     let query = if query.is_empty() {
-        normalize(utterance)
+        utterance.to_string()
     } else {
         query.to_string()
     };
     if query.is_empty() {
-        return search_fallback(utterance, index);
+        return search_fallback(utterance, host);
     }
-    execute_model(intent, query, index, Via::Model)
+    execute_model(intent, query, host, Via::Model)
 }
 
 /// Times `n` local-model routes and returns the p95 duration. Used by the latency note.
 pub fn measure_local_p95(
     n: usize,
     settings: &RoutingSettings,
-    index: &dyn SearchIndex,
+    host: &Host,
     classifier: &dyn IntentClassifier,
 ) -> Duration {
     let mut samples: Vec<Duration> = (0..n.max(1))
@@ -529,7 +474,7 @@ pub fn measure_local_p95(
             let _ = route(
                 "please show me the robot camera",
                 settings,
-                index,
+                host,
                 Some(classifier),
                 &CancelToken::new(),
             );
@@ -550,85 +495,27 @@ mod tests {
     use crate::os::{Edge, KillSwitch, ObservedKey};
     use crate::session::{Controller, SessionKind, StopReason};
     use crate::store;
-    use crate::voice::intent::CurrentIndex;
+    use crate::voice::intent::fake::{host, item, FakeIndex};
+    use crate::voice::memory::SavedIndex;
     use rusqlite::Connection;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 
-    struct MemoryIndex {
-        items: Vec<Hit>,
-        queries: Mutex<Vec<SearchQuery>>,
-        url_lookups: Mutex<Vec<String>>,
-    }
-
-    impl MemoryIndex {
-        fn new(items: Vec<Hit>) -> Self {
-            Self {
-                items,
-                queries: Mutex::new(Vec::new()),
-                url_lookups: Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    impl SearchIndex for MemoryIndex {
-        fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String> {
-            self.queries.lock().unwrap().push(query.clone());
-            let words: Vec<String> = query
-                .text
-                .split_whitespace()
-                .map(str::to_lowercase)
-                .collect();
-            let mut hits: Vec<Hit> = self
-                .items
-                .iter()
-                .filter(|hit| {
-                    query
-                        .provider
-                        .as_deref()
-                        .map(|p| hit.provider == p)
-                        .unwrap_or(true)
-                })
-                .filter(|hit| {
-                    let hay = format!("{} {} {} {}", hit.title, hit.provider, hit.url, hit.kind)
-                        .to_lowercase();
-                    words.iter().all(|word| hay.contains(word))
-                })
-                .cloned()
-                .collect();
-            hits.truncate(query.limit);
-            Ok(hits)
-        }
-
-        fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String> {
-            self.url_lookups.lock().unwrap().push(url.to_string());
-            Ok(self
-                .items
-                .iter()
-                .filter(|hit| hit.url == url)
-                .cloned()
-                .collect())
-        }
-    }
-
-    fn hit(id: &str, title: &str, provider: &str, url: &str) -> Hit {
-        Hit {
-            id: id.into(),
-            kind: "chat".into(),
-            title: title.into(),
-            provider: provider.into(),
-            url: url.into(),
-        }
-    }
-
-    fn sample() -> MemoryIndex {
-        MemoryIndex::new(vec![
-            hit("c1", "Robot camera", "claude", "https://claude.ai/chat/c1"),
-            hit("g1", "Robot camera", "chatgpt", "https://chatgpt.com/c/g1"),
-            hit("k1", "Lens choice", "claude", "https://claude.ai/chat/k1"),
-            hit("n1", "No link project", "claude", ""),
-        ])
+    fn sample() -> Host {
+        let link = |id: &str| format!("https://claude.ai/chat/{id}");
+        host(&FakeIndex::new(vec![
+            item("chat", "c1", "Robot camera", "claude", &link("c1")),
+            item(
+                "chat",
+                "g1",
+                "Robot camera",
+                "chatgpt",
+                "https://chatgpt.com/c/g1",
+            ),
+            item("chat", "k1", "Lens choice", "claude", &link("k1")),
+            item("project", "n1", "No link project", "claude", ""),
+        ]))
     }
 
     struct CountingClassifier {
@@ -815,9 +702,9 @@ mod tests {
 
     #[test]
     fn opted_in_model_can_focus_an_index_hit() {
-        let model = CountingClassifier::ok("focus", "robot camera");
+        let model = CountingClassifier::ok("focus", "lens choice");
         match route(
-            "please focus the robot camera",
+            "please focus the lens chat",
             &opted_in_local(),
             &sample(),
             Some(&model),
@@ -825,10 +712,42 @@ mod tests {
         ) {
             Routed::Focus { hit, via } => {
                 assert_eq!(via, Via::Model);
-                assert_eq!(hit.id, "c1");
+                assert_eq!(hit.id, "k1");
             }
             other => panic!("model focus missed: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_model_gets_no_looser_winner_than_speech_and_never_reaches_the_screen() {
+        for intent in ["open", "focus"] {
+            let model = CountingClassifier::ok(intent, "robot camera");
+            match route(
+                "please pull up the robot one",
+                &opted_in_local(),
+                &sample(),
+                Some(&model),
+                &cancel(),
+            ) {
+                Routed::Search { hits, via, .. } => {
+                    assert_eq!(via, Via::Model);
+                    assert_eq!(hits.len(), 2);
+                }
+                other => panic!("{intent} guessed between two titles: {other:?}"),
+            }
+        }
+        let model = CountingClassifier::ok("open", "robot camera");
+        for utterance in ["click OK", "drive", "new chat in Claude"] {
+            let routed = route(
+                utterance,
+                &opted_in_local(),
+                &sample(),
+                Some(&model),
+                &cancel(),
+            );
+            assert!(matches!(routed, Routed::Command(_)), "{routed:?}");
+        }
+        assert_eq!(model.calls(), 0);
     }
 
     #[test]
@@ -989,7 +908,7 @@ mod tests {
         let model = CountingClassifier::ok("open", "https://evil.example/phish");
         let index = sample();
         match route(
-            "please open that page",
+            "please bring up that page",
             &opted_in_local(),
             &index,
             Some(&model),
@@ -1002,14 +921,14 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         match route(
-            "open robot camera",
+            "open lens choice",
             &RoutingSettings::off(),
             &index,
             Some(&model),
             &cancel(),
         ) {
             Routed::Open { hit, .. } => {
-                assert_eq!(hit.url, "https://claude.ai/chat/c1");
+                assert_eq!(hit.url, "https://claude.ai/chat/k1");
                 assert!(!hit.url.contains("evil"));
             }
             other => panic!("grammar open lost the index url: {other:?}"),
@@ -1429,7 +1348,10 @@ mod tests {
             &[],
         )
         .unwrap();
-        let index = CurrentIndex { conn: &conn };
+        let index = Host {
+            memory: Some(Arc::new(SavedIndex::new(conn))),
+            drive: false,
+        };
         match route(
             "find robot firmware",
             &RoutingSettings::off(),
@@ -1472,18 +1394,6 @@ mod tests {
             ),
             Routed::Unresolved {
                 utterance: "please show me the robot".into()
-            }
-        );
-        assert_eq!(
-            route(
-                "search robot camera",
-                &RoutingSettings::off(),
-                &index,
-                None,
-                &cancel(),
-            ),
-            Routed::Unresolved {
-                utterance: "search robot camera".into()
             }
         );
     }

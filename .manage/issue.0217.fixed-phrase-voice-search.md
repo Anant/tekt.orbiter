@@ -44,7 +44,7 @@ URL, or asked a model by default, both of those rules would already be broken.
   that is not on an index item is zero hits.
 - **Treating unmatched speech as a find.** #234 needs those utterances to stay unresolved.
 - **Bare `search <query>`** without `in <provider>`. The fixed phrase is the scoped form; find
-  is the unscoped one.
+  is the unscoped one. *Superseded by #331: the verb is the action, so bare `search` is a find.*
 - **Importing Tauri or OS types** into `voice/`. Opening the saved link is the caller's job,
   after this module has returned the hit.
 - **Waiting on #211.** The trait is the seam; the current substring/`find` path is enough to

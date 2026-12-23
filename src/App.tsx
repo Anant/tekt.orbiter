@@ -1,6 +1,6 @@
 import { SettingsHost, showSettings } from './settings/Desktop';
 import { useVoiceDrawer } from './VoiceDrawer';
-import { voiceFrame } from './voice-routing.mjs';
+import { findSpellings, NO_SAVED_CHATS, voiceFrame } from './voice-routing.mjs';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { Search, Plus, Folder, ArrowUpRight, Pin, Trash2, X, Settings as SettingsIcon, Command, ChevronRight, MessageSquare, ShieldCheck, Minimize2, Terminal, ArrowLeft, Bot, Clock, ArrowDownAZ } from 'lucide-react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -142,7 +142,7 @@ export default function App() {
   /** Entries deleted here since the last successful save; everything else in storage is kept. */
   const removedIds=useRef<string[]>([]);
   const dataRef=useRef(data); dataRef.current=data;
-  const openVoiceUrl=useRef<(url:string)=>void>(()=>{});
+  const onVoice=useRef({open:(_id:string,_url:string,_prompt:string)=>{},newChat:(_provider:string,_prompt:string)=>{}});
   const capsRef=useRef(caps); capsRef.current=caps;
   const hostOs=()=>capsRef.current?.os??(mac?'macos':/Win/i.test(navigator.platform||'')?'windows':'linux');
   const readyRef=useRef(ready); readyRef.current=ready;
@@ -228,11 +228,17 @@ export default function App() {
   useEffect(()=>{if(native)void invoke<typeof caps>('capabilities').then(setCaps).catch(()=>{});},[]);
   const uiRef=useRef({modal:null as 'chat'|'project'|null,remove:null as string|null,project:null as Item|null,query:'',expanded:false,view:'new' as View,pillHeld:false,pillHidden:false});
   uiRef.current={modal,remove,project,query,expanded,view,pillHeld,pillHidden};
-  const drawer=useVoiceDrawer({query,filter,preferred:data.settings.defaultApp},()=>setExpanded(true),(target,words,provider)=>{
+  const showFound=(words:string,provider:string,target:typeof scope)=>{
     voiceProvider.current=provider;
     setQuery(words);setFilter(provider);setScope(target);
     setProject(null);setView(target==='project'?'projects':'find');setExpanded(true);
-  });
+  };
+  const drawer=useVoiceDrawer({query,filter,preferred:data.settings.defaultApp},()=>setExpanded(true),(target,words,provider)=>{
+    if(!data.items.length)setNotice(NO_SAVED_CHATS);
+    const tries=findSpellings(words,target);
+    const found=tries.find(next=>searchItems(data.items,next.query,provider,next.scope).length)??tries[0];
+    showFound(found.query,provider,found.scope);
+  },message=>{setExpanded(true);setNotice(message);});
   const capturing=['arming','listening','transcribing'].includes(voice.view.phase);
   const rowHeight=drawer.mode?32:capturing||drawer.clarify?52:0;
   const transientHeight=useRef(0);
@@ -637,19 +643,16 @@ export default function App() {
   useEffect(()=>{
     if(!native)return;
     const subscription=listen('open-launcher',()=>{setExpanded(true);setView('find');setScope('all');setProject(null);setTimeout(()=>focusFilter(searchRef.current),60);});
-    const found=listen<{query?:string;provider?:string|null}>('voice-find',event=>{
-      const provider=event.payload.provider||null;
-      voiceProvider.current=provider;
-      setQuery(event.payload.query||'');
-      setFilter(provider||'all');
-      setScope('all');setExpanded(true);setProject(null);setView('find');
+    const found=listen<{query?:string;provider?:string|null;scope?:typeof scope}>('voice-find',({payload})=>{
+      drawer.close();
+      showFound(payload.query||'',payload.provider||'all',payload.scope||'all');
       setTimeout(()=>focusFilter(searchRef.current),60);
     });
-    const opened=listen<{url?:string}>('voice-open',event=>{
-      const url=event.payload.url||'';
-      if(url)openVoiceUrl.current(url);
+    const opened=listen<{id?:string;url?:string;prompt?:string}>('voice-open',({payload})=>{
+      if(payload.url)onVoice.current.open(payload.id||'',payload.url,payload.prompt||'');
     });
-    return()=>{void subscription.then(unlisten=>unlisten());void found.then(unlisten=>unlisten());void opened.then(unlisten=>unlisten());};
+    const started=listen<{provider?:string|null;prompt?:string}>('voice-new-chat',({payload})=>onVoice.current.newChat(payload.provider||'',payload.prompt||''));
+    return()=>{void subscription.then(unlisten=>unlisten());void found.then(unlisten=>unlisten());void opened.then(unlisten=>unlisten());void started.then(unlisten=>unlisten());};
   },[]);
   useEffect(()=>{
     if(!native)return;
@@ -917,19 +920,34 @@ export default function App() {
     updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
     if(decision.report)setNotice(decision.report);
   };
-  openVoiceUrl.current=(url)=>{
-    const item=dataRef.current.items.find(row=>row.url===url);
-    void (async()=>{
-      if(await openLink(url,item?.provider||'') && item && item.type!=='project'){
-        updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
-      }
-    })();
-  };
-  const launchPrimed=async(provider:{id:string;url:string})=>{
-    const decision=decidePrime({provider:provider.id,url:provider.url,prompt:launchPrompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
+  const launchPrimed=async(provider:{id:string;url:string},prompt=launchPrompt)=>{
+    const decision=decidePrime({provider:provider.id,url:provider.url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
     if(!decision.open){setNotice(decision.report);return;}
     const opened=await openChosen(decision.url,openingBrowser(data.settings,provider.id));
     if(opened&&decision.report)setNotice(decision.report);
+  };
+  // A spoken prompt is placed where that is known to be safe and never sent. Otherwise it stays
+  // on screen, because it was only ever said once.
+  onVoice.current={
+    open:(id,url,prompt)=>{
+      drawer.close();
+      const item=data.items.find(row=>row.id===id)??data.items.find(row=>row.url===url);
+      const provider=item?.provider||'';
+      const decision=decidePrime({provider,url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
+      if(prompt&&decision.mode!=='prefill')showFound(`${item?.title||''} > ${prompt}`,'all','all');
+      if(!decision.open){setNotice(decision.report);return;}
+      void openLink(decision.url,provider).then(opened=>{
+        if(!opened)return;
+        if(item&&item.type!=='project')updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
+        if(decision.report)setNotice(decision.report);
+      });
+    },
+    newChat:(id,prompt)=>{
+      drawer.close();
+      const service=providers.find(app=>app.id===(id||data.settings.defaultApp));
+      if(prompt||!service){setLaunchPrompt(prompt);navigate('new');}
+      if(service)void launchPrimed(service,prompt);
+    },
   };
   const showAdd=(type:'chat'|'project')=>{
     const open=launchApps(data.settings);

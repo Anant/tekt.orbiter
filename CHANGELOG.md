@@ -13,6 +13,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 - **Find opens on results.** At the default widget size Find and Projects show five saved entries
   without a resize; they showed none. The heading is gone, the count is in the search box, scope,
   sort and Save chat share one bar, the tool filter is in the footer, and each entry is one line.
+- **One voice grammar** ([#331](https://github.com/Anant/tekt.orbiter/issues/331)).
+  The verb is the action: `find` lists, `open` launches the one clear match and lists when there
+  are several, `ask` tries bots first and never sends, `new chat` starts one. "Orbiter" in front
+  is optional. With nothing saved the answer is "No saved chats yet. Import some?". Clicking,
+  typing and switching apps by voice need the Drive panel open. A bare `search <words>` is now a
+  find.
 - **An alpha is the Latest download** ([#45](https://github.com/Anant/tekt.orbiter/issues/45)).
   A version tag is published as a normal release marked Latest, so
   `https://github.com/Anant/tekt.orbiter/releases/latest` and its direct downloads resolve.
@@ -160,6 +166,9 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **"Open dot projects in ChatGPT." opens it** ([#358](https://github.com/Anant/tekt.orbiter/issues/358)).
+  A spoken leading "dot" is read as `.`, the recogniser's closing punctuation is dropped before
+  the provider is read, and `open` looks at projects and bots as well as chats.
 - **The robot walked up the screen after it was moved.** One move and it climbed 64px about twice
   a second until it reached the top. The collapsed window worked out shorter than the `minHeight`
   in `tauri.conf.json`, so the size it asked for could never be granted; GTK's invisible resize

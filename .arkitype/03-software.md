@@ -152,7 +152,11 @@ voice_intent_routing:
     recipient is confirmed. Dispatch is bound to that same recipient. Local model is the
     suggested path; CLI and own key stay explicit. Invalid model output falls back to local
     search. A failed path is a clear error, never retried on another billing source. Session
-    cancel aborts inference (#234). Grammar is intent::resolve (#217).
+    cancel aborts inference (#234). Grammar is voice/intent.rs (#217, #331):
+    parse is pure, execute takes the Host. src/voice-routing.mjs mirrors it, held to it by
+    tests/fixtures/voice-grammar.json, which both suites run.
+  host: "{ memory: Option<Arc<dyn MemoryIndex>>, drive }; memory None answers 'No saved chats yet', never Drive"
+  screen_verbs: refused unless the Drive panel is open
   intents: [search, open, focus]
   urls: copied from an index hit; never taken from the utterance or the model
 
@@ -162,6 +166,10 @@ events_emitted:
   chats-added:   items the service added or re-linked, so the window merges rather than re-reads
   source-browsers-changed: Link stored a source browser for at least one indexed item
   voice-status:  the voice session started, stopped or changed phase
+  voice-command: speech for the window's own panels (Guide, Drive), or addressed to Orbiter
+  voice-find:    show matches; carries query, provider and scope
+  voice-open:    open one saved link; carries a prompt when one was spoken, which is never sent
+  voice-new-chat: start a chat with a provider; the prompt is placed, never sent
 ```
 
 ## Companion service
