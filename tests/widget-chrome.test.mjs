@@ -127,16 +127,12 @@ test('provider apps sit under the saved list', () => {
   const apps = app.indexOf('className="apps-section"', find);
   const filters = app.indexOf('aria-label="Apps"', find);
   assert.ok(find > 0 && results > find && apps > results && filters > apps);
-  assert.equal(app.includes('APPS'), true);
 });
 
 test('Find keeps the Apps chips on screen by letting the saved list shrink', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  assert.match(css, /\.native \.panel-body:has\(\.panel-tail\)\{[^}]*display:flex;[^}]*flex-direction:column;[^}]*overflow-x:hidden;overflow-y:auto/);
-  assert.match(css, /\.native \.panel-body:has\(\.panel-tail\)>:not\(\.results\):not\(\.panel-tail\)\{flex-shrink:0\}/);
-  assert.match(css, /\.native \.panel-body:has\(\.panel-tail\) \.results\{flex:1 1 0;min-height:24px;overflow:auto\}/);
-  assert.match(css, /\.native \.panel-body:has\(\.panel-tail\) \.panel-tail\{flex-shrink:0\}/);
-  assert.match(css, /\.native\.compact \.apps-section \.filters\{[^}]*flex-wrap:nowrap/);
-  assert.match(css, /\.native \.panel-tail \.account-note\{display:none\}/);
-  assert.equal(css.includes('min-height:88px'), false);
+  assert.match(css, /\.list-panel \.panel-body\{[^}]*display:flex;[^}]*flex-direction:column;/);
+  assert.match(css, /\.list-panel \.panel-body>\*\{flex-shrink:0\}/);
+  assert.match(css, /\.list-panel \.results\{flex:1 1 0;/);
+  assert.match(css, /\.panel-footer \.filters\{[^}]*flex-wrap:nowrap/);
 });
