@@ -473,6 +473,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn drive_asks_once_whether_its_model_is_still_offered_before_sending_anything() {
+        use crate::assist::{DriveModel, PlanError, PlannerModel};
+        let run = |selected: &str| {
+            let fake: &'static Fake =
+                Box::leak(Box::new(Fake::with_key(KeyVendor::Anthropic, "sk-test")));
+            *fake.http_reply.lock().unwrap() = Some((
+                200,
+                serde_json::json!({"data": [{"id": "claude-sonnet-5-6"}],
+                       "content": [{"type": "text", "text": "{\"lines\":[\"done\"]}"}],
+                       "stop_reason": "end_turn"}),
+            ));
+            let mut selection = Selection {
+                path: ModelPath::OwnKey {
+                    vendor: KeyVendor::Anthropic,
+                    model: selected.into(),
+                },
+                billing: Billing::OwnApiKey,
+                confirmed_recipient: None,
+            };
+            selection.confirmed_recipient = Some(model_clients::recipient(&selection).unwrap().id);
+            let model = DriveModel::new(fake.edges(), selection);
+            let cancel = crate::session::CancelToken::new();
+            let replies = [(); 2].map(|_| model.complete("Request: x", &cancel));
+            (fake, replies)
+        };
+        let (fake, replies) = run("claude-retired-1");
+        assert!(matches!(&replies[0], Err(PlanError::Model(m)) if m.contains("claude-retired-1")));
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 0);
+        let (fake, replies) = run("claude-sonnet-5-6");
+        assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+        assert_eq!(fake.gets.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.posts.load(Ordering::SeqCst), 2);
+        let body = fake.posted.lock().unwrap()[0].2.clone();
+        assert!(body.get("tools").is_none());
+        assert!(body.to_string().contains("choose the next single step"));
+    }
+
     impl Http for Fake {
         fn post_json<'a>(
             &'a self,

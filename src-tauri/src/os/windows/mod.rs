@@ -102,14 +102,12 @@ pub fn window_switcher() -> Option<Box<dyn super::switcher::WindowSwitcher>> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn ui_tree_reader() -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
-    Some(Box::new(a11y_tree::WindowsUiTreeReader::new(
-        super::capture::Exclusions::default(),
-    )))
+pub fn ui_tree_reader(exclusions: Exclusions) -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
+    Some(Box::new(a11y_tree::WindowsUiTreeReader::new(exclusions)))
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn ui_tree_reader() -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
+pub fn ui_tree_reader(_: Exclusions) -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
     None
 }
 

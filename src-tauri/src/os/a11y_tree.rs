@@ -96,8 +96,9 @@ pub trait UiTreeReader: Send + Sync {
     fn read_window(&self, window: u64, limits: TreeLimits) -> Result<UiTree, A11yError>;
 }
 
-pub fn native() -> Option<Box<dyn UiTreeReader>> {
-    super::windows::ui_tree_reader()
+/// The caller supplies the loaded list. An unloaded `Exclusions` refuses every read.
+pub fn native(exclusions: Exclusions) -> Option<Box<dyn UiTreeReader>> {
+    super::windows::ui_tree_reader(exclusions)
         .or_else(super::linux::ui_tree_reader)
         .or_else(super::macos::ui_tree_reader)
 }

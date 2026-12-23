@@ -1,0 +1,140 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const { env, platform } = process;
+const chrome = platform === 'win32'
+  ? [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean)
+    .map(root => join(root, 'Google', 'Chrome', 'Application', 'chrome.exe')).find(existsSync)
+  : platform === 'darwin'
+    ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)
+    : ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'].find(name => spawnSync('which', [name]).status === 0);
+const REPORT = 'Drive stopped. Stopped by you. Steps that ran: open "Notepad". They were not undone.';
+
+/** Runs in the page: the real App on a Tauri bridge that only plays the Drive worker. */
+function drive(report) {
+  const callbacks = new Map(), listeners = [];
+  let next = 1, worker = null, entry = null;
+  const calls = [], errors = [];
+  window.addEventListener('error', event => errors.push(String(event.error?.stack ?? event.message)));
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason?.stack ?? event.reason)));
+  const emit = (event, payload) => listeners.filter(l => l.event === event).forEach(l => callbacks.get(l.handler)({ event, id: 0, payload }));
+  const row = fields => emit('drive:action', entry = { id: 7, session_id: 1, step: 2, total: 0, countdown_ms: null, description: 'type "milk"', escape: true, ...fields });
+  const answers = {
+    'plugin:event|listen': ({ event, handler }) => listeners.push({ event, handler }),
+    drive_start: () => new Promise((_, reject) => { worker = reject; row({ phase: 'pending' }); }),
+    voice_stop: () => {
+      if (!worker) return null;
+      row({ ...entry, phase: 'stopped' });
+      setTimeout(worker, 60, report);
+      worker = null;
+      return null;
+    },
+  };
+  window.isTauri = true;
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
+    transformCallback(callback) { callbacks.set(next, callback); return next++; },
+    unregisterCallback(id) { callbacks.delete(id); },
+    convertFileSrc: path => path,
+    async invoke(command, args) { calls.push(command); return answers[command]?.(args) ?? null; },
+  };
+
+  const wait = ms => new Promise(done => setTimeout(done, ms));
+  const until = async (what, find) => {
+    for (const end = Date.now() + 15_000; Date.now() < end; await wait(25)) { const found = find(); if (found) return found; }
+    throw new Error('never saw ' + what + '. The page shows: ' + (document.body.innerText.slice(0, 600) || 'nothing') + '\nPage errors: ' + (errors.join('\n') || 'none'));
+  };
+  const drawer = () => document.querySelector('.voice-panel');
+  const button = (name, root = drawer()) => [...root?.querySelectorAll('button') ?? []].find(b => b.textContent.trim() === name);
+  const text = selector => drawer()?.querySelector(selector)?.textContent ?? '';
+  const say = async words => { emit('voice-command', words); await until('the drawer', () => text('.spoken') === words); await wait(50); };
+  const stops = () => calls.filter(c => c === 'voice_stop').length;
+
+  window.addEventListener('load', async () => {
+    const seen = {};
+    try {
+      await until('the voice listener', () => listeners.some(l => l.event === 'voice-command'));
+      const offers = () => ({ start: !!button('Start Drive'), provider: /provider/i.test(text('.panel-body')) });
+      for (const words of ['open Chrome', 'open Claude in Chrome', 'open Gmail in Chrome']) { await say(words); seen[words] = offers(); }
+
+      for (const from of ['footer', 'row', 'escape']) {
+        await say('drive open Notepad and type milk');
+        button('Start Drive').click();
+        await until('the pending step', () => button('Approve'));
+        const before = stops();
+        if (from === 'footer') button('Stop', drawer().querySelector('.panel-footer')).click();
+        else if (from === 'row') button('Stop', document.querySelector('.voice-row')).click();
+        else for (let i = 0; i < 2; i++) for (const type of ['keydown', 'keyup']) window.dispatchEvent(new KeyboardEvent(type, { key: 'Escape' }));
+        await until('the report after ' + from, () => text('[role=alert]') === report);
+        seen[from] = { stopped: stops() - before, again: !!button('Start Drive') };
+      }
+
+      button('Stop', drawer().querySelector('.panel-footer')).click();
+      await until('an idle Stop to close the drawer', () => !drawer());
+      await say('drive open Notepad and type milk');
+      button('Start Drive').click();
+      await until('the pending step', () => button('Approve'));
+      const before = stops();
+      button('← Back to Orbiter').click();
+      await until('Back to close the drawer', () => !drawer());
+      seen.back = { stopped: stops() > before };
+    } catch (error) { seen.error = String(error?.stack ?? error); }
+    await fetch('/seen', { method: 'POST', body: JSON.stringify(seen) });
+  });
+}
+
+// Skipping is for a developer without Chrome. On CI it would pass a platform nobody tested.
+test('Stop keeps the drawer until Drive says what ran, and "open Chrome" is Drive\'s', { skip: !chrome && !env.CI }, async t => {
+  assert.ok(chrome, 'Google Chrome is not where this test looks for it on ' + platform);
+  const { build, preview } = await import('vite');
+  const temp = mkdtempSync(join(tmpdir(), 'drive-stop-'));
+  let report, page;
+  const seen = new Promise(done => { report = done; });
+  // A build, because the dev server prepares dependencies while the page runs, and a lazy import that
+  // fails there takes the whole App with it. No robot either: it needs WebGL and has no part in this.
+  const config = {
+    configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
+    build: { outDir: join(temp, 'app'), emptyOutDir: true },
+    preview: { host: '127.0.0.1' },
+    plugins: [{
+      name: 'drive-stop',
+      load: id => /\/src\/Robot\.tsx$/.test(id) ? 'export default () => null;' : null,
+      configurePreviewServer: ({ middlewares }) => { middlewares.use('/seen', (request, response) => {
+        let body = '';
+        request.on('data', part => { body += part; });
+        request.on('end', () => { response.end(); report(JSON.parse(body)); });
+      }); },
+      transformIndexHtml: () => [{ tag: 'script', injectTo: 'head-prepend', children: `(${drive})(${JSON.stringify(REPORT)})` }],
+    }],
+  };
+  await build(config);
+  const server = await preview(config);
+  t.after(async () => {
+    if (page?.pid && page.exitCode === null) { page.kill(); await new Promise(done => page.once('exit', done)); }
+    await server.close();
+    // Chrome's helpers can hold the profile open for a moment after it exits.
+    try { rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* the system clears its temp folder */ }
+  });
+  const failed = new Promise((_, fail) => {
+    page = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--no-proxy-server',
+      '--use-mock-keychain', '--password-store=basic', '--user-data-dir=' + join(temp, 'profile'), '--window-size=800,800', server.resolvedUrls.local[0]], { stdio: 'ignore' });
+    page.once('error', fail);
+    setTimeout(fail, 90_000, new Error('the page never reported')).unref();
+  });
+  const result = await Promise.race([seen, failed]);
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result, {
+    'open Chrome': { start: true, provider: false },
+    'open Claude in Chrome': { start: false, provider: true },
+    'open Gmail in Chrome': { start: true, provider: false },
+    footer: { stopped: 1, again: true },
+    row: { stopped: 1, again: true },
+    escape: { stopped: 1, again: true },
+    back: { stopped: true },
+  });
+});

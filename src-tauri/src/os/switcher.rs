@@ -1,7 +1,7 @@
 //! Model-free window switching (N14). Matching uses application identity, not window titles:
 //! titles hold message and document text. A tie is refused rather than guessed.
 
-use super::launcher::{self, resolve_app, sanitize_query, AppInfo, LaunchError};
+use super::launcher::{self, resolve_app, sanitize_query, AppInfo, Go, LaunchError};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Mutex;
@@ -27,6 +27,8 @@ pub enum SwitchError {
         candidates: Vec<String>,
     },
     Timeout,
+    /// Stopped before any window was switched to.
+    Cancelled,
     Unsupported(&'static str),
     Backend(String),
 }
@@ -44,6 +46,7 @@ impl fmt::Display for SwitchError {
                 )
             }
             Self::Timeout => write!(f, "listing or focusing a window timed out"),
+            Self::Cancelled => write!(f, "stopped before the window was switched to"),
             Self::Unsupported(why) => write!(f, "{why}"),
             Self::Backend(why) => write!(f, "{why}"),
         }
@@ -54,6 +57,7 @@ impl From<LaunchError> for SwitchError {
     fn from(value: LaunchError) -> Self {
         match value {
             LaunchError::Timeout => Self::Timeout,
+            LaunchError::Cancelled => Self::Cancelled,
             LaunchError::Unsupported(s) => Self::Unsupported(s),
             LaunchError::Backend(s) => Self::Backend(s),
             other => Self::Launch(other),
@@ -65,6 +69,9 @@ pub trait WindowSwitcher: Send + Sync {
     fn list(&self) -> Result<Vec<WindowInfo>, SwitchError>;
     fn resolve(&self, query: &str) -> Result<WindowInfo, SwitchError>;
     fn focus(&self, query: &str) -> Result<WindowInfo, SwitchError>;
+    /// Focuses exactly this window. A window that closed, or whose id now belongs to another
+    /// process, is `NotFound`; it is never matched again by name.
+    fn focus_window(&self, window: &WindowInfo, go: Go<'_>) -> Result<(), SwitchError>;
 }
 
 pub fn native() -> Option<Box<dyn WindowSwitcher>> {
@@ -113,6 +120,13 @@ pub fn resolve_window<'a>(
         }
         Err(other) => Err(other.into()),
     }
+}
+
+fn still_open(window: &WindowInfo, windows: &[WindowInfo]) -> Result<(), SwitchError> {
+    if windows.contains(window) {
+        return Ok(());
+    }
+    Err(SwitchError::NotFound(window.app_name.clone()))
 }
 
 pub struct FakeWindowSwitcher {
@@ -203,6 +217,17 @@ impl WindowSwitcher for FakeWindowSwitcher {
         }
         Ok(window)
     }
+
+    fn focus_window(&self, window: &WindowInfo, go: Go<'_>) -> Result<(), SwitchError> {
+        still_open(window, &self.list()?)?;
+        if !go() {
+            return Err(SwitchError::Cancelled);
+        }
+        if let Ok(mut focused) = self.focused.lock() {
+            *focused = Some(window.id);
+        }
+        Ok(())
+    }
 }
 
 pub struct CatalogSwitcher<B> {
@@ -233,6 +258,14 @@ impl<B: SwitchBackend> WindowSwitcher for CatalogSwitcher<B> {
         let window = resolve_window(query, &self.backend.windows()?)?.clone();
         self.backend.focus_window(&window)?;
         Ok(window)
+    }
+
+    fn focus_window(&self, window: &WindowInfo, go: Go<'_>) -> Result<(), SwitchError> {
+        still_open(window, &self.backend.windows()?)?;
+        if !go() {
+            return Err(SwitchError::Cancelled);
+        }
+        self.backend.focus_window(window)
     }
 }
 
@@ -287,6 +320,52 @@ mod tests {
         assert!(fake.focus("chrome; rm -rf /").is_err());
         assert!(fake.focus("../chrome").is_err());
         assert_eq!(fake.focused(), None);
+    }
+
+    #[test]
+    fn an_exact_window_is_focused_even_when_its_name_is_a_tie() {
+        let fake = FakeWindowSwitcher::two_chromes();
+        let second = fake.list().unwrap()[1].clone();
+        fake.focus_window(&second, &|| true).unwrap();
+        assert_eq!(fake.focused(), Some(5));
+        let reused = WindowInfo { pid: 99, ..second };
+        assert!(matches!(
+            fake.focus_window(&reused, &|| true),
+            Err(SwitchError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn stop_while_windows_are_listed_switches_to_nothing() {
+        let fake = FakeWindowSwitcher::with_defaults();
+        let window = fake.list().unwrap()[0].clone();
+        assert_eq!(
+            fake.focus_window(&window, &|| false),
+            Err(SwitchError::Cancelled)
+        );
+        assert_eq!(fake.focused(), None);
+    }
+
+    #[test]
+    fn an_open_notepad_is_not_notepad_plus_plus() {
+        let window = |id, app_id: &str| WindowInfo {
+            id,
+            app_id: app_id.into(),
+            app_name: display_name_for_app_id(app_id),
+            pid: id as u32,
+        };
+        let (plain, plus) = (window(1, "notepad.exe"), window(2, "notepad++.exe"));
+        assert_eq!(
+            (plain.app_name.as_str(), plus.app_name.as_str()),
+            ("Notepad", "notepad++")
+        );
+        let both = [plain.clone(), plus];
+        assert_eq!(resolve_window("Notepad++", &both).unwrap().id, 2);
+        assert_eq!(resolve_window("Notepad", &both).unwrap().id, 1);
+        assert!(matches!(
+            resolve_window("Notepad++", &[plain]),
+            Err(SwitchError::NotFound(_))
+        ));
     }
 
     #[test]

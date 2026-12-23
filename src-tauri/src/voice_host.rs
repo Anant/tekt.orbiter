@@ -72,7 +72,7 @@ pub struct VoiceHost {
     drive: AtomicBool,
     models_root: Mutex<PathBuf>,
     kill: Mutex<Box<dyn KillSwitch>>,
-    kill_armed: Mutex<bool>,
+    kill_armed: Mutex<KillHolds>,
     ptt: Mutex<PushToTalk>,
     gesture: Arc<Mutex<Gesture>>,
     meter: Meter,
@@ -82,6 +82,61 @@ pub struct VoiceHost {
     transcript: Arc<Mutex<Option<(SessionId, String)>>>,
     /// Serializes store reads with applying them, so a slower refresh cannot restore an older row.
     refresh: Mutex<()>,
+}
+
+/// Who needs the Esc-Esc hook. It observes keys everywhere, so it is on while voice is, or while a
+/// Drive approval the user started is open, and at no other time (principle 8).
+#[derive(Default)]
+struct KillHolds {
+    armed: bool,
+    voice: bool,
+    drives: usize,
+}
+
+/// Keeps the hook for one Drive session.
+pub struct DriveEscape {
+    app: AppHandle,
+    /// False where the platform cannot observe keys outside Orbiter's own window.
+    pub armed: bool,
+}
+
+impl DriveEscape {
+    pub fn hold(app: &AppHandle) -> Self {
+        let armed = app
+            .state::<VoiceHost>()
+            .hold_kill_switch(|holds| holds.drives += 1, trip(app.clone()));
+        Self {
+            app: app.clone(),
+            armed,
+        }
+    }
+}
+
+impl Drop for DriveEscape {
+    fn drop(&mut self) {
+        self.app
+            .state::<VoiceHost>()
+            .release_kill_switch(|holds| holds.drives = holds.drives.saturating_sub(1));
+    }
+}
+
+fn trip(host: AppHandle) -> os::Sink<KillTrip> {
+    Arc::new(move |_trip: KillTrip| {
+        if let Some(state) = host.try_state::<VoiceHost>() {
+            // Stop first. Emitting UI is not allowed to delay the cancel.
+            state.stop(StopReason::KillSwitch);
+            if let Some(models) = host.try_state::<crate::model_clients::InFlight>() {
+                models.cancel_all();
+            }
+            let status = state.status();
+            let emit_app = host.clone();
+            let _ = std::thread::Builder::new()
+                .name("orbit-kill-ui".into())
+                .spawn(move || {
+                    let _ = emit_app.emit(STATUS_EVENT, status);
+                });
+        }
+    })
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -139,7 +194,7 @@ impl VoiceHost {
             drive: AtomicBool::new(false),
             models_root: Mutex::new(PathBuf::new()),
             kill: Mutex::new(os::kill_switch()),
-            kill_armed: Mutex::new(false),
+            kill_armed: Mutex::default(),
             last_error: Arc::new(Mutex::new(None)),
             transcript: Arc::new(Mutex::new(None)),
             refresh: Mutex::new(()),
@@ -226,39 +281,44 @@ impl VoiceHost {
     }
 
     pub fn arm_kill_switch(&self, app: AppHandle) {
-        let host = app.clone();
-        let trip = Arc::new(move |_trip: KillTrip| {
-            if let Some(state) = host.try_state::<VoiceHost>() {
-                // Stop first. Emitting UI is not allowed to delay the cancel.
-                state.stop(StopReason::KillSwitch);
-                if let Some(models) = host.try_state::<crate::model_clients::InFlight>() {
-                    models.cancel_all();
-                }
-                let status = state.status();
-                let emit_app = host.clone();
-                let _ = std::thread::Builder::new()
-                    .name("orbit-kill-ui".into())
-                    .spawn(move || {
-                        let _ = emit_app.emit(STATUS_EVENT, status);
-                    });
-            }
-        });
-        if *self.kill_armed.lock().unwrap_or_else(|e| e.into_inner()) {
-            return;
-        }
-        let mut kill = self.kill.lock().unwrap_or_else(|e| e.into_inner());
-        match kill.arm(trip) {
-            Ok(()) => *self.kill_armed.lock().unwrap_or_else(|e| e.into_inner()) = true,
-            Err(error) => {
-                eprintln!("Esc-Esc kill switch unavailable: {error}");
-                *self.kill_armed.lock().unwrap_or_else(|e| e.into_inner()) = false;
-            }
-        }
+        self.hold_kill_switch(|holds| holds.voice = true, trip(app));
     }
 
     pub fn disarm_kill_switch(&self) {
-        self.kill.lock().unwrap_or_else(|e| e.into_inner()).disarm();
-        *self.kill_armed.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.release_kill_switch(|holds| holds.voice = false);
+    }
+
+    /// The `kill` lock spans the whole change. `kill_armed` never does: the hook thread reads it
+    /// for the status, and disarming waits for that thread.
+    fn hold_kill_switch(
+        &self,
+        hold: impl FnOnce(&mut KillHolds),
+        trip: os::Sink<KillTrip>,
+    ) -> bool {
+        let mut kill = lock(&self.kill);
+        hold(&mut lock(&self.kill_armed));
+        if lock(&self.kill_armed).armed {
+            return true;
+        }
+        let armed = kill
+            .arm(trip)
+            .inspect_err(|error| eprintln!("Esc-Esc kill switch unavailable: {error}"))
+            .is_ok();
+        lock(&self.kill_armed).armed = armed;
+        armed
+    }
+
+    fn release_kill_switch(&self, release: impl FnOnce(&mut KillHolds)) {
+        let mut kill = lock(&self.kill);
+        let wanted = {
+            let mut holds = lock(&self.kill_armed);
+            release(&mut holds);
+            holds.voice || holds.drives > 0
+        };
+        if !wanted {
+            kill.disarm();
+            lock(&self.kill_armed).armed = false;
+        }
     }
 
     /// Cancels every worker of the live session and returns at once.
@@ -349,7 +409,7 @@ impl VoiceHost {
                 let transcript = self.transcript.clone();
                 let link = link.clone();
                 let consent = self.consent();
-                let kill_switch = *lock(&self.kill_armed);
+                let kill_switch = lock(&self.kill_armed).armed;
                 let _ = std::thread::Builder::new()
                     .name("orbit-stt-wait".into())
                     .spawn(move || {
@@ -479,7 +539,7 @@ impl VoiceHost {
         status_of(
             &self.controller,
             self.consent(),
-            *lock(&self.kill_armed),
+            lock(&self.kill_armed).armed,
             lock(&self.last_error).clone(),
             lock(&self.transcript).clone(),
             lock(&self.gesture).locked(),
@@ -1530,6 +1590,54 @@ mod tests {
         let err = host.ptt(true).unwrap_err();
         assert!(err.contains("turned off"), "{err}");
         assert_eq!(host.controller.snapshot().active, None);
+    }
+
+    #[test]
+    fn drive_holds_the_escape_hook_without_microphone_consent_and_gives_it_back() {
+        let host = VoiceHost::with_devices(Box::new(FakeAudioIn::tones(2, 160)), Arc::new(EchoStt));
+        let kill = FakeKillSwitch::default();
+        *lock(&host.kill) = Box::new(kill.clone());
+        assert!(!host.consent().allows_mic());
+        let trip = || -> crate::os::Sink<KillTrip> {
+            let controller = host.controller.clone();
+            Arc::new(move |_| {
+                controller.stop(StopReason::KillSwitch);
+            })
+        };
+        let double_escape = |from: u64| {
+            for (edge, at) in [
+                (Edge::Pressed, 0),
+                (Edge::Released, 40),
+                (Edge::Pressed, 180),
+                (Edge::Released, 220),
+            ] {
+                kill.key(ObservedKey::Escape, edge, from + at);
+            }
+        };
+        let session = host
+            .controller
+            .begin(crate::session::SessionKind::Drive)
+            .unwrap();
+        assert!(host.hold_kill_switch(|holds| holds.drives += 1, trip()));
+        double_escape(0);
+        assert!(session.token.is_cancelled());
+
+        // Voice turned on during the approval keeps the hook when Drive ends, and Drive keeps it
+        // when voice is turned off.
+        host.hold_kill_switch(|holds| holds.voice = true, trip());
+        host.release_kill_switch(|holds| holds.drives -= 1);
+        assert!(host.status().kill_switch);
+        host.hold_kill_switch(|holds| holds.drives += 1, trip());
+        host.disarm_kill_switch();
+        assert!(host.status().kill_switch);
+        host.release_kill_switch(|holds| holds.drives -= 1);
+        assert!(!host.status().kill_switch);
+        let session = host
+            .controller
+            .begin(crate::session::SessionKind::Drive)
+            .unwrap();
+        double_escape(5_000);
+        assert!(!session.token.is_cancelled());
     }
 
     #[test]

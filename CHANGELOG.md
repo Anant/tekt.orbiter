@@ -40,12 +40,21 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Drive Preview runs** ([#338](https://github.com/Anant/tekt.orbiter/issues/338)).
+  Type or say what to do and press Start Drive. On Windows it reads the app's controls, proposes
+  one step, waits for your approval, runs it, and looks again. On Linux (X11) and macOS it opens
+  and switches apps only. "Open Notepad" and "switch to Slack" use no model. Stop, double Esc, or
+  using the mouse or keyboard ends it, and the report names the steps that ran. In an AI chat Drive
+  only types: it never sends. With a hosted model the first approval says the provider may retain
+  what it is sent. The risk check is a first version, so this stays labelled a preview.
+
 - **Message text can be indexed, one provider at a time** ([#329](https://github.com/Anant/tekt.orbiter/issues/329)).
   Off for every provider. Settings → Providers & Sync has a switch for each, and turning one
   off deletes its text and keeps its saved chats. Recall answers with the saved chats it found and
   says when only titles were searched. The message-text routes need the pairing token. MCP, Find
   and backups never include the text. It is stored unencrypted on this computer. Orbiter Link does
   not send message text yet, so a provider that is on stays empty until something does.
+
 - **Dictation inserts into the focused field** ([#218](https://github.com/Anant/tekt.orbiter/issues/218)).
   On Windows, recognised text is typed in paced Unicode into the window and control that had
   focus when dictation started. The clipboard is left untouched. Password fields are
@@ -171,6 +180,10 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   [#5](https://github.com/Anant/tekt.orbiter/issues/5) tracks bringing Claude Code and Codex back.
 
 ### Fixed
+
+- **Apps opened by Orbiter stay open** ([#338](https://github.com/Anant/tekt.orbiter/issues/338)).
+  The launcher ended the app after five seconds. Drive's Backspace, Enter, Alt and Windows scroll
+  direction are also corrected.
 
 - **"Open dot projects in ChatGPT." opens it** ([#358](https://github.com/Anant/tekt.orbiter/issues/358)).
   A spoken leading "dot" is read as `.`, the recogniser's closing punctuation is dropped before
