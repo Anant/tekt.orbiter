@@ -61,6 +61,45 @@ export function sameConversation(left, right) {
   }
 }
 
+// The desktop puts this in the link it opens, with a one-time id. `src-tauri/src/handoff.rs`
+// writes the same name. The prompt is never in the link.
+const HANDOFF = /^#orbiter-prime=(ph-[0-9a-f]{32})$/;
+
+/** The id of the prompt the desktop queued for this tab, or ''. */
+export function handoffId(raw) {
+  try {
+    return HANDOFF.exec(new URL(raw).hash)?.[1] ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** The link without that id, so a chat saved from the tab is the chat and not a second copy of it. */
+export function withoutHandoff(raw) {
+  if (!handoffId(raw)) return raw;
+  const url = new URL(raw);
+  url.hash = '';
+  return url.href;
+}
+
+/**
+ * Whether a tab is on the chat it was opened for. Providers move the front of the path:
+ * chatgpt.com/c/<id> becomes /g/<project>/c/<id>, and Gemini adds /u/1. The last part is the
+ * chat, and a sign-in page or another chat does not share it. A Grok chat inside a project is
+ * /project/<id>?chat=<id>, so that part has to match as well.
+ */
+export function landedOn(at, wanted) {
+  try {
+    const a = new URL(at);
+    const b = new URL(wanted);
+    const last = url => url.pathname.replace(/\/$/, '').split('/').pop();
+    const chat = b.searchParams.get('chat');
+    return a.origin === b.origin && last(a) === last(b) && (!chat || a.searchParams.get('chat') === chat);
+  } catch {
+    return false;
+  }
+}
+
 function pathOf(url) {
   const parsed = new URL(url);
   return { parsed, host: parsed.hostname, path: parsed.pathname.replace(/\/$/, '') || '/' };
@@ -98,7 +137,7 @@ function stopped(url, report) {
 
 /**
  * What to do with a prompt. `surface` is `desktop` or `extension`. Only the extension can type
- * into a page, and it is the one that can leave the tab inactive.
+ * into a page, so the desktop opens the chat and hands the prompt to it.
  * `settingsKnown` is false until Orbiter Link has read the setting. It does not guess that the
  * setting is on.
  * @param {{ provider?: string, url?: string, prompt?: string, insertEnabled?: boolean, surface?: string, settingsKnown?: boolean }} [request]
@@ -131,14 +170,7 @@ export function decidePrime({ provider, url, prompt, insertEnabled = false, surf
       return { mode: 'insert', url: safeUrl, selector, open: true, submitted: false, report: '' };
     }
     if (insertEnabled && selector) {
-      return {
-        mode: 'needs-link',
-        url: safeUrl,
-        selector,
-        open: false,
-        submitted: false,
-        report: `${why} Orbiter Link can type it into the composer instead, and will not send it. Open the new chat from Orbiter Link. Nothing was sent from this window.`,
-      };
+      return { mode: 'handoff', url: safeUrl, selector, open: true, submitted: false, report: '' };
     }
     return { mode: 'refused', url: safeUrl, selector: null, open: true, submitted: false, report: `${why} The page will open without the prompt. Paste it. Nothing was sent.` };
   }
@@ -154,14 +186,7 @@ export function decidePrime({ provider, url, prompt, insertEnabled = false, surf
     return { mode: 'unsupported', url: safeUrl, selector: null, open: true, submitted: false, report: `${why} Nothing was sent.` };
   }
   if (surface !== 'extension') {
-    return {
-      mode: 'needs-link',
-      url: safeUrl,
-      selector,
-      open: false,
-      submitted: false,
-      report: 'In-thread typing is on. Orbiter Link types into the composer and leaves the tab in the background. Open this chat from Orbiter Link with the same > prompt. Nothing was sent from this window.',
-    };
+    return { mode: 'handoff', url: safeUrl, selector, open: true, submitted: false, report: '' };
   }
   return { mode: 'insert', url: safeUrl, selector, open: true, submitted: false, report: '' };
 }
@@ -173,8 +198,11 @@ export function decidePrime({ provider, url, prompt, insertEnabled = false, surf
  * The extension passes this function itself to `scripting.executeScript`. Chrome's isolated
  * world forbids `eval` and `new Function`, so the call cannot compile a source string there.
  * A first argument with no `querySelectorAll` is the payload, and the page's document is used.
- * @param {Document | { selector?: string, text?: string, waitMs?: number, now?: () => number, sleep?: (ms: number) => Promise<void> }} doc
- * @param {{ selector?: string, text?: string, waitMs?: number, now?: () => number, sleep?: (ms: number) => Promise<void> }} [options]
+ *
+ * `url` is the chat the text is for. These sites switch chats without a reload, so this can still
+ * be waiting when the person has moved on, and the next composer to appear is another chat's.
+ * @param {Document | { selector?: string, text?: string, url?: string, waitMs?: number, now?: () => number, sleep?: (ms: number) => Promise<void> }} doc
+ * @param {{ selector?: string, text?: string, url?: string, waitMs?: number, now?: () => number, sleep?: (ms: number) => Promise<void> }} [options]
  */
 export async function primeComposer(doc, options = {}) {
   if (!doc || typeof doc.querySelectorAll !== 'function') {
@@ -200,6 +228,16 @@ export async function primeComposer(doc, options = {}) {
   while (!nodes.length && now() - started < waitMs) {
     await sleep(200);
     nodes = [...doc.querySelectorAll(selector)];
+  }
+  // Nothing from here to the write waits, so the page cannot change chats in between.
+  if (options.url && !onChat(doc.location?.href, options.url)) {
+    return {
+      ok: false,
+      code: 'moved',
+      submitted: false,
+      wrote: false,
+      report: 'The tab moved to a different page than that chat, so nothing was typed. Open the chat again, then paste the prompt. Nothing was sent.',
+    };
   }
   if (!nodes.length) return missing;
   if (nodes.length > 1) {
@@ -243,6 +281,19 @@ export async function primeComposer(doc, options = {}) {
     wrote: true,
     report: 'The prompt is in the composer. Nothing was sent.',
   };
+
+  // `landedOn`, again: the injected function cannot reach anything outside itself.
+  function onChat(at, wanted) {
+    try {
+      const a = new URL(at);
+      const b = new URL(wanted);
+      const last = url => url.pathname.replace(/\/$/, '').split('/').pop();
+      const chat = b.searchParams.get('chat');
+      return a.origin === b.origin && last(a) === last(b) && (!chat || a.searchParams.get('chat') === chat);
+    } catch {
+      return false;
+    }
+  }
 
   function readText(target) {
     const raw = target && target.isContentEditable

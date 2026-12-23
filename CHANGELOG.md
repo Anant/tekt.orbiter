@@ -160,6 +160,11 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **A prompt typed in Find opens the chat** ([#354](https://github.com/Anant/tekt.orbiter/issues/354)).
+  With **Type into an open chat** on, `<query> > <prompt>` in the desktop app stopped at a notice
+  asking for the same search again in Orbiter Link. It now opens the chat in the browser, and
+  Orbiter Link types the prompt into the composer. It is not sent. New chats that cannot take a
+  prompt in the link work the same way. If Orbiter Link does not answer, Orbiter says so.
 - **The robot walked up the screen after it was moved.** One move and it climbed 64px about twice
   a second until it reached the top. The collapsed window worked out shorter than the `minHeight`
   in `tauri.conf.json`, so the size it asked for could never be granted; GTK's invisible resize

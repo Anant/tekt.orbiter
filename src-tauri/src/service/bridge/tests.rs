@@ -259,6 +259,7 @@ fn http_stop_responds_before_busy_worker_is_released() {
         token: Mutex::new("index-secret".into()),
         pair_until: Mutex::new(None),
         voice: granted(),
+        handoffs: Default::default(),
     });
     let shared = service.clone();
     let (polling, poll_started) = mpsc::channel();
@@ -382,6 +383,7 @@ fn test_server(
         token: Mutex::new(String::new()),
         pair_until: Mutex::new(None),
         voice: granted(),
+        handoffs: Default::default(),
     });
     serve(server.clone(), service, handler).unwrap();
     (server, port)
