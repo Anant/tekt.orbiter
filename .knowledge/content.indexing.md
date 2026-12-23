@@ -12,6 +12,10 @@ into principle 2 (PR #238). This record is the metadata boundary
 *Decided:* 2026-12-20, Rahul (#205, #206): "progressively… chat titles, names, urls,
 then text of requests/replies, then compacted chat".
 
+*Updated:* 2026-12-22, Rahul ([#329](https://github.com/Anant/tekt.orbiter/issues/329)): L1 is
+pulled forward for voice recall, ahead of encryption. Its store, its per-provider switch and
+recall are built. Nothing captures message text yet. L0 and L2 are unchanged.
+
 ## The decision
 
 Phase 1 voice search and dictation index **titles, notes and tags only**, together with
@@ -24,7 +28,7 @@ open L2.
 | Step | When | What is indexed | Consent |
 | --- | --- | --- | --- |
 | **L0** | Phase 1 | Titles, names, URLs, notes and tags. Ranked search. | Default. This is the whole index. |
-| **L1** | v0.6, deferred | Request and reply text | Opt-in **per provider**. Kept local. Encrypted when synced. |
+| **L1** | Pulled forward (#329) | Request and reply text | Opt-in **per provider**. Kept local. Encrypted when synced. |
 | **L2** | v0.6, deferred | Model-made compacted chats | Opt-in. Also needs a model path the user turned on (principle 1). |
 
 L1 and L2 live in their **own table and full-text index**, separate from L0, so either
@@ -55,7 +59,21 @@ Tiers used by the #158 parity notes map onto this plan as:
 - **T2** (message bodies, artifact bodies, attachments) is L1/L2 material. In Phase 1
   it stays forbidden.
 
-## L1 and L2 — deferred to v0.6, opt-in
+## L1 and L2 — opt-in
+
+L1 is `src-tauri/src/message_text.rs` (#329). The rules it keeps:
+
+- Consent is a row in `message_text_providers`, not a workspace setting. A backup or a stale
+  window save cannot carry it.
+- Every insert is refused by a database trigger while that provider is off.
+- Turning a provider off deletes its text, rebuilds the text index, zeroes the freed pages and
+  truncates the write-ahead log. If another process stops that finishing, the answer says so.
+- MCP, the companion service, Find and backups never read it. Turning text on does not turn it
+  on for them.
+- Recall names its source chats and says how much text was searched, or that none was.
+
+It is stored in plain SQLite. The roadmap's position is still encryption before message text;
+#329 lets this start earlier and tracks encryption alongside it.
 
 **L1** is the text of requests and replies. It is off until the user turns it on for
 **one named provider**. Turning it on for ChatGPT is not turning it on for Claude.
@@ -66,7 +84,7 @@ encrypted on the client before it leaves; see [accounts.sync.md](accounts.sync.m
 **L2** is a model-made compacted chat. It needs L2 consent **and** a model path from
 principle 1. A default install still makes zero model calls.
 
-Until those v0.6 steps are built, Phase 1 code and tests continue to treat T2 as
+Everywhere outside `message_text.rs`, code and tests continue to treat T2 as
 forbidden: scanners keep titles, ids, links and timestamps; a message body on a list
 row is ignored; MCP and the public index drop `messages`, `content` and `body`.
 
@@ -96,7 +114,8 @@ handoff is not L1 storage.
 - L1 or L2 mixed into the L0 tables or the L0 FTS index.
 - L1 turned on for every provider by one switch.
 - Treating "deferred to v0.6" as "never".
-- Treating this record as permission to store T2 today.
+- Treating this record as permission to store T2 outside the L1 tables, or while a provider is off.
+- Consent for L1 kept in workspace settings, where a restore or a merge could turn it on.
 - Closing #62 from this change.
 - Persisting, logging or syncing audio, transcripts or screen frames (principle 2).
 

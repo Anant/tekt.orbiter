@@ -69,7 +69,7 @@ Leading indicators: completion of new-chat, save/find, and project-reopen tasks;
 
 - Live extension synchronization, additional distributions/architectures, and optional GrokBot integration after an official integration path is verified. Windows/macOS support must not be deferred to this tier.
 - An in-companion AI chat surface only if a provider officially permits the intended subscription integration. This is not a prerequisite for the launcher.
-- Content indexing L1 (request/reply text, opt-in per provider, local, encrypted when synced) and L2 (model-made compacted chats) in v0.6, in a separate table and full-text index. Phase 1 indexes L0 only: titles, names, URLs, notes and tags. See the #62 decision record in [`.knowledge/content.indexing.md`](../.knowledge/content.indexing.md) (#206). That record is the metadata boundary #211 FTS5 search depends on.
+- Content indexing L1 (request/reply text, opt-in per provider, local, encrypted when synced), pulled forward by #329, and L2 (model-made compacted chats) in v0.6, in a separate table and full-text index. Phase 1 indexes L0 only: titles, names, URLs, notes and tags. See the #62 decision record in [`.knowledge/content.indexing.md`](../.knowledge/content.indexing.md) (#206). That record is the metadata boundary #211 FTS5 search depends on.
 - Optional Orbiter accounts and index sync to storage the user owns. Local-only stays a complete product; an account is never required. See the #229 decision record in [`.knowledge/accounts.sync.md`](../.knowledge/accounts.sync.md). Sign-in is identity-only (#230, #232); Phase 2 sync is L0 to user-owned storage (#231), with client-side encryption for any future L1/L2 copy.
 
 ### W7: voice, dictation and gated assist
