@@ -42,7 +42,7 @@ test('the locked v3 colours, with red kept for errors only', () => {
     transcribing: '#A78BFA',
     ready: '#34D399',
     error: '#F87171',
-    denied: '#FBBF24',
+    denied: '#BDD0D1',
     stopped: '#6B7280',
   });
   for (const file of ['../src/voice-ui.css', '../src/voice-ui.mjs', '../src/VoiceChrome.tsx', '../src/App.tsx']) {
@@ -141,11 +141,11 @@ test('an arm the native side ignored settles back to idle', () => {
   assert.equal(s.phase, 'idle');
 });
 
-test('denied consent is amber and still, with no pill ring, and asks again on click', () => {
+test('denied consent is neutral and still, with no pill ring, and asks again on click', () => {
   const s = reduceVoice(freshVoice(), { type: 'status', status: { consent: 'denied', phase: null }, at: 0 });
   assert.equal(s.phase, 'denied');
   const view = voiceView(s, { consent: 'denied' });
-  assert.equal(view.color, '#FBBF24');
+  assert.equal(view.color, '#BDD0D1');
   assert.equal(view.pillRing, false);
   assert.equal(view.reverb, false);
   assert.equal(view.micOutlined, false);
@@ -253,10 +253,10 @@ test('the chest lamp rides the level inside its shipped range and takes the stat
   assert.equal(blendHex('#000000', '#ffffff', 0.5), '#808080');
 });
 
-test('the pill carries the mic as a fourth button, and the overlay is folded into it', () => {
+test('the pill carries the mic as the first button, and the overlay is folded into it', () => {
   const app = read('../src/App.tsx');
   const chrome = read('../src/VoiceChrome.tsx');
-  assert.match(app, /\['new','New chat',Plus\],\['find','Find',Search\],\['projects','Projects',Folder\]\][\s\S]*?\{voice\.mic\}\{voice\.voiceLine\}<\/nav>/);
+  assert.match(app, /\{voice\.mic\}\s*\{\(\[\['new','New chat',Plus\],\['find','Find',Search\],\['projects','Projects',Folder\]\]/);
   assert.match(app, /<Robot active=\{expanded\} voice=\{voice\.view\} level=\{voice\.level\}\/>/);
   assert.match(app, /data-surface=\{data\.settings\.robot\?'robot':'circle'\}/);
   assert.equal(chrome.includes('voice-overlay'), false);
