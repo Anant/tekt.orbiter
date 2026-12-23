@@ -44,6 +44,7 @@ import { publishUpdaterFeed, UPDATER_TITLE } from '../scripts/publish-updater-fe
 import { latestReleaseAction, promoteLatestRelease } from '../scripts/promote-latest-release.mjs';
 import { updaterFeedAction } from '../scripts/updater-feed.mjs';
 import {
+  DEV_CORE_UPDATE_PLATFORMS,
   DEV_UPDATE_PLATFORMS,
   UPDATE_PLATFORMS,
   assembleManifest,
@@ -430,6 +431,23 @@ test('a Dev feed may omit darwin-x86_64; a tagged release may not', () => {
     }),
     /missing darwin-aarch64/,
   );
+  const linuxAndWindows = withoutIntel.filter(item => !item.platforms['darwin-aarch64']);
+  const partial = assembleManifest(linuxAndWindows, {
+    extensionVersion: '0.3.5',
+    pubDate: '2026-12-21T00:00:00Z',
+    platforms: DEV_CORE_UPDATE_PLATFORMS,
+  });
+  assert.equal(partial.platforms['darwin-aarch64'], undefined);
+  assert.equal(partial.platforms['darwin-x86_64'], undefined);
+  assert.deepEqual(Object.keys(partial.platforms).sort(), [...DEV_CORE_UPDATE_PLATFORMS].sort());
+  assert.throws(
+    () => assembleManifest(linuxAndWindows.filter(item => !item.platforms['windows-x86_64']), {
+      extensionVersion: '0.3.5',
+      pubDate: '2026-12-21T00:00:00Z',
+      platforms: DEV_CORE_UPDATE_PLATFORMS,
+    }),
+    /missing windows-x86_64/,
+  );
 });
 
 // ── #45: the update path every local install depends on ──────────────────────────────────────
@@ -752,6 +770,17 @@ test('signature verification names the platform and what failed', () => {
     verifyUpdateManifest(missing, { ...ok, platforms: DEV_UPDATE_PLATFORMS }),
     DEV_UPDATE_PLATFORMS,
   );
+  const withoutMac = withSig(signed);
+  delete withoutMac.platforms['darwin-x86_64'];
+  delete withoutMac.platforms['darwin-aarch64'];
+  assert.throws(
+    () => verifyUpdateManifest(withoutMac, { ...ok, platforms: DEV_UPDATE_PLATFORMS }),
+    error => error instanceof UpdateManifestError && /missing darwin-aarch64/.test(error.message),
+  );
+  assert.deepEqual(
+    verifyUpdateManifest(withoutMac, { ...ok, platforms: DEV_CORE_UPDATE_PLATFORMS }),
+    DEV_CORE_UPDATE_PLATFORMS,
+  );
 });
 
 const MINISIGN = process.env.MINISIGN || 'minisign';
@@ -816,6 +845,51 @@ test('assembling a Dev feed succeeds without a darwin-x86_64 fragment', () => {
   assert.equal(manifest.version, '0.3.0-dev.12');
   assert.equal(manifest.platforms['darwin-x86_64'], undefined);
   assert.deepEqual(Object.keys(manifest.platforms).sort(), [...DEV_UPDATE_PLATFORMS].sort());
+});
+
+test('assembling a Dev feed succeeds with only Linux and Windows fragments', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-dev-partial-fragments-'));
+  const base = 'https://github.com/Anant/tekt.orbiter/releases/download/dev-latest/';
+  const urls = {
+    'linux-x86_64': `${base}Orbiter_0.3.0-dev.12_amd64.AppImage`,
+    'windows-x86_64': `${base}Orbiter_0.3.0-dev.12_x64-setup.exe`,
+  };
+  for (const platform of DEV_CORE_UPDATE_PLATFORMS) {
+    mkdirSync(join(root, `updater-${platform}`));
+    writeFileSync(join(root, `updater-${platform}`, 'updater-fragment.json'), JSON.stringify({
+      version: '0.3.0-dev.12',
+      platforms: { [platform]: { signature: 'c2ln', url: urls[platform] } },
+    }));
+  }
+  assert.throws(() => assembleFromDirectory(root, { extensionVersion: '0.3.5' }), /missing darwin-aarch64/);
+  assert.throws(
+    () => assembleFromDirectory(root, { extensionVersion: '0.3.5', platforms: DEV_UPDATE_PLATFORMS }),
+    /missing darwin-aarch64/,
+  );
+  const manifest = assembleFromDirectory(root, {
+    extensionVersion: '0.3.5',
+    pubDate: '2026-12-21T00:00:00Z',
+    platforms: DEV_CORE_UPDATE_PLATFORMS,
+  });
+  assert.equal(manifest.version, '0.3.0-dev.12');
+  assert.equal(manifest.platforms['darwin-aarch64'], undefined);
+  assert.deepEqual(Object.keys(manifest.platforms).sort(), [...DEV_CORE_UPDATE_PLATFORMS].sort());
+
+  const repo = fileURLToPath(new URL('..', import.meta.url));
+  const out = join(mkdtempSync(join(tmpdir(), 'orbit-dev-partial-manifest-')), 'latest.json');
+  execFileSync(process.execPath, ['scripts/assemble-update-manifest.mjs', root, out, '--dev'], {
+    cwd: repo,
+    stdio: 'pipe',
+  });
+  const written = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(written.version, '0.3.0-dev.12');
+  assert.deepEqual(Object.keys(written.platforms).sort(), [...DEV_CORE_UPDATE_PLATFORMS].sort());
+  const tagged = spawnSync(process.execPath, ['scripts/assemble-update-manifest.mjs', root, out], {
+    cwd: repo,
+    encoding: 'utf8',
+  });
+  assert.notEqual(tagged.status, 0);
+  assert.match(`${tagged.stderr}${tagged.stdout}`, /missing darwin-aarch64/);
 });
 
 test('a dev build follows the latest tag and is offered the next one, without replacing the feed', () => {
@@ -1031,6 +1105,12 @@ test('the dev updater feed never writes the stable updater release or Latest', (
   assert.doesNotMatch(workflow, /gh release upload updater /);
   assert.match(workflow, /updater-dev\/latest\.json/);
   assert.match(workflow, /needs\.prepare\.outputs\.proceed == 'true'/);
+  assert.match(workflow, /publish-macos:/);
+  assert.match(workflow, /continue-on-error: true/);
+  assert.match(workflow, /needs: \[prepare, publish, publish-macos\]/);
+  assert.match(workflow, /always\(\) && !cancelled\(\) && needs\.prepare\.outputs\.proceed == 'true' && needs\.publish\.result == 'success'/);
+  assert.match(workflow, /macOS Apple Silicon was omitted from this Dev prerelease/);
+  assert.doesNotMatch(workflow, /matrix:[\s\S]*macOS Apple Silicon[\s\S]*runs-on: \$\{\{ matrix\.os \}\}/);
   const pruneAt = workflow.indexOf('prune-dev-release-assets.mjs');
   const publishAt = workflow.indexOf('publish-dev-updater-feed.mjs');
   assert.ok(publishAt > 0 && pruneAt > publishAt, 'old assets are removed only after the feed is published');
@@ -1039,6 +1119,10 @@ test('the dev updater feed never writes the stable updater release or Latest', (
   const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.match(release, /verify-windows-authenticode\.ps1$/m);
   assert.doesNotMatch(release, /RequireMsi/);
+  assert.match(release, /macOS Apple Silicon/);
+  assert.match(release, /macOS Intel/);
+  assert.doesNotMatch(release, /publish-macos/);
+  assert.doesNotMatch(release, /DEV_CORE_UPDATE_PLATFORMS/);
 });
 
 test('an older or equal dev stamp cannot replace the live feed', () => {
