@@ -18,8 +18,9 @@ sizing:
   layouts: >
     src/footprint.mjs, one per monitor. normal; compact below SITE PROFILE.window.compact_below_width
     — a tighter layout, not a smaller font alone; tiny when also on a work area under
-    SITE PROFILE.window.short_below_height, with a smaller robot and pill. Chosen by the sizing pass,
-    never from the window's own size, which changes on every open and close.
+    SITE PROFILE.window.short_below_height, or when the open window is shorter than the design height,
+    with a smaller robot and pill. Chosen from the open size, remembered or fitted, in both states, so
+    opening and closing never changes it. A grip drag of the open window chooses again when it ends.
   collapsed: >
     only as wide as the pill with its labels (354, or 318 compact and tiny) — a closed window is
     transparent but always on top and still takes the clicks under it. Height 270, 205 or 180, less

@@ -433,6 +433,8 @@ export default function App() {
           if(wasOpen!==expandedRef.current)return;
           localStorage.setItem(screenKey(m,wasOpen?'open':'collapsed'),JSON.stringify({width,height:height-transientHeight.current}));
           lastSize.current={w:width,h:height};
+          // The stage follows the new size now, in place, so the rows are there without a reopen.
+          if(wasOpen){const fit=monitorFootprint(m,!!dataRef.current.settings.robot);setLayout(fit.layout);drawnStage.current=fit.stage;}
         },180);
       }
       const next=frameHeightAfterResize({asked:askedHeight.current,inner:window.innerHeight,expanded:expandedRef.current});

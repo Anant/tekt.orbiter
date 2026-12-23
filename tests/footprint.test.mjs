@@ -38,6 +38,41 @@ test('the tiny layout only applies to a narrow open window on a short work area'
   assert.equal(layoutOf(330, 0), 'compact');
 });
 
+// Devin Review on #357: the layout came from the monitor, before the remembered size was read.
+const desk = { name: 'desk', position: { x: 0, y: 0 }, scaleFactor: 1, workArea: { size: { width: 1440, height: 860 } } };
+const remembered = (open, monitor = desk) => monitorFootprint(monitor, true, {
+  getItem: key => open && key === screenKey(monitor, 'open') ? JSON.stringify(open) : null,
+});
+
+test('a remembered open size picks the layout, on a screen that would otherwise use the normal one', () => {
+  assert.equal(remembered(null).layout, 'normal');
+  const fit = remembered({ width: 330, height: 430 });
+  assert.deepEqual(fit.open, { width: 330, height: 430 });
+  assert.equal(fit.layout, 'tiny');
+  assert.equal(fit.stage, LAYOUTS.tiny.stage);
+  assert.equal(fit.pillHalf, LAYOUTS.tiny.pillHalf);
+  // Short is enough on its own; tall and wide is not constrained; narrow and tall is compact.
+  assert.equal(remembered({ width: 620, height: 430 }).layout, 'tiny');
+  assert.equal(remembered({ width: 510, height: 760 }).layout, 'normal');
+  assert.equal(remembered({ width: 620, height: 539.6 }).layout, 'normal');
+  const tall = { ...desk, workArea: { size: { width: 1920, height: 1040 } } };
+  assert.equal(remembered({ width: 330, height: 700 }, tall).layout, 'compact');
+});
+
+test('a window resized to the floor reopens and closes around the same robot', () => {
+  const fit = remembered({ width: 330, height: 430 });
+  assert.deepEqual(fit.collapsed, remembered(null).collapsed);
+  const area = { left: 0, top: 0, right: 1440, bottom: 860 };
+  for (const y of [100, 550]) {
+    const at = { pad: 8, stage: fit.stage, area, reach: 66, preferAbove: true };
+    const robot = { cx: 700, top: y };
+    const closed = place({ ...at, anchor: robot, ...fit.collapsed, expanded: false });
+    const opened = place({ ...at, anchor: anchorOf({ ...closed, width: fit.collapsed.width, stage: fit.stage, pad: 8 }), ...fit.open, expanded: true });
+    assert.equal(opened.height, 430);
+    assert.deepEqual(anchorOf({ ...opened, width: fit.open.width, stage: fit.stage, pad: 8 }), robot);
+  }
+});
+
 test('no monitor keeps the design size', () => {
   const fit = footprint({ workWidth: 0, workHeight: 0 });
   assert.equal(fit.layout, 'normal');

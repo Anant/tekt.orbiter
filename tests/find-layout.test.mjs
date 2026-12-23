@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { DESIGN, MIN } from '../src/footprint.mjs';
+import { DESIGN, MIN, monitorFootprint } from '../src/footprint.mjs';
+import { screenKey } from '../src/settings-frame.mjs';
 
 const chrome = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']
   .map(name => spawnSync('which', [name], { encoding: 'utf8' }))
@@ -38,6 +39,12 @@ function find({ cls, prime, empty }) {
 }
 
 const tiny = 'app native compact tiny';
+// The class App gives a window that was resized to `open` on a screen with room for the design size.
+const resized = open => {
+  const monitor = { name: 'desk', position: { x: 0, y: 0 }, scaleFactor: 1, workArea: { size: { width: 1440, height: 860 } } };
+  const { layout } = monitorFootprint(monitor, true, { getItem: key => key === screenKey(monitor, 'open') ? JSON.stringify(open) : null });
+  return { normal: 'app native', compact: 'app native compact', tiny }[layout];
+};
 const cases = [
   { name: 'default', cls: 'app native', w: DESIGN.width, h: DESIGN.height, rows: 5 },
   { name: 'default, priming', cls: 'app native', w: DESIGN.width, h: DESIGN.height, prime: true, rows: 4 },
@@ -46,6 +53,8 @@ const cases = [
   { name: 'floor', cls: tiny, w: MIN.width, h: MIN.height, rows: 5 },
   { name: 'floor, priming', cls: tiny, w: MIN.width, h: MIN.height, prime: true, rows: 4 },
   { name: 'floor, no match', cls: tiny, w: MIN.width, h: MIN.height, empty: true },
+  { name: 'resized to the floor', cls: resized(MIN), w: MIN.width, h: MIN.height, rows: 5 },
+  { name: 'resized short', cls: resized({ width: DESIGN.width, height: MIN.height }), w: DESIGN.width, h: MIN.height, rows: 5 },
   { name: 'expanded', cls: 'app native', w: 510, h: 820, rows: 13 },
 ];
 

@@ -38,6 +38,10 @@ The list view is now one search line, one control bar, the rows, and the footer:
 
 At 125% UI scale the default window shows three whole rows.
 
+A window resized by hand picks its layout from that size. The layout came from the monitor alone, so
+330×430 on a normal screen kept the 185px robot and showed one row (Devin Review on #357). Any open
+window shorter than 540px now gets the 100px robot, straight after the resize and on every reopen.
+
 ## Why it matters
 
 Finding saved work is what the panel is for. Having to resize it on every open makes the default
@@ -55,6 +59,9 @@ size useless.
 - "Saved chat" on every row. The icon says chat, project or bot, and the tooltip says it in words.
 - Deciding icon-only labels by the `compact` class. A short screen is compact with a 620-wide window,
   so the window's width decides.
+
+- Shrinking the closed window to match a small open one. It keeps the size the monitor gives it, so
+  closing puts the robot back where it was opened from.
 
 ## Done when
 
