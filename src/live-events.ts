@@ -16,6 +16,8 @@ export type DriveEntry = {
   id: number;
   session_id: number;
   description: string;
+  step?: number;
+  total?: number;
   phase: 'pending' | 'planning' | 'executing' | 'done' | 'stopped';
   countdown_ms: number | null;
 };

@@ -72,7 +72,7 @@ export function anchorOf({ x, y, width, height, stage, shift = 0, above = false,
 // open, the robot may slide sideways inside the window up to that margin.
 // `keep` is how much of the robot's stage has to stay inside the work area vertically, defaulting
 // to the whole stage so the drawn robot stays fully inside the work area on all four sides.
-export function place({ anchor, width, height, minHeight = height, stage, expanded, area, reach = width / 2, pad = 0, keep = stage }) {
+export function place({ anchor, width, height, minHeight = height, stage, expanded, area, reach = width / 2, pad = 0, keep = stage, preferAbove = false }) {
   const { left, top, right, bottom } = area;
   const limit = Math.max(0, width / 2 - reach);
   if (!expanded) {
@@ -80,13 +80,13 @@ export function place({ anchor, width, height, minHeight = height, stage, expand
     // window padding may extend past an edge. Where the pill would land behind the Dock or taskbar
     // it moves above the robot instead, and the window moves up so the robot does not.
     const x = snapInside(anchor.cx - width / 2, left - limit, right - width + limit);
-    const robot = snapInside(anchor.top, top - (stage - keep), bottom - keep), above = robot + height - 2 * pad > bottom;
+    const robot = snapInside(anchor.top, top - (stage - keep), bottom - keep), above = (preferAbove && robot + stage + pad - height >= top) || robot + height - 2 * pad > bottom;
     const y = Math.round(above ? robot + stage + pad - height : robot - pad);
     return { x, y, above, shift: 0, height };
   }
   const below = bottom - anchor.top + pad, overhead = anchor.top + stage + pad - top;
   const fits = below >= height || overhead >= height;
-  const above = below < height && overhead > below;
+  const above = (preferAbove && overhead >= height) || (below < height && overhead > below);
   // Where neither side has room, a shorter panel (it scrolls) beats moving the robot.
   const tall = fits ? height : Math.round(clamp(Math.max(below, overhead), minHeight, height));
   const y = Math.round(clamp(above ? anchor.top + stage + pad - tall : anchor.top - pad, top, bottom - tall));

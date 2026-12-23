@@ -1,0 +1,182 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { place } from '../src/placement.mjs';
+import { drawerRequest, routeCommand, voiceFrame } from '../src/voice-routing.mjs';
+import { CONSENT_ALLOW, CONSENT_DENY, CONSENT_BODY, CONSENT_TITLE } from '../src/voice-ui.mjs';
+
+test('widget searches stay local, including unmatched terms and bot names', () => {
+  assert.deepEqual(routeCommand('find chat on claude on GTM'), {kind:'local',scope:'chat',provider:'claude',query:'GTM'});
+  assert.deepEqual(routeCommand('find project on grokbot on GTM'), {kind:'local',scope:'project',provider:'grok',query:'GTM'});
+  assert.deepEqual(routeCommand('Roadmap Helper'), {kind:'local',scope:'bot',provider:'all',query:'Roadmap Helper'});
+  assert.equal(routeCommand('find chat nonexistent', true).kind, 'local');
+  assert.equal(routeCommand('find chat on export plans').kind, 'local');
+  assert.equal(routeCommand('do it in Chrome').kind, 'drive');
+});
+
+test('open searches saved titles and respects explicit browser targets', () => {
+  assert.deepEqual(routeCommand('open my GTM chat'), {kind:'local', scope:'chat', query:'GTM', provider:'all'});
+  assert.deepEqual(routeCommand('open project Apollo'), {kind:'local', scope:'project', query:'Apollo', provider:'all'});
+  assert.deepEqual(routeCommand('open robot camera'), {kind:'local', scope:'chat', query:'robot camera', provider:'all'});
+  assert.equal(routeCommand('open my GTM chat in Chrome').kind, 'drive');
+});
+
+test('local titles keep conjunctions and strip only recognized provider suffixes', () => {
+  assert.deepEqual(routeCommand('find sales and type systems'), {
+    kind:'local', scope:'chat', query:'sales and type systems', provider:'all',
+  });
+  assert.deepEqual(routeCommand('search pricing in Claude'), {
+    kind:'local', scope:'chat', query:'pricing', provider:'claude',
+  });
+  assert.equal(routeCommand('search pricing in France').query, 'pricing in France');
+});
+
+test('only escalate on explicit request, outside actions, plans or repeated ambiguity', () => {
+  assert.equal(routeCommand('').kind, 'idle');
+  assert.equal(routeCommand('find chat').kind, 'clarify');
+  assert.equal(routeCommand('find chat', true).kind, 'guide');
+  assert.equal(routeCommand('guide me').kind, 'guide');
+  for (const text of ['drive','open Claude in Chrome','export CSV','send a message','click OK','delete this','pay Alice','find chat GTM then export']) {
+    assert.equal(routeCommand(text).kind, 'drive', text);
+  }
+});
+
+test('All tools without a default requires a provider choice before Chrome review', async t => {
+  const { createServer } = await import('vite');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const server = await createServer({
+    configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true }, esbuild: { jsx: 'automatic' },
+  });
+  t.after(() => server.close());
+  const { ChromeReview } = await server.ssrLoadModule('/src/VoiceDrawer.tsx');
+  const render = provider => renderToStaticMarkup(createElement(ChromeReview, { provider }));
+  const request = drawerRequest('Do it in Chrome', { query: 'Gemini migration', filter: 'all', preferred: '' });
+  const picker = render(request.provider);
+  assert.match(picker, /Choose a provider/);
+  for (const name of ['Claude','ChatGPT','Grok','Gemini','Copilot']) assert.ok(picker.includes(name));
+  assert.doesNotMatch(picker, /Review opening/);
+  assert.match(render('chatgpt'), /Review opening ChatGPT in Chrome/);
+});
+
+test('search text cannot override the chosen provider or browser', () => {
+  const context = { query: 'Gemini migration to Firefox', filter: 'claude', preferred: 'grok' };
+  assert.deepEqual(drawerRequest('do it in Chrome', context), {
+    browser: 'Chrome', provider: 'claude', text: 'Gemini migration to Firefox · do it in Chrome',
+  });
+  assert.equal(drawerRequest('Do it in Chrome', {...context, filter:'all'}).provider, 'grok');
+  assert.equal(drawerRequest('open ChatGPT in Chrome', context).provider, 'chatgpt');
+});
+
+test('then only sequences actions when followed by a verb', () => {
+  assert.deepEqual(routeCommand('find chat on Then and Now'), {
+    kind: 'local', scope: 'chat', query: 'Then and Now', provider: 'all',
+  });
+  assert.equal(routeCommand('search GTM then export CSV').kind, 'drive');
+});
+
+test('a pending clarification accepts a scope and name, otherwise the name stays literal', () => {
+  for (const scope of ['chat', 'project', 'bot']) {
+    assert.deepEqual(routeCommand(scope + ' Apollo', true), {kind:'local', scope, query:'Apollo', provider:'all'});
+  }
+  assert.deepEqual(routeCommand('project Apollo'), {kind:'local', scope:'bot', query:'project Apollo', provider:'all'});
+});
+
+test('growth preserves horizontal coordinates, raises the drawer, and flips near the top', () => {
+  for (const expanded of [false,true]) {
+    const frame = (top,extra) => place({
+      area:{left:0,right:1500,top:0,bottom:1200},anchor:{cx:500,top},stage:126,expanded,preferAbove:true,
+      ...voiceFrame(expanded ? {width:620,height:540} : {width:318,height:205},extra,1200),
+    });
+    const idle=frame(800,0), live=frame(800,52);
+    assert.equal(live.x,idle.x);
+    assert.equal(live.y,idle.y-52);
+    assert.equal(live.height,idle.height+52);
+    assert.equal(frame(5,52).above,false);
+  }
+});
+
+const chrome = ['chromium-headless-shell','chromium','google-chrome'].find(name => !spawnSync('which',[name]).status);
+const barsMarkup = phase => `<span class="voice-bars" aria-hidden="true" data-voice="${phase}">${[0.62,0.86,1,0.8,0.58].map((w,i)=>`<i style="--w:${w};--i:${i}"><span></span></i>`).join('')}</span>`;
+const rowMarkup = (phase, text) => `<div class="voice-row"><b>In Orbiter</b>${phase?barsMarkup(phase):''}<div role="status">${text}</div><button aria-label="Expand Voice">↗</button><button>Stop</button></div>`;
+
+test('318×205 consent and pill controls fit at rest and while capturing', {skip:!chrome}, () => {
+  const dir=mkdtempSync(join(tmpdir(),'voice-layout-'));
+  const file=join(dir,'layout.html');
+  const css=['voice-ui','styles'].map(name=>readFileSync(new URL('../src/'+name+'.css',import.meta.url),'utf8')).join('\n');
+  const fixture=`<!doctype html><meta charset="utf-8"><style>${css}</style>
+    <div class="app native compact"><main class="companion collapsed above">
+    <nav class="pill" style="--row-height:0px">${['Voice','New chat','Find','Projects'].map(name=>'<button><svg height="17"></svg><span>'+name+'</span></button>').join('')}</nav></main>
+    <section class="voice-consent"><h2>${CONSENT_TITLE}</h2><p>${CONSENT_BODY}</p>
+      <div class="voice-consent-actions"><button class="outline-button">${CONSENT_DENY}</button><button class="primary-button">${CONSENT_ALLOW}</button></div>
+    </section></div><script>
+    const rect = el=>el.getBoundingClientRect();
+    const pill=document.querySelector('.pill');
+    const companion=document.querySelector('.companion');
+    const fits=el=>rect(el).left>=0&&rect(el).right<=318&&rect(el).top>=0&&rect(el).bottom<=205&&rect(el).height>0&&el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1;
+    const inside=[...document.querySelectorAll('h2,p,button,.pill span')].every(fits);
+    const buttons=()=>[...pill.querySelectorAll(':scope > button')];
+    const positions=()=>buttons().map(el=>rect(el).left);
+    const before=positions(), box=rect(pill);
+    pill.style.setProperty('--row-height','52px');
+    companion.dataset.voice='listening';
+    document.documentElement.style.setProperty('--voice-level','0.7');
+    ['--voice-bar-0','--voice-bar-1','--voice-bar-2','--voice-bar-3','--voice-bar-4'].forEach((name,i)=>document.documentElement.style.setProperty(name, String(0.35+i*0.1)));
+    pill.insertAdjacentHTML('beforeend', ${JSON.stringify(rowMarkup('listening', 'Listening…'))});
+    const after=rect(pill);
+    const row=pill.querySelector('.voice-row');
+    const bars=row.querySelector('.voice-bars');
+    const rowFits=rect(row).left>=rect(pill).left&&rect(row).right<=rect(pill).right&&rect(row).height===52&&row.scrollWidth<=row.clientWidth+1;
+    const barsFit=!!bars&&bars.getAttribute('aria-hidden')==='true'&&bars.querySelectorAll('i').length===5&&rect(bars).width<=24&&rect(bars).height<=18;
+    parent.document.body.dataset.result=JSON.stringify([innerWidth,innerHeight,inside,after.width===box.width,after.height-box.height,JSON.stringify(before)===JSON.stringify(positions()),rowFits,barsFit,after.width<=300]);
+    </script>`;
+  // Fix the inner viewport even when the browser enforces a larger outer minimum.
+  writeFileSync(file,`<!doctype html><iframe width="318" height="205"></iframe>
+    <script>const doc=document.querySelector('iframe').contentDocument;
+    doc.open();doc.write(${JSON.stringify(fixture).replaceAll('<','\\u003c')});doc.close();</script>`);
+  const run=spawnSync(chrome,['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--no-first-run','--user-data-dir='+dir+'/profile','--window-size=800,600','--dump-dom','file://'+file],{encoding:'utf8',timeout:90000});
+  assert.equal(run.status,0,run.stderr);
+  assert.match(run.stdout.match(/data-result="[^"]+"/)?.[0] || '',/data-result="\[318,205,true,true,52,true,true,true,true\]"/);
+});
+
+test('voice-row sound bars show while listening and transcribing, and stay hidden when idle', {skip:!chrome}, () => {
+  const dir=mkdtempSync(join(tmpdir(),'voice-bars-'));
+  const file=join(dir,'bars.html');
+  const css=['voice-ui','styles'].map(name=>readFileSync(new URL('../src/'+name+'.css',import.meta.url),'utf8')).join('\n');
+  const pill = (phase, row) => `<main class="companion collapsed"${phase?` data-voice="${phase}"`:''}><nav class="pill" style="--row-height:${row?52:0}px">${['Voice','New chat','Find','Projects'].map(name=>'<button><svg height="17"></svg><span>'+name+'</span></button>').join('')}${row||''}</nav></main>`;
+  const fixture=`<!doctype html><meta charset="utf-8"><style>${css}</style>
+    <div class="app native compact" id="idle">${pill('', '')}</div>
+    <div class="app native compact" id="listening">${pill('listening', rowMarkup('listening', 'Listening…'))}</div>
+    <div class="app native compact" id="transcribing">${pill('transcribing', rowMarkup('transcribing', 'Transcribing…'))}</div>
+    <script>
+    const rect = el=>el.getBoundingClientRect();
+    const idle=document.querySelector('#idle .voice-bars');
+    const live=document.querySelector('#listening .voice-bars');
+    const busy=document.querySelector('#transcribing .voice-bars');
+    document.documentElement.style.setProperty('--voice-level','0');
+    ['--voice-bar-0','--voice-bar-1','--voice-bar-2','--voice-bar-3','--voice-bar-4'].forEach(name=>document.documentElement.style.setProperty(name,'0.2'));
+    const quiet=rect(live.querySelector('i:nth-child(3) span')).height;
+    ['--voice-bar-0','--voice-bar-1','--voice-bar-2','--voice-bar-3','--voice-bar-4'].forEach(name=>document.documentElement.style.setProperty(name,'0.92'));
+    const loud=rect(live.querySelector('i:nth-child(3) span')).height;
+    const liveRow=document.querySelector('#listening .voice-row');
+    const busyRow=document.querySelector('#transcribing .voice-row');
+    parent.document.body.dataset.result=JSON.stringify([
+      idle===null,
+      live.getAttribute('aria-hidden')==='true' && live.querySelectorAll('i').length===5,
+      busy.getAttribute('aria-hidden')==='true' && busy.dataset.voice==='transcribing' && busy.querySelectorAll('i').length===5,
+      quiet>1 && loud>quiet+2,
+      liveRow.scrollWidth<=liveRow.clientWidth+1 && busyRow.scrollWidth<=busyRow.clientWidth+1,
+      document.querySelector('#listening .voice-row [role=status]').textContent==='Listening…'
+    ]);
+    </script>`;
+  writeFileSync(file,`<!doctype html><iframe width="318" height="240"></iframe>
+    <script>const doc=document.querySelector('iframe').contentDocument;
+    doc.open();doc.write(${JSON.stringify(fixture).replaceAll('<','\\u003c')});doc.close();</script>`);
+  const run=spawnSync(chrome,['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--no-first-run','--user-data-dir='+dir+'/profile','--window-size=800,600','--dump-dom','file://'+file],{encoding:'utf8',timeout:90000});
+  assert.equal(run.status,0,run.stderr);
+  assert.match(run.stdout.match(/data-result="[^"]+"/)?.[0] || '',/data-result="\[true,true,true,true,true,true\]"/);
+});

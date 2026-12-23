@@ -127,7 +127,7 @@ function skipSentence(reason) {
   }
   if (kind === 'catch-up') return 'Not in this catch-up run.';
   if (kind === 'permission') return 'Permission to read that list was not granted.';
-  if (kind === 'halted') return 'An earlier service asked to slow down, so this list was not read.';
+  if (kind === 'halted') return 'This service asked to slow down, so this list was not read.';
   return 'This list was not read.';
 }
 
@@ -282,7 +282,7 @@ function rowsForProvider(providerName, provider, ran, skipped) {
 
 function retryHint(rows) {
   if (!rows.length) return '';
-  if (rows.every(row => row.throttle)) return 'Try again in a minute. The rest of the import was not read.';
+  if (rows.every(row => row.throttle)) return 'Try again in a minute. A service asked to slow down, so its remaining lists were not read.';
   const lead = rows.some(row => row.throttle) ? 'Try again in a minute.' : 'Retry the import.';
   const named = rows.map(row => `${row.providerName} · ${row.account}`);
   const unique = [...new Set(named)];

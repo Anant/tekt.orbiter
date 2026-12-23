@@ -56,6 +56,7 @@ pub trait Window: sealed::Window {
         safe: bool,
         reply: Sender<ConfirmPolicy>,
     );
+    fn progress(&mut self, _step: usize, _total: usize) {}
     fn status(&mut self, _phase: &'static str) {}
 }
 
@@ -243,6 +244,7 @@ impl<D: Desktop> Drive<D> {
             };
             let events = input::events(&command)?;
             let target = resolve(&mut self.desktop, &command)?;
+            window.progress(index + 1, plan.actions.len());
             let deadline = self.confirm(
                 window,
                 Prompt::Action {
@@ -272,7 +274,7 @@ impl<D: Desktop> Drop for Drive<D> {
         self.controller.end(&self.session, StopReason::Finished);
     }
 }
-fn wait_for_yes(
+pub(crate) fn wait_for_yes(
     token: &super::CancelToken,
     rx: mpsc::Receiver<ConfirmPolicy>,
     deadline: Instant,

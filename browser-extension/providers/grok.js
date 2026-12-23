@@ -1,6 +1,6 @@
 // grok.com: projects, the bot roster and chats.
 
-import { annotate, describe, isThrottleError, markIncomplete, markThrottled, newContext, pause, retryWithBackoff, SAFETY_PAGES, title, toMillis } from './shared.js';
+import { annotate, describe, isThrottleError, markIncomplete, markThrottled, newContext, pause, retryWithBackoff, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
 
 /**
  * grok.com pages with `pageToken` / `nextPageToken`. Cookies only: the same-origin session, no
@@ -114,6 +114,12 @@ function grokProject(row) {
   };
 }
 
+async function grokStampList(ask, context, found) {
+  const accountId = await grokAccountId(ask, context);
+  for (const item of found) stampGrok(item, accountId);
+  return found;
+}
+
 async function grokWorkspaceList(ask, shared, onProgress) {
   const found = [];
   const seen = new Set();
@@ -207,7 +213,7 @@ export async function grokProjects(ask, onProgress, context = newContext()) {
   if (grokSlowed(ownFailure) || grokSlowed(sharedFailure)) markThrottled(found);
   if (stopped) markIncomplete(found);
   if (grokSlowed(ownFailure) || (ownFailure && sharedFailure)) throw ownFailure ?? sharedFailure;
-  return found;
+  return grokStampList(ask, context, found);
 }
 
 /**
@@ -233,6 +239,23 @@ function grokBot(row) {
 /** `userId` only. The rest of the account row (email, name, image) is not kept. */
 function grokSessionUserId(payload) {
   return grokId(payload?.userId, 80) || grokId(payload?.user?.userId, 80);
+}
+
+/** One get-user read per import. A miss leaves the id empty, and a sweep then deletes nothing. */
+async function grokAccountId(ask, context) {
+  if (typeof context?.grokAccountId === 'string' && context.grokAccountId) return context.grokAccountId;
+  let userId = '';
+  try {
+    userId = grokSessionUserId(await grokAsk(ask, GROK_USER_URL));
+  } catch (failure) {
+    if (grokSlowed(failure)) throw failure;
+  }
+  if (context) context.grokAccountId = userId;
+  return userId;
+}
+
+function stampGrok(item, accountId) {
+  return stampAccount(item, accountId);
 }
 
 /** The socket the sidebar opens. A missing id is the bare path, which an older session still answers. */
@@ -262,7 +285,7 @@ export async function grokBots(ask, onProgress, context = newContext()) {
   context.grokBotsIncomplete = true;
   let userId = '';
   try {
-    userId = grokSessionUserId(await grokAsk(ask, GROK_USER_URL));
+    userId = await grokAccountId(ask, context);
   } catch (failure) {
     // A throttle stops the walk. Any other miss still tries the socket the page used to open.
     if (grokSlowed(failure)) throw failure;
@@ -291,6 +314,7 @@ export async function grokBots(ask, onProgress, context = newContext()) {
   }
   onProgress(found.length);
   context.grokBotsIncomplete = false;
+  for (const item of found) stampGrok(item, userId);
   return found;
 }
 
@@ -464,5 +488,5 @@ export async function grokChats(ask, onProgress, context = newContext()) {
       `could not read chats in a project (${projectFailure.message}), so what it holds was not indexed`,
     ));
   }
-  return found;
+  return grokStampList(ask, context, found);
 }

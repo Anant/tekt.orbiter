@@ -2074,6 +2074,7 @@ fn workspace_item(raw: &serde_json::Value) -> Result<serde_json::Value, String> 
         "projectId": project_id,
         "pinned": false,
         "updated": updated.unwrap_or_else(now_ms),
+        "accountId": crate::store::account_key(&raw["accountId"]),
     });
     // The only tag a browser may set. A custom bot is a project carrying `bot`; anything else
     // would let an import invent labels the person did not ask for.
@@ -2120,6 +2121,8 @@ pub struct Merged {
     /// stored id. A stale save and a rejected payload are absent, so their source
     /// browser is not written onto a row the index did not keep.
     pub placed: Vec<(String, String)>,
+    /// Rows that only gained an account key. The title and project link did not move.
+    pub stamped: Vec<serde_json::Value>,
 }
 
 /// Merges posted conversations and projects into the workspace, keeping the dedupe rule the
@@ -2136,6 +2139,7 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
         skipped: 0,
         rejected: Vec::new(),
         placed: Vec::new(),
+        stamped: Vec::new(),
     };
     for raw in incoming {
         match workspace_item(raw) {
@@ -2158,6 +2162,12 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                 });
                 if let Some(at) = seen {
                     let stored_id = items[at]["id"].as_str().unwrap_or("").to_string();
+                    let incoming_account = item["accountId"].as_str().unwrap_or("").to_string();
+                    let stored_account = items[at]["accountId"].as_str().unwrap_or("").to_string();
+                    let stamped_account = stored_account.is_empty() && !incoming_account.is_empty();
+                    if stamped_account {
+                        items[at]["accountId"] = serde_json::json!(incoming_account);
+                    }
                     // Already saved, so nothing is overwritten — except a project link it does not
                     // have yet. A chat saved before its project was imported would otherwise stay
                     // loose no matter how often the import ran.
@@ -2177,6 +2187,9 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                     // also block filing the chat under a project it does not have yet.
                     let stale = incoming_updated < stored_updated;
                     if renamed && stale && !fills_a_gap {
+                        if stamped_account {
+                            merged.stamped.push(items[at].clone());
+                        }
                         merged.skipped += 1;
                         continue;
                     }
@@ -2185,6 +2198,9 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                         // A stale copy does not move the browser: it is older than the row.
                         if !stale && !incoming_id.is_empty() && !stored_id.is_empty() {
                             merged.placed.push((incoming_id, stored_id));
+                        }
+                        if stamped_account {
+                            merged.stamped.push(items[at].clone());
                         }
                         merged.skipped += 1;
                         continue;
@@ -2239,25 +2255,57 @@ const SWEEP_FLOOR: usize = 8;
 /// provider just gave for that pair.
 ///
 /// Returns the removed entries, or a sentence naming why the sweep was refused.
+///
+/// A missing account key on the incoming list, or on a stored row, deletes nothing for that
+/// row. Two accounts of one provider otherwise look like one list, and the other account's
+/// chats read as deleted upstream. A pin or a note is the person's; a sweep does not take it.
 pub fn sweep_workspace(
     workspace: &mut serde_json::Value,
     provider: &str,
     kind: &str,
     present: &[String],
+    accounts: &[String],
+    urls: &[String],
 ) -> Result<Vec<serde_json::Value>, String> {
     let Some(items) = workspace["items"].as_array_mut() else {
         return Ok(Vec::new());
     };
+    let accounts: Vec<String> = accounts
+        .iter()
+        .map(|id| crate::store::account_key(&serde_json::json!(id)))
+        .filter(|id| !id.is_empty())
+        .collect();
+    // No verified account on the incoming list: deleting would treat every other account of
+    // this provider as gone.
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let account_of = |item: &serde_json::Value| crate::store::account_key(&item["accountId"]);
     // A project made in Orbiter has no provider link. The import never listed it, so its
-    // absence from this list is not a deletion.
+    // absence from this list is not a deletion. A row with no account key, a different
+    // account, a pin, or a note is kept.
     let listed = |item: &serde_json::Value| {
         item["provider"] == provider
             && item["type"] == kind
             && !(item["type"] == "project" && item["url"].as_str().unwrap_or("").is_empty())
+            && accounts.iter().any(|id| account_of(item) == *id)
+    };
+    // A manually saved chat keeps its local UUID when the import matches by URL.
+    // The scan lists the provider id, so the keep-set also names the URLs still upstream.
+    let listed_now = |item: &serde_json::Value| {
+        present.iter().any(|id| item["id"] == id.as_str())
+            || urls
+                .iter()
+                .any(|url| !url.is_empty() && item["url"] == url.as_str())
     };
     let doomed: Vec<serde_json::Value> = items
         .iter()
-        .filter(|item| listed(item) && !present.iter().any(|id| item["id"] == id.as_str()))
+        .filter(|item| {
+            listed(item)
+                && !listed_now(item)
+                && !item["pinned"].as_bool().unwrap_or(false)
+                && item["note"].as_str().unwrap_or("").trim().is_empty()
+        })
         .cloned()
         .collect();
     if doomed.is_empty() {
@@ -2286,6 +2334,62 @@ pub fn sweep_workspace(
         }
     }
     Ok(doomed)
+}
+
+/// Account keys and listed URLs on a sweep. `Map` indexing panics on a missing key, so
+/// every optional field is read with `get`. A current client sends `accountIds` and no
+/// `accountId`; an older client sends neither.
+fn sweep_accounts(request: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    let mut accounts: Vec<String> = request
+        .get("accountIds")
+        .and_then(serde_json::Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .map(crate::store::account_key)
+                .filter(|id| !id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(value) = request.get("accountId") {
+        let one = crate::store::account_key(value);
+        if !one.is_empty() && !accounts.iter().any(|id| id == &one) {
+            accounts.push(one);
+        }
+    }
+    accounts
+}
+
+fn sweep_strings(request: &serde_json::Map<String, serde_json::Value>, key: &str) -> Vec<String> {
+    request
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_sweep(
+    request: &serde_json::Map<String, serde_json::Value>,
+) -> (String, String, Vec<String>, Vec<String>, Vec<String>) {
+    (
+        request
+            .get("provider")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        request
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        sweep_strings(request, "ids"),
+        sweep_accounts(request),
+        sweep_strings(request, "urls"),
+    )
 }
 
 fn form_value(query: &str, name: &str) -> String {
@@ -2408,20 +2512,7 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     };
     // A sweep arrives on its own, after the batches it belongs to: the complete set of ids one
     // provider just listed for one kind of entry, which is what lets Orbiter drop the rest.
-    let sweep = parsed["sweep"].as_object().map(|request| {
-        (
-            request["provider"].as_str().unwrap_or_default().to_string(),
-            request["type"].as_str().unwrap_or_default().to_string(),
-            request["ids"]
-                .as_array()
-                .map(|ids| {
-                    ids.iter()
-                        .filter_map(|id| id.as_str().map(str::to_string))
-                        .collect::<Vec<String>>()
-                })
-                .unwrap_or_default(),
-        )
-    });
+    let sweep = parsed["sweep"].as_object().map(parse_sweep);
     let incoming = match parsed["items"].as_array() {
         Some(items) => items.clone(),
         None if sweep.is_some() => Vec::new(),
@@ -2431,7 +2522,7 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     if incoming.is_empty() && sweep.is_none() {
         return error(400, "No conversation was included.", origin);
     }
-    if let Some((provider, kind, ids)) = sweep.as_ref() {
+    if let Some((provider, kind, ids, _, _)) = sweep.as_ref() {
         if !matches!(kind.as_str(), "chat" | "project")
             || provider.is_empty()
             || !providers::PROVIDER_HOSTS
@@ -2479,8 +2570,8 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     let merged = merge_chats(&mut workspace, &incoming);
     let mut removed = Vec::new();
     let mut refused: Option<String> = None;
-    if let Some((provider, kind, ids)) = sweep.as_ref() {
-        match sweep_workspace(&mut workspace, provider, kind, ids) {
+    if let Some((provider, kind, ids, accounts, urls)) = sweep.as_ref() {
+        match sweep_workspace(&mut workspace, provider, kind, ids, accounts, urls) {
             Ok(gone) => removed = gone,
             Err(reason) => refused = Some(reason),
         }
@@ -2490,6 +2581,7 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
         .iter()
         .chain(merged.linked.iter())
         .chain(merged.renamed.iter())
+        .chain(merged.stamped.iter())
         .cloned()
         .collect();
     let removed_ids: Vec<String> = removed
@@ -3012,7 +3104,8 @@ mod tests {
         let projects: Vec<serde_json::Value> = (0..10)
             .map(|n| {
                 serde_json::json!({ "id": format!("p{n}"), "type": "project", "title": format!("P{n}"),
-                                    "provider": "claude", "url": format!("https://claude.ai/project/{n}") })
+                                    "provider": "claude", "url": format!("https://claude.ai/project/{n}"),
+                                    "accountId": "org-a" })
             })
             .collect();
         merge_chats(&mut workspace, &projects);
@@ -3021,7 +3114,15 @@ mod tests {
         merge_chats(&mut workspace, &[filed]);
 
         let present: Vec<String> = (0..9).map(|n| format!("p{n}")).collect();
-        let removed = sweep_workspace(&mut workspace, "claude", "project", &present).unwrap();
+        let removed = sweep_workspace(
+            &mut workspace,
+            "claude",
+            "project",
+            &present,
+            &["org-a".into()],
+            &[],
+        )
+        .unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0]["id"], "p9");
         let items = workspace["items"].as_array().unwrap();
@@ -3037,7 +3138,7 @@ mod tests {
         // provider link. The chat was opened, so its revision is newer than the provider's.
         let mut workspace = serde_json::json!({
             "items": [
-                { "id": "chatgpt-g-p-1", "type": "project", "title": "Upstream", "provider": "chatgpt", "url": "https://chatgpt.com/g/g-p-1/project" },
+                { "id": "chatgpt-g-p-1", "type": "project", "title": "Upstream", "provider": "chatgpt", "url": "https://chatgpt.com/g/g-p-1/project", "accountId": "acct-a" },
                 { "id": "local", "type": "project", "title": "Research", "provider": "chatgpt", "url": "" },
                 { "id": "chatgpt-c2", "type": "chat", "title": "A chat", "provider": "chatgpt", "url": "https://chatgpt.com/c/c2", "projectId": "", "updated": 9_000_000_000_000i64 }
             ],
@@ -3048,6 +3149,8 @@ mod tests {
             "chatgpt",
             "project",
             &["chatgpt-g-p-1".to_string()],
+            &["acct-a".into()],
+            &[],
         )
         .unwrap();
         assert!(removed.is_empty());
@@ -3078,15 +3181,22 @@ mod tests {
         merge_chats(
             &mut workspace,
             &[
-                serde_json::json!({ "id": "cp", "type": "project", "title": "C", "provider": "claude", "url": "https://claude.ai/project/cp" }),
+                serde_json::json!({ "id": "cp", "type": "project", "title": "C", "provider": "claude", "url": "https://claude.ai/project/cp", "accountId": "org-a" }),
                 serde_json::json!({ "id": "gp", "type": "project", "title": "G", "provider": "chatgpt", "url": "https://chatgpt.com/g/gp/project" }),
                 chat("cc", "https://claude.ai/chat/cc"),
             ],
         );
         // A sweep of Claude projects that lists none of them: only "cp" is in scope, and a list
         // this small is allowed to empty out.
-        let removed =
-            sweep_workspace(&mut workspace, "claude", "project", &["other".to_string()]).unwrap();
+        let removed = sweep_workspace(
+            &mut workspace,
+            "claude",
+            "project",
+            &["other".to_string()],
+            &["org-a".into()],
+            &[],
+        )
+        .unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0]["id"], "cp");
         let items = workspace["items"].as_array().unwrap();
@@ -3101,26 +3211,284 @@ mod tests {
         let projects: Vec<serde_json::Value> = (0..20)
             .map(|n| {
                 serde_json::json!({ "id": format!("p{n}"), "type": "project", "title": format!("P{n}"),
-                                    "provider": "claude", "url": format!("https://claude.ai/project/{n}") })
+                                    "provider": "claude", "url": format!("https://claude.ai/project/{n}"),
+                                    "accountId": "org-a" })
             })
             .collect();
         merge_chats(&mut workspace, &projects);
 
         // Half the list missing reads as a short response, not twenty deletions.
         let present: Vec<String> = (0..10).map(|n| format!("p{n}")).collect();
-        let refusal = sweep_workspace(&mut workspace, "claude", "project", &present).unwrap_err();
+        let refusal = sweep_workspace(
+            &mut workspace,
+            "claude",
+            "project",
+            &present,
+            &["org-a".into()],
+            &[],
+        )
+        .unwrap_err();
         assert!(refusal.contains("10 of your 20"), "{refusal}");
         assert_eq!(workspace["items"].as_array().unwrap().len(), 20);
 
         // A third of it is within reach, so that one does apply.
         let present: Vec<String> = (0..14).map(|n| format!("p{n}")).collect();
         assert_eq!(
-            sweep_workspace(&mut workspace, "claude", "project", &present)
-                .unwrap()
-                .len(),
+            sweep_workspace(
+                &mut workspace,
+                "claude",
+                "project",
+                &present,
+                &["org-a".into()],
+                &[],
+            )
+            .unwrap()
+            .len(),
             6
         );
         assert_eq!(workspace["items"].as_array().unwrap().len(), 14);
+    }
+
+    #[test]
+    fn importing_one_account_does_not_sweep_another_accounts_chats() {
+        let mut workspace = serde_json::json!({ "items": [], "settings": {} });
+        let mut incoming = Vec::new();
+        for n in 0..500 {
+            incoming.push(serde_json::json!({
+                "id": format!("chatgpt-a-{n}"),
+                "type": "chat",
+                "title": format!("A {n}"),
+                "provider": "chatgpt",
+                "url": format!("https://chatgpt.com/c/a-{n}"),
+                "accountId": "acct-a",
+            }));
+        }
+        for n in 0..100 {
+            let mut row = serde_json::json!({
+                "id": format!("chatgpt-b-{n}"),
+                "type": "chat",
+                "title": format!("B {n}"),
+                "provider": "chatgpt",
+                "url": format!("https://chatgpt.com/c/b-{n}"),
+                "accountId": "acct-b",
+            });
+            if n == 0 {
+                row["pinned"] = serde_json::json!(true);
+            }
+            if n == 1 {
+                row["note"] = serde_json::json!("keep this");
+            }
+            incoming.push(row);
+        }
+        merge_chats(&mut workspace, &incoming);
+        // Pins and notes belong to the person. merge_chats writes the import defaults, so
+        // put them back the way the window would have saved them.
+        for item in workspace["items"].as_array_mut().unwrap() {
+            if item["id"] == "chatgpt-b-0" {
+                item["pinned"] = serde_json::json!(true);
+            }
+            if item["id"] == "chatgpt-b-1" {
+                item["note"] = serde_json::json!("keep this");
+            }
+        }
+        assert_eq!(workspace["items"].as_array().unwrap().len(), 600);
+
+        let present: Vec<String> = (0..500).map(|n| format!("chatgpt-a-{n}")).collect();
+        let removed = sweep_workspace(
+            &mut workspace,
+            "chatgpt",
+            "chat",
+            &present,
+            &["acct-a".into()],
+            &[],
+        )
+        .unwrap();
+        assert!(removed.is_empty(), "Account B must not look deleted");
+        let items = workspace["items"].as_array().unwrap();
+        assert_eq!(items.len(), 600);
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item["accountId"] == "acct-b")
+                .count(),
+            100
+        );
+        let pinned = items
+            .iter()
+            .find(|item| item["id"] == "chatgpt-b-0")
+            .unwrap();
+        assert_eq!(pinned["pinned"], true);
+        let noted = items
+            .iter()
+            .find(|item| item["id"] == "chatgpt-b-1")
+            .unwrap();
+        assert_eq!(noted["note"], "keep this");
+
+        // A missing account id on the incoming sweep deletes nothing, even of Account A.
+        let none = sweep_workspace(&mut workspace, "chatgpt", "chat", &present, &[], &[]).unwrap();
+        assert!(none.is_empty());
+        assert_eq!(workspace["items"].as_array().unwrap().len(), 600);
+
+        // A stored row with no account key is also left alone.
+        workspace["items"][0]["accountId"] = serde_json::json!("");
+        let present_without_first: Vec<String> =
+            (1..500).map(|n| format!("chatgpt-a-{n}")).collect();
+        let kept = sweep_workspace(
+            &mut workspace,
+            "chatgpt",
+            "chat",
+            &present_without_first,
+            &["acct-a".into()],
+            &[],
+        )
+        .unwrap();
+        assert!(kept.is_empty());
+        assert!(workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "chatgpt-a-0"));
+    }
+
+    #[test]
+    fn a_sweep_does_not_take_a_pinned_row_or_a_row_with_a_note() {
+        let mut workspace = serde_json::json!({ "items": [], "settings": {} });
+        merge_chats(
+            &mut workspace,
+            &[
+                serde_json::json!({ "id": "chatgpt-gone", "type": "chat", "title": "Gone", "provider": "chatgpt", "url": "https://chatgpt.com/c/gone", "accountId": "acct-a" }),
+                serde_json::json!({ "id": "chatgpt-pin", "type": "chat", "title": "Pin", "provider": "chatgpt", "url": "https://chatgpt.com/c/pin", "accountId": "acct-a" }),
+                serde_json::json!({ "id": "chatgpt-note", "type": "chat", "title": "Note", "provider": "chatgpt", "url": "https://chatgpt.com/c/note", "accountId": "acct-a" }),
+                serde_json::json!({ "id": "chatgpt-keep", "type": "chat", "title": "Keep", "provider": "chatgpt", "url": "https://chatgpt.com/c/keep", "accountId": "acct-a" }),
+            ],
+        );
+        for item in workspace["items"].as_array_mut().unwrap() {
+            if item["id"] == "chatgpt-pin" {
+                item["pinned"] = serde_json::json!(true);
+            }
+            if item["id"] == "chatgpt-note" {
+                item["note"] = serde_json::json!("mine");
+            }
+        }
+        let removed = sweep_workspace(
+            &mut workspace,
+            "chatgpt",
+            "chat",
+            &["chatgpt-keep".into()],
+            &["acct-a".into()],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0]["id"], "chatgpt-gone");
+        let ids: Vec<&str> = workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"chatgpt-pin"));
+        assert!(ids.contains(&"chatgpt-note"));
+        assert!(ids.contains(&"chatgpt-keep"));
+    }
+
+    #[test]
+    fn a_sweep_request_reads_account_keys_without_panicking() {
+        let plural = serde_json::json!({
+            "provider": "claude",
+            "type": "chat",
+            "ids": ["claude-a"],
+            "accountIds": ["org-a"]
+        });
+        let (_, _, _, accounts, _) = parse_sweep(plural.as_object().unwrap());
+        assert_eq!(accounts, vec!["org-a".to_string()]);
+
+        let singular = serde_json::json!({
+            "provider": "chatgpt",
+            "type": "chat",
+            "ids": ["chatgpt-a"],
+            "accountId": "acct-a"
+        });
+        let (_, _, _, accounts, _) = parse_sweep(singular.as_object().unwrap());
+        assert_eq!(accounts, vec!["acct-a".to_string()]);
+
+        let legacy = serde_json::json!({
+            "provider": "claude",
+            "type": "project",
+            "ids": ["p1"]
+        });
+        let (_, _, ids, accounts, urls) = parse_sweep(legacy.as_object().unwrap());
+        assert_eq!(ids, vec!["p1".to_string()]);
+        assert!(accounts.is_empty());
+        assert!(urls.is_empty());
+    }
+
+    #[test]
+    fn a_manually_saved_chat_survives_a_sweep_that_lists_its_url() {
+        let mut workspace = serde_json::json!({
+            "items": [{
+                "id": "11111111-2222-4333-8444-555555555555",
+                "type": "chat",
+                "title": "Saved by hand",
+                "provider": "chatgpt",
+                "url": "https://chatgpt.com/c/listed",
+                "note": "",
+                "pinned": false,
+                "updated": 1
+            }],
+            "settings": {}
+        });
+        merge_chats(
+            &mut workspace,
+            &[
+                serde_json::json!({
+                    "id": "chatgpt-listed",
+                    "type": "chat",
+                    "title": "Saved by hand",
+                    "provider": "chatgpt",
+                    "url": "https://chatgpt.com/c/listed",
+                    "accountId": "acct-a"
+                }),
+                serde_json::json!({
+                    "id": "chatgpt-new",
+                    "type": "chat",
+                    "title": "New upstream",
+                    "provider": "chatgpt",
+                    "url": "https://chatgpt.com/c/new",
+                    "accountId": "acct-a"
+                }),
+            ],
+        );
+        let stored = workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["url"] == "https://chatgpt.com/c/listed")
+            .unwrap();
+        assert_eq!(stored["id"], "11111111-2222-4333-8444-555555555555");
+        assert_eq!(stored["accountId"], "acct-a");
+
+        let removed = sweep_workspace(
+            &mut workspace,
+            "chatgpt",
+            "chat",
+            &["chatgpt-listed".into(), "chatgpt-new".into()],
+            &["acct-a".into()],
+            &[
+                "https://chatgpt.com/c/listed".into(),
+                "https://chatgpt.com/c/new".into(),
+            ],
+        )
+        .unwrap();
+        assert!(removed.is_empty());
+        let ids: Vec<&str> = workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"11111111-2222-4333-8444-555555555555"));
+        assert!(ids.contains(&"chatgpt-new"));
     }
 
     #[test]
@@ -3842,6 +4210,7 @@ mod tests {
                 .iter()
                 .chain(merged.linked.iter())
                 .chain(merged.renamed.iter())
+                .chain(merged.stamped.iter())
                 .cloned()
                 .collect();
             assert_eq!(changed.len(), items.len(), "{key}");

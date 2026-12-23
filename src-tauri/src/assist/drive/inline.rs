@@ -14,6 +14,8 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct Entry {
     id: u64,
     session_id: u64,
+    step: usize,
+    total: usize,
     phase: &'static str,
     description: String,
     countdown_ms: Option<u64>,
@@ -62,6 +64,7 @@ impl Controls {
 pub(crate) struct Inline {
     emit: Box<dyn Fn(Entry) -> bool>,
     controls: Controls,
+    progress: (usize, usize),
     id: u64,
 }
 
@@ -71,12 +74,17 @@ impl Inline {
             emit: Box::new(emit),
             controls,
             id: 0,
+            progress: (0, 0),
         }
     }
 }
 
 impl sealed::Window for Inline {}
 impl Window for Inline {
+    fn progress(&mut self, step: usize, total: usize) {
+        self.progress = (step, total);
+    }
+
     fn ask(
         &mut self,
         session: &Session,
@@ -92,6 +100,8 @@ impl Window for Inline {
         let entry = Entry {
             id: self.id,
             session_id: session.id.0,
+            step: self.progress.0,
+            total: self.progress.1,
             phase: "pending",
             description,
             countdown_ms: safe.then_some(COUNTDOWN.as_millis() as u64),
@@ -146,6 +156,8 @@ mod tests {
             entry: Entry {
                 id: 5,
                 session_id: 1,
+                step: 1,
+                total: 1,
                 description: String::new(),
                 phase: "pending",
                 countdown_ms: safe.then_some(3000),
@@ -286,8 +298,12 @@ mod tests {
         let mut window = Inline {
             controls,
             id: 0,
+            progress: (0, 0),
             emit: Box::new(move |entry| {
                 tx.send(entry.phase).unwrap();
+                if entry.phase == "executing" {
+                    assert_eq!((entry.step, entry.total), (1, 2));
+                }
                 if entry.phase == "pending" {
                     let decision = if entry.description.starts_with("Allow Drive") {
                         "approve"
