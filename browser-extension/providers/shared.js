@@ -13,6 +13,23 @@
 
 /** ChatGPT rejects a limit above 100, so this is the largest page both services accept. */
 const PAGE = 100;
+
+/**
+ * A provider account key Orbiter will store. Emails are refused: issue 31 keeps addresses
+ * out of the index. An unreadable id stays empty, and a sweep then deletes nothing.
+ */
+export function accountKey(value) {
+  return typeof value === 'string' && value.length >= 1 && value.length <= 128 && /^[A-Za-z0-9_-]+$/.test(value)
+    ? value
+    : '';
+}
+
+/** Writes `accountId` only when the scanner actually read a stable key. */
+export function stampAccount(item, accountId) {
+  const id = accountKey(accountId);
+  if (item && id) item.accountId = id;
+  return item;
+}
 /**
  * A stop so a runaway response cannot loop forever. Paging otherwise continues until the provider
  * says the list is finished: a short page, or a cursor that is missing or repeated. Stopping at a
@@ -358,6 +375,8 @@ export const newContext = () => ({
   grokHiddenBots: [],
   geminiGems: new Set(),
   copilotAgents: new Set(),
+  grokAccountId: '',
+  copilotAccounts: {},
 });
 
 /** The lists one scan attempt has filed, copied so a later attempt can be discarded. */
@@ -375,8 +394,10 @@ export function snapshotContext(context) {
     geminiGems: new Set(context?.geminiGems ?? []),
     geminiGemsIncomplete: context?.geminiGemsIncomplete === true,
     geminiSession: context?.geminiSession,
+    grokAccountId: typeof context?.grokAccountId === 'string' ? context.grokAccountId : '',
     copilotAgents: new Set(context?.copilotAgents ?? []),
     copilotAgentsIncomplete: context?.copilotAgentsIncomplete === true,
+    copilotAccounts: { ...(context?.copilotAccounts ?? {}) },
     rateLimited: context?.rateLimited === true,
   };
 }
@@ -397,8 +418,10 @@ export function restoreContext(context, saved) {
   context.geminiGems = saved.geminiGems;
   context.geminiGemsIncomplete = saved.geminiGemsIncomplete;
   context.geminiSession = saved.geminiSession;
+  context.grokAccountId = saved.grokAccountId;
   context.copilotAgents = saved.copilotAgents;
   context.copilotAgentsIncomplete = saved.copilotAgentsIncomplete;
+  context.copilotAccounts = { ...(saved.copilotAccounts ?? {}) };
   context.rateLimited = saved.rateLimited;
 }
 
@@ -475,7 +498,8 @@ export function geminiPage(text) {
   };
   const at = pick('SNlM0e');
   if (!at) return null;
-  return { at, bl: pick('cfb2h'), sid: pick('FdrFJe') };
+  // S06Grb is the Gaia id. The email beside it is not kept.
+  return { at, bl: pick('cfb2h'), sid: pick('FdrFJe'), gaiaId: pick('S06Grb') };
 }
 
 /**

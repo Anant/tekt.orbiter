@@ -401,11 +401,11 @@ These were checked against the code and this file. Nothing below was filled in b
 
 ```yaml
 account:
-  status: not stored
+  status: stored when the scanner can read a stable key
   note: >
-    A row records provider and kind (chat or project). It does not record which account it
-    came from. Claude's organization uuid is used to read the list and is not written on the row.
-    No ChatGPT or Grok account id is stored.
+    A row records `accountId` when the import read one: Claude organization uuid, ChatGPT
+    `account.id` (or `user.id`), Grok `userId`, Gemini Gaia id `S06Grb`, Copilot `/c/api/user`
+    id. Emails are not stored. A missing key means a sweep deletes nothing for that row.
 desktop_apps:
   status: not probed
   note: >

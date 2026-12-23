@@ -57,9 +57,9 @@ test('Grok chats page by token and keep only the link', async () => {
   assert.equal(found[0].updated, Date.parse('2026-12-01T00:00:00.000Z'));
   assert.equal('response' in found[0], false);
   assert.deepEqual(Object.keys(found[0]).sort(), ['id', 'provider', 'title', 'type', 'updated', 'url']);
-  assert.equal(ask.seen.length, 2);
-  assert.match(ask.seen[0], /pageSize=60/);
-  assert.match(ask.seen[1], /pageToken=page-2/);
+  assert.equal(ask.seen.filter(url => url.includes('/rest/app-chat/conversations')).length, 2);
+  assert.match(ask.seen.find(url => url.includes('/rest/app-chat/conversations')), /pageSize=60/);
+  assert.ok(ask.seen.some(url => url.includes('pageToken=page-2')));
   assert.equal(ask.seen.some(url => url.includes('CONVERSATION_KIND_BOT')), false);
 });
 
@@ -79,7 +79,7 @@ test('Grok stops when the next page token repeats, and refuses a response that i
   });
   const found = await scanner('grok-chats').scan(looping, nothing);
   assert.deepEqual(found.map(item => item.id), ['grok-id-1', 'grok-id-2']);
-  assert.equal(looping.seen.length, 2);
+  assert.equal(looping.seen.filter(url => url.includes('/rest/app-chat/conversations')).length, 2);
   assert.equal(isIncomplete(found), true);
 
   const messages = asker({
@@ -130,11 +130,12 @@ test('Grok projects use the session workspace list and do not guess which are bo
   assert.equal(context.grokProjectsIncomplete, false);
   assert.equal(projectSweep(scanner('grok-projects').sweeps, found), null);
   assert.equal(notesOf(found).join(' '), '');
-  assert.equal(ask.seen.length, 2);
-  assert.match(ask.seen[0], /pageSize=50/);
-  assert.match(ask.seen[0], /orderBy=ORDER_BY_LAST_USE_TIME/);
-  assert.match(ask.seen[0], /kind=WORKSPACE_KIND_ALL/);
-  assert.match(ask.seen[1], /\/rest\/workspaces\/shared\?/);
+  const lists = ask.seen.filter(url => url.includes('/rest/workspaces'));
+  assert.equal(lists.length, 2);
+  assert.match(lists[0], /pageSize=50/);
+  assert.match(lists[0], /orderBy=ORDER_BY_LAST_USE_TIME/);
+  assert.match(lists[0], /kind=WORKSPACE_KIND_ALL/);
+  assert.match(lists[1], /\/rest\/workspaces\/shared\?/);
   assert.doesNotMatch(ask.seen[1], /kind=/);
   assert.ok(ask.seen.every(url => !/\/rest\/workspaces\/[0-9a-f-]{8}/.test(url)));
 });
@@ -151,7 +152,7 @@ test('a repeated Grok workspace token leaves the list unfinished', async () => {
   assert.deepEqual(found.map(item => item.id), ['grok-project-ws-1']);
   assert.equal(isIncomplete(found), true);
   assert.equal(context.grokProjectsIncomplete, true);
-  assert.equal(ask.seen.filter(url => !url.includes('/shared')).length, 2);
+  assert.equal(ask.seen.filter(url => url.includes('/rest/workspaces') && !url.includes('/shared')).length, 2);
 });
 
 test('the import report redacts a Grok project cursor and a workspace id', async () => {
@@ -325,7 +326,7 @@ test('a failed Grok read is tried once with x-xai-request-id and still sends no 
   };
   const found = await scanner('grok-projects').scan(ask, nothing);
   assert.equal(found.length, 2);
-  assert.equal(tries, 3);
+  assert.equal(seen.filter(row => row.url.includes('/rest/workspaces')).length, 3);
   assert.equal(seen[0].headers, undefined);
   assert.ok(seen[1].headers['x-xai-request-id']);
 });
@@ -388,7 +389,7 @@ test('Grok does not stop on a duplicate page when the next token is new', async 
   });
   const found = await scanner('grok-chats').scan(ask, nothing);
   assert.deepEqual(found.map(item => item.id), ['grok-aaaa', 'grok-bbbb']);
-  assert.equal(ask.seen.length, 3);
+  assert.equal(ask.seen.filter(url => url.includes('/rest/app-chat/conversations')).length, 3);
   assert.equal(ask.seen.some(url => url.includes('CONVERSATION_KIND_BOT')), false);
 });
 
@@ -546,7 +547,7 @@ test('Grok projects, bots, and their chats go through the scanner from the sessi
   assert.deepEqual(round, saved);
 });
 
-test('the bot socket carries the session user id, and that id is not stored or copied', async () => {
+test('the bot socket carries the session user id, and that id is stored on the row but not copied into the report', async () => {
   assert.equal(grokBotSocketUrl(GROK_UID), `${GROK_BOT_URL}?uid=${GROK_UID}`);
   assert.equal(grokBotSocketUrl(''), GROK_BOT_URL);
   assert.equal(grokBotSocketUrl('not an id'), GROK_BOT_URL);
@@ -581,7 +582,7 @@ test('the bot socket carries the session user id, and that id is not stored or c
   assert.equal(context.grokBotsIncomplete, false);
   assert.equal(JSON.stringify(found).includes(email), false);
   assert.equal(JSON.stringify(found).includes('do not store'), false);
-  assert.equal(JSON.stringify(found).includes(GROK_UID), false);
+  assert.equal(found[0].accountId, GROK_UID);
   const copied = trace.map(row => `${row.status} ${row.url} -> ${row.held}`).join('\n');
   assert.doesNotMatch(copied, new RegExp(GROK_UID));
   assert.doesNotMatch(copied, /owner@example.com/);

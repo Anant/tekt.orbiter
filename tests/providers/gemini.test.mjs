@@ -206,8 +206,10 @@ test('the Gemini import report redacts the session and does not record a title o
   assert.doesNotMatch(copied, /visibleid/);
   assert.match(copied, /f\.sid=redacted/);
   assert.match(copied, /rpcids=MaZiqc/);
-  const session = geminiPage(`"SNlM0e":"${token}","cfb2h":"boq_test","FdrFJe":"${sid}"`);
+  const session = geminiPage(`"SNlM0e":"${token}","cfb2h":"boq_test","FdrFJe":"${sid}","S06Grb":"1234567890","oPEP7c":"owner@example.com"`);
   assert.equal(session.at, token);
+  assert.equal(session.gaiaId, '1234567890');
+  assert.equal(JSON.stringify(session).includes('owner@example.com'), false);
   assert.equal(batchEnvelope(text).batch.MaZiqc[2][0][1], title);
 });
 

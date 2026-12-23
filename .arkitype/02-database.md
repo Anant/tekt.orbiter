@@ -46,6 +46,7 @@ Item:
   pinned:    { type: bool }
   updated:   { type: number, note: "epoch ms, set by whoever wrote it" }
   projectId: { type: string, optional: true, note: "chats only; must name an existing project or is dropped" }
+  accountId: { type: string, optional: true, note: "provider account key; empty when the import could not read one. A sweep never deletes a row whose key is empty or belongs to another account." }
 ```
 
 Phase 1 stores L0 only: titles, names, URLs, notes and tags. There is no column or JSON
