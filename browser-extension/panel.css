@@ -1,0 +1,57 @@
+/* The rail as a browser panel. rail.css is the shell shared with the desktop, popup.css the
+   controls shared with the popup. This file only says how those controls sit in a full-height
+   column. The browser owns the panel's width and which side it is on. */
+html { height: 100% }
+body.rail { width: auto; height: 100%; min-height: 0; max-height: none; padding: 0; gap: 0; overflow: hidden }
+.rail > .rail-view { flex: 1 1 0 }
+.rail #robot, .rail #voice-robot { display: contents }
+.rail section { display: flex; flex-direction: column; gap: 8px }
+.rail #compose { margin-bottom: 10px; flex: none }
+.rail #search { border-color: var(--rail-edge); background: var(--rail-panel); border-radius: 0 }
+.rail #search:focus-within, .rail #search.primed { border-color: var(--rail-accent) }
+
+.rail #new-view, .rail #list-view { min-height: 0 }
+.rail #new-view { overflow: auto }
+.rail #launch { grid-template-columns: 1fr }
+.rail #launch button { justify-content: flex-start; padding: 10px 12px; border-color: var(--rail-line) }
+.rail #launch button:hover { border-color: var(--rail-accent) }
+
+.rail #find-tools button { padding: 4px 8px; border: 1px solid var(--rail-line); font-size: 12px }
+.rail #find-tools button[aria-pressed="true"] { border-color: var(--rail-accent) }
+.rail #results { border-top: 1px solid var(--rail-line) }
+.rail #results:empty { border-top: 0 }
+.rail .result { border-bottom: 1px solid var(--rail-line) }
+.rail .result + .result { border-top: 0 }
+.rail .result:hover { background: var(--rail-panel) }
+.rail #find-hint { font-size: 12px }
+.rail #message { padding: 8px 12px; border-top: 1px solid var(--rail-line); font-size: 12px }
+.rail:has(#voice-view:not([hidden])) #find-hint { display: none }
+
+.rail #voice-view { overflow: auto; color: var(--rail-muted); font-size: 12px }
+.rail #voice-view .rail-robot { align-self: center; margin: 12px 0 }
+.rail #voice-view h2 { color: var(--rail-text); font-size: 14px }
+.rail #voice-view p { margin: 0 }
+.rail #voice-view button { background: var(--rail-panel); border: 1px solid var(--rail-edge); color: var(--rail-text) }
+.rail #voice-text { margin-top: 4px; padding: 8px; border-color: var(--rail-edge); background: var(--rail-panel); color: var(--rail-text) }
+
+/* Settings takes the view's place. A strip under the list would scroll in a 175px window. */
+.rail #options { flex: 1 1 0; min-height: 0; max-height: none; align-content: start; padding: 12px; border: 0; font-size: 12px }
+.rail:has(#options:not([hidden])) #view { display: none }
+.rail #options h2 { color: var(--rail-text); font-size: 14px }
+.rail #surface-choice { display: flex; align-items: center; justify-content: space-between }
+.rail #toolbar-surface { font: inherit; padding: 4px 6px; background: var(--rail-panel); border: 1px solid var(--rail-edge); color: var(--rail-text) }
+
+/* What is wrong and the button that fixes it, together, above whatever it is holding up. */
+.rail #notices { flex: none }
+.rail #notices > * { width: 100%; margin-bottom: 10px }
+.rail #notices button { background: var(--rail-panel); border: 1px solid var(--rail-edge); padding: 8px 10px; align-self: stretch }
+.rail #grant { display: flex; flex-direction: column; gap: 6px }
+.rail #grant:has(> button[hidden]) { display: none }
+
+.rail #current { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--rail-line) }
+.rail #current > div { flex: 1; min-width: 0 }
+.rail #status-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--rail-muted); font-size: 12px }
+.rail #dot { flex: none; width: 7px; height: 7px; border-radius: 0; background: var(--rail-muted) }
+.rail #dot.ok { background: #62da98 }
+.rail #dot.warn { background: #e7b36a }
+.rail #full { flex: none; align-self: center }

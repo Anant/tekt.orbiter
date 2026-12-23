@@ -148,7 +148,8 @@ export async function requestInsertion(pending, tab, text, request) {
 }
 
 export function trustedPopup(runtime, sender) {
-  return sender?.id === runtime.id && sender.url === runtime.getURL('popup.html');
+  return sender?.id === runtime.id
+    && ['popup.html', 'panel.html'].some(page => sender.url === runtime.getURL(page));
 }
 
 export function registerVoice() {

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Orbiter Link</title><link rel="stylesheet" href="popup.css"><link rel="stylesheet" href="rail.css"><link rel="stylesheet" href="panel.css"></head>
+<body class="rail" data-surface="panel">
+<header class="rail-header">
+  <span id="robot"></span>
+  <span class="name">Orbiter Link</span>
+  <button id="settings" aria-label="Settings" aria-controls="options" aria-expanded="false">⚙︎</button>
+</header>
+<nav id="tabs" class="rail-tabs" role="tablist" aria-label="Orbiter"></nav>
+<main id="view" class="rail-view" role="tabpanel">
+  <section id="compose">
+    <div id="search">
+      <div id="mirror" aria-hidden="true"></div>
+      <textarea id="find" aria-controls="results" aria-autocomplete="list" rows="1" aria-label="Search your chats" placeholder="Search your chats…" maxlength="4200" spellcheck="false" autofocus></textarea>
+    </div>
+    <small id="cue" hidden>Prompt primed · paste only (never sends)</small>
+  </section>
+  <div id="notices">
+    <div id="find-hint" role="status">Loading saved chats…</div>
+    <button id="retry" hidden>Retry</button>
+    <button id="sign-in" hidden>Sign in to provider</button>
+    <button id="connect" hidden>Allow Orbiter access</button>
+    <button id="pair" hidden>Pair this browser</button>
+    <div id="grant">
+      <small>The panel can only save the open chat on sites it may see.</small>
+      <button id="grant-providers" hidden>Allow access to all chat sites</button>
+    </div>
+  </div>
+  <section id="voice-view" hidden>
+    <span id="voice-robot"></span>
+    <h2>Voice runs in the Orbiter desktop app</h2>
+    <p>Choose Pair a browser in Orbiter, then approve voice access on desktop. Pair again after restarting Orbiter or your browser.</p>
+    <button id="voice-pair" class="secondary">Pair voice commands</button>
+    <label>Dictated text<textarea id="voice-text" rows="4" maxlength="4000"></textarea></label>
+    <small class="hint">Inserting dictated text sends it to the provider page. The provider may retain it under its own terms, even if you never submit it.</small>
+    <button id="voice-insert" class="secondary">Insert into focused chat without sending</button>
+    <small id="voice-status" role="status"></small>
+  </section>
+  <section id="new-view" hidden>
+    <small id="launch-hint"></small>
+    <div id="launch"></div>
+  </section>
+  <section id="list-view">
+    <div id="find-tools"></div>
+    <h2 id="heading">Recent chats</h2>
+    <div id="results" role="listbox" aria-labelledby="heading"></div>
+  </section>
+</main>
+<section id="options" hidden>
+  <h2>Settings</h2>
+  <label id="surface-choice" hidden>Toolbar icon opens
+    <select id="toolbar-surface"><option value="panel">Side panel</option><option value="popup">Popup</option></select>
+  </label>
+  <small id="queue" class="hint" hidden></small>
+  <small id="renames" class="hint" hidden></small>
+  <button id="import" class="secondary" hidden>Import existing chats and projects</button>
+  <small id="progress" class="hint" role="status" hidden></small>
+  <button id="report" class="secondary" hidden>Copy import report</button>
+  <textarea id="diagnostics" hidden readonly rows="6" aria-label="Import report"></textarea>
+  <small class="hint">Imports titles and links for the apps that are on, including a ChatGPT custom bot the project list already names. Message content is never read.</small>
+</section>
+<div id="message" role="status"></div>
+<div id="current" hidden>
+  <div><input id="title" aria-label="Current tab title" maxlength="120"><small id="service"></small></div>
+  <button id="save">Save current tab</button>
+</div>
+<footer class="rail-footer">
+  <span id="dot" class="dot"></span>
+  <span id="status-text">Looking for Orbiter…</span>
+  <button id="full">Open full search ↗</button>
+</footer>
+<script type="module" src="popup.js"></script>
+</body>
+</html>
