@@ -204,6 +204,8 @@ export function talkHint(chord, mode) {
 export function plainError(raw) {
   const text = String(raw || '').toLowerCase();
   if (!text) return ERROR_LINE;
+  // The grammar's own answers are already plain sentences.
+  if (text.startsWith('no saved chats yet') || text.startsWith('screen control is off')) return String(raw);
   if (text.includes('consent') || text.includes('microphone is off')) return DENIED_LINE;
   if (text.includes('speech recognition') && (text.includes('not installed') || text.includes('missing'))) return 'Speech recognition is not installed yet.';
   if (text.includes('microphone') || text.includes('audio') || text.includes('nodevice') || text.includes('no device')) return 'The microphone did not open. Check that one is connected.';

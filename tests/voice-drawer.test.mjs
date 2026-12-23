@@ -5,43 +5,62 @@ import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { place } from '../src/placement.mjs';
-import { chromeHandoff, drawerRequest, routeCommand, voiceFrame } from '../src/voice-routing.mjs';
-import { CONSENT_ALLOW, CONSENT_DENY, CONSENT_BODY, CONSENT_TITLE } from '../src/voice-ui.mjs';
+import { chromeHandoff, drawerRequest, findSpellings, parseCommand, routeCommand, NO_SAVED_CHATS, SCREEN_CONTROL_OFF, voiceFrame } from '../src/voice-routing.mjs';
+import { CONSENT_ALLOW, CONSENT_DENY, CONSENT_BODY, CONSENT_TITLE, plainError } from '../src/voice-ui.mjs';
 
-test('widget searches stay local, including unmatched terms and bot names', () => {
+test('the window parses the shared fixture exactly as Rust does', () => {
+  const rows = JSON.parse(readFileSync(new URL('./fixtures/voice-grammar.json', import.meta.url), 'utf8'));
+  assert.ok(rows.length > 60);
+  for (const { said, command } of rows) assert.deepEqual(parseCommand(said), command, said);
+});
+
+test('the window says the same two refusals as Rust, and the pill does not reword them', () => {
+  const rust = readFileSync(new URL('../src-tauri/src/voice/intent.rs', import.meta.url), 'utf8');
+  for (const line of [NO_SAVED_CHATS, SCREEN_CONTROL_OFF]) {
+    assert.ok(rust.includes(`"${line}"`), line);
+    assert.equal(plainError(line), line);
+  }
+});
+
+test('widget searches stay local, and an unqualified one searches every kind', () => {
   assert.deepEqual(routeCommand('find chat on claude on GTM'), {kind:'local',scope:'chat',provider:'claude',query:'GTM'});
   assert.deepEqual(routeCommand('find project on grokbot on GTM'), {kind:'local',scope:'project',provider:'grok',query:'GTM'});
-  assert.deepEqual(routeCommand('Roadmap Helper'), {kind:'local',scope:'bot',provider:'all',query:'Roadmap Helper'});
+  assert.deepEqual(routeCommand('Roadmap Helper'), {kind:'local',scope:'all',provider:'all',query:'Roadmap Helper'});
+  assert.deepEqual(routeCommand('find dot projects in ChatGPT.'), {kind:'local',scope:'all',provider:'chatgpt',query:'.projects'});
   assert.equal(routeCommand('find chat nonexistent', true).kind, 'local');
-  assert.equal(routeCommand('find chat on export plans').kind, 'local');
   assert.equal(routeCommand('do it in Chrome').kind, 'drive');
 });
 
-test('open searches saved titles and respects explicit browser targets', () => {
-  assert.deepEqual(routeCommand('open my GTM chat'), {kind:'local', scope:'chat', query:'GTM', provider:'all'});
-  assert.deepEqual(routeCommand('open project Apollo'), {kind:'local', scope:'project', query:'Apollo', provider:'all'});
-  assert.deepEqual(routeCommand('open robot camera'), {kind:'local', scope:'chat', query:'robot camera', provider:'all'});
+test('open, ask and new chat go to Rust, which has the index', () => {
+  for (const text of ['open my GTM chat', 'open project Apollo', 'open dot projects in ChatGPT.', 'hey orbit, open .inbox',
+    'open Notepad', 'ask Roadmap Helper to plan', 'new chat in Claude']) {
+    assert.deepEqual(routeCommand(text), {kind:'run'}, text);
+  }
   assert.equal(routeCommand('open my GTM chat in Chrome').kind, 'drive');
 });
 
-test('local titles keep conjunctions and strip only recognized provider suffixes', () => {
-  assert.deepEqual(routeCommand('find sales and type systems'), {
-    kind:'local', scope:'chat', query:'sales and type systems', provider:'all',
-  });
-  assert.deepEqual(routeCommand('search pricing in Claude'), {
-    kind:'local', scope:'chat', query:'pricing', provider:'claude',
-  });
-  assert.equal(routeCommand('search pricing in France').query, 'pricing in France');
-});
-
-test('only escalate on explicit request, outside actions, plans or repeated ambiguity', () => {
+test('only escalate on explicit request or repeated ambiguity', () => {
   assert.equal(routeCommand('').kind, 'idle');
+  assert.equal(routeCommand('Orbiter').kind, 'idle');
   assert.equal(routeCommand('find chat').kind, 'clarify');
   assert.equal(routeCommand('find chat', true).kind, 'guide');
   assert.equal(routeCommand('guide me').kind, 'guide');
-  for (const text of ['drive','open Claude in Chrome','export CSV','send a message','click OK','delete this','pay Alice','find chat GTM then export']) {
-    assert.equal(routeCommand(text).kind, 'drive', text);
+  assert.equal(routeCommand('drive').kind, 'drive');
+  assert.equal(routeCommand('open Claude in Chrome').kind, 'drive');
+});
+
+test('commands that act on the screen need Drive open', () => {
+  for (const text of ['export CSV','send a message','click OK','delete this','pay Alice','orbit, type hello','find chat GTM then export']) {
+    assert.deepEqual(routeCommand(text), {kind:'blocked', message:SCREEN_CONTROL_OFF}, text);
+    assert.equal(routeCommand(text, false, true).kind, 'drive', text);
   }
+});
+
+test('a literal dot or a kind in the title is tried after the usual reading', () => {
+  assert.deepEqual(findSpellings('GTM', 'all'), [{query:'GTM', scope:'all'}]);
+  assert.deepEqual(findSpellings('.matrix', 'project'), [
+    {query:'.matrix', scope:'project'}, {query:'dot matrix', scope:'project'}, {query:'.matrix project', scope:'all'},
+  ]);
 });
 
 test('All tools without a default requires a provider choice before Chrome review', async t => {
@@ -81,18 +100,11 @@ test('only a request for a provider page is handed to Chrome', () => {
   }
 });
 
-test('then only sequences actions when followed by a verb', () => {
-  assert.deepEqual(routeCommand('find chat on Then and Now'), {
-    kind: 'local', scope: 'chat', query: 'Then and Now', provider: 'all',
-  });
-  assert.equal(routeCommand('search GTM then export CSV').kind, 'drive');
-});
-
 test('a pending clarification accepts a scope and name, otherwise the name stays literal', () => {
   for (const scope of ['chat', 'project', 'bot']) {
     assert.deepEqual(routeCommand(scope + ' Apollo', true), {kind:'local', scope, query:'Apollo', provider:'all'});
   }
-  assert.deepEqual(routeCommand('project Apollo'), {kind:'local', scope:'bot', query:'project Apollo', provider:'all'});
+  assert.deepEqual(routeCommand('project Apollo'), {kind:'local', scope:'all', query:'project Apollo', provider:'all'});
 });
 
 test('growth preserves horizontal coordinates, raises the drawer, and flips near the top', () => {

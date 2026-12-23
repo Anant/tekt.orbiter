@@ -10,6 +10,7 @@
 //! Preferences. Firefox's extension requests often arrive with no `Origin`; the token is what
 //! authorises them, which is also how Claude Desktop's HTTP client is authorised.
 
+use crate::handoff::{Handoffs, Placed, Queued};
 use crate::index;
 use crate::install_page;
 use crate::providers;
@@ -39,6 +40,7 @@ pub struct Service {
     token: Mutex<String>,
     pair_until: Mutex<Option<Instant>>,
     voice: bridge::Bridge,
+    handoffs: Handoffs,
 }
 
 #[derive(Serialize, Clone)]
@@ -163,6 +165,7 @@ pub fn start(app: &AppHandle, token: String) -> Result<Arc<Service>, String> {
         token: Mutex::new(token),
         pair_until: Mutex::new(None),
         voice: Default::default(),
+        handoffs: Default::default(),
     });
     let handle = app.clone();
     let shared = service.clone();
@@ -456,6 +459,7 @@ pub fn rotate_token(app: &AppHandle) -> Result<(), String> {
         **guard = token;
         if let Some(service) = service.as_ref() {
             service.voice.revoke(app);
+            service.handoffs.clear();
         }
     }
     Ok(())
@@ -765,6 +769,20 @@ fn respond(
                 Err(reply) => reply,
                 Ok(()) => report_rename(app, request, origin),
             },
+            Route::PrimesClaim | Route::PrimesResult => {
+                let (reply, placed) = respond_prime(
+                    service,
+                    matches!(route, Route::PrimesClaim),
+                    &caller,
+                    authorization.as_deref(),
+                    host.as_deref(),
+                    request,
+                );
+                if let Some(placed) = placed {
+                    let _ = app.emit("prime-result", &placed);
+                }
+                reply
+            }
             Route::Missing => error(404, "Not found.", origin),
         }
     }
@@ -773,7 +791,7 @@ fn respond(
 mod bridge {
     use super::*;
     use crate::session::{Controller, Phase, Session, SessionKind, StopReason};
-    use crate::voice::intent::{self, CurrentIndex};
+    use crate::voice::intent::{self, Hit, MemoryIndex, SearchQuery};
     use crate::voice_host::{window_link, VoiceHost};
     use serde::Deserialize;
     use serde_json::{json, Value};
@@ -852,6 +870,30 @@ mod bridge {
                     host.stop(StopReason::UserInput);
                 }
             }
+        }
+    }
+
+    /// The window's own connection. Refuses rather than waiting on a save in progress.
+    struct WindowIndex(AppHandle);
+
+    impl WindowIndex {
+        fn with<T>(
+            &self,
+            read: impl FnOnce(&Connection) -> Result<T, String>,
+        ) -> Result<T, String> {
+            let db = self.0.state::<Database>();
+            let conn = db.0.try_lock().map_err(|_| "The index is busy.")?;
+            read(&conn)
+        }
+    }
+
+    impl MemoryIndex for WindowIndex {
+        fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String> {
+            self.with(|conn| crate::voice::memory::search(conn, query))
+        }
+
+        fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String> {
+            self.with(|conn| crate::voice::memory::lookup_url(conn, url))
         }
     }
 
@@ -1145,10 +1187,13 @@ mod bridge {
                     let handle = app.clone();
                     let worker = controller
                         .spawn(&session, move |cancel| {
-                            let db = handle.state::<Database>();
-                            let conn = db.0.try_lock().ok()?;
                             cancel.check().ok()?;
-                            Some(intent::resolve(&text, &CurrentIndex { conn: &conn }))
+                            // The paired browser cannot open Drive, so it never unlocks the screen.
+                            let host = intent::Host {
+                                memory: Some(Arc::new(WindowIndex(handle))),
+                                drive: false,
+                            };
+                            Some(intent::resolve(&text, &host))
                         })
                         .map_err(|_| 503u16)?;
                     use crate::session::Outcome;
@@ -1156,7 +1201,9 @@ mod bridge {
                         Outcome::Done(Some(intent::Outcome::Open { hit })) => {
                             Payload::Open { url: hit.url }
                         }
-                        Outcome::Done(Some(intent::Outcome::Search { hits, .. })) => {
+                        Outcome::Done(Some(intent::Outcome::Search { hits, prompt, .. }))
+                            if prompt.is_empty() =>
+                        {
                             Payload::ShowResults {
                                 ids: hits
                                     .into_iter()
@@ -1165,15 +1212,17 @@ mod bridge {
                                     .collect(),
                             }
                         }
-                        Outcome::Done(Some(intent::Outcome::ZeroHits { .. })) => {
-                            Payload::ShowResults { ids: vec![] }
-                        }
+                        Outcome::Done(Some(
+                            intent::Outcome::ZeroHits { .. } | intent::Outcome::NoSavedChats { .. },
+                        )) => Payload::ShowResults { ids: vec![] },
                         Outcome::Cancelled => return Err(410),
                         Outcome::Pending
                         | Outcome::Done(None)
                         | Outcome::Done(Some(intent::Outcome::IndexError { .. })) => {
                             return Err(503)
                         }
+                        // Anything with a prompt lands here too. The queue carries no text, and
+                        // opening the page without the prompt would look like it was typed.
                         _ => return Err(422),
                     }
                 }
@@ -1499,6 +1548,8 @@ enum Route {
     Renames,
     RenamesClaim,
     RenamesResult,
+    PrimesClaim,
+    PrimesResult,
     VoiceStatus,
     VoiceStop,
     Voice(bridge::Action),
@@ -1518,6 +1569,8 @@ fn route_for(method: &Method, path: &str) -> Route {
         (Method::Get, "/renames") => Route::Renames,
         (Method::Post, "/renames/claim") => Route::RenamesClaim,
         (Method::Post, "/renames/result") => Route::RenamesResult,
+        (Method::Post, "/primes/claim") => Route::PrimesClaim,
+        (Method::Post, "/primes/result") => Route::PrimesResult,
         (Method::Get, "/voice/status") => Route::VoiceStatus,
         (Method::Post, "/voice/stop") => Route::VoiceStop,
         (Method::Post, "/voice/intent") => Route::Voice(bridge::Action::Intent),
@@ -1861,6 +1914,87 @@ fn report_rename(app: &AppHandle, request: &mut Request, origin: Option<&str>) -
     )
 }
 
+/// Holds a prompt for Orbiter Link and returns the link that names it. With no paired browser
+/// nobody could claim it, so the window is told that instead of waiting.
+pub fn hand_off(
+    app: &AppHandle,
+    service: &Service,
+    provider: &str,
+    url: &str,
+    prompt: &str,
+) -> Result<Queued, String> {
+    if paired_clients(app).is_empty() {
+        return Err("No browser is paired with Orbiter.".into());
+    }
+    let id: String = {
+        let state: State<Database> = app.state();
+        let db = state.0.lock().map_err(|e| e.to_string())?;
+        db.query_row("SELECT 'ph-' || lower(hex(randomblob(16)))", [], |row| {
+            row.get(0)
+        })
+        .map_err(|e| e.to_string())?
+    };
+    service
+        .handoffs
+        .queue(id, provider, url, prompt, Instant::now())
+}
+
+pub fn withdraw_hand_off(service: &Service, id: &str) -> &'static str {
+    service.handoffs.withdraw(id, Instant::now())
+}
+
+fn respond_prime(
+    service: &Service,
+    claim: bool,
+    caller: &Caller,
+    authorization: Option<&str>,
+    host: Option<&str>,
+    request: &mut Request,
+) -> (Reply, Option<Placed>) {
+    let origin = caller.cors();
+    let refused = |status, message: &str, origin| (error(status, message, origin), None);
+    if !loopback_host(host) {
+        return refused(403, "Orbiter only hands over a prompt on 127.0.0.1.", None);
+    }
+    if matches!(caller, Caller::Web) {
+        return refused(403, "A web page cannot read a prompt from Orbiter.", None);
+    }
+    if !authorized(service, authorization) {
+        return refused(401, "Pair this browser with Orbiter first.", origin);
+    }
+    let body = match read_json(request, origin) {
+        Ok(body) => body,
+        Err(reply) => return (reply, None),
+    };
+    let Some(id) = body["id"].as_str().filter(|id| !id.is_empty()) else {
+        return refused(400, "A prompt handoff needs its id.", origin);
+    };
+    let now = Instant::now();
+    if claim {
+        return match service.handoffs.claim(id, now) {
+            Some(prime) => (
+                json(
+                    200,
+                    serde_json::json!({ "prime": prime }).to_string(),
+                    origin,
+                ),
+                None,
+            ),
+            None => refused(404, "That prompt is no longer waiting.", origin),
+        };
+    }
+    let (Some(ok), Some(report)) = (
+        body["ok"].as_bool(),
+        body["report"].as_str().filter(|text| !text.is_empty()),
+    ) else {
+        return refused(400, "A prompt result needs ok and a report.", origin);
+    };
+    match service.handoffs.report(id, ok, report, now) {
+        Some(placed) => (json(200, "{}".into(), origin), Some(placed)),
+        None => refused(409, "Claim that prompt before reporting on it.", origin),
+    }
+}
+
 fn presented_bearer(authorization: Option<&str>) -> Option<&str> {
     authorization
         .and_then(|value| value.strip_prefix("Bearer "))
@@ -1886,7 +2020,10 @@ fn authorized(service: &Service, authorization: Option<&str>) -> bool {
     token_matches(expected.as_bytes(), presented.as_bytes())
 }
 
-fn stored_token_matches(db: &Connection, authorization: Option<&str>) -> Result<bool, String> {
+pub(crate) fn stored_token_matches(
+    db: &Connection,
+    authorization: Option<&str>,
+) -> Result<bool, String> {
     let Some(presented) = presented_bearer(authorization) else {
         return Ok(false);
     };
@@ -1975,6 +2112,8 @@ fn extension_route(route: &Route) -> bool {
             | Route::Renames
             | Route::RenamesClaim
             | Route::RenamesResult
+            | Route::PrimesClaim
+            | Route::PrimesResult
     )
 }
 
@@ -2918,6 +3057,7 @@ mod tests {
             token: Mutex::new("a".repeat(64)),
             pair_until: Mutex::new(None),
             voice: Default::default(),
+            handoffs: Default::default(),
         };
         assert!(authorized(
             &service,
@@ -2943,6 +3083,7 @@ mod tests {
             token: Mutex::new(String::new()),
             pair_until: Mutex::new(None),
             voice: Default::default(),
+            handoffs: Default::default(),
         };
         assert_eq!(pairing_seconds(&service), 0);
         assert_eq!(open_pairing(&service), PAIRING_WINDOW.as_secs());
@@ -3741,6 +3882,16 @@ mod tests {
             Route::Missing
         ));
         assert!(matches!(
+            route_for(&Method::Post, "/primes/claim"),
+            Route::PrimesClaim
+        ));
+        assert!(matches!(
+            route_for(&Method::Post, "/primes/result"),
+            Route::PrimesResult
+        ));
+        // Nothing lists the waiting prompts. The id in the tab is the only way to one.
+        assert!(matches!(route_for(&Method::Get, "/primes"), Route::Missing));
+        assert!(matches!(
             route_for(&Method::Get, "/voice/status"),
             Route::VoiceStatus
         ));
@@ -3770,6 +3921,7 @@ mod tests {
             token: Mutex::new("a".repeat(64)),
             pair_until: Mutex::new(None),
             voice: Default::default(),
+            handoffs: Default::default(),
         };
         let token = format!("Bearer {}", "a".repeat(64));
         assert!(gate(
@@ -3807,6 +3959,7 @@ mod tests {
             token: Mutex::new(token.clone()),
             pair_until: Mutex::new(None),
             voice: Default::default(),
+            handoffs: Default::default(),
         };
         let link = mcp_link(&service).expect("link");
         assert_eq!(link.url, "http://127.0.0.1:41479/mcp");
@@ -3825,6 +3978,7 @@ mod tests {
             token: Mutex::new("not-a-token".into()),
             pair_until: Mutex::new(None),
             voice: Default::default(),
+            handoffs: Default::default(),
         };
         assert!(mcp_link(&broken).is_err());
     }
@@ -3860,6 +4014,7 @@ mod tests {
             token: Mutex::new(token.clone()),
             pair_until: Mutex::new(None),
             voice: Default::default(),
+            handoffs: Default::default(),
         };
         let server = tiny_http::Server::http(format!("{BIND_HOST}:0")).expect("bind");
         let bound = server.server_addr().to_ip().expect("loopback address");
@@ -4050,6 +4205,7 @@ mod tests {
             token: Mutex::new(token.clone()),
             pair_until: Mutex::new(None),
             voice: Default::default(),
+            handoffs: Default::default(),
         };
         let server = tiny_http::Server::http(format!("{BIND_HOST}:0")).expect("bind");
         let port = server.server_addr().to_ip().expect("loopback").port();
@@ -4089,6 +4245,103 @@ mod tests {
             database_free,
             "MCP held the database while waiting for the token lock rotation already holds"
         );
+    }
+
+    /// A prompt from desktop Find goes to the paired extension once, and only to it (#354).
+    #[test]
+    fn a_find_prompt_is_claimed_over_loopback_by_the_paired_browser_only() {
+        const LINK: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+        let token = "ab".repeat(32);
+        let service = Service {
+            port: 41479,
+            token: Mutex::new(token.clone()),
+            pair_until: Mutex::new(None),
+            voice: Default::default(),
+            handoffs: Default::default(),
+        };
+        let chat = "https://chatgpt.com/c/abc";
+        let link = service
+            .handoffs
+            .queue("ph-1".into(), "chatgpt", chat, "update", Instant::now())
+            .unwrap();
+        assert_eq!(link.url, format!("{chat}#orbiter-prime=ph-1"));
+
+        let server = tiny_http::Server::http(format!("{BIND_HOST}:0")).expect("bind");
+        let port = server.server_addr().to_ip().expect("loopback").port();
+        let call =
+            |path: &str, token: Option<&str>, origin: &str, host: Option<&str>, body: &str| {
+                std::thread::scope(|scope| {
+                    let served = scope.spawn(|| {
+                        let mut request = server
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("recv")
+                            .expect("request");
+                        let value = |name: &'static str| {
+                            request
+                                .headers()
+                                .iter()
+                                .find(|header| header.field.equiv(name))
+                                .map(|header| header.value.to_string())
+                        };
+                        let (auth, host) = (value("Authorization"), value("Host"));
+                        let caller = caller_of(value("Origin"));
+                        let claim = request.url() == "/primes/claim";
+                        let (reply, placed) = respond_prime(
+                            &service,
+                            claim,
+                            &caller,
+                            auth.as_deref(),
+                            host.as_deref(),
+                            &mut request,
+                        );
+                        let _ = request.respond(reply);
+                        placed
+                    });
+                    let (status, _, body) = exchange(
+                        port,
+                        "POST",
+                        path,
+                        token,
+                        Some(origin),
+                        host,
+                        None,
+                        None,
+                        Some(body),
+                    );
+                    (status, body, served.join().unwrap())
+                })
+            };
+
+        let id = r#"{"id":"ph-1"}"#;
+        let paired = Some(token.as_str());
+        for (token, origin, host, expected) in [
+            (None, LINK, None, 401),
+            (Some("wrong"), LINK, None, 401),
+            (paired, "https://chatgpt.com", None, 403),
+            (paired, LINK, Some("rebind.example"), 403),
+        ] {
+            let (status, body, _) = call("/primes/claim", token, origin, host, id);
+            assert_eq!(status, expected, "{body}");
+            assert!(!body.contains("update"), "{body}");
+        }
+
+        let done = r#"{"id":"ph-1","ok":true,"report":"The prompt is in the composer."}"#;
+        let early = call("/primes/result", paired, LINK, None, done);
+        assert_eq!((early.0, early.2), (409, None));
+        let (status, body, _) = call("/primes/claim", paired, LINK, None, id);
+        assert_eq!(status, 200, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["prime"]["prompt"], "update");
+        assert_eq!(body["prime"]["url"], chat);
+        assert_eq!(body["prime"]["provider"], "chatgpt");
+        assert_eq!(call("/primes/claim", paired, LINK, None, id).0, 404);
+        assert_eq!(call("/primes/result", paired, LINK, None, id).0, 400);
+
+        let (status, _, placed) = call("/primes/result", paired, LINK, None, done);
+        assert_eq!(status, 200);
+        let placed = placed.expect("the window is told");
+        assert!(placed.ok);
+        assert_eq!(placed.report, "The prompt is in the composer.");
     }
 
     fn exchange(

@@ -7,7 +7,7 @@ import { LAUNCH_IDS, providers } from './providers.mjs';
 import { chromeHandoff, drawerRequest, routeCommand } from './voice-routing.mjs';
 
 type Mode = 'Guide' | 'Drive';
-type Scope = 'chat' | 'project' | 'bot';
+type Scope = 'all' | 'chat' | 'project' | 'bot';
 export function ChromeReview({ provider, choose, review }: {
   provider: string;
   choose: (id: string) => void;
@@ -39,7 +39,7 @@ export function DriveStart({ text, change, start }: {
   </form>;
 }
 
-export function useVoiceDrawer(context: { query: string; filter: string; preferred: string }, open: () => void, find: (scope: Scope, query: string, provider: string) => void) {
+export function useVoiceDrawer(context: { query: string; filter: string; preferred: string }, open: () => void, find: (scope: Scope, query: string, provider: string) => void, say: (message: string) => void) {
   const [error, setError] = useState('');
   const [mode, setMode] = useState<Mode | null>(null);
   const [request, setRequest] = useState({ text: '', browser: '', provider: '' });
@@ -67,12 +67,18 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
     setReport('');
   };
   command.current = text => {
-    const route = routeCommand(text, clarify);
+    const route = routeCommand(text, clarify, mode === 'Drive');
     if (route.kind === 'clarify') {
       setClarify(true);
     } else if (route.kind === 'local') {
       close();
       find(route.scope, route.query, route.provider);
+    } else if (route.kind === 'run') {
+      close();
+      void invoke('voice_run', {text}).catch(reason => say(String(reason)));
+    } else if (route.kind === 'blocked') {
+      setClarify(false);
+      say(route.message);
     } else if (route.kind === 'guide' || route.kind === 'drive') {
       show(route.kind === 'guide' ? 'Guide' : 'Drive', text);
     }
@@ -92,6 +98,10 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
       void actions.then(remove => remove());
     };
   }, []);
+  // Speech that was not addressed to Orbiter is refused in Rust, so Rust has to know too.
+  useEffect(() => {
+    if (isTauri()) void invoke('set_drive_open', {open: mode === 'Drive'}).catch(reason => setError(String(reason)));
+  }, [mode]);
   const entry = log.at(-1);
   const busy = running || !!entry && !['done','stopped'].includes(entry.phase);
   const { browser: app, provider } = request;
@@ -127,7 +137,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
         <button key={tab} disabled={busy} aria-pressed={tab === mode} className={tab === mode ? 'active' : ''} onClick={() => setMode(tab)}>{tab} Preview</button>)}</div>
       <p className="spoken" aria-live="polite">{partial || request.text || 'Tell Orbiter what you want to do.'}</p>
       <div className="eyebrow">ACTION LOG</div>
-      {mode === 'Guide' ? <p role="log">You control the next step. Say “Orbiter, find chat on Claude on GTM” to search saved chats.</p>
+      {mode === 'Guide' ? <p role="log">You control the next step. Say “Orbiter, find GTM in Claude” to search, or “Orbiter, open GTM” to open it.</p>
         : entry ? <DriveLog log={log}/> : handoff ?
           <ChromeReview provider={provider} choose={id => setRequest({...request, provider: id})} review={launch}/>
           : <p role="log">{isTauri() ? 'No actions have run.' : 'Drive runs in the desktop app.'}</p>}

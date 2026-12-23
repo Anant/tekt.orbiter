@@ -2,8 +2,9 @@
 //! insert path are wired against the `os` traits and the session controller. Consent lives here
 //! so the microphone cannot open without it.
 //!
-//! Fixed-phrase intent (`find`, `open`, `search … in <provider>`) lives in `intent` and makes no
-//! model call (#217). Optional AI classification of unresolved speech lives in `route` and runs
+//! The one voice grammar (`find`, `open`, `ask`, `new chat`) lives in `intent` and makes no model
+//! call (#217, #331). It sees saved items only through `intent::MemoryIndex`, which `memory`
+//! implements over SQLite. Optional AI classification of unresolved speech lives in `route` and runs
 //! only after the user opts in (#234). Default settings never call a model.
 //!
 //! This module names no desktop-shell type and no platform: it sees the microphone, the hotkey
@@ -16,6 +17,7 @@ pub mod consent;
 pub mod cpal_audio;
 mod dictation;
 pub mod intent;
+pub mod memory;
 pub mod os;
 pub mod partial;
 pub mod route;

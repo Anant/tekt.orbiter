@@ -8,9 +8,12 @@ use crate::session::{
     CancelToken, Controller, Phase, Session, SessionId, SessionKind, Snapshot, StopReason,
 };
 use crate::voice::consent::{refuse_reason, MicConsent};
+use crate::voice::intent::{self, Command, MemoryIndex, Scope};
+use crate::voice::memory::SavedIndex;
 use crate::voice::{Meter, PushToTalk, Step, SttError, Transcriber, VoiceError};
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -65,6 +68,8 @@ pub struct VoiceHost {
     voice_gate: Mutex<Option<bool>>,
     dictation: Mutex<bool>,
     db_path: Mutex<PathBuf>,
+    /// The window says whether Drive is open. Off until it does, so the screen stays shut.
+    drive: AtomicBool,
     models_root: Mutex<PathBuf>,
     kill: Mutex<Box<dyn KillSwitch>>,
     kill_armed: Mutex<KillHolds>,
@@ -186,6 +191,7 @@ impl VoiceHost {
             voice_gate: Mutex::new(None),
             dictation: Mutex::new(false),
             db_path: Mutex::new(PathBuf::new()),
+            drive: AtomicBool::new(false),
             models_root: Mutex::new(PathBuf::new()),
             kill: Mutex::new(os::kill_switch()),
             kill_armed: Mutex::default(),
@@ -744,6 +750,62 @@ pub fn refresh_from_store(app: &AppHandle) {
 struct VoiceFind {
     query: String,
     provider: Option<String>,
+    scope: Scope,
+    /// Apart from `query`, because a saved title may contain the ">" that splits a typed one.
+    prompt: String,
+    /// The rows to show when searching for `query` would not find them. Empty: search.
+    ids: Vec<String>,
+}
+
+/// What Find shows for an outcome. `None`: it is not Find's to answer.
+fn find_for(outcome: &intent::Outcome) -> Option<VoiceFind> {
+    use crate::voice::intent::Outcome;
+    let ids = |hits: &[intent::Hit]| hits.iter().map(|hit| hit.id.clone()).collect();
+    Some(match outcome {
+        Outcome::Search {
+            query,
+            provider,
+            scope,
+            prompt,
+            by_name,
+            hits,
+        } => VoiceFind {
+            query: query.clone(),
+            provider: provider.clone(),
+            scope: *scope,
+            prompt: prompt.clone(),
+            ids: if *by_name { ids(hits) } else { Vec::new() },
+        },
+        Outcome::ZeroHits {
+            query,
+            provider,
+            scope,
+            prompt,
+            ..
+        } => VoiceFind {
+            query: query.clone(),
+            provider: provider.clone(),
+            scope: *scope,
+            prompt: prompt.clone(),
+            ids: Vec::new(),
+        },
+        // A project kept only in Orbiter has no page to open. Show it, and say why.
+        Outcome::MissingUrl { hit, prompt, .. } => VoiceFind {
+            query: hit.title.clone(),
+            provider: None,
+            scope: Scope::All,
+            prompt: prompt.clone(),
+            ids: vec![hit.id.clone()],
+        },
+        Outcome::NoSavedChats { query, prompt, .. } if !prompt.is_empty() => VoiceFind {
+            query: query.clone(),
+            provider: None,
+            scope: Scope::All,
+            prompt: prompt.clone(),
+            ids: Vec::new(),
+        },
+        _ => return None,
+    })
 }
 
 fn live_edges() -> crate::model_clients::Edges<'static> {
@@ -754,24 +816,37 @@ fn live_edges() -> crate::model_clients::Edges<'static> {
     }
 }
 
-fn orbiter_command(text: &str) -> Option<&str> {
-    let text = text.trim();
-    let prefix = text.get(..7)?;
-    let rest = &text[7..];
-    let separator = |c: char| c.is_whitespace() || c.is_ascii_punctuation() || c == '—';
-    if !prefix.eq_ignore_ascii_case("orbiter") || (!rest.is_empty() && !rest.starts_with(separator))
-    {
-        return None;
-    }
-    Some(rest.trim_matches(separator))
+/// Speech for the widget rather than the focused field. "Orbital" and "or bit" also start
+/// ordinary sentences, so while dictation is on they count only in front of a real command.
+fn orbiter_command(text: &str, dictating: bool) -> Option<&str> {
+    let address = intent::address(text)?;
+    let meant =
+        address.certain || !dictating || intent::parse(address.command) != Command::Unresolved;
+    meant.then_some(address.command)
 }
 
 #[test]
-fn wake_word_requires_a_boundary() {
-    assert_eq!(orbiter_command("Orbiter!"), Some(""));
-    assert_eq!(orbiter_command(" ORBITER, find GTM."), Some("find GTM"));
-    assert_eq!(orbiter_command("Orbiters"), None);
-    assert_eq!(orbiter_command("send Orbiter"), None);
+fn dictation_keeps_a_sentence_that_only_sounds_like_the_prefix() {
+    for dictating in [false, true] {
+        assert_eq!(orbiter_command("Orbiter!", dictating), Some(""));
+        assert_eq!(
+            orbiter_command(" ORBITER, find GTM.", dictating),
+            Some("find GTM.")
+        );
+        assert_eq!(
+            orbiter_command("hey orbit, roadmap", dictating),
+            Some("roadmap")
+        );
+        assert_eq!(
+            orbiter_command("Or bit, open .inbox in Claude.", dictating),
+            Some("open .inbox in Claude.")
+        );
+        assert_eq!(orbiter_command("Orbiters", dictating), None);
+        assert_eq!(orbiter_command("send Orbiter", dictating), None);
+    }
+    let sentence = "Orbital mechanics is hard";
+    assert_eq!(orbiter_command(sentence, true), None);
+    assert_eq!(orbiter_command(sentence, false), Some("mechanics is hard"));
 }
 
 fn dispatch_transcript(
@@ -789,7 +864,6 @@ fn dispatch_transcript(
     if lock(&host.voice_gate).as_ref() == Some(&false) {
         return Ok(());
     }
-    let db_path = lock(&host.db_path).clone();
     drop(host);
     let Some(db) = app.try_state::<crate::Database>() else {
         return Ok(());
@@ -809,7 +883,7 @@ fn dispatch_transcript(
     }
     // Only addressed speech goes to the widget. Keep dictation (including
     // phrases starting with "find" or "open") in the focused input.
-    if let Some(command) = orbiter_command(text) {
+    if let Some(command) = orbiter_command(text, voice.dictation) {
         if !command.is_empty() {
             reveal_for_voice(app);
             app.emit_to("main", "voice-command", command)
@@ -820,33 +894,70 @@ fn dispatch_transcript(
     if voice.dictation {
         return insert_transcript(controller, session, text);
     }
-    match crate::voice::intent::parse(text) {
-        crate::voice::intent::Parse::Unresolved => {
-            if models.intent.is_none() {
-                return Ok(());
-            }
-            classify_unresolved(app, session, text, controller, &db_path, models.intent)
+    let command = intent::parse(text);
+    if command == Command::Unresolved {
+        if models.intent.is_none() {
+            return Ok(());
         }
-        _ => {
-            let conn = open_index(&db_path)?;
-            let outcome = crate::voice::intent::resolve(
-                text,
-                &crate::voice::intent::CurrentIndex { conn: &conn },
-            );
-            if session.token.is_cancelled() || !controller.is_live(session) {
-                return Err(STOPPED_DELIVERY.into());
-            }
-            publish_outcome(app, outcome)
-        }
+        return classify_unresolved(app, session, text, controller, models.intent);
+    }
+    let outcome = intent::execute(command, text, &command_host(app)?);
+    if session.token.is_cancelled() || !controller.is_live(session) {
+        return Err(STOPPED_DELIVERY.into());
+    }
+    publish_outcome(app, outcome)
+}
+
+/// What a spoken command may reach right now. No store path means there is no index, which the
+/// grammar answers for. A store that exists and will not open is an error, not an empty index.
+fn command_host(app: &AppHandle) -> Result<intent::Host, String> {
+    let host = app
+        .try_state::<VoiceHost>()
+        .ok_or("Voice is not running, so nothing was searched.")?;
+    let db_path = lock(&host.db_path).clone();
+    Ok(intent::Host {
+        memory: open_index(&db_path)?,
+        drive: host.drive.load(Ordering::SeqCst),
+    })
+}
+
+fn open_index(db_path: &std::path::Path) -> Result<Option<Arc<dyn MemoryIndex>>, String> {
+    if db_path.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let conn = rusqlite::Connection::open(db_path)
+        .map_err(|e| format!("Orbiter could not open its index: {e}"))?;
+    Ok(Some(Arc::new(SavedIndex::new(conn))))
+}
+
+/// The window routes speech addressed to Orbiter. It hands back `open`, `ask` and `new chat`,
+/// because only the index knows whether there is a clear winner.
+#[tauri::command]
+pub fn voice_run(window: tauri::WebviewWindow, app: AppHandle, text: String) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Voice is available in the companion only.".into());
+    }
+    match intent::resolve(&text, &command_host(&app)?) {
+        // The window sent this here because it was not for the window. Sending it back would loop.
+        intent::Outcome::Handoff { utterance } => Err(format!(
+            "The window and the voice grammar disagree about '{utterance}'. Nothing was run."
+        )),
+        outcome => publish_outcome(&app, outcome),
     }
 }
 
-fn open_index(db_path: &std::path::Path) -> Result<rusqlite::Connection, String> {
-    if db_path.as_os_str().is_empty() {
-        return Err("Orbiter could not open its index, so this utterance was not searched.".into());
+/// The window reports whether its Drive panel is open.
+#[tauri::command]
+pub fn set_drive_open(
+    window: tauri::WebviewWindow,
+    host: tauri::State<VoiceHost>,
+    open: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Drive is available in the companion only.".into());
     }
-    rusqlite::Connection::open(db_path)
-        .map_err(|e| format!("Orbiter could not open its index: {e}"))
+    host.drive.store(open, Ordering::SeqCst);
+    Ok(())
 }
 
 fn insert_transcript(controller: &Controller, session: &Session, text: &str) -> Result<(), String> {
@@ -874,13 +985,12 @@ fn classify_unresolved(
     session: &Session,
     text: &str,
     controller: &Controller,
-    db_path: &std::path::Path,
-    intent: Option<crate::model_clients::Selection>,
+    selection: Option<crate::model_clients::Selection>,
 ) -> Result<(), String> {
     if session.token.is_cancelled() || !controller.is_live(session) {
         return Err(STOPPED_DELIVERY.into());
     }
-    let Some(selection) = intent else {
+    let Some(selection) = selection else {
         return Ok(());
     };
     let settings = crate::voice::route::RoutingSettings {
@@ -893,34 +1003,44 @@ fn classify_unresolved(
         selection,
         timeout_ms: Some(8_000),
     };
-    let conn = open_index(db_path)?;
-    let index = crate::voice::intent::CurrentIndex { conn: &conn };
+    let host = command_host(app)?;
     let routed =
-        crate::voice::route::route(text, &settings, &index, Some(&classifier), &session.token);
+        crate::voice::route::route(text, &settings, &host, Some(&classifier), &session.token);
     if session.token.is_cancelled() || !controller.is_live(session) {
         return Err(STOPPED_DELIVERY.into());
     }
     publish_routed(app, routed)
 }
 
-fn publish_outcome(app: &AppHandle, outcome: crate::voice::intent::Outcome) -> Result<(), String> {
+fn publish_outcome(app: &AppHandle, outcome: intent::Outcome) -> Result<(), String> {
     use crate::voice::intent::Outcome;
+    if let Some(found) = find_for(&outcome) {
+        emit_find(app, found);
+    }
     match outcome {
-        Outcome::Search {
-            query, provider, ..
+        Outcome::Open { hit } => emit_open(app, &hit, ""),
+        Outcome::Prime { hit, prompt } => emit_open(app, &hit, &prompt),
+        Outcome::NewChat { provider, prompt } => {
+            reveal_for_voice(app);
+            app.emit_to(
+                "main",
+                "voice-new-chat",
+                serde_json::json!({ "provider": provider, "prompt": prompt }),
+            )
+            .map_err(|error| error.to_string())
         }
-        | Outcome::ZeroHits {
-            query, provider, ..
-        } => {
-            emit_find(app, query, provider);
-            Ok(())
+        Outcome::Handoff { utterance } => {
+            reveal_for_voice(app);
+            app.emit_to("main", "voice-command", utterance)
+                .map_err(|error| error.to_string())
         }
-        Outcome::Open { hit } => emit_open(app, &hit.url),
         Outcome::EmptyQuery { message }
-        | Outcome::UnknownProvider { message, .. }
         | Outcome::MissingUrl { message, .. }
+        | Outcome::UnknownProvider { message, .. }
+        | Outcome::NoSavedChats { message, .. }
+        | Outcome::ScreenControlOff { message }
         | Outcome::IndexError { message } => Err(message),
-        Outcome::Unresolved { .. } => Ok(()),
+        Outcome::Search { .. } | Outcome::ZeroHits { .. } | Outcome::Unresolved { .. } => Ok(()),
     }
 }
 
@@ -928,15 +1048,41 @@ fn publish_routed(app: &AppHandle, routed: crate::voice::route::Routed) -> Resul
     use crate::voice::route::Routed;
     match routed {
         Routed::Search {
-            query, provider, ..
-        }
-        | Routed::ZeroHits {
-            query, provider, ..
-        } => {
-            emit_find(app, query, provider);
-            Ok(())
-        }
-        Routed::Open { hit, .. } | Routed::Focus { hit, .. } => emit_open(app, &hit.url),
+            query,
+            provider,
+            scope,
+            by_name,
+            hits,
+            ..
+        } => publish_outcome(
+            app,
+            intent::Outcome::Search {
+                query,
+                provider,
+                scope,
+                prompt: String::new(),
+                by_name,
+                hits,
+            },
+        ),
+        Routed::ZeroHits {
+            query,
+            provider,
+            scope,
+            message,
+            ..
+        } => publish_outcome(
+            app,
+            intent::Outcome::ZeroHits {
+                query,
+                provider,
+                scope,
+                prompt: String::new(),
+                message,
+            },
+        ),
+        Routed::Open { hit, .. } | Routed::Focus { hit, .. } => emit_open(app, &hit, ""),
+        Routed::Command(outcome) => publish_outcome(app, outcome),
         Routed::EmptyQuery { message }
         | Routed::UnknownProvider { message, .. }
         | Routed::MissingUrl { message, .. }
@@ -955,17 +1101,20 @@ fn reveal_for_voice(app: &AppHandle) {
     }
 }
 
-fn emit_find(app: &AppHandle, query: String, provider: Option<String>) {
+fn emit_find(app: &AppHandle, found: VoiceFind) {
     reveal_for_voice(app);
-    let _ = app.emit("voice-find", VoiceFind { query, provider });
+    let _ = app.emit("voice-find", found);
 }
 
-fn emit_open(app: &AppHandle, url: &str) -> Result<(), String> {
-    if url.is_empty() {
+fn emit_open(app: &AppHandle, hit: &intent::Hit, prompt: &str) -> Result<(), String> {
+    if hit.url.is_empty() {
         return Err("That saved item has no link, so it was not opened.".into());
     }
     reveal_for_voice(app);
-    let _ = app.emit("voice-open", serde_json::json!({ "url": url }));
+    let _ = app.emit(
+        "voice-open",
+        serde_json::json!({ "id": hit.id, "url": hit.url, "prompt": prompt }),
+    );
     Ok(())
 }
 
@@ -1046,6 +1195,70 @@ mod tests {
     use crate::session::{Phase, Session, SessionKind};
     use std::sync::mpsc;
     use std::time::Instant;
+
+    /// The event the window gets for a sentence, against bots and a chat with a ">" in it.
+    fn find_event(said: &str) -> serde_json::Value {
+        use crate::voice::intent::fake::{host, item, FakeIndex};
+        let index = FakeIndex::new(vec![
+            item(
+                "bot",
+                "b1",
+                "Go To Market GPT",
+                "chatgpt",
+                "https://chatgpt.com/g/b1",
+            ),
+            item(
+                "bot",
+                "b2",
+                "Go To Market GPT",
+                "chatgpt",
+                "https://chatgpt.com/g/b2",
+            ),
+            item("chat", "a", "Apollo", "claude", "https://claude.ai/chat/a"),
+            item("project", "n", "Latency > 100ms", "claude", ""),
+        ]);
+        let outcome = intent::resolve(said, &host(&index));
+        serde_json::to_value(find_for(&outcome).expect(said)).unwrap()
+    }
+
+    #[test]
+    fn find_gets_the_bots_that_share_an_alias() {
+        assert_eq!(
+            find_event("Ask GTM to list the launch risks"),
+            serde_json::json!({"query": "GTM", "provider": null, "scope": "bot",
+                "prompt": "list the launch risks", "ids": ["b1", "b2"]})
+        );
+        assert_eq!(
+            find_event("open GTM")["ids"],
+            serde_json::json!(["b1", "b2"])
+        );
+        // Ordinary words are searched live, so the list is not cut at `HIT_LIMIT`.
+        assert_eq!(find_event("find market")["ids"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_miss_shows_the_kind_that_was_asked_for() {
+        let missed = find_event("open project Apollo");
+        assert_eq!(
+            (&missed["query"], &missed["scope"]),
+            (&serde_json::json!("Apollo"), &serde_json::json!("project"))
+        );
+    }
+
+    #[test]
+    fn a_prompt_reaches_find_apart_from_the_title_and_after_a_miss() {
+        assert_eq!(
+            find_event("ask latency to explain the spike"),
+            serde_json::json!({"query": "Latency > 100ms", "provider": null, "scope": "all",
+                "prompt": "explain the spike", "ids": ["n"]})
+        );
+        let missed = find_event("ask Zebra to summarize the week");
+        assert_eq!(missed["query"], "Zebra");
+        assert_eq!(missed["prompt"], "summarize the week");
+        let empty = |said| find_for(&intent::resolve(said, &intent::Host::default()));
+        assert_eq!(empty("ask Zebra to plan").unwrap().prompt, "plan");
+        assert!(empty("open Zebra").is_none());
+    }
 
     /// Blocks in `transcribe` until the test sends, so a press can land while the
     /// previous utterance is still transcribing.
