@@ -31,7 +31,7 @@
 :root { --voice-level: 0; }
 
 .pill .pill-mic { position: relative; }
-.pill .pill-mic[data-voice='denied'] { color: #FBBF24; }
+.pill .pill-mic[data-voice='denied'] { color: #bdd0d1; }
 .pill .pill-mic[data-voice='transcribing'] { color: #A78BFA; }
 .pill .pill-mic[data-voice='ready'] { color: #34D399; }
 .pill .pill-mic[data-voice='error'] { color: #F87171; }
@@ -198,8 +198,8 @@
 .companion[data-voice='transcribing'] .robot-glyph { color: #A78BFA; text-shadow: 0 0 22px #A78BFA80; }
 .companion[data-voice='ready'] .robot-glyph { color: #34D399; text-shadow: 0 0 22px #34D39980; }
 .companion[data-voice='error'] .robot-glyph { color: #F87171; text-shadow: 0 0 22px #F8717180; }
-/* Denied is amber and still. */
-.companion[data-voice='denied'] .robot-glyph { color: #FBBF24; text-shadow: none; }
+/* A declined microphone remains available for setup. */
+.companion[data-voice='denied'] .robot-glyph { color: #bdd0d1; text-shadow: none; }
 .companion[data-voice='stopped'] .robot-glyph { color: #6B7280; text-shadow: none; transition: color .5s ease; }
 .companion.voice-live .robot-halo { opacity: .4; }
 
@@ -229,3 +229,66 @@
 .drive-log button { cursor: pointer; padding: 6px 12px; border-radius: 8px; }
 .drive-countdown { margin: 8px 0; height: 4px; background: #34d399; transform-origin: left; animation: drive-time linear forwards; }
 @keyframes drive-time { to { transform: scaleX(0); } }
+
+/* Keep all four tracks independent of the transcript and microphone state. */
+.app .companion .pill {
+  display: grid;
+  grid-template-columns: 1.07fr 1.18fr .76fr 1.09fr;
+  width: min(330px,100%);
+  border-radius: 22px;
+  padding-top: calc(5px + var(--row-height));
+}
+.native.compact .companion .pill { width: min(300px,100%); }
+.native .companion.collapsed:not(.pill-hidden) .pill { opacity: 1; pointer-events: auto; }
+.app .companion nav.pill button {
+  min-width: 0;
+  padding: 0 2px;
+  justify-content: center;
+}
+.app .companion nav.pill button span {
+  max-width: none;
+  flex-shrink: 0;
+  margin-left: 3px;
+  opacity: 1;
+  font-size: 11px;
+}
+.app .companion nav.pill button svg { width: 14px; flex-shrink: 0; }
+.app .companion nav.pill button[aria-label="Set up voice"] svg { display: none; }
+.voice-row {
+  position: absolute;
+  inset: 3px 8px auto;
+  height: var(--row-height);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 15px;
+  border-bottom: 1px solid #ffffff19;
+}
+.voice-row div { flex: 1; max-height: 45px; overflow: auto; overflow-wrap: anywhere; }
+.voice-row b,.voice-path b {
+  background: #9be6d518;
+  color: #9be6d5;
+  padding: 4px 6px;
+  font-size: 10px;
+  border-radius: 12px;
+}
+.voice-path { margin-bottom: 14px; }
+.voice-path b.amber { color: #fcd18a; background: #fbbf241a; }
+.app .companion .pill .voice-row button { height: 24px; padding: 0 6px; color: #edf7f5; background: #ffffff0e; }
+.voice-panel .spoken { font-size: 16px; overflow-wrap: anywhere; }
+.voice-panel .drive-log { position: static; box-shadow: none; margin: 6px 0; }
+.voice-consent:not(.drive-log) {
+  inset: auto 8px 8px;
+  width: auto;
+  max-width: 380px;
+  margin: auto;
+  max-height: calc(100vh - 16px);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.voice-consent:not(.drive-log) p { min-height: 0; overflow: auto; line-height: 15px; }
+.voice-consent:not(.drive-log) .voice-consent-actions { flex: none; }
