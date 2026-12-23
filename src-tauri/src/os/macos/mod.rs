@@ -7,11 +7,14 @@
 //! Accessibility (`AXUIElement`) + `proc_pidpath` for focus; `CGEventKeyboardSetUnicodeString` +
 //! `IsSecureEventInputEnabled` for insertion; ScreenCaptureKit in Phase 1B.
 
+pub mod a11y_tree;
 pub mod audio;
 pub mod focus;
 pub mod hotkey;
 pub mod keys;
 pub mod kill_switch;
+pub mod launcher;
+pub mod switcher;
 pub mod text_input;
 
 use super::{AudioIn, Capabilities, CapabilityStatus as S, Focus, Hotkey, KillSwitch, TextInput};
@@ -45,6 +48,18 @@ pub fn text_input() -> Option<Box<dyn TextInput>> {
 pub fn kill_switch() -> Option<Box<dyn KillSwitch>> {
     cfg!(target_os = "macos")
         .then(|| Box::new(kill_switch::MacKillSwitch::new()) as Box<dyn KillSwitch>)
+}
+
+pub fn app_launcher() -> Option<Box<dyn super::launcher::AppLauncher>> {
+    cfg!(target_os = "macos").then(|| Box::new(launcher::mac_app_launcher()) as _)
+}
+
+pub fn window_switcher() -> Option<Box<dyn super::switcher::WindowSwitcher>> {
+    cfg!(target_os = "macos").then(|| Box::new(switcher::mac_window_switcher()) as _)
+}
+
+pub fn ui_tree_reader() -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
+    cfg!(target_os = "macos").then(a11y_tree::mac_ui_tree_reader)
 }
 
 pub fn capabilities() -> Capabilities {
