@@ -27,7 +27,7 @@ import { sourceMap } from './source-browser.mjs';
 import BrowserMark from './browser-mark';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, watchWorkspace, type Data } from './storage';
 import Preferences from './Preferences';
-import { consentOf, useVoice, VoiceRig } from './VoiceChrome';
+import { consentOf, useVoice, VoiceBars, VoiceRig } from './VoiceChrome';
 import { watchVoiceWorkspace } from './settings/voice-preview';
 import { APP_CHECK_MS, APP_VERSION, UPDATE_INTERVAL_MS, UpdateFeedError, UpdateTimeoutError, explicitUpdateFailure, extensionOffer, fetchUpdateManifest, isMissingUpdaterPlatform, isUpdateTimeout, releaseChannel, timeoutMessage, updateEndpoint, updateFailure, withTimeout } from './updates.mjs';
 import type { Item } from './types';
@@ -1024,6 +1024,7 @@ export default function App() {
         {voice.mic}
         {([['new','New chat',Plus],['find','Find',Search],['projects','Projects',Folder]] as const).map(([id,label,Icon])=><button key={id} aria-label={label} className={!drawer.mode&&view===id&&expanded?'selected':''} onClick={()=>{if(drawer.mode){voice.stop();navigate(id);}else if(view===id&&expanded&&!project)setExpanded(false);else navigate(id);}}><Icon size={17}/><span>{label}</span></button>)}{rowHeight ? <div className="voice-row" onMouseDown={e=>e.preventDefault()}>
           {!drawer.mode&&<b>In Orbiter</b>}
+          <VoiceBars phase={voice.view.phase}/>
           <div role="status" ref={element=>{if(element)element.scrollTop=element.scrollHeight;}}>{drawer.mode?drawer.status:voice.previewLine||(drawer.clarify?'Which chat, project or bot?':voice.view.line||'Listening…')}</div>
           {!drawer.mode&&<button aria-label="Expand Voice" onClick={()=>drawer.show('Guide')}>↗</button>}
           <button onClick={voice.stop}>Stop</button>

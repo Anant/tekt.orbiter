@@ -17,12 +17,17 @@ import {
   keptConsent,
   levelOf,
   observeEscape,
+  paintVoiceBars,
   PREVIEW_MIC,
   reduceVoice,
   smoothLevel,
   talkHint,
   talkKey,
+  VOICE_BAR_FLOOR,
+  VOICE_BAR_WEIGHTS,
   voiceAttrs,
+  voiceBarScales,
+  voiceBarsVisible,
   voiceView,
 } from './voice-ui.mjs';
 import './voice-ui.css';
@@ -60,6 +65,7 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
   const [partial, setPartial] = useState<Transcript | null>(null);
   const level = useRef(0);
   const target = useRef(0);
+  const trail = useRef(VOICE_BAR_WEIGHTS.map(() => 0));
   const pressed = useRef(false);
   const escape = useRef<{ escDown: boolean; lastRelease: number | null; tripped: boolean }>(freshEscapeState());
   const onConsentRef = useRef(onConsent);
@@ -116,22 +122,28 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
 
   // The level is smoothed per frame and painted as a CSS variable, so 30 Hz readings never re-render React.
   useEffect(() => {
+    const root = document.documentElement.style;
     if (state.phase !== 'listening') {
       target.current = 0;
       level.current = 0;
-      document.documentElement.style.setProperty('--voice-level', '0');
+      trail.current = VOICE_BAR_WEIGHTS.map(() => 0);
+      root.setProperty('--voice-level', '0');
+      paintVoiceBars(root, VOICE_BAR_WEIGHTS.map(() => VOICE_BAR_FLOOR));
       setBreathe(true);
       return;
     }
     let frame = 0;
     let last = now();
     let quiet = true;
+    const motion = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const step = () => {
       frame = requestAnimationFrame(step);
       const at = now();
       level.current = smoothLevel(level.current, target.current, (at - last) / 1000);
       last = at;
-      document.documentElement.style.setProperty('--voice-level', level.current.toFixed(3));
+      trail.current = [level.current, ...trail.current.slice(0, VOICE_BAR_WEIGHTS.length - 1)];
+      root.setProperty('--voice-level', level.current.toFixed(3));
+      paintVoiceBars(root, voiceBarScales(level.current, at, trail.current, motion));
       const below = level.current < BREATHE_BELOW;
       if (below !== quiet) { quiet = below; setBreathe(below); }
     };
@@ -265,6 +277,14 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
 
   const attrs = voiceAttrs(view, 'companion');
   return { view, liveText, previewLine, stop, onStop, onExpand, level: level as LevelRef, mic, voiceLine, consentDialog, attrs: { ...attrs, style: attrs.style as CSSProperties | undefined } };
+}
+
+/** Five bars in the expanding pill. Heights come from `--voice-bar-*`, painted per frame from the live level. */
+export function VoiceBars({ phase }: { phase: string }) {
+  if (!voiceBarsVisible(phase)) return null;
+  return <span className="voice-bars" aria-hidden="true" data-voice={phase}>
+    {VOICE_BAR_WEIGHTS.map((weight, i) => <i key={i} style={{ '--w': String(weight), '--i': String(i) } as CSSProperties}><span/></i>)}
+  </span>;
 }
 
 /** Rings, halo, comet and check drawn around the robot or the circle; CSS picks by `data-voice`. */
