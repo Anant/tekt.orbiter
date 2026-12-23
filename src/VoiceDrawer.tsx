@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { DriveLog } from './DriveLog';
 import { updateLog, type DriveEntry } from './live-events';
 import { LAUNCH_IDS, providers } from './providers.mjs';
-import { drawerRequest, routeCommand } from './voice-routing.mjs';
+import { drawerRequest, routeCommand, saysOnlyAName } from './voice-routing.mjs';
 
 type Mode = 'Guide' | 'Drive';
 type Scope = 'all' | 'chat' | 'project' | 'bot';
@@ -24,7 +24,7 @@ export function ChromeReview({ provider, choose, review }: {
   </>;
 }
 
-export function useVoiceDrawer(context: { query: string; filter: string; preferred: string }, open: () => void, find: (scope: Scope, query: string, provider: string) => void, say: (message: string) => void) {
+export function useVoiceDrawer(context: { query: string; filter: string; preferred: string }, open: () => void, find: (scope: Scope, query: string, provider: string, onlyAName: boolean) => void, say: (message: string) => void) {
   const [error, setError] = useState('');
   const [mode, setMode] = useState<Mode | null>(null);
   const [request, setRequest] = useState({ text: '', browser: '', provider: '' });
@@ -51,7 +51,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
       setClarify(true);
     } else if (route.kind === 'local') {
       close();
-      find(route.scope, route.query, route.provider);
+      find(route.scope, route.query, route.provider, !clarify && saysOnlyAName(text));
     } else if (route.kind === 'run') {
       close();
       void invoke('voice_run', {text}).catch(reason => say(String(reason)));

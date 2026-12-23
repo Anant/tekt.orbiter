@@ -5,7 +5,7 @@ import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { place } from '../src/placement.mjs';
-import { drawerRequest, findSpellings, parseCommand, routeCommand, NO_SAVED_CHATS, SCREEN_CONTROL_OFF, voiceFrame } from '../src/voice-routing.mjs';
+import { drawerRequest, findSpellings, parseCommand, routeCommand, NO_SAVED_CHATS, NOT_A_COMMAND, nothingNamed, saysOnlyAName, SCREEN_CONTROL_OFF, voiceFrame } from '../src/voice-routing.mjs';
 import { CONSENT_ALLOW, CONSENT_DENY, CONSENT_BODY, CONSENT_TITLE, plainError } from '../src/voice-ui.mjs';
 
 test('the window parses the shared fixture exactly as Rust does', () => {
@@ -14,9 +14,9 @@ test('the window parses the shared fixture exactly as Rust does', () => {
   for (const { said, command } of rows) assert.deepEqual(parseCommand(said), command, said);
 });
 
-test('the window says the same two refusals as Rust, and the pill does not reword them', () => {
+test('the window says the same refusals as Rust, and the pill does not reword them', () => {
   const rust = readFileSync(new URL('../src-tauri/src/voice/intent.rs', import.meta.url), 'utf8');
-  for (const line of [NO_SAVED_CHATS, SCREEN_CONTROL_OFF]) {
+  for (const line of [NO_SAVED_CHATS, SCREEN_CONTROL_OFF, NOT_A_COMMAND]) {
     assert.ok(rust.includes(`"${line}"`), line);
     assert.equal(plainError(line), line);
   }
@@ -29,6 +29,24 @@ test('widget searches stay local, and an unqualified one searches every kind', (
   assert.deepEqual(routeCommand('find dot projects in ChatGPT.'), {kind:'local',scope:'all',provider:'chatgpt',query:'.projects'});
   assert.equal(routeCommand('find chat nonexistent', true).kind, 'local');
   assert.equal(routeCommand('do it in Chrome').kind, 'drive');
+});
+
+test('a kind after "in" picks the tab, whichever verb asked', () => {
+  for (const verb of ['find', 'search', 'look for', 'look up', 'show me', 'show']) {
+    for (const [kind, scope] of [['chats','chat'],['my projects','project'],['saved bots','bot']]) {
+      assert.deepEqual(routeCommand(`${verb} gtd in ${kind}`), {kind:'local',scope,provider:'all',query:'gtd'}, `${verb} ${kind}`);
+    }
+    assert.deepEqual(routeCommand(`${verb} gtd`), {kind:'local',scope:'all',provider:'all',query:'gtd'}, verb);
+  }
+  assert.deepEqual(routeCommand('look for gtd in claude chats'), {kind:'local',scope:'chat',provider:'claude',query:'gtd'});
+});
+
+test('an instruction no verb claims is told apart from a search', () => {
+  for (const text of ['calculate 5x5 in calculator', 'Orbiter, calculate 5x5 in calculator', 'Roadmap Helper']) {
+    assert.equal(saysOnlyAName(text), true, text);
+  }
+  for (const text of ['find calculator', 'look for gtd in chats', 'show me pricing']) assert.equal(saysOnlyAName(text), false, text);
+  assert.match(nothingNamed('calculate 5x5 in calculator'), /calculate 5x5 in calculator.*can't run other apps.*find, open, ask or new chat/);
 });
 
 test('open, ask and new chat go to Rust, which has the index', () => {

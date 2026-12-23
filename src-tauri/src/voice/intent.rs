@@ -26,6 +26,9 @@ const EVERY_HIT: usize = i64::MAX as usize;
 
 pub const NO_SAVED_CHATS: &str = "No saved chats yet. Import some?";
 pub const SCREEN_CONTROL_OFF: &str = "Screen control is off. Open Drive to use it.";
+/// For speech no verb claims, such as "calculate 5x5 in calculator". Never silent: a tick with
+/// nothing behind it reads as done.
+pub const NOT_A_COMMAND: &str = "Orbiter can't do that. Say find, open, ask or new chat.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -254,6 +257,9 @@ const PROVIDERS: &[(&str, &str)] = &[
 /// The longest alias above, in words.
 const PROVIDER_WORDS: usize = 4;
 
+/// Longest first, so "show me GTM" does not look for "me GTM".
+const FIND_VERBS: &[&str] = &["look for", "look up", "show me", "show", "find", "search"];
+
 const BROWSERS: &[&str] = &["chrome", "safari", "firefox", "edge", "browser"];
 
 const SCREEN_VERBS: &[&str] = &[
@@ -391,6 +397,29 @@ fn take_provider_suffix(words: &mut Vec<String>) -> Option<&'static str> {
     })
 }
 
+/// The kind named by the last words after "in", which are then removed: "in chats", "in my saved
+/// projects". A provider may sit in front of the kind, as in "in Claude chats". Without "in" a
+/// plural is left alone, because "Side projects" is a title.
+fn take_scope_suffix(words: &mut Vec<String>) -> Option<(Scope, Option<&'static str>)> {
+    let kind = words.len().checked_sub(1)?;
+    let scope = Scope::spoken(&words[kind])?;
+    (0..=PROVIDER_WORDS).rev().find_map(|n| {
+        let mut at = kind.checked_sub(n)?;
+        let provider = match n {
+            0 => None,
+            _ => Some(canonical_provider(&words[at..kind].join(" "))?),
+        };
+        while at > 0 && ["my", "the", "saved"].contains(&bare(&words[at - 1]).as_str()) {
+            at -= 1;
+        }
+        if at == 0 || bare(&words[at - 1]) != "in" {
+            return None;
+        }
+        words.truncate(at - 1);
+        Some((scope, provider))
+    })
+}
+
 /// The provider named by the first words, and how many it took.
 fn provider_prefix(words: &[String]) -> Option<(&'static str, usize)> {
     (1..=PROVIDER_WORDS.min(words.len()))
@@ -406,14 +435,28 @@ fn to_words(text: &str) -> Vec<String> {
 fn subject(text: &str) -> (String, Option<String>, Scope) {
     let mut words = to_words(tidy(text));
     let mut provider = take_provider_suffix(&mut words);
+    let mut scope = Scope::All;
+    if let Some((kind, named)) = take_scope_suffix(&mut words) {
+        scope = kind;
+        // "in Claude in my chats" names the provider first.
+        provider = provider
+            .or(named)
+            .or_else(|| take_provider_suffix(&mut words));
+    }
+    // After "in chats", only another "chat" is redundant. "project Apollo in chats" is a name.
+    let suffix = scope;
+    let agrees = |kind: &Scope| suffix == Scope::All || suffix == *kind;
     for determiners in [["my", "the"].as_slice(), &["saved"]] {
         if words.len() > 1 && determiners.contains(&bare(&words[0]).as_str()) {
             words.remove(0);
         }
     }
     join_dot(&mut words);
-    let mut scope = Scope::All;
-    if let Some(leading) = words.first().and_then(|word| Scope::spoken(word)) {
+    if let Some(leading) = words
+        .first()
+        .and_then(|word| Scope::spoken(word))
+        .filter(agrees)
+    {
         scope = leading;
         words.remove(0);
         if words.len() > 1 && ["on", "for", "about"].contains(&bare(&words[0]).as_str()) {
@@ -423,7 +466,10 @@ fn subject(text: &str) -> (String, Option<String>, Scope) {
     } else if words.len() > 1 {
         // Singular only: "Side projects" is a title, "Apollo project" names a project.
         let last = bare(&words[words.len() - 1]);
-        if let Some(trailing) = Scope::spoken(&last).filter(|scope| scope.word() == last) {
+        if let Some(trailing) = Scope::spoken(&last)
+            .filter(|scope| scope.word() == last)
+            .filter(agrees)
+        {
             scope = trailing;
             words.pop();
         }
@@ -547,8 +593,9 @@ fn has_second_step(text: &str) -> bool {
     text.match_indices(' ').any(|(at, _)| {
         strip_word(&text[at + 1..], "then").is_some_and(|step| {
             is_screen_command(step)
-                || ["open", "find", "search", "drive", "do it in"]
+                || FIND_VERBS
                     .iter()
+                    .chain(&["open", "drive", "do it in"])
                     .any(|verb| strip_phrase(step, verb).is_some())
         })
     })
@@ -616,8 +663,8 @@ pub fn parse(utterance: &str) -> Command {
             }
         };
     }
-    for verb in ["find", "search"] {
-        if let Some(rest) = strip_word(text, verb) {
+    for &verb in FIND_VERBS {
+        if let Some(rest) = strip_phrase(text, verb) {
             let (query, provider, scope) = subject(strip_word(rest, "for").unwrap_or(rest));
             return if query.is_empty() && provider.is_none() {
                 Command::Empty { verb }
@@ -1205,6 +1252,125 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_after_in_is_a_scope_and_not_part_of_the_name() {
+        let find = |query: &str, scope, provider: Option<&str>| Command::Find {
+            query: query.into(),
+            provider: provider.map(str::to_string),
+            scope,
+        };
+        for (said, query, scope, provider) in [
+            ("orbiter, look for gtd in chats", "gtd", Scope::Chat, None),
+            (
+                "orbiter, look for gtd in projects",
+                "gtd",
+                Scope::Project,
+                None,
+            ),
+            ("find gtd in my projects", "gtd", Scope::Project, None),
+            ("search gtd in bots", "gtd", Scope::Bot, None),
+            ("find gtd in my saved chat.", "gtd", Scope::Chat, None),
+            (
+                "look for gtd in chats in claude",
+                "gtd",
+                Scope::Chat,
+                Some("claude"),
+            ),
+            (
+                "look for gtd in claude chats",
+                "gtd",
+                Scope::Chat,
+                Some("claude"),
+            ),
+            (
+                "find gtd in claude in my chats",
+                "gtd",
+                Scope::Chat,
+                Some("claude"),
+            ),
+            (
+                "find lens in my chat gpt projects",
+                "lens",
+                Scope::Project,
+                Some("chatgpt"),
+            ),
+            // The alias "chat gpt" and the kind "chat" share a word.
+            ("find lens in chat gpt", "lens", Scope::All, Some("chatgpt")),
+            ("find chats about gtd in chats", "gtd", Scope::Chat, None),
+            (
+                "find project Apollo in chats",
+                "project Apollo",
+                Scope::Chat,
+                None,
+            ),
+            // No "in": the plural belongs to the title.
+            ("find Side projects", "Side projects", Scope::All, None),
+            (
+                "find Side projects in claude",
+                "Side projects",
+                Scope::All,
+                Some("claude"),
+            ),
+            (
+                "find work in progress",
+                "work in progress",
+                Scope::All,
+                None,
+            ),
+        ] {
+            assert_eq!(parse(said), find(query, scope, provider), "{said}");
+        }
+        assert_eq!(
+            parse("open gtd in claude chats"),
+            Command::Open {
+                target: "gtd".into(),
+                provider: Some("claude".into()),
+                scope: Scope::Chat,
+            }
+        );
+        assert_eq!(parse("find in chats"), Command::Empty { verb: "find" });
+    }
+
+    #[test]
+    fn every_way_to_say_find_is_find() {
+        for verb in ["find", "search", "look for", "look up", "show me", "show"] {
+            for prefix in ["", "Orbiter, "] {
+                let said = format!("{prefix}{verb} GTM");
+                assert_eq!(
+                    parse(&said),
+                    Command::Find {
+                        query: "GTM".into(),
+                        provider: None,
+                        scope: Scope::All
+                    },
+                    "{said}"
+                );
+            }
+            assert_eq!(parse(verb), Command::Empty { verb });
+        }
+        assert_eq!(parse("showcase ideas"), Command::Unresolved);
+        assert_eq!(parse("look at this"), Command::Unresolved);
+        assert_eq!(parse("find GTM then look up pricing"), Command::Screen);
+    }
+
+    /// Titles really do end this way, so the kind goes back in when the scope finds nothing.
+    #[test]
+    fn a_title_that_ends_in_a_scope_is_still_found() {
+        let index = FakeIndex::new(vec![item(
+            "chat",
+            "x",
+            "Lessons in projects",
+            "claude",
+            "https://claude.ai/chat/x",
+        )]);
+        match resolve("find lessons in projects", &host(&index)) {
+            Outcome::Search { hits, scope, .. } => {
+                assert_eq!((hits[0].id.as_str(), scope), ("x", Scope::All));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn the_grammar_names_no_index_and_no_model() {
         let src = include_str!("intent.rs");
         let production = src.split("#[cfg(test)]").next().unwrap();
@@ -1276,7 +1442,7 @@ mod tests {
         ));
         assert!(matches!(resolve("find", &none), Outcome::EmptyQuery { .. }));
         assert!(matches!(
-            resolve("show me the robot", &none),
+            resolve("bring up the robot", &none),
             Outcome::Unresolved { .. }
         ));
     }
@@ -1626,9 +1792,9 @@ mod tests {
         let index = sample();
         let host = host(&index);
         assert_eq!(
-            resolve("please show me the robot.", &host),
+            resolve("please bring up the robot.", &host),
             Outcome::Unresolved {
-                utterance: "please show me the robot".into()
+                utterance: "please bring up the robot".into()
             }
         );
         assert_eq!(
