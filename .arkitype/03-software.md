@@ -154,7 +154,8 @@ voice_intent_routing:
     search. A failed path is a clear error, never retried on another billing source. Session
     cancel aborts inference (#234). Grammar is voice/intent.rs (#217, #331):
     parse is pure, execute takes the Host. src/voice-routing.mjs mirrors it, held to it by
-    tests/fixtures/voice-grammar.json, which both suites run.
+    tests/fixtures/voice-grammar.json, which both suites run. With no model chosen, speech no
+    verb claims is refused with NOT_A_COMMAND rather than dropped (#363).
   host: "{ memory: Option<Arc<dyn MemoryIndex>>, drive }; memory None answers 'No saved chats yet', never Drive"
   screen_verbs: refused unless the Drive panel is open
   intents: [search, open, focus]

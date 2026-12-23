@@ -1,6 +1,6 @@
 import { SettingsHost, showSettings } from './settings/Desktop';
 import { useVoiceDrawer } from './VoiceDrawer';
-import { findSpellings, NO_SAVED_CHATS, voiceFrame } from './voice-routing.mjs';
+import { findSpellings, NO_SAVED_CHATS, nothingNamed, voiceFrame } from './voice-routing.mjs';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { Search, Plus, Folder, ArrowUpRight, Pin, Trash2, X, Settings as SettingsIcon, Command, ChevronRight, MessageSquare, ShieldCheck, Minimize2, Terminal, ArrowLeft, Bot, Clock, ArrowDownAZ } from 'lucide-react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -238,10 +238,12 @@ export default function App() {
     setQuery(words);setFilter(provider);setScope(target);
     setProject(null);setView(target==='project'?'projects':'find');setExpanded(true);
   };
-  const drawer=useVoiceDrawer({query,filter,preferred:data.settings.defaultApp},()=>setExpanded(true),(target,words,provider)=>{
+  const drawer=useVoiceDrawer({query,filter,preferred:data.settings.defaultApp},()=>setExpanded(true),(target,words,provider,onlyAName,strict)=>{
     if(!data.items.length)setNotice(NO_SAVED_CHATS);
-    const tries=findSpellings(words,target);
-    const found=tries.find(next=>searchItems(data.items,next.query,provider,next.scope).length)??tries[0];
+    const tries=findSpellings(words,target,strict);
+    const match=tries.find(next=>searchItems(data.items,next.query,provider,next.scope).length);
+    if(!match&&onlyAName&&data.items.length)setNotice(nothingNamed(words));
+    const found=match??tries[0];
     showFound(found.query,provider,found.scope);
   },message=>{setExpanded(true);setNotice(message);});
   const capturing=['arming','listening','transcribing'].includes(voice.view.phase);

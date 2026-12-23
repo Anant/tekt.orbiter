@@ -322,11 +322,13 @@ fn execute_model(intent: ModelIntent, query: String, host: &Host, via: Via) -> R
             query: query.clone(),
             provider: None,
             scope: Scope::All,
+            strict: false,
         },
         ModelIntent::Open | ModelIntent::Focus => Command::Open {
             target: query.clone(),
             provider: None,
             scope: Scope::All,
+            strict: false,
         },
     };
     match from_outcome(intent::execute(command, &query, host), via) {
@@ -483,7 +485,7 @@ pub fn measure_local_p95(
         .map(|_| {
             let started = Instant::now();
             let _ = route(
-                "please show me the robot camera",
+                "please bring up the robot camera",
                 settings,
                 host,
                 Some(classifier),
@@ -621,7 +623,7 @@ mod tests {
             "open lens choice",
             "focus robot camera",
             "search robot camera in claude",
-            "please show me the robot",
+            "please bring up the robot",
             "where is the lens chat",
             "open https://evil.example/phish",
             "",
@@ -774,7 +776,7 @@ mod tests {
             )),
         };
         match route(
-            "please show me the robot",
+            "please bring up the robot",
             &settings,
             &index,
             Some(&model),
@@ -797,7 +799,7 @@ mod tests {
         let bound = CountingClassifier::ok("search", "robot camera");
         assert_eq!(bound.approved_recipient_id(), Some(approved.id.as_str()));
         match route(
-            "please show me the robot camera",
+            "please bring up the robot camera",
             &settings,
             &sample(),
             Some(&bound),
@@ -820,7 +822,7 @@ mod tests {
         let diverged = CountingClassifier::ok("search", "robot camera")
             .with_recipient(cli.confirmed_recipient.clone());
         match route(
-            "please show me the robot camera",
+            "please bring up the robot camera",
             &settings,
             &sample(),
             Some(&diverged),
@@ -846,7 +848,7 @@ mod tests {
         )));
         let index = sample();
         match route(
-            "please show me the robot camera",
+            "please bring up the robot camera",
             &opted_in_local(),
             &index,
             Some(&model),
@@ -1111,7 +1113,7 @@ mod tests {
             timeout_ms: Some(2_000),
         };
         match route(
-            "please show me the robot camera",
+            "please bring up the robot camera",
             &opted_in_local(),
             &sample(),
             Some(&classifier),
@@ -1150,7 +1152,7 @@ mod tests {
             timeout_ms: Some(2_000),
         };
         match route(
-            "please show me the robot camera",
+            "please bring up the robot camera",
             &opted_in_local(),
             &sample(),
             Some(&classifier),
@@ -1188,7 +1190,7 @@ mod tests {
             timeout_ms: Some(2_000),
         };
         match route(
-            "please show me the robot camera",
+            "please bring up the robot camera",
             &settings,
             &sample(),
             Some(&classifier),
@@ -1245,7 +1247,7 @@ mod tests {
         let routed = thread::scope(|scope| {
             let handle = scope.spawn(|| {
                 route(
-                    "please show me the robot camera",
+                    "please bring up the robot camera",
                     &settings,
                     &index,
                     Some(&model),
@@ -1289,7 +1291,7 @@ mod tests {
         let routed = thread::scope(|scope| {
             let handle = scope.spawn(|| {
                 route(
-                    "please show me the robot camera",
+                    "please bring up the robot camera",
                     &settings,
                     &index,
                     Some(&classifier),
@@ -1397,14 +1399,14 @@ mod tests {
         }
         assert_eq!(
             route(
-                "please show me the robot",
+                "please bring up the robot",
                 &RoutingSettings::off(),
                 &index,
                 None,
                 &cancel(),
             ),
             Routed::Unresolved {
-                utterance: "please show me the robot".into()
+                utterance: "please bring up the robot".into()
             }
         );
     }
@@ -1416,7 +1418,7 @@ mod tests {
         token.cancel();
         assert_eq!(
             route(
-                "please show me the robot",
+                "please bring up the robot",
                 &opted_in_local(),
                 &sample(),
                 Some(&model),

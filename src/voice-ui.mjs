@@ -202,11 +202,14 @@ export function talkHint(chord, mode) {
 
 /** One plain sentence for the line under the pill; the raw reason stays in the tooltip. */
 export function plainError(raw) {
-  const text = String(raw || '').toLowerCase();
+  const said = String(raw || '').trim();
+  const text = said.toLowerCase();
   if (!text) return ERROR_LINE;
-  // The grammar's own answers are already plain sentences.
-  if (text.startsWith('no saved chats yet') || text.startsWith('screen control is off')) return String(raw);
-  if (text.includes('consent') || text.includes('microphone is off')) return DENIED_LINE;
+  if (text.startsWith('orbiter needs your consent') || text.includes('microphone is off')) return DENIED_LINE;
+  // A refusal written for people starts like a sentence, and rewording it hides why nothing
+  // happened. Adapter failures start lowercase ("microphone: …") or are a bare code ("Stuck").
+  // This comes before the keywords, because a refusal may quote a title with "audio" in it.
+  if (/^(?:'|\p{Lu}[\p{L}']*\s)/u.test(said)) return said;
   if (text.includes('speech recognition') && (text.includes('not installed') || text.includes('missing'))) return 'Speech recognition is not installed yet.';
   if (text.includes('microphone') || text.includes('audio') || text.includes('nodevice') || text.includes('no device')) return 'The microphone did not open. Check that one is connected.';
   if (text.includes('timed out') || text.includes('longer than')) return 'That took too long. Hold the key and try again.';
@@ -314,7 +317,7 @@ export function voiceView(state, { native = true, consent = CONSENT_GRANTED, hin
     locked,
     line,
     hint,
-    title: phase === 'error' && state?.error ? `${line} (${state.error})` : phase === 'denied' ? DENIED_LINE : hint,
+    title: phase === 'error' && state?.error ? (line === state.error ? line : `${line} (${state.error})`) : phase === 'denied' ? DENIED_LINE : hint,
     // The outlined capsule is the mic's alone, and only while it captures.
     micOutlined: capture,
     // Setup stays neutral: no ring on the pill.
