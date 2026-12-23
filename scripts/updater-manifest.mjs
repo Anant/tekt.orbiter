@@ -10,6 +10,12 @@ export const UPDATE_PLATFORMS = ['linux-x86_64', 'windows-x86_64', 'darwin-aarch
 /** Dev prereleases skip the Intel Mac build. Tagged releases still require darwin-x86_64. */
 export const DEV_UPDATE_PLATFORMS = UPDATE_PLATFORMS.filter(platform => platform !== 'darwin-x86_64');
 
+/**
+ * Linux and Windows. A Dev stamp still publishes these when the Apple Silicon runner
+ * is cancelled or never starts. darwin-aarch64 is included when its fragment exists.
+ */
+export const DEV_CORE_UPDATE_PLATFORMS = ['linux-x86_64', 'windows-x86_64'];
+
 /** MSI wants major.minor.patch.build. `0.3.0-alpha.3` becomes `0.3.0.3`. A `.dev` follow uses the tag's build. */
 export function wixVersion(version) {
   const bare = String(version).split('+')[0].replace(/\.dev$/, '').replace(/-dev$/, '');

@@ -3,7 +3,7 @@ import { nextTranscript, type Transcript } from './live-events';
 import { useEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Check, Mic, MicOff } from 'lucide-react';
+import { Check, Mic } from 'lucide-react';
 import {
   BREATHE_BELOW,
   CONSENT_ALLOW,
@@ -17,12 +17,17 @@ import {
   keptConsent,
   levelOf,
   observeEscape,
+  paintVoiceBars,
   PREVIEW_MIC,
   reduceVoice,
   smoothLevel,
   talkHint,
   talkKey,
+  VOICE_BAR_FLOOR,
+  VOICE_BAR_WEIGHTS,
   voiceAttrs,
+  voiceBarScales,
+  voiceBarsVisible,
   voiceView,
 } from './voice-ui.mjs';
 import './voice-ui.css';
@@ -60,6 +65,7 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
   const [partial, setPartial] = useState<Transcript | null>(null);
   const level = useRef(0);
   const target = useRef(0);
+  const trail = useRef(VOICE_BAR_WEIGHTS.map(() => 0));
   const pressed = useRef(false);
   const escape = useRef<{ escDown: boolean; lastRelease: number | null; tripped: boolean }>(freshEscapeState());
   const onConsentRef = useRef(onConsent);
@@ -116,22 +122,28 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
 
   // The level is smoothed per frame and painted as a CSS variable, so 30 Hz readings never re-render React.
   useEffect(() => {
+    const root = document.documentElement.style;
     if (state.phase !== 'listening') {
       target.current = 0;
       level.current = 0;
-      document.documentElement.style.setProperty('--voice-level', '0');
+      trail.current = VOICE_BAR_WEIGHTS.map(() => 0);
+      root.setProperty('--voice-level', '0');
+      paintVoiceBars(root, VOICE_BAR_WEIGHTS.map(() => VOICE_BAR_FLOOR));
       setBreathe(true);
       return;
     }
     let frame = 0;
     let last = now();
     let quiet = true;
+    const motion = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const step = () => {
       frame = requestAnimationFrame(step);
       const at = now();
       level.current = smoothLevel(level.current, target.current, (at - last) / 1000);
       last = at;
-      document.documentElement.style.setProperty('--voice-level', level.current.toFixed(3));
+      trail.current = [level.current, ...trail.current.slice(0, VOICE_BAR_WEIGHTS.length - 1)];
+      root.setProperty('--voice-level', level.current.toFixed(3));
+      paintVoiceBars(root, voiceBarScales(level.current, at, trail.current, motion));
       const below = level.current < BREATHE_BELOW;
       if (below !== quiet) { quiet = below; setBreathe(below); }
     };
@@ -139,7 +151,17 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
     return () => cancelAnimationFrame(frame);
   }, [state.phase, state.session]);
 
+  const onStop = useRef<() => void>(() => {});
+  const onExpand = useRef<() => void>(() => {});
+  const hold = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(hold.current), []);
+  const release = () => {
+    window.clearTimeout(hold.current);
+    press(false);
+  };
   const stop = () => {
+    window.clearTimeout(hold.current);
+    onStop.current();
     pressed.current = false;
     dispatch({ type: 'stop', at: now() });
     if (native) void invoke<VoiceStatus>('voice_stop').then(next => status(next)).catch(() => {});
@@ -187,8 +209,8 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
   const press = (down: boolean) => {
     const live = viewRef.current;
     if (down) {
-      if (live.preview) { setPreviewNote(true); return; }
       if (live.asksConsent) { setAskAgain(true); return; }
+      if (live.preview) { setPreviewNote(true); return; }
       if (!live.canTalk) return;
       // A click while a capture is open ends it, whether the chord or a tap opened it.
       if (live.phase === 'listening') { pressed.current = false; send(); return; }
@@ -217,24 +239,30 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
   const liveText = partial && partial.session_id === state.session && (state.phase === 'listening' || state.phase === 'transcribing') ? partial.text : '';
   // Keep the newest words visible as the rolling preview grows.
   const previewWords = Array.from(liveText);
-  const previewLine = previewWords.length > 36 ? '…' + previewWords.slice(-36).join('') : liveText;
+  const previewLine = previewWords.length > 86 ? '…' + previewWords.slice(-86).join('') : liveText;
   const line = previewNote ? PREVIEW_MIC : previewLine || view.line || (view.phase === 'idle' ? disclosure : '');
-  const Icon = view.phase === 'denied' ? MicOff : view.phase === 'ready' ? Check : Mic;
+  const Icon = view.phase === 'ready' ? Check : Mic;
   const mic = <button
     type="button"
     className={`pill-mic${view.micOutlined ? ' capture' : ''}`}
-    aria-label={view.phase === 'listening' ? 'Send what you said' : view.phase === 'denied' ? 'Allow the microphone' : 'Talk'}
+    aria-label={view.phase === 'listening' ? 'Send what you said' : view.asksConsent ? 'Set up voice' : 'Voice'}
     aria-pressed={view.micOutlined}
     title={view.title}
     data-voice={view.phase}
-    onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); press(true); }}
-    onPointerUp={() => press(false)}
-    onPointerCancel={() => press(false)}
-    onPointerLeave={() => press(false)}
-    onBlur={() => press(false)}
+    onPointerDown={event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      if (!view.asksConsent && view.phase !== 'listening') hold.current = window.setTimeout(() => onExpand.current(), 550);
+      press(true);
+    }}
+    onPointerUp={release}
+    onPointerCancel={release}
+    onPointerLeave={release}
+    onBlur={release}
     onKeyDown={micKey}
     onKeyUp={micKey}
-  ><Icon size={17} aria-hidden="true"/><span>{view.phase === 'listening' ? 'Send' : 'Talk'}</span></button>;
+  ><Icon size={17} aria-hidden="true"/><span>{view.asksConsent ? 'Set up voice' : 'Voice'}</span></button>;
 
   const voiceLine = <span className={`voice-line${line && view.phase !== 'idle' || previewNote ? ' shown' : ''}`} role="status" aria-live="polite" title={view.title}>{line || view.hint}</span>;
 
@@ -248,7 +276,15 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
   </section> : null;
 
   const attrs = voiceAttrs(view, 'companion');
-  return { view, level: level as LevelRef, mic, voiceLine, consentDialog, attrs: { ...attrs, style: attrs.style as CSSProperties | undefined } };
+  return { view, liveText, previewLine, stop, onStop, onExpand, level: level as LevelRef, mic, voiceLine, consentDialog, attrs: { ...attrs, style: attrs.style as CSSProperties | undefined } };
+}
+
+/** Five bars in the expanding pill. Heights come from `--voice-bar-*`, painted per frame from the live level. */
+export function VoiceBars({ phase }: { phase: string }) {
+  if (!voiceBarsVisible(phase)) return null;
+  return <span className="voice-bars" aria-hidden="true" data-voice={phase}>
+    {VOICE_BAR_WEIGHTS.map((weight, i) => <i key={i} style={{ '--w': String(weight), '--i': String(i) } as CSSProperties}><span/></i>)}
+  </span>;
 }
 
 /** Rings, halo, comet and check drawn around the robot or the circle; CSS picks by `data-voice`. */

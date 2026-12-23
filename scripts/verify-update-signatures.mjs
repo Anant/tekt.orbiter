@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { UpdateManifestError, validateUpdateManifest } from '../src/updates.mjs';
-import { DEV_UPDATE_PLATFORMS, UPDATE_PLATFORMS } from './updater-manifest.mjs';
+import { DEV_CORE_UPDATE_PLATFORMS, UPDATE_PLATFORMS } from './updater-manifest.mjs';
 
 /** A signature that does not verify, or verifies for a different release. */
 export class UpdateSignatureError extends Error {
@@ -106,7 +106,7 @@ if (isMain) {
   const tauri = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'));
   verifyUpdateManifest(manifest, {
     pubkey: tauri.plugins?.updater?.pubkey,
-    platforms: dev ? DEV_UPDATE_PLATFORMS : UPDATE_PLATFORMS,
+    platforms: dev ? DEV_CORE_UPDATE_PLATFORMS : UPDATE_PLATFORMS,
     log: line => console.log(line),
   });
 }

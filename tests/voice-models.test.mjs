@@ -125,11 +125,11 @@ test('Freefall defaults stay first and explicit additions preserve saved models'
   assert.deepEqual(choices.slice(1).map(c => c.selection.path.model), [
     'qwen3-vl:4b-instruct', 'qwen2.5vl', 'anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5',
     'anthropic/claude-opus-5.5', 'openai/gpt-5.6-luna', 'google/gemini-3.8-flash', 'x-ai/grok-4.7',
-    'deepseek/deepseek-v4.1-flash-1214', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini',
-    'gpt-6-luna', 'gpt-5.6-luna', 'gpt-4.1-mini', 'deepseek-flash', 'deepseek-v4-pro',
+    'deepseek/deepseek-v4.1-flash-1214', 'gpt-6-luna', 'gpt-5.6-luna',
+    'gpt-6-luna', 'gpt-5.6-luna', 'deepseek-flash', 'deepseek-v4-pro',
     'claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5',
   ]);
-  assert.doesNotMatch(JSON.stringify(choices), /gpt-4o|llava/i);
+  assert.doesNotMatch(JSON.stringify(choices), /gpt-4o|gpt-4\.1-mini|llava/i);
   const calls = [];
   const tools = createModelTools(new Set(['openrouter']), () => {}, async (...args) => {
     calls.push(args);
@@ -148,6 +148,73 @@ test('Freefall defaults stay first and explicit additions preserve saved models'
   assert.deepEqual(tools.options.slice(choices.length).map(c => c.selection.path.model),
     ['saved/id', 'custom/id', 'new/id']);
   assert.doesNotMatch(JSON.stringify(tools.calls), /hidden/);
+});
+
+test('catalog metadata decides vision, and Ollama lists installed local models', async () => {
+  const tools = createModelTools(new Set(['openrouter']), () => {}, async (command, args) => {
+    if (command === 'model_list' && args.vendor === 'openrouter') {
+      return { models: ['plain-text', 'odd-vision'], key_present: true, vision: { 'plain-text': false, 'odd-vision': true } };
+    }
+    if (command === 'model_list' && args.vendor === 'ollama') {
+      return { models: ['llama3.2', 'qwen3-vl:4b-instruct'], vision: { 'llama3.2': false, 'qwen3-vl:4b-instruct': true } };
+    }
+    throw { message: 'unexpected' };
+  });
+  await tools.model_list('openrouter');
+  assert.equal(tools.options.find(choice => choice.selection.path.model === 'plain-text')?.vision, false);
+  assert.equal(tools.options.find(choice => choice.selection.path.model === 'odd-vision')?.vision, true);
+  await tools.list_ollama();
+  assert.equal(tools.options.find(choice => choice.selection.path.model === 'llama3.2')?.vision, false);
+  assert.equal(tools.options.find(choice => choice.label === 'Local · Ollama · qwen3-vl:4b-instruct')?.vision, true);
+});
+
+test('saved Ollama vision model becomes Guide-capable after discovery', async () => {
+  const tools = createModelTools(new Set(), () => {}, async (command, args) => {
+    if (command === 'model_list' && args.vendor === 'ollama') {
+      return { models: ['llava:latest', 'nomic-embed-text', 'gpt-oss:cloud'], vision: { 'llava:latest': true } };
+    }
+    throw { message: 'unexpected' };
+  });
+  const selection = {
+    path: { kind: 'local_model', endpoint: 'http://localhost:11434', api: 'ollama', model: 'llava:latest' },
+    billing: 'local',
+    confirmed_recipient: 'local:ollama:http://localhost:11434:llava:latest',
+  };
+  const before = tools.restoreConfirmed(selection);
+  assert.equal(before?.vision, false);
+  assert.equal(allowsGuide(before), false);
+  await tools.list_ollama();
+  const after = tools.restoreConfirmed(selection);
+  assert.equal(after, before);
+  assert.equal(after?.vision, true);
+  assert.equal(allowsGuide(after), true);
+  assert.equal(selection.confirmed_recipient, 'local:ollama:http://localhost:11434:llava:latest');
+  assert.equal(tools.options.filter(choice => choice.selection.path.model === 'llava:latest').length, 1);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'nomic-embed-text'), false);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'gpt-oss:cloud'), false);
+});
+
+test('live discovery drops retired GPT ids and keeps a saved selection', async () => {
+  const tools = createModelTools(new Set(['openai', 'openrouter']), () => {}, async (command, args) => {
+    if (command === 'model_list' && args.vendor === 'openai') {
+      return { models: ['gpt-4.1-mini', 'gpt-4o', 'gpt-4o-mini', 'gpt-6-luna'], key_present: true };
+    }
+    if (command === 'model_list' && args.vendor === 'openrouter') {
+      return { models: ['openai/gpt-4.1-mini', 'openai/gpt-4o', 'openai/gpt-6-luna'], key_present: true };
+    }
+    throw { message: 'unexpected' };
+  });
+  const saved = tools.restore({ path: { kind: 'own_key', vendor: 'openai', model: 'gpt-4.1-mini' } });
+  assert.equal(saved?.selection.path.model, 'gpt-4.1-mini');
+  await tools.model_list('openai');
+  await tools.model_list('openrouter');
+  assert.equal(tools.options.includes(saved), true);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'gpt-4o'), false);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'gpt-4o-mini'), false);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'openai/gpt-4.1-mini'), false);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'openai/gpt-4o'), false);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'gpt-6-luna'), true);
+  assert.equal(tools.options.some(choice => choice.selection.path.model === 'openai/gpt-6-luna'), true);
 });
 
 test('model errors and opt-in diagnostics omit credentials and provider output', async t => {

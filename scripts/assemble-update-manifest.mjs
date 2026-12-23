@@ -2,12 +2,13 @@
 // and if a Mac url is still the shared Orbiter.app.tar.gz instead of the per-arch upload.
 // A fragment that does not parse is named by path, and the result is checked with the same
 // rules the app's manifest reader uses before anything is written.
-// --dev omits darwin-x86_64 from the required set: Dev prereleases do not build Intel.
+// --dev requires Linux and Windows only. Dev prereleases do not build Intel, and a
+// cancelled Apple Silicon runner must not block a Linux + Windows feed.
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { UpdateManifestError, validateUpdateManifest } from '../src/updates.mjs';
-import { DEV_UPDATE_PLATFORMS, UPDATE_PLATFORMS, assembleManifest } from './updater-manifest.mjs';
+import { DEV_CORE_UPDATE_PLATFORMS, UPDATE_PLATFORMS, assembleManifest } from './updater-manifest.mjs';
 
 export function readFragments(path, found = []) {
   for (const name of readdirSync(path).sort()) {
@@ -41,7 +42,7 @@ if (isMain) {
   const extensionVersion = JSON.parse(readFileSync('browser-extension/manifest.json', 'utf8')).version;
   const manifest = assembleFromDirectory(dir, {
     extensionVersion,
-    platforms: dev ? DEV_UPDATE_PLATFORMS : UPDATE_PLATFORMS,
+    platforms: dev ? DEV_CORE_UPDATE_PLATFORMS : UPDATE_PLATFORMS,
   });
   writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`);
   console.log(`Wrote ${out} for ${manifest.version}, Orbiter Link ${manifest.extensionVersion}.`);
