@@ -4,127 +4,114 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { MIN } from '../src/footprint.mjs';
+import { DESIGN, MIN } from '../src/footprint.mjs';
 
 const chrome = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']
   .map(name => spawnSync('which', [name], { encoding: 'utf8' }))
   .find(result => result.status === 0)?.stdout.trim();
+const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 
-function fixture(css) {
+const icon = size => `<svg width="${size}" height="${size}" viewBox="0 0 24 24"></svg>`;
+const wide = text => `<span class="wide-label">${text}</span>`;
+
+/** The Find panel as App.tsx draws it. The markup test below keeps the two in step. */
+function find({ cls, prime, empty }) {
   const rows = Array.from({ length: 24 }, (_, i) =>
-    `<div class="result-row"><button class="result-main"><span class="item-icon chat"></span><span><strong>Saved chat ${i}</strong><small>Claude · Saved chat</small></span></button></div>`
+    `<div class="result-row"><button class="result-main"><span class="item-icon chat">${icon(18)}</span><span><strong>Saved chat ${i} with a title long enough that it has to be cut short somewhere in the row</strong><small>${icon(11)}<span>Claude · Edge · A note that is also long</span></small></span><span class="browser-mark source-mark">${icon(12)}</span>${icon(16)}</button><button class="icon-button">${icon(14)}</button><button class="icon-button delete">${icon(14)}</button></div>`
   ).join('');
-  return `<!doctype html><html><head><meta charset="utf-8"><style>${css}
-html,body{margin:0;overflow:hidden;background:#10171c}
-</style></head><body>
-<div class="app native compact tiny" id="app">
+  const none = `<div class="empty"><span class="empty-icon">${icon(26)}</span><strong>Nothing matches yet.</strong><button class="outline-button">Do it in Chrome</button><p>Try a different name or tool.</p></div>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${read('../src/ui/tokens.css')}${read('../src/styles.css').replace(/@import[^;]+;/, '')}${read('../src/voice-ui.css')}
+*{animation:none!important}</style></head><body><div class="${cls}">
   <main class="companion expanded">
-    <div class="robot-stage"><button class="robot-button"><span class="robot-glyph">◉</span></button></div>
-    <nav class="pill open"><button>New chat</button><button class="selected">Find</button><button>Projects</button></nav>
-    <section class="panel">
-      <div class="panel-heading"><div><div class="eyebrow">PICK UP WHERE YOU LEFT OFF</div><h2>Find your work.</h2></div><button class="icon-button">–</button></div>
+    <div class="robot-stage"><button class="robot-button"></button></div>
+    <nav class="pill open" style="--row-height:0px"><button>Voice</button><button><span>New chat</span></button><button class="selected"><span>Find</span></button><button><span>Projects</span></button></nav>
+    <section class="panel list-panel">
       <div class="panel-body">
-        <div class="search-box"><textarea rows="1" placeholder="Search"></textarea></div>
-        <p class="prime-hint" id="prime-hint" hidden>The text after &gt; is typed into the chat, not sent. Enter uses the first result. Shift+Enter adds a line.</p>
-        <div class="scope-switch"><button class="active">All</button><button>Chats</button><button>Projects</button><button>Bots</button></div>
-        <div class="scope-switch"><button class="active">Recent</button><button>Alphabetical</button></div>
-        <div class="section-label">SAVED WORK <span>24</span></div>
-        <div class="results">${rows}</div>
-        <div class="panel-tail">
-          <div class="account-note">Searches saved links.</div>
-          <div class="apps-section"><div class="section-label">APPS</div>
-            <div class="filters" role="group" aria-label="Apps">
-              <button class="active">All tools</button>
-              <button>Claude</button><button>ChatGPT</button><button>Gemini</button><button>Grok</button><button>Copilot</button>
-            </div>
-          </div>
-        </div>
+        <div class="find-row"><div class="search-box">${icon(18)}<textarea rows="1" placeholder="Search, then > and a prompt"></textarea><span class="result-count">593${wide(' of 1448')}</span><button class="icon-button">${icon(14)}</button></div><button class="icon-button">${icon(15)}</button></div>
+        ${prime ? `<p class="prime-hint">Enter types it into the first result, not sent.${wide(' Shift+Enter adds a line.')}</p>` : ''}
+        <div class="find-bar"><div class="scope-switch"><button class="active">All</button><button>Chats</button><button>Projects</button><button>Bots</button></div><div class="find-tools"><div class="scope-switch sort-switch"><button class="active">${icon(13)}${wide('Recent')}</button><button>${icon(13)}${wide('A–Z')}</button></div><button class="find-add">${icon(13)}${wide('Save chat')}</button></div></div>
+        <div class="results">${empty ? none : rows}</div>
       </div>
-      <footer class="panel-footer"><span>LOCAL WORKSPACE</span><span>24 saved</span></footer>
+      <footer class="panel-footer"><div class="apps-section"><div class="filters"><button class="active">All tools</button>${['Claude', 'ChatGPT', 'Grok', 'Gemini', 'Copilot'].map(name => `<button>${icon(12)}${wide(name)}</button>`).join('')}</div></div><span><button>Settings</button></span></footer>
     </section>
-  </main>
-</div>
-<script>
+  </main></div></body></html>`;
+}
+
+const tiny = 'app native compact tiny';
 const cases = [
-  { cls: 'app native compact tiny', w: ${MIN.width}, h: ${MIN.height} },
-  { cls: 'app native compact tiny', w: ${MIN.width}, h: ${MIN.height}, primeHint: true },
-  { cls: 'app native compact tiny', w: ${MIN.width}, h: 460 },
-  { cls: 'app native compact', w: 386, h: 621 },
-  { cls: 'app native', w: 620, h: 540 },
-  { cls: 'app native', w: 510, h: 820 },
+  { name: 'default', cls: 'app native', w: DESIGN.width, h: DESIGN.height, rows: 5 },
+  { name: 'default, priming', cls: 'app native', w: DESIGN.width, h: DESIGN.height, prime: true, rows: 4 },
+  { name: 'default, no match', cls: 'app native', w: DESIGN.width, h: DESIGN.height, empty: true },
+  { name: 'short screen', cls: tiny, w: DESIGN.width, h: 520, rows: 8 },
+  { name: 'floor', cls: tiny, w: MIN.width, h: MIN.height, rows: 5 },
+  { name: 'floor, priming', cls: tiny, w: MIN.width, h: MIN.height, prime: true, rows: 4 },
+  { name: 'floor, no match', cls: tiny, w: MIN.width, h: MIN.height, empty: true },
+  { name: 'expanded', cls: 'app native', w: 510, h: 820, rows: 13 },
 ];
-const app = document.getElementById('app');
-const hint = document.getElementById('prime-hint');
-const body = document.querySelector('.panel-body');
-const inView = (el, box) => {
-  const r = el.getBoundingClientRect();
-  return r.height > 0 && r.bottom > box.top + 1 && r.top < box.bottom - 1;
-};
-const report = cases.map(c => {
-  hint.hidden = !c.primeHint;
-  body.scrollTop = 0;
-  app.className = c.cls;
-  app.style.width = c.w + 'px';
-  app.style.height = c.h + 'px';
-  document.documentElement.style.width = c.w + 'px';
-  document.documentElement.style.height = c.h + 'px';
-  document.body.style.width = c.w + 'px';
-  document.body.style.height = c.h + 'px';
-  void app.offsetHeight;
-  const appsEl = document.querySelector('.apps-section');
-  const resultsEl = document.querySelector('.results');
-  const panel = document.querySelector('.panel').getBoundingClientRect();
-  const bodyBox = body.getBoundingClientRect();
-  const apps = appsEl.getBoundingClientRect();
-  const results = resultsEl.getBoundingClientRect();
-  const visible = apps.height > 0 && apps.top >= 0 && apps.bottom <= c.h + 1 && apps.bottom <= panel.bottom + 1;
-  const rowEl = document.querySelector('.result-row');
-  rowEl.scrollIntoView({ block: 'nearest' });
-  body.scrollTop = Math.max(body.scrollTop, rowEl.offsetTop - body.offsetTop);
-  const rowBox = rowEl.getBoundingClientRect();
-  const hit = document.elementFromPoint(rowBox.left + 8, rowBox.top + 8);
-  const resultsReachable = rowBox.height > 0 && !!(hit && rowEl.contains(hit));
-  appsEl.scrollIntoView({ block: 'nearest' });
-  const appsBox = appsEl.getBoundingClientRect();
-  const appsHit = document.elementFromPoint(appsBox.left + 8, appsBox.top + 8);
-  const appsReachable = appsBox.height > 0 && !!(appsHit && appsEl.contains(appsHit));
-  body.scrollTop = 0;
+
+const measure = `
+const report = [...document.querySelectorAll('iframe')].map(frame => {
+  const doc = frame.contentDocument, box = el => el.getBoundingClientRect(), one = s => doc.querySelector(s);
+  const panel = box(one('.panel')), list = one('.results'), at = box(list), footer = box(one('.panel-footer')), body = one('.panel-body');
+  const rows = [...doc.querySelectorAll('.result-row')];
+  const outside = [...doc.querySelectorAll('.panel *')].filter(el => !list.contains(el)).filter(el => {
+    const r = box(el);
+    return r.width && (r.left < panel.left - .5 || r.right > panel.right + .5 || r.bottom > panel.bottom + .5);
+  }).map(el => String(el.className?.baseVal ?? el.className) || el.tagName);
+  list.scrollTop = list.scrollHeight;
+  const last = rows.length ? box(rows.at(-1)) : null;
+  const lastShown = !last || last.bottom <= at.bottom + .5;
+  list.scrollTop = 0;
+  const first = rows[0] && box(rows[0]);
   return {
-    ...c,
-    appsTop: apps.top, appsBottom: apps.bottom, appsHeight: apps.height,
-    resultsHeight: results.height,
-    panelBottom: panel.bottom,
-    visible,
-    appsReachable,
-    resultsReachable,
+    whole: rows.filter(row => box(row).top >= at.top - .5 && box(row).bottom <= at.bottom + .5).length,
+    chrome: Math.round(panel.height - at.height), list: at.height, underFooter: at.bottom - footer.top,
+    bodyOverflow: body.scrollHeight - body.clientHeight, sideways: list.scrollWidth - list.clientWidth,
+    listOverflow: list.scrollHeight - list.clientHeight, lastShown, outside,
+    chips: one('.apps-section .filters').scrollWidth - one('.apps-section .filters').clientWidth,
+    hit: !first || rows[0].contains(doc.elementFromPoint(first.left + 40, first.top + first.height / 2)),
   };
 });
 const pre = document.createElement('pre');
 pre.id = 'report';
 pre.textContent = JSON.stringify(report);
-document.body.appendChild(pre);
-</script></body></html>`;
-}
+document.body.appendChild(pre);`;
 
-test('Apps chips stay visible in the default Find layout', { skip: !chrome }, () => {
+test('Find opens on whole rows, with nothing clipped, at every window size', { skip: !chrome }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'orbiter-find-layout-'));
   const file = join(dir, 'find.html');
-  writeFileSync(file, fixture(readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')));
+  // One frame per window size, so 100vh and the width queries see the window and not the test page.
+  const frames = cases.map(c => `<iframe width="${c.w}" height="${c.h}" style="border:0" srcdoc="${find(c).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></iframe>`).join('');
+  writeFileSync(file, `<!doctype html><meta charset="utf-8"><body>${frames}<script>addEventListener('load',()=>{${measure}})</script></body>`);
   const dumped = spawnSync(chrome, [
     `--user-data-dir=${dir}/profile`, '--no-first-run', '--disable-background-networking', '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
-    '--window-size=900,900', '--dump-dom', `file://${file}`,
+    '--window-size=1400,5000', '--dump-dom', `file://${file}`,
   ], { encoding: 'utf8', timeout: 90000 });
   assert.equal(dumped.status, 0, dumped.stderr || dumped.stdout);
   const match = dumped.stdout.match(/<pre id="report">([^<]*)<\/pre>/);
   assert.ok(match, 'headless Chrome did not write the layout report');
   const report = JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
-  for (const row of report) {
-    const label = `${row.w}x${row.h}${row.primeHint ? ' with prime-hint' : ''}`;
-    assert.equal(row.appsReachable, true, `${label} left Apps unreachable`);
-    assert.equal(row.resultsReachable, true, `${label} left the saved list unreachable`);
-    assert.ok(row.appsHeight > 20, `${label} collapsed the Apps chips`);
-    if (row.primeHint) continue;
-    assert.equal(row.visible, true, `${label} hid Apps (bottom ${row.appsBottom}, panel ${row.panelBottom})`);
-    assert.ok(row.resultsHeight >= 24, `${label} left the saved list with ${row.resultsHeight}px`);
+  report.forEach((row, i) => {
+    const { name, w, h, rows, empty } = cases[i];
+    const label = `${name} (${w}x${h}), ${JSON.stringify(row)}:`;
+    assert.deepEqual(row.outside, [], `${label} drew outside the panel`);
+    assert.ok(row.underFooter <= 0.5, `${label} the list runs under the footer`);
+    assert.ok(row.bodyOverflow <= 0, `${label} the panel body scrolls as well as the list`);
+    assert.ok(row.sideways <= 0, `${label} the list scrolls sideways`);
+    assert.ok(row.chips <= 0, `${label} the Apps chips do not fit`);
+    if (empty) { assert.ok(row.listOverflow <= 0, `${label} the empty state does not fit`); return; }
+    assert.ok(row.whole >= rows, `${label} expected ${rows} whole rows`);
+    assert.ok(row.hit && row.lastShown, `${label} a row cannot be reached`);
+  });
+});
+
+test('the layout fixture has the structure App draws', () => {
+  const app = read('../src/App.tsx');
+  let from = app.indexOf("list-panel");
+  assert.ok(from > 0, 'App.tsx no longer draws .list-panel');
+  for (const part of ['find-row', 'search-box', 'result-count', 'prime-hint', 'find-bar', 'scope-switch', 'find-tools', 'scope-switch sort-switch', 'find-add', 'results', 'empty', 'panel-footer', 'apps-section', 'filters']) {
+    const next = app.indexOf(`className="${part}"`, from);
+    assert.ok(next > from, `App.tsx no longer draws .${part} where the fixture has it`);
+    from = next;
   }
 });

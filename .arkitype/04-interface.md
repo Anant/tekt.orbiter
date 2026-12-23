@@ -79,14 +79,21 @@ views:
 row_density:
   rule: >
     One line per entry. The same screen area that shows 10 threads in Claude or ChatGPT must show
-    about as many here; an early build showed four.
+    about as many here; an early build showed four. 30px a row, 28 compact: icon, title, then service,
+    browser and note. Under 480px wide the text after the title gives way to the browser mark, and the
+    tooltip carries it.
 project_detail_actions: [Add related chat, Open project, Open coding tool (code providers only)]
 find_and_projects:
+  chrome: >
+    One search line (count and Collapse in it), one control bar (scope, sort, Save chat), the rows,
+    then the footer. No heading. 123px in all, so the default 620×540 window and the 330×430 floor
+    both open on five whole rows. The > hint is one line, only while a prompt is typed. Held by
+    tests/find-layout.test.mjs.
   apps_filter: >
-    The provider chips (Apps) sit under the saved list, so chats, projects, and bots are the
-    first rows. The list shrinks and scrolls; the chips stay at the bottom of the panel, on
-    screen in the default open layout, including the 330×430 floor. On the compact layout the
-    chips stay on one row and scroll sideways.
+    The provider chips (Apps) sit under the saved list, in the panel footer beside Settings, so
+    chats, projects, and bots are the first rows. The list shrinks and scrolls; the chips stay on
+    screen in every open layout, including the 330×430 floor. They keep to one row: under 480px
+    wide they are icons, and at a larger UI scale they scroll sideways.
 resize_affordance: >
   No decorations, and the window is resizable. Edges and corners draw a grip. The bottom-right
   corner is the clear one. A grip calls startResizeDragging. The footprint pass still owns
