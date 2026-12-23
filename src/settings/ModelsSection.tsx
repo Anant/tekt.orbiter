@@ -166,7 +166,9 @@ export default function ModelsSection({withPickers=true}: {withPickers?:boolean}
       {(['openrouter','openai','openai-responses','anthropic','deepseek-chat'] as KeyVendor[]).map(vendor =>
         <button type="button" key={vendor} onClick={()=>edit(vendor)}>{vendors[vendor]}
           <small>{api.verified.has(vendor)?'Verified':api.keys.has(vendor)?'Saved':'Not set'}</small></button>)}
-      <span>Ollama<small>Local, no key</small></span>
+      <span>Ollama<small>Local, no key</small>
+        <button type="button" className="outline-button" disabled={!api.native} onClick={() => void api.list_ollama()}>Load local models</button>
+      </span>
     </div>
     <button type="button" className="text-button" onClick={()=>edit(editing?null:'openrouter')}>{editing?'Done':'+ Add or replace a key'}</button>
     {editing && <KeyRow key={editing} vendor={editing}/>}
