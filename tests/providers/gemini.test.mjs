@@ -365,3 +365,67 @@ test('a failed Gemini gem list keeps the gems it already read and does not sweep
   assert.equal(projectSweep(scanner('gemini-gems').sweeps, found), null);
   assert.equal(JSON.stringify(found).includes(GEMINI_PROMPT), false);
 });
+
+const TITLES = ['Image Generation Prompt — AI Capabilities', 'Résumé für São Paulo', 'Launch 🚀 plan 👩‍💻', 'Brackets ]] [["wrb.fr", "quoted"]] \\ and \n breaks'];
+const CHATS = [null, 'next-page', TITLES.map((title, index) => [`c_id${index}`, title])];
+/** What a signed-in session sends: the list, then the trailer frames that carry no list. */
+const PARTS = [
+  [['wrb.fr', 'MaZiqc', JSON.stringify(CHATS), null, null, null, 'generic']],
+  [['di', 59], ['af.httprm', 58, '-1234567890', 12]],
+  [['wrb.fr', 'CNgdBe', JSON.stringify([null, null, [['gem1', ['Café ☕']]]]), null, null, null, 'generic']],
+  [['e', 4, null, null, 4242]],
+].map(frame => JSON.stringify(frame));
+const utf8 = text => new TextEncoder().encode(text).length;
+
+test('a multi-frame Gemini body with dashes, accents and emoji parses under every length it could carry', () => {
+  const framings = {
+    'UTF-8 bytes': json => `${utf8(json)}\n${json}\n`,
+    'UTF-8 bytes with the newlines': json => `${utf8(json) + 2}\n${json}\n`,
+    'UTF-16 units': json => `${json.length}\n${json}\n`,
+    'UTF-16 units with the newlines': json => `${json.length + 2}\n${json}\n`,
+    'a wrong length': json => `7\n${json}\n`,
+    'no length': json => `${json}\n`,
+  };
+  for (const [name, frame] of Object.entries(framings)) {
+    const parsed = batchEnvelope(`)]}'\n\n${PARTS.map(frame).join('')}`);
+    assert.deepEqual(parsed?.batch.MaZiqc, CHATS, name);
+    assert.equal(parsed.batch.CNgdBe[2][0][1][0], 'Café ☕', name);
+  }
+});
+
+test('a Gemini body keeps the frames around one whose length is wrong, and more than twenty of them', () => {
+  const filler = Array.from({ length: 30 }, () => '[["di",1]]');
+  const body = [...filler, ...PARTS].map((json, index) => `${index === 30 ? 5 : utf8(json)}\n${json}\n`).join('');
+  const parsed = batchEnvelope(`)]}'\n${body}`);
+  assert.deepEqual(parsed.batch.MaZiqc, CHATS);
+  assert.ok(parsed.batch.CNgdBe);
+  // Cut off mid-answer: the list that did not finish is not made up, and the one before it is kept.
+  assert.deepEqual(Object.keys(batchEnvelope(`${PARTS[0]}\n${PARTS[2].slice(0, -20)}`).batch), ['MaZiqc']);
+  assert.equal(batchEnvelope('<html>wrb.fr</html>'), null);
+});
+
+test('Gemini chats with non-ASCII titles import from the raw response', async () => {
+  const inner = JSON.stringify([null, '', CHATS[2]]);
+  const json = JSON.stringify([['wrb.fr', 'MaZiqc', inner, null, null, null, 'generic']]);
+  const ask = makeAsker(async url => ({
+    status: 200,
+    text: new URL(url).pathname === '/app'
+      ? '<html>"SNlM0e":"token","cfb2h":"boq","FdrFJe":"1"</html>'
+      : `)]}'\n\n${utf8(json)}\n${json}\n${utf8(PARTS[3])}\n${PARTS[3]}\n`,
+  }), [], 'sign in');
+  const found = await scanner('gemini-chats').scan(ask, nothing);
+  assert.deepEqual(found.map(item => item.title), TITLES);
+  assert.equal(isIncomplete(found), false);
+});
+
+test('a Gemini guest page is signed out, and a signed-in page without its token is not', async () => {
+  const SIGN_IN = 'Open gemini.google.com, sign in, and try again.';
+  const trace = [];
+  const guest = makeAsker(async () => ({ status: 200, text: '<html>"cfb2h":"boq","SNlM0e":""</html>' }), trace, SIGN_IN);
+  for (const id of ['gemini-gems', 'gemini-chats']) {
+    await assert.rejects(() => scanner(id).scan(guest, nothing), error => error.signedOut === true && error.message === SIGN_IN);
+  }
+  assert.deepEqual(trace.map(row => row.held), ['a signed-out page', 'a signed-out page']);
+  const moved = makeAsker(async () => ({ status: 200, text: '<html>"S06Grb":"1234567890"</html>' }), [], SIGN_IN);
+  await assert.rejects(() => scanner('gemini-chats').scan(moved, nothing), /no session token \(SNlM0e\)/);
+});

@@ -70,13 +70,11 @@ export function scannerOrigins(scanner) {
   return [...new Set(listed.filter(origin => typeof origin === 'string' && origin))];
 }
 
-/** Host permissions the import needs for the apps that are on. */
+/** Host permissions the import needs for the apps that are on. Copilot is asked for on all three hosts (#170, #171). */
 export function scanOrigins(apps) {
-  const origins = scannersFor(apps).map(scanner => scanner.origin);
+  const origins = scannersFor(apps).flatMap(scannerOrigins);
   // https does not cover the bot socket. The Import button asks for both.
   if (origins.includes('https://grok.com/*')) origins.push('wss://grok.com/*');
-  // Consumer history moved to copilot.com. Microsoft 365 Copilot is the work host (#170, #171).
-  if (origins.includes('https://copilot.microsoft.com/*')) origins.push('https://copilot.com/*', 'https://m365.cloud.microsoft/*');
   return [...new Set(origins)];
 }
 
@@ -173,6 +171,24 @@ export function coverImport(scanners, trace, reasonFor) {
   return covered;
 }
 
+/**
+ * Copilot is one app on three hosts, and any one of these grants runs the import. copilot.com is
+ * first because copilot.microsoft.com redirects there. A tab opened on the retired host would only be
+ * a second copilot.com tab, so it has no `home`: one that is already open is read, and none is opened.
+ */
+const COPILOT = {
+  provider: 'copilot',
+  origin: 'https://copilot.com/*',
+  home: 'https://copilot.com/',
+  origins: ['https://copilot.com/*', 'https://m365.cloud.microsoft/*', 'https://copilot.microsoft.com/*'],
+  places: [
+    { host: 'copilot.com', origin: 'https://copilot.com/*', home: 'https://copilot.com/' },
+    { host: 'm365.cloud.microsoft', origin: 'https://m365.cloud.microsoft/*', home: 'https://m365.cloud.microsoft/chat/' },
+    { host: 'copilot.microsoft.com', origin: 'https://copilot.microsoft.com/*' },
+  ],
+  signIn: 'Open copilot.com, sign in, and try again.',
+};
+
 export const SCANNERS = [
   {
     id: 'claude-projects',
@@ -267,31 +283,18 @@ export const SCANNERS = [
     scan: geminiChats,
   },
   {
+    ...COPILOT,
     id: 'copilot-agents',
-    provider: 'copilot',
     // No sweep. A row does not record which Microsoft account it came from, and a
     // failed or partial agent list must not delete agents this read did not see.
     label: 'Copilot agents',
-    origin: 'https://copilot.microsoft.com/*',
-    home: 'https://copilot.microsoft.com/',
-    signIn: 'Open copilot.microsoft.com, sign in, and try again.',
     scan: copilotAgents,
   },
   {
+    ...COPILOT,
     id: 'copilot-chats',
-    provider: 'copilot',
     // No sweep. A row does not record which Microsoft account it came from.
     label: 'Copilot chats',
-    origin: 'https://copilot.microsoft.com/*',
-    home: 'https://copilot.microsoft.com/',
-    // Any one of these grants runs the import. The in-page retry opens a tab on that host only.
-    origins: ['https://copilot.microsoft.com/*', 'https://copilot.com/*', 'https://m365.cloud.microsoft/*'],
-    places: [
-      { host: 'copilot.microsoft.com', origin: 'https://copilot.microsoft.com/*', home: 'https://copilot.microsoft.com/' },
-      { host: 'copilot.com', origin: 'https://copilot.com/*', home: 'https://copilot.com/' },
-      { host: 'm365.cloud.microsoft', origin: 'https://m365.cloud.microsoft/*', home: 'https://m365.cloud.microsoft/chat/' },
-    ],
-    signIn: 'Open copilot.microsoft.com, sign in, and try again.',
     scan: copilotChats,
   },
 ];

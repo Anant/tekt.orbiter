@@ -84,7 +84,8 @@ async function geminiSession(ask, context) {
   if (context?.geminiSession?.at) return context.geminiSession;
   const page = await ask('https://gemini.google.com/app');
   const at = typeof page?.at === 'string' ? page.at : '';
-  if (!at) throw Error('could not read the Gemini page. Open gemini.google.com and sign in.');
+  // A guest page never gets here: `asker` turns it into a sign-in failure, and the tab is tried next.
+  if (!at) throw Error('the Gemini page held no session token (SNlM0e), so its lists could not be read.');
   const session = {
     at,
     bl: typeof page.bl === 'string' ? page.bl : '',

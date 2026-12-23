@@ -32,7 +32,7 @@ function conversation(tab) {
     : url.hostname === 'chatgpt.com' ? 'chatgpt'
     : url.hostname === 'grok.com' ? 'grok'
     : url.hostname === 'gemini.google.com' ? 'gemini'
-    : url.hostname === 'copilot.microsoft.com' ? 'copilot'
+    : ['copilot.com', 'm365.cloud.microsoft', 'copilot.microsoft.com'].includes(url.hostname) ? 'copilot'
     : null;
   if (url.protocol !== 'https:' || url.username || url.password || url.port || !provider) {
     throw Error('Open a conversation on Claude, ChatGPT, Grok, Gemini, or Copilot first.');
@@ -41,7 +41,7 @@ function conversation(tab) {
     throw Error('Orbiter saves web chats. Claude Code and Codex are launched from Orbiter itself.');
   }
   if (provider === 'copilot') {
-    const saved = copilotChatUrl(url.pathname);
+    const saved = copilotChatUrl(url.pathname, url.hostname);
     if (!saved) throw Error('Open a Copilot conversation first.');
     return { url: saved, provider, hostname: url.hostname };
   }

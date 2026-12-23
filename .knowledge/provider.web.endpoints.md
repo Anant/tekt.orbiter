@@ -237,6 +237,15 @@ chats:
     A new cursor is another page. The same cursor again stops the walk and marks the list
     unfinished. No cursor and a short page is the end. No cursor and a full page (20, or 200
     on the fallback) is treated as a cap and left unfinished.
+  frames: >
+    )]}' and then length-prefixed JSON frames: wrb.fr carries the list; di, af.httprm and e do not.
+    What the length counts is disputed. A signed-in session (#170, 2026-12-23) reported UTF-8
+    bytes. gemini_webapi reads it as UTF-16 units that include the newlines around the payload.
+    The two differ on any title that is not ASCII, so a length is only a hint: a frame whose
+    bytes are not whole JSON is found by matching the brackets of its wrb.fr tuple instead.
+  signed_out: >
+    /app is a 200 without SNlM0e and without the account id S06Grb. That is a sign-in failure, and
+    the tab is tried next. S06Grb without SNlM0e is a key that moved, and says so.
   not_called: hNvQHb reads one chat and carries the message body. GzXR5e deletes a chat.
 gems:
   rpc: CNgdBe
@@ -274,8 +283,9 @@ verify:
 
 ## Copilot (`copilot.microsoft.com`, `copilot.com`, `m365.cloud.microsoft`)
 
-Documented from public clients. Not confirmed on a signed-in session from this checkout.
-The retired consumer list is still tried first. As of the AfterChat exporter's 1.25.0 note (2026-11-03)
+Documented from public clients. The redirect and the signed-out answers below were reported from a
+signed-in session (#170, 2026-12-23); the list shapes are still not confirmed from this checkout.
+The retired consumer list is still tried first by the worker. As of the AfterChat exporter's 1.25.0 note (2026-11-03)
 the consumer history that replaced it is `POST /resources/app-shell-action` on `copilot.com`.
 Microsoft 365 Copilot is a different sign-in on `m365.cloud.microsoft` and uses the same history
 action against `POST /chat`. Both are read. Pages and notebooks are still not requested.
@@ -286,6 +296,25 @@ and the AfterChat exporter's Copilot and M365 adapters
 
 ```yaml
 status: documented
+hosts:
+  copilot.com: the consumer site, and the first tab a retry opens
+  m365.cloud.microsoft: the work sign-in
+  copilot.microsoft.com: >
+    Answers 301 to https://copilot.com/. A tab already open there is read. None is opened, because
+    it would land on copilot.com.
+signed_out: >
+  A request is redirected to /login or login.microsoftonline.com, and a redirected POST comes back
+  as 411 Length Required. All of those mean sign in. 411 means it on the Copilot hosts only.
+agents:
+  status: guess on copilot.com and m365.cloud.microsoft. No signed-in answer has been recorded.
+  path: GET /c/api/agents?api-version=2, then GET /c/api/customgpts?api-version=2, on each host
+  order: >
+    copilot.com, then copilot.microsoft.com only when copilot.com has no list. Microsoft 365 is a
+    separate sign-in and is always asked.
+  link: https://{host}/agents/{id}
+  stored_id: copilot-bot for the consumer hosts, copilot-m365-bot for the work host
+  missing: >
+    A 404, or a page instead of JSON, is a host with no such list. It is not a sign-in failure.
 chats:
   path: GET /c/api/conversations?api-version=2
   fallback: GET /c/api/conversations
@@ -330,8 +359,7 @@ shell:
     Microsoft 365 uses the prefix copilot-m365, so the same id on the work host is a different row.
   not_called: >
     GET /chat/conversation/{id} is the transcript stream. x-streaming is not sent.
-    Notebooks and Pages are not requested. No title-only agent roster was documented on these
-    two hosts, so /c/api/agents and /c/api/customgpts stay on copilot.microsoft.com only.
+    Notebooks and Pages are not requested.
 pages:
   status: not requested
   note: >
@@ -346,7 +374,7 @@ verify:
   - That a finished list returns an empty syncState, and that the echoed body has no message field
   - https://copilot.com/chat/conversation/{id} and https://m365.cloud.microsoft/chat/conversation/{id} open the conversations the lists named
   - New chat opens https://copilot.com/. Saved chats on copilot.microsoft.com still open where they were stored.
-  - That no title-only agent roster appeared on copilot.com or m365.cloud.microsoft
+  - Whether /c/api/agents or /c/api/customgpts answers on copilot.com or m365.cloud.microsoft, and whether https://{host}/agents/{id} opens the agent
   - That no consumer list of Pages or notebooks appeared on these hosts
 ```
 

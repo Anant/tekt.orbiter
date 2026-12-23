@@ -61,9 +61,9 @@ upload can be the Firefox zip.
 | `https://chatgpt.com/*` | Import reads ChatGPT project and chat titles and links. |
 | `https://grok.com/*` and `wss://grok.com/*` | Import reads Grok chat, project, and bot titles and links. The bot roster is a websocket on that host. |
 | `https://gemini.google.com/*` | Import reads Gemini chat and gem titles and links. |
-| `https://copilot.microsoft.com/*` | Import reads Copilot chat and agent titles and links on the retired consumer host. |
-| `https://copilot.com/*` | Import reads the current consumer Copilot history (`GetConversationPageHistoryList`). Titles and links only (#170). |
-| `https://m365.cloud.microsoft/*` | Import reads Microsoft 365 Copilot chat titles and links. Pages, notebooks, and message streams are not requested (#170, #171). |
+| `https://copilot.microsoft.com/*` | Import reads Copilot chat and agent titles and links on the retired consumer host, which now redirects to `copilot.com`. |
+| `https://copilot.com/*` | Import reads the current consumer Copilot history (`GetConversationPageHistoryList`) and agent list. Titles and links only (#170). |
+| `https://m365.cloud.microsoft/*` | Import reads Microsoft 365 Copilot chat and agent titles and links. Pages, notebooks, and message streams are not requested (#170, #171). |
 
 Message bodies are not requested. A new host has to be added here, with a reason, before the
 packager will accept it.
