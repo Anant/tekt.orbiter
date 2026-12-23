@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { matchedLine, messageTextLine, nextStep, offWarning, providerName } from '../src/message-text.mjs';
 import { openingBrowser } from '../src/default-browser.mjs';
 import { providers } from '../src/providers.mjs';
@@ -26,8 +27,10 @@ test('turning off asks first only when it would delete something', () => {
 async function section(t) {
   const { createServer } = await import('vite');
   const server = await createServer({
-    root: new URL('..', import.meta.url).pathname, logLevel: 'silent', appType: 'custom',
-    optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false },
+    // Not URL.pathname: on Windows that is /D:/..., which Vite cannot load from.
+    root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, logLevel: 'silent',
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true }, esbuild: { jsx: 'automatic' },
   });
   t.after(() => server.close());
   return server.ssrLoadModule('/src/settings/MessageTextSection.tsx');
