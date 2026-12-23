@@ -1098,10 +1098,21 @@ fn publish_routed(app: &AppHandle, routed: crate::voice::route::Routed) -> Resul
 }
 
 fn reveal_for_voice(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
+    if let Err(error) = crate::show_quietly(app) {
+        eprintln!("Voice could not show the window: {error}");
     }
+}
+
+/// Ends a live capture because the window showing it is going away. Nothing live, nothing to do.
+pub fn stop_capture(app: &AppHandle) {
+    let Some(host) = app.try_state::<VoiceHost>() else {
+        return;
+    };
+    if !host.status().listening {
+        return;
+    }
+    host.stop(StopReason::Indicator);
+    let _ = app.emit(STATUS_EVENT, host.status());
 }
 
 fn emit_find(app: &AppHandle, found: VoiceFind) {

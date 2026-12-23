@@ -58,8 +58,6 @@ struct Capabilities {
     shortcut_label: &'static str,
     move_shortcut: bool,
     move_shortcut_label: &'static str,
-    /// Whether the compositor is expected to honour always-on-top for this window.
-    always_on_top: bool,
     terminals: Vec<terminal::TerminalInfo>,
     default_terminal: Option<&'static str>,
 }
@@ -287,7 +285,6 @@ fn base_capabilities() -> Capabilities {
     Capabilities {
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
-        always_on_top: session != "wayland",
         session,
         desktop: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
         shortcut_label: SHORTCUT_LABEL,
@@ -314,10 +311,21 @@ fn focused_point() -> Option<screen::ScreenPoint> {
 }
 
 /// Shows a window the tray hid. The webview is not allowed to show or unminimize itself, and
-/// this must not emit `open-launcher` — the move shortcut places the pill, it does not open Find.
-/// On Windows the show does not activate the window, so it does not take the keyboard.
+/// this must not emit `open-launcher` — the move shortcut places the window, it does not open Find.
 #[tauri::command]
 fn reveal_pill(app: tauri::AppHandle) -> Result<(), String> {
+    show_quietly(&app)
+}
+
+/// The close button in the header, Escape and the tray all put the window away the same way.
+#[tauri::command]
+fn hide_window(app: tauri::AppHandle) {
+    hide_companion(&app);
+}
+
+/// Shows and raises the window without taking the keyboard where the platform allows it.
+/// macOS has no show that does not make the window key.
+pub(crate) fn show_quietly(app: &tauri::AppHandle) -> Result<(), String> {
     let Some(window) = app.get_webview_window("main") else {
         return Err("The companion window is not open.".into());
     };
@@ -327,6 +335,8 @@ fn reveal_pill(app: tauri::AppHandle) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        #[cfg(target_os = "linux")]
+        focus_on_map(app, false);
         if window.is_minimized().unwrap_or(false) {
             window.unminimize().map_err(|e| e.to_string())?;
         }
@@ -334,10 +344,74 @@ fn reveal_pill(app: tauri::AppHandle) -> Result<(), String> {
             window.show().map_err(|e| e.to_string())?;
         }
     }
-    if !window.is_visible().unwrap_or(false) {
-        return Err("The pill was moved, but the window could not be shown.".into());
-    }
+    bring_forward(app, false);
     Ok(())
+}
+
+/// GTK maps the window after `show` has returned and reads this then, so every show says which it
+/// wants beforehand and nothing puts it back afterwards.
+#[cfg(target_os = "linux")]
+fn focus_on_map(app: &tauri::AppHandle, focus: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        use gtk::prelude::GtkWindowExt;
+        if let Some(window) = handle
+            .get_webview_window("main")
+            .and_then(|w| w.gtk_window().ok())
+        {
+            window.set_focus_on_map(focus);
+        }
+    });
+}
+
+/// Brings the shown window to the front of the ordinary ones, and Settings, when it is open, beside
+/// and above it: summoning Orbiter must not cover its own Settings, nor come up unseen behind it.
+fn bring_forward(app: &tauri::AppHandle, focus: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        // `show` and `set_focus` are queued. Straight after them the window is not mapped yet, a
+        // focus is dropped, and a raise of Settings would land before the raise of this one.
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
+                use gtk::prelude::*;
+                let shown = |label: &str| {
+                    handle
+                        .get_webview_window(label)
+                        .and_then(|w| w.gtk_window().ok())
+                        .filter(|w| w.is_visible())
+                };
+                let Some(main) = shown("main") else {
+                    return;
+                };
+                if focus && !main.is_active() {
+                    main.present();
+                } else if let Some(surface) = main.window() {
+                    surface.raise();
+                }
+                settings_window::make_room(&handle);
+                if let Some(surface) = shown("settings").and_then(|w| w.window()) {
+                    surface.raise();
+                }
+            });
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Tauri has no raise that leaves the keyboard alone. On top and straight back again leaves a
+        // window at the front, where anything clicked later still covers it.
+        let raise = |window: &tauri::WebviewWindow| {
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_always_on_top(false);
+        };
+        if let Some(main) = app.get_webview_window("main").filter(|_| !focus) {
+            raise(&main);
+        }
+        settings_window::make_room(app);
+        if let Some(settings) = settings_window::on_screen(app) {
+            raise(&settings);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -354,7 +428,7 @@ fn show_without_activating(window: &tauri::WebviewWindow) -> Result<(), String> 
     // The return is the previous visibility, not a failure. A still-hidden window is the failure.
     unsafe { ShowWindow(raw, SW_SHOWNOACTIVATE) };
     if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(false) {
-        return Err("The pill was moved, but the window could not be shown.".into());
+        return Err("The window could not be shown.".into());
     }
     Ok(())
 }
@@ -623,8 +697,10 @@ fn open_folder(folder: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn pick_folder(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
-    let dialog = rfd::AsyncFileDialog::new().set_parent(&window);
-    let picked = above_companion(&window, dialog.pick_folder()).await;
+    let picked = rfd::AsyncFileDialog::new()
+        .set_parent(&dialog_parent(&window))
+        .pick_folder()
+        .await;
     Ok(picked.map(|handle| handle.path().to_string_lossy().into_owned()))
 }
 
@@ -636,26 +712,23 @@ async fn export_backup(
     serde_json::from_str::<serde_json::Value>(&json)
         .map_err(|_| "The backup is not valid JSON.".to_string())?;
     let dialog = rfd::AsyncFileDialog::new()
-        .set_parent(&window)
+        .set_parent(&dialog_parent(&window))
         // The name in the dialog is new. Import accepts the same JSON under the older orbit-backup.json name.
         .set_file_name("orbiter-backup.json")
         .add_filter("Orbiter backup", &["json"]);
-    let Some(handle) = above_companion(&window, dialog.save_file()).await else {
+    let Some(handle) = dialog.save_file().await else {
         return Ok(None);
     };
     std::fs::write(handle.path(), json).map_err(|e| e.to_string())?;
     Ok(Some(handle.path().to_string_lossy().into_owned()))
 }
 
-/// The always-on-top companion would otherwise cover its own file dialogs on Windows.
-async fn above_companion<T>(
-    window: &tauri::WebviewWindow,
-    dialog: impl std::future::Future<Output = T>,
-) -> T {
-    let _ = window.set_always_on_top(false);
-    let result = dialog.await;
-    let _ = window.set_always_on_top(true);
-    result
+/// Settings asks the main webview to export, so the caller is not always the window in use.
+fn dialog_parent(window: &tauri::WebviewWindow) -> tauri::WebviewWindow {
+    window
+        .get_webview_window("settings")
+        .filter(|settings| settings.is_focused().unwrap_or(false))
+        .unwrap_or_else(|| window.clone())
 }
 
 #[tauri::command]
@@ -761,9 +834,12 @@ fn show_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let window = app.get_webview_window("main")?;
+    #[cfg(target_os = "linux")]
+    focus_on_map(app, true);
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    bring_forward(app, true);
     Some(window)
 }
 
@@ -788,7 +864,8 @@ fn show_view(app: &tauri::AppHandle, view: &str) {
 /// What Ctrl/Cmd+Shift+Space does. A hidden or minimised window is summoned onto All.
 /// While the window is focused, a press opens All search unless it is already showing,
 /// in which case the press hides the window. `already_open_all` is the webview's last
-/// report, not a guess from the last summon. A visible window without focus also hides.
+/// report, not a guess from the last summon. A visible window without focus is raised: it is an
+/// ordinary window, so it may be buried under others, and hiding it would look like nothing happened.
 #[derive(PartialEq, Debug)]
 enum Summon {
     Reveal,
@@ -797,14 +874,12 @@ enum Summon {
 }
 
 fn summon(visible: bool, minimized: bool, focused: bool, already_open_all: bool) -> Summon {
-    if visible && !minimized {
-        if focused && !already_open_all {
-            Summon::OpenAll
-        } else {
-            Summon::Hide
-        }
-    } else {
+    if !visible || minimized || !focused {
         Summon::Reveal
+    } else if already_open_all {
+        Summon::Hide
+    } else {
+        Summon::OpenAll
     }
 }
 
@@ -824,6 +899,8 @@ fn summon_log_line(
 // preloaded Settings window exists. Explicit Quit still exits the process.
 fn hide_companion(app: &tauri::AppHandle) {
     set_summon_open_all(app, false);
+    // Principle 8: the window is what shows the microphone is live, so it takes the capture with it.
+    voice_host::stop_capture(app);
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -1042,6 +1119,10 @@ fn schedule_tray_host_recheck(app: tauri::AppHandle) {
             eprintln!("StatusNotifier host appeared: tray available");
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_skip_taskbar(skip);
+                // Still waiting where a launch without a tray left it: the tray holds it now.
+                if window.is_minimized().unwrap_or(false) {
+                    let _ = window.hide();
+                }
             }
         });
 }
@@ -1182,7 +1263,7 @@ fn desktop() {
                 }
             }
             // A blur is not a panel change; the webview reports those. Clearing here
-            // keeps an unfocused press on the hide path instead of leaving All set.
+            // keeps the next focused press on All instead of hiding a window that just came back.
             if let tauri::WindowEvent::Focused(false) = event {
                 set_summon_open_all(window.app_handle(), false);
             }
@@ -1280,6 +1361,12 @@ fn desktop() {
                 if !should_skip_taskbar(caps.tray, caps.shortcut) {
                     let _ = window.set_skip_taskbar(false);
                 }
+                // The window starts hidden (tauri.conf.json). With no tray to call it from, it
+                // waits minimised in the taskbar, which still covers nothing.
+                if !caps.tray {
+                    let _ = window.minimize();
+                    let _ = window.show();
+                }
             }
             app.manage(CapabilityState(Mutex::new(caps)));
             app.manage(SummonState(AtomicBool::new(false)));
@@ -1307,7 +1394,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![settings_window::show_settings, settings_snapshot::settings_snapshot, capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, message_text_status, message_text_set, recall, start_pairing, stop_pairing, prime_handoff, prime_withdraw, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::drive::drive_browser, voice_host::drive::drive_start, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send, voice_host::voice_run, voice_host::set_drive_open])
+        .invoke_handler(tauri::generate_handler![settings_window::show_settings, settings_snapshot::settings_snapshot, capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, message_text_status, message_text_set, recall, start_pairing, stop_pairing, prime_handoff, prime_withdraw, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, hide_window, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::drive::drive_browser, voice_host::drive::drive_start, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send, voice_host::voice_run, voice_host::set_drive_open])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {
@@ -1327,14 +1414,14 @@ mod tests {
     };
 
     #[test]
-    fn the_summon_opens_all_when_focused_and_hides_on_second_press_or_unfocused() {
+    fn the_summon_reveals_an_unfocused_window_and_hides_on_the_second_press() {
         assert_eq!(summon(false, false, false, false), Summon::Reveal);
         assert_eq!(summon(false, false, false, true), Summon::Reveal);
         assert_eq!(summon(true, true, false, false), Summon::Reveal);
         assert_eq!(summon(true, false, true, false), Summon::OpenAll);
         assert_eq!(summon(true, false, true, true), Summon::Hide);
-        assert_eq!(summon(true, false, false, false), Summon::Hide);
-        assert_eq!(summon(true, false, false, true), Summon::Hide);
+        assert_eq!(summon(true, false, false, false), Summon::Reveal);
+        assert_eq!(summon(true, false, false, true), Summon::Reveal);
     }
 
     #[test]

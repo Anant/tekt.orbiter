@@ -27,8 +27,9 @@ commands:
 
 window_shell:
   decorations: false
-  transparent: true
-  always_on_top: true
+  transparent: false                 # solid #10171c, so nothing behind it shows through
+  always_on_top: false               # raised once when summoned, never held
+  visible: false                     # starts hidden; minimised in the taskbar where there is no tray
   skip_taskbar: true
   shadow: false
   accept_first_mouse: true
@@ -44,7 +45,8 @@ window_shell:
       http://127.0.0.1:41492 http://127.0.0.1:41493
       https://github.com https://release-assets.githubusercontent.com;
     object-src 'none'; base-uri 'self'
-  macos_private_api: true            # required for a transparent window
+  macos_private_api: true            # was for the transparent window; unneeded now, not yet removed
+  settings: 780x560, its own decorated window, not owned by the main one
 
 environment_variables:
   consumed: none

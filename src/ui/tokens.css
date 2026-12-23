@@ -4,6 +4,9 @@
   --cyan: #9be6d5;
   --muted: #8d9da6;
   --line: #ffffff13;
+  /* Outer edges and inner separators, solid like the surfaces they bound. The values are Orbiter Link's. */
+  --border: #39484e;
+  --border-soft: #344148;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
