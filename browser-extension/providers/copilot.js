@@ -1,6 +1,6 @@
 // copilot.microsoft.com: agents and chats.
 
-import { annotate, describe, isIncomplete, isThrottled, markIncomplete, markThrottled, newContext, pause, SAFETY_PAGES, slowed, title, toMillis } from './shared.js';
+import { accountKey, annotate, describe, isIncomplete, isThrottled, markIncomplete, markThrottled, newContext, pause, SAFETY_PAGES, slowed, stampAccount, title, toMillis } from './shared.js';
 
 /**
  * Consumer Copilot used to list conversations at GET `/c/api/conversations`. That host's
@@ -65,6 +65,38 @@ function copilotAgentRef(row) {
   const value = [row?.agentId, row?.gptId, row?.customGptId, row?.characterId, nested?.id, nested?.agentId]
     .find(item => typeof item === 'string' && item.trim());
   return typeof value === 'string' ? value.trim() : '';
+}
+
+/** Consumer Copilot and Microsoft 365 are different sign-ins. Cache each host on its own. */
+function copilotIdentityHost(host) {
+  return host === 'm365.cloud.microsoft' ? 'm365.cloud.microsoft' : 'copilot.microsoft.com';
+}
+
+/** The signed-in user id for one host. A miss leaves it empty, and those rows stay unstamped. */
+async function copilotAccountId(ask, context, host) {
+  const key = copilotIdentityHost(host || (typeof ask?.host === 'string' ? ask.host : '') || 'copilot.microsoft.com');
+  if (context) context.copilotAccounts ??= {};
+  if (context && typeof context.copilotAccounts[key] === 'string') return context.copilotAccounts[key];
+  let id = '';
+  const tried = key === 'm365.cloud.microsoft'
+    ? ['m365.cloud.microsoft']
+    : ['copilot.microsoft.com', 'copilot.com'];
+  for (const candidate of tried) {
+    try {
+      const payload = await ask(`https://${candidate}/c/api/user`);
+      id = accountKey(payload?.id) || accountKey(payload?.userId) || accountKey(payload?.oid);
+      if (id) break;
+    } catch (failure) {
+      if (slowed(failure)) throw failure;
+    }
+  }
+  if (context) context.copilotAccounts[key] = id;
+  return id;
+}
+
+async function stampCopilotHost(ask, context, found, from, host) {
+  const accountId = await copilotAccountId(ask, context, host);
+  for (let at = from; at < found.length; at += 1) stampAccount(found[at], accountId);
 }
 
 function copilotChat(row, agents, prefix = 'copilot', linkFor = id => `https://copilot.microsoft.com/chats/${id}`) {
@@ -230,6 +262,7 @@ export async function copilotAgents(ask, onProgress, context = newContext()) {
     ));
   }
   context.copilotAgentsIncomplete = result.more || isIncomplete(result.found);
+  await stampCopilotHost(ask, context, result.found, 0, 'copilot.microsoft.com');
   return result.found;
 }
 
@@ -380,7 +413,7 @@ async function readShell(ask, source, agents, found, seen, loose, onProgress) {
   return { more, skipped, answered };
 }
 
-async function appendShellHistories(ask, agents, found, seen, loose, onProgress) {
+async function appendShellHistories(ask, agents, found, seen, loose, onProgress, context) {
   const notes = [];
   let skipped = 0;
   let more = false;
@@ -388,11 +421,13 @@ async function appendShellHistories(ask, agents, found, seen, loose, onProgress)
   const only = typeof ask.host === 'string' ? ask.host : '';
   for (const source of SHELL_SOURCES) {
     if (only && source.host !== only) continue;
+    const before = found.length;
     try {
       const result = await readShell(ask, source, agents, found, seen, loose, onProgress);
       skipped += result.skipped;
       if (result.more) more = true;
       if (result.answered) answered = true;
+      await stampCopilotHost(ask, context, found, before, source.host);
     } catch (error) {
       if (slowed(error)) {
         markThrottled(found);
@@ -481,8 +516,10 @@ export async function copilotChats(ask, onProgress, context = newContext()) {
     await pause();
   }
   if (readLegacy && hitCap) more = true;
+  // Stamp the retired consumer list before the other hosts are appended.
+  if (readLegacy) await stampCopilotHost(ask, context, found, 0, 'copilot.microsoft.com');
   // copilot.com and Microsoft 365 are different hosts. A miss on the retired list does not skip them.
-  const shell = await appendShellHistories(ask, agents, found, seen, loose, onProgress);
+  const shell = await appendShellHistories(ask, agents, found, seen, loose, onProgress, context);
   skipped += shell.skipped;
   if (shell.more) more = true;
   for (const note of shell.notes) annotate(found, note);

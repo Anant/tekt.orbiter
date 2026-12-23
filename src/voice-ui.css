@@ -222,6 +222,21 @@
     animation: none !important;
     transition: none !important;
   }
+  .voice-bars i,
+  .voice-bars i > span {
+    animation: none !important;
+    transition: none !important;
+  }
+  .companion[data-voice='listening'] .voice-bars i > span,
+  .voice-bars[data-voice='listening'] i > span {
+    transform: scaleY(calc(0.2 + 0.8 * var(--voice-level, 0) * var(--w, 1)));
+  }
+  .companion[data-voice='arming'] .voice-bars i > span,
+  .voice-bars[data-voice='arming'] i > span,
+  .companion[data-voice='transcribing'] .voice-bars i > span,
+  .voice-bars[data-voice='transcribing'] i > span {
+    transform: scaleY(0.34);
+  }
 }
 
 .drive-log.voice-consent { max-height: calc(100vh - 24px); overflow: auto; pointer-events: auto; }
@@ -265,7 +280,51 @@
   line-height: 15px;
   border-bottom: 1px solid #ffffff19;
 }
-.voice-row div { flex: 1; max-height: 45px; overflow: auto; overflow-wrap: anywhere; }
+.voice-row div { flex: 1; min-width: 0; max-height: 45px; overflow: auto; overflow-wrap: anywhere; }
+.voice-bars {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex: none;
+  width: 23px;
+  height: 16px;
+  pointer-events: none;
+}
+.voice-bars i {
+  display: flex;
+  align-items: center;
+  width: 3px;
+  height: 16px;
+}
+.voice-bars i > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 1px;
+  background: linear-gradient(180deg, var(--voice-to, #9be6d5), var(--voice, #22D3EE));
+  transform-origin: center;
+  transform: scaleY(var(--voice-bar-0, 0.2));
+}
+.voice-bars i:nth-child(1) > span { transform: scaleY(var(--voice-bar-0, 0.2)); }
+.voice-bars i:nth-child(2) > span { transform: scaleY(var(--voice-bar-1, 0.2)); }
+.voice-bars i:nth-child(3) > span { transform: scaleY(var(--voice-bar-2, 0.2)); }
+.voice-bars i:nth-child(4) > span { transform: scaleY(var(--voice-bar-3, 0.2)); }
+.voice-bars i:nth-child(5) > span { transform: scaleY(var(--voice-bar-4, 0.2)); }
+.companion[data-voice='arming'] .voice-bars i > span,
+.voice-bars[data-voice='arming'] i > span {
+  transform: scaleY(0.28);
+  animation: voice-bar-wait 1.05s ease-in-out infinite;
+  animation-delay: calc(var(--i, 0) * -0.12s);
+}
+.companion[data-voice='transcribing'] .voice-bars i > span,
+.voice-bars[data-voice='transcribing'] i > span {
+  background: linear-gradient(180deg, #e4dcff, #A78BFA);
+  animation: voice-bar-work 1.35s ease-in-out infinite;
+  animation-delay: calc(var(--i, 0) * -0.16s);
+}
+@keyframes voice-bar-wait { 0%, 100% { transform: scaleY(0.22); } 50% { transform: scaleY(0.4); } }
+@keyframes voice-bar-work { 0%, 100% { transform: scaleY(0.28); } 50% { transform: scaleY(0.52); } }
 .voice-row b,.voice-path b {
   background: #9be6d518;
   color: #9be6d5;

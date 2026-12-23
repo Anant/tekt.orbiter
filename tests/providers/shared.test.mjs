@@ -2,7 +2,7 @@ import { MARKS as sharedMarks } from '../../browser-extension/providers/marks.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, agreedChatSweep, rowsOf, asker as makeAsker, coverImport, findProviders, hasOrgGap, held, importSummary, markIncomplete, markOrgGap, scanOrigins, scannersFor, upgradeImportPending, upgradeImportStamp } from '../../browser-extension/providers.js';
+import { IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, accountKey, agreedChatSweep, rowsOf, asker as makeAsker, coverImport, findProviders, hasOrgGap, held, importSummary, markIncomplete, markOrgGap, scanOrigins, scannersFor, upgradeImportPending, upgradeImportStamp } from '../../browser-extension/providers.js';
 import { scanner } from './_helpers.mjs';
 
 test('an HTTP status becomes advice, and every request is recorded', async () => {
@@ -165,6 +165,13 @@ test('an upgrade catch-up reuses a stored pairing token and does not ask to pair
   assert.equal(upgradeImportStamp({ running: false, error: 'Orbiter is not running.' }), false);
   assert.equal(upgradeImportStamp({ running: true, skipped: true }), false);
   assert.equal(upgradeImportStamp({ running: false, added: 1 }), false);
+});
+
+test('an account key is a provider id, never an email', () => {
+  assert.equal(accountKey('acct-a'), 'acct-a');
+  assert.equal(accountKey('user-abc-123'), 'user-abc-123');
+  assert.equal(accountKey('owner@example.com'), '');
+  assert.equal(accountKey(''), '');
 });
 
 test('a list is found wherever these services keep it', () => {

@@ -5,9 +5,10 @@ This is the prerelease a person can hand to someone else as one download. The ap
 supported assistant connects to. Claude Desktop is one of them. It is also the `orbiter` command
 on your PATH. That command is the same program.
 
-Orbiter never asks for an API key, never reads chat messages, and never drives a browser. It opens
-its own window, and it tells you how to load Orbiter Link. Renames it queues are applied later by
-Orbiter Link in the browser you already use. See [the rename queue](docs/rename-queue.md).
+A default install never asks for an API key, never reads chat messages, and never drives a browser.
+It opens its own window, and it tells you how to load Orbiter Link. Optional AI and Voice features
+can use a local model or your own key, stored in the OS keychain. Renames it queues are applied later
+by Orbiter Link in the browser you already use. See [the rename queue](docs/rename-queue.md).
 
 ## Start here
 
