@@ -1,6 +1,8 @@
 import { api, findOrbit, readApps, searchChats, stored } from './orbit.js';
 import { splitFindPrompt } from './prime.js';
 import { NEW_CHATS, providerMark } from './providers.js';
+import { highlightPattern, readSearchDraft, seedSearchInput, urlWithoutQuery, writeSearchDraft } from './search-query.js';
+import { linkSurfaceState, signedOutFromImport, signedOutProvider } from './background/link-state.js';
 
 const byId = id => document.getElementById(id);
 const input = byId('query');
@@ -8,6 +10,8 @@ const mirror = byId('mirror');
 const results = byId('results');
 const count = byId('count');
 const retry = byId('retry');
+const pair = byId('pair');
+const signIn = byId('sign-in');
 const report = byId('report');
 let matches = [];
 let selected = -1;
@@ -15,6 +19,7 @@ let currentQuery;
 let currentPrompt = '';
 let timer;
 let revision = 0;
+let surface = linkSurfaceState({});
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -25,6 +30,27 @@ function element(tag, text) {
 function highlight(node, text, pattern) {
   if (!pattern) return node.append(text);
   text.split(pattern).forEach((part, i) => node.append(i % 2 ? element('mark', part) : part));
+}
+
+function hideActions() {
+  retry.hidden = true;
+  if (pair) pair.hidden = true;
+  if (signIn) signIn.hidden = true;
+}
+
+function showSurface(state) {
+  surface = state;
+  hideActions();
+  if (state.kind === 'ready') return;
+  count.textContent = state.message;
+  if (state.action === 'retry') retry.hidden = false;
+  if (state.action === 'pair' && pair) pair.hidden = false;
+  if (state.action === 'sign-in' && signIn) {
+    signIn.hidden = false;
+    signIn.textContent = state.actionLabel;
+    signIn.dataset ??= {};
+    signIn.dataset.url = state.provider?.url ?? '';
+  }
 }
 
 async function paste(item, prompt) {
@@ -44,9 +70,7 @@ async function paste(item, prompt) {
 }
 
 function render() {
-  const terms = currentQuery.trim().split(/\s+/).filter(Boolean)
-    .map(term => term.replace(/[.*+?^$()|[\]\\]/g, '\\$&'));
-  const pattern = terms.length ? new RegExp('(' + terms.join('|') + ')', 'iu') : null;
+  const pattern = highlightPattern(currentQuery);
   results.replaceChildren(...matches.map((item, index) => {
     const row = element('article', '');
     row.className = 'ui-result-row ui-result-row--borderless';
@@ -83,14 +107,16 @@ function render() {
 async function search(version) {
   try {
     const port = await findOrbit();
-    if (!port) throw Error();
-    const { token } = await stored('token');
+    const { token, import: importState } = await stored(['token', 'import']);
     if (version !== revision) return;
-    if (!token) {
-      count.textContent = 'Pair this browser in the Orbiter Link popup to search.';
-      retry.hidden = false;
+    // Saved-chat search only needs Orbiter and a pairing token. A provider sign-in warning
+    // from the last import is a notice, not a reason to skip the local index.
+    const state = linkSurfaceState({ port, token });
+    if (state.kind !== 'ready') {
+      showSurface(state);
       return;
     }
+    hideActions();
     const found = await searchChats(port, token, { q: currentQuery, limit: 40 });
     if (version !== revision) return;
     matches = found.matches;
@@ -98,20 +124,35 @@ async function search(version) {
     count.textContent = matches.length ? 'Showing ' + matches.length +
       (matches.length === 1 ? ' result' : ' results') : 'No results found.';
     render();
+    const signedOut = signedOutProvider((await api.tabs?.query?.({ active: true, lastFocusedWindow: true }).catch(() => []))?.[0]?.url)
+      ?? signedOutFromImport(importState);
+    if (signedOut && signIn) {
+      signIn.hidden = false;
+      signIn.textContent = `Sign in to ${signedOut.name}`;
+      signIn.dataset ??= {};
+      signIn.dataset.url = signedOut.url ?? '';
+    }
   } catch (error) {
     if (version !== revision) return;
-    count.textContent = error?.message?.includes('Pair it again') ? error.message :
-      'Orbiter not running or unavailable. Open the desktop app and try again.';
-    retry.hidden = false;
+    const message = String(error?.message ?? '');
+    if (/pair/i.test(message)) {
+      showSurface(linkSurfaceState({ port: 1, token: null }));
+      return;
+    }
+    showSurface(linkSurfaceState({ port: null, token: null }));
   }
+}
+
+function stripQueryFromUrl() {
+  const next = urlWithoutQuery(location.href);
+  if (next.href !== new URL(location.href).href) history.replaceState(null, '', next);
 }
 
 function update(immediate = false) {
   const raw = input.value;
+  writeSearchDraft(globalThis.sessionStorage, raw);
   const { query, prompt } = splitFindPrompt(raw);
-  const url = new URL(location.href);
-  url.searchParams.set('q', raw);
-  history.replaceState(null, '', url);
+  stripQueryFromUrl();
   const at = raw.indexOf('>');
   mirror.replaceChildren(at < 0 ? raw : raw.slice(0, at));
   if (at >= 0) mirror.append(element('span', raw.slice(at)));
@@ -131,7 +172,7 @@ function update(immediate = false) {
   selected = -1;
   matches = [];
   results.replaceChildren();
-  retry.hidden = true;
+  hideActions();
   count.textContent = 'Searching…';
   clearTimeout(timer);
   const version = ++revision;
@@ -142,6 +183,18 @@ function update(immediate = false) {
 input.addEventListener('scroll', () => { mirror.scrollTop = input.scrollTop; });
 input.addEventListener('input', () => update());
 retry.addEventListener('click', () => update(true));
+pair?.addEventListener('click', async () => {
+  try {
+    await api.action.openPopup();
+  } catch {
+    count.textContent = 'Open the Orbiter Link popup and pair this browser.';
+    pair.hidden = false;
+  }
+});
+signIn?.addEventListener('click', () => {
+  const url = signIn.dataset?.url;
+  if (typeof url === 'string' && url.startsWith('https://')) void api.tabs.create({ url });
+});
 input.addEventListener('keydown', event => {
   if (event.isComposing || event.shiftKey) return;
   if (event.key === 'Escape') {
@@ -164,5 +217,19 @@ input.addEventListener('keydown', event => {
   }
 });
 
-input.value = new URLSearchParams(location.search).get('q') || '';
-update(true);
+async function boot() {
+  const saved = await stored(['pendingSearch']);
+  const pending = typeof saved.pendingSearch === 'string' ? saved.pendingSearch : '';
+  const fromUrl = new URLSearchParams(location.search).get('q') || '';
+  input.value = seedSearchInput({
+    pending,
+    draft: readSearchDraft(globalThis.sessionStorage),
+    fromUrl,
+  });
+  if (pending) await api.storage.local.remove('pendingSearch');
+  writeSearchDraft(globalThis.sessionStorage, input.value);
+  stripQueryFromUrl();
+  update(true);
+}
+
+void boot();
