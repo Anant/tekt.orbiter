@@ -89,6 +89,11 @@ test('cargo-deny is configured and CI runs it', () => {
   assert.match(ci, /needs\.build-macos\.result == 'abandoned'/);
   assert.match(ci, /needs\.build\.result \}\}" != "success"/);
   assert.match(ci, /runner_name/);
+  assert.match(ci, /github\.event_name == 'pull_request' && github\.base_ref == 'main'/);
+  assert.match(ci, /github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'/);
+  assert.match(ci, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(ci, /macOS Apple Silicon is skipped off main/);
+  assert.match(ci, /needs\.build-macos\.result \}\}" != "skipped"/);
   assert.doesNotMatch(ci, /target: x86_64-apple-darwin/);
   const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   const devRelease = readFileSync(new URL('../.github/workflows/dev-release.yml', import.meta.url), 'utf8');
