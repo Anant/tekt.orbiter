@@ -44,7 +44,9 @@ principle 6 rules out: it says what failed and leaves them nowhere useful.
 - **Matching the claim by chat link.** Two tabs can be on one chat, and every page load on a
   provider would have to ask the desktop. Only a marked link does.
 - **Saving the prompt.** It is not in the workspace or the database. No route lists what is waiting.
-- **Typing after a redirect.** A sign-in page or another chat gets nothing. The project prefix
+- **Typing after a redirect, or after a switch of chat.** A sign-in page or another chat gets
+  nothing. The address is read again right before the write, in the page: these sites change chats
+  without a reload, and a check made before the wait for the composer is out of date by the end. The project prefix
   ChatGPT adds, and Gemini's account prefix, are still the same chat.
 - **Choosing the paired browser over the one in Settings.** The person's choice opens. If it is not
   the paired one, the notice says the prompt was not picked up.

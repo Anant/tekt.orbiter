@@ -16,7 +16,7 @@ globalThis.chrome = {
   } },
   tabs: { onUpdated: { addListener: listener => { listeners.push(listener); } } },
 };
-const { placeInTab } = await import('../browser-extension/background/prime.js');
+const { placeInTab, placePrime } = await import('../browser-extension/background/prime.js');
 const { desktop, handoffListener, registerHandoff } = await import('../browser-extension/background/handoff.js');
 
 const ID = `ph-${'0af3'.repeat(8)}`;
@@ -39,17 +39,22 @@ function desktopWindow(over = {}) {
   return { log, run };
 }
 
-/** A browser whose page has one empty composer. The real primeComposer runs against it. */
-function browserOn(url, { draft = '', scripting = true } = {}) {
-  const page = { text: draft, scripts: 0, commands: [] };
+/**
+ * A browser whose page has one empty composer. The real primeComposer runs against it.
+ * `during` runs while it waits for that composer, which is only there afterwards.
+ */
+function browserOn(url, { draft = '', scripting = true, during = null } = {}) {
+  const page = { text: draft, scripts: 0, commands: [], url, ready: !during };
   const node = { isContentEditable: true, get textContent() { return page.text; }, focus() {}, dispatchEvent() { throw new Error('sent an event'); } };
   const doc = {
-    querySelectorAll: selector => (selector === COMPOSERS.claude ? [node] : []),
+    get location() { return { href: page.url }; },
+    querySelectorAll: selector => (page.ready && Object.values(COMPOSERS).includes(selector) ? [node] : []),
     execCommand(command, _ui, value) { page.commands.push(command); page.text += value; return true; },
   };
   const api = {
     tabs: {
-      get: async id => ({ id, status: 'complete', url }),
+      get: async id => ({ id, status: 'complete', url: page.url }),
+      query: async () => [{ id: 7, url: page.url }],
       create: async () => { throw new Error('opened a second tab'); },
       update: async () => { throw new Error('moved the tab'); },
     },
@@ -60,7 +65,8 @@ function browserOn(url, { draft = '', scripting = true } = {}) {
         assert.equal(target.tabId, 7);
         assert.equal(func, primeComposer);
         page.scripts += 1;
-        return [{ result: await func(doc, { ...args[0], waitMs: 0 }) }];
+        const sleep = async () => { during?.(page); page.ready = true; };
+        return [{ result: await func(doc, { ...args[0], sleep }) }];
       },
     };
   }
@@ -187,6 +193,52 @@ test('a provider may move the front of the path without losing the chat', () => 
   assert.equal(landedOn('https://gemini.google.com/u/1/app/abc', 'https://gemini.google.com/app/abc'), true);
   assert.equal(landedOn('https://chatgpt.com/', 'https://chatgpt.com/c/abc'), false);
   assert.equal(landedOn(undefined, CHAT), false);
+});
+
+test('switching chats while the composer loads types nothing into the other chat', async () => {
+  const request = { provider: 'claude', url: CHAT, prompt, insertEnabled: true, settingsKnown: true };
+  // Desktop Find, then a prompt from Orbiter Link into a tab that is already open.
+  for (const place of [api => placeInTab(api, 7, request), api => placePrime(api, request)]) {
+    const switched = browserOn(MARKED, { during: page => { page.url = 'https://claude.ai/chat/other'; } });
+    const result = await place(switched.api);
+    assert.equal(switched.page.scripts, 1);
+    assert.equal(switched.page.text, '');
+    assert.deepEqual(switched.page.commands, []);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'moved');
+    assert.equal(result.submitted, false);
+    assert.match(result.report, /different page.*Nothing was sent/);
+
+    // The site drops the id from the address bar while it loads. That is still the chat.
+    const stayed = browserOn(MARKED, { during: page => { page.url = CHAT; } });
+    assert.equal((await place(stayed.api)).ok, true);
+    assert.equal(stayed.page.text, prompt);
+  }
+});
+
+test('the check inside the page agrees with the one outside it', async () => {
+  const grok = 'https://grok.com/project/p1?chat=a';
+  for (const [at, wanted, same] of [
+    [MARKED, CHAT, true],
+    ['https://claude.ai/chat/other', CHAT, false],
+    ['https://claude.ai/new', CHAT, false],
+    ['https://chatgpt.com/g/g-p-1/c/abc', 'https://chatgpt.com/c/abc', true],
+    ['https://chatgpt.com/c/abc', 'https://chatgpt.com/', false],
+    ['https://gemini.google.com/u/1/app/abc', 'https://gemini.google.com/app/abc', true],
+    [`${grok}&rid=2`, grok, true],
+    ['https://grok.com/project/p1?chat=b', grok, false],
+    ['https://grok.com/project/p1', grok, false],
+    ['https://accounts.example/chat/abc', CHAT, false],
+    [undefined, CHAT, false],
+  ]) {
+    let typed = false;
+    const node = { isContentEditable: true, textContent: '' };
+    const doc = { location: { href: at }, querySelectorAll: () => [node], execCommand() { typed = true; return true; } };
+    const result = await primeComposer(doc, { selector: COMPOSERS.claude, text: prompt, url: wanted });
+    assert.equal(landedOn(at, wanted), same, `${at} for ${wanted}`);
+    assert.equal(typed, same, `${at} for ${wanted}`);
+    assert.equal(result.code, same ? 'typed' : 'moved');
+  }
 });
 
 test('the id does not follow a chat saved from that tab', () => {

@@ -40,11 +40,11 @@ async function existingTab(browser, url) {
   return open.find(tab => typeof tab.id === 'number' && !tab.discarded && sameConversation(tab.url, url)) ?? null;
 }
 
-async function typeInTab(browser, tabId, selector, text) {
+async function typeInTab(browser, tabId, { selector, url }, text) {
   // primeComposer is the function Chrome runs. Isolated-world pages reject dynamic code.
   const [injected] = await browser.scripting.executeScript({
     target: { tabId },
-    args: [{ selector, text, waitMs: 8000 }],
+    args: [{ selector, text, url, waitMs: 8000 }],
     func: primeComposer,
   });
   return injected?.result ?? {
@@ -107,7 +107,7 @@ export async function placePrime(browser, request = {}) {
   }
   let typed;
   try {
-    typed = await typeInTab(browser, tab.id, decision.selector, String(request.prompt ?? '').trim());
+    typed = await typeInTab(browser, tab.id, decision, String(request.prompt ?? '').trim());
   } catch {
     return {
       ...decision,
@@ -142,7 +142,7 @@ export async function placeInTab(browser, tabId, { provider, url, prompt } = {})
     return quiet('The browser went to a different page than that chat, so nothing was typed. Sign in if it asks, then paste the prompt. Nothing was sent.');
   }
   try {
-    const typed = await typeInTab(browser, tabId, decision.selector, String(prompt).trim());
+    const typed = await typeInTab(browser, tabId, decision, String(prompt).trim());
     return { ok: typed.ok === true, code: typed.code || 'failed', submitted: false, report: typed.report || FAILED };
   } catch {
     return quiet('Orbiter Link could not type into that page. Nothing was sent.');

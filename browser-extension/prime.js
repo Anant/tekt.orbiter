@@ -85,14 +85,16 @@ export function withoutHandoff(raw) {
 /**
  * Whether a tab is on the chat it was opened for. Providers move the front of the path:
  * chatgpt.com/c/<id> becomes /g/<project>/c/<id>, and Gemini adds /u/1. The last part is the
- * chat, and a sign-in page or another chat does not share it.
+ * chat, and a sign-in page or another chat does not share it. A Grok chat inside a project is
+ * /project/<id>?chat=<id>, so that part has to match as well.
  */
 export function landedOn(at, wanted) {
   try {
     const a = new URL(at);
     const b = new URL(wanted);
     const last = url => url.pathname.replace(/\/$/, '').split('/').pop();
-    return a.origin === b.origin && last(a) === last(b);
+    const chat = b.searchParams.get('chat');
+    return a.origin === b.origin && last(a) === last(b) && (!chat || a.searchParams.get('chat') === chat);
   } catch {
     return false;
   }
@@ -196,8 +198,11 @@ export function decidePrime({ provider, url, prompt, insertEnabled = false, surf
  * The extension passes this function itself to `scripting.executeScript`. Chrome's isolated
  * world forbids `eval` and `new Function`, so the call cannot compile a source string there.
  * A first argument with no `querySelectorAll` is the payload, and the page's document is used.
- * @param {Document | { selector?: string, text?: string, waitMs?: number, now?: () => number, sleep?: (ms: number) => Promise<void> }} doc
- * @param {{ selector?: string, text?: string, waitMs?: number, now?: () => number, sleep?: (ms: number) => Promise<void> }} [options]
+ *
+ * `url` is the chat the text is for. These sites switch chats without a reload, so this can still
+ * be waiting when the person has moved on, and the next composer to appear is another chat's.
+ * @param {Document | { selector?: string, text?: string, url?: string, waitMs?: number, now?: () => number, sleep?: (ms: number) => Promise<void> }} doc
+ * @param {{ selector?: string, text?: string, url?: string, waitMs?: number, now?: () => number, sleep?: (ms: number) => Promise<void> }} [options]
  */
 export async function primeComposer(doc, options = {}) {
   if (!doc || typeof doc.querySelectorAll !== 'function') {
@@ -223,6 +228,16 @@ export async function primeComposer(doc, options = {}) {
   while (!nodes.length && now() - started < waitMs) {
     await sleep(200);
     nodes = [...doc.querySelectorAll(selector)];
+  }
+  // Nothing from here to the write waits, so the page cannot change chats in between.
+  if (options.url && !onChat(doc.location?.href, options.url)) {
+    return {
+      ok: false,
+      code: 'moved',
+      submitted: false,
+      wrote: false,
+      report: 'The tab moved to a different page than that chat, so nothing was typed. Open the chat again, then paste the prompt. Nothing was sent.',
+    };
   }
   if (!nodes.length) return missing;
   if (nodes.length > 1) {
@@ -266,6 +281,19 @@ export async function primeComposer(doc, options = {}) {
     wrote: true,
     report: 'The prompt is in the composer. Nothing was sent.',
   };
+
+  // `landedOn`, again: the injected function cannot reach anything outside itself.
+  function onChat(at, wanted) {
+    try {
+      const a = new URL(at);
+      const b = new URL(wanted);
+      const last = url => url.pathname.replace(/\/$/, '').split('/').pop();
+      const chat = b.searchParams.get('chat');
+      return a.origin === b.origin && last(a) === last(b) && (!chat || a.searchParams.get('chat') === chat);
+    } catch {
+      return false;
+    }
+  }
 
   function readText(target) {
     const raw = target && target.isContentEditable
