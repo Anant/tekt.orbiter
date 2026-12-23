@@ -26,6 +26,9 @@ const EVERY_HIT: usize = i64::MAX as usize;
 
 pub const NO_SAVED_CHATS: &str = "No saved chats yet. Import some?";
 pub const SCREEN_CONTROL_OFF: &str = "Screen control is off. Open Drive to use it.";
+/// For speech no verb claims, such as "calculate 5x5 in calculator". Never silent: a tick with
+/// nothing behind it reads as done.
+pub const NOT_A_COMMAND: &str = "Orbiter can't do that. Say find, open, ask or new chat.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -132,11 +135,18 @@ pub enum Command {
         query: String,
         provider: Option<String>,
         scope: Scope,
+        /// The kind was said as "in projects", so a miss stays a miss. A bare "Apollo project" may
+        /// be a title, so that one is also tried as words in any kind.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        strict: bool,
     },
     Open {
         target: String,
         provider: Option<String>,
         scope: Scope,
+        /// As in `Find`.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        strict: bool,
     },
     /// Who and what are split when it runs, because only the index knows the bots' names.
     Ask {
@@ -253,6 +263,9 @@ const PROVIDERS: &[(&str, &str)] = &[
 ];
 /// The longest alias above, in words.
 const PROVIDER_WORDS: usize = 4;
+
+/// Longest first, so "show me GTM" does not look for "me GTM".
+const FIND_VERBS: &[&str] = &["look for", "look up", "show me", "show", "find", "search"];
 
 const BROWSERS: &[&str] = &["chrome", "safari", "firefox", "edge", "browser"];
 
@@ -391,6 +404,29 @@ fn take_provider_suffix(words: &mut Vec<String>) -> Option<&'static str> {
     })
 }
 
+/// The kind named by the last words after "in", which are then removed: "in chats", "in my saved
+/// projects". A provider may sit in front of the kind, as in "in Claude chats". Without "in" a
+/// plural is left alone, because "Side projects" is a title.
+fn take_scope_suffix(words: &mut Vec<String>) -> Option<(Scope, Option<&'static str>)> {
+    let kind = words.len().checked_sub(1)?;
+    let scope = Scope::spoken(&words[kind])?;
+    (0..=PROVIDER_WORDS).rev().find_map(|n| {
+        let mut at = kind.checked_sub(n)?;
+        let provider = match n {
+            0 => None,
+            _ => Some(canonical_provider(&words[at..kind].join(" "))?),
+        };
+        while at > 0 && ["my", "the", "saved"].contains(&bare(&words[at - 1]).as_str()) {
+            at -= 1;
+        }
+        if at == 0 || bare(&words[at - 1]) != "in" {
+            return None;
+        }
+        words.truncate(at - 1);
+        Some((scope, provider))
+    })
+}
+
 /// The provider named by the first words, and how many it took.
 fn provider_prefix(words: &[String]) -> Option<(&'static str, usize)> {
     (1..=PROVIDER_WORDS.min(words.len()))
@@ -403,17 +439,39 @@ fn to_words(text: &str) -> Vec<String> {
 }
 
 /// What `find` and `open` act on: a name, and optionally a kind and a provider.
-fn subject(text: &str) -> (String, Option<String>, Scope) {
+struct Subject {
+    name: String,
+    provider: Option<String>,
+    scope: Scope,
+    /// The kind followed "in", so it cannot be part of the name.
+    strict: bool,
+}
+
+fn subject(text: &str) -> Subject {
     let mut words = to_words(tidy(text));
     let mut provider = take_provider_suffix(&mut words);
+    let mut scope = Scope::All;
+    if let Some((kind, named)) = take_scope_suffix(&mut words) {
+        scope = kind;
+        // "in Claude in my chats" names the provider first.
+        provider = provider
+            .or(named)
+            .or_else(|| take_provider_suffix(&mut words));
+    }
+    // After "in chats", only another "chat" is redundant. "project Apollo in chats" is a name.
+    let suffix = scope;
+    let agrees = |kind: &Scope| suffix == Scope::All || suffix == *kind;
     for determiners in [["my", "the"].as_slice(), &["saved"]] {
         if words.len() > 1 && determiners.contains(&bare(&words[0]).as_str()) {
             words.remove(0);
         }
     }
     join_dot(&mut words);
-    let mut scope = Scope::All;
-    if let Some(leading) = words.first().and_then(|word| Scope::spoken(word)) {
+    if let Some(leading) = words
+        .first()
+        .and_then(|word| Scope::spoken(word))
+        .filter(agrees)
+    {
         scope = leading;
         words.remove(0);
         if words.len() > 1 && ["on", "for", "about"].contains(&bare(&words[0]).as_str()) {
@@ -423,7 +481,10 @@ fn subject(text: &str) -> (String, Option<String>, Scope) {
     } else if words.len() > 1 {
         // Singular only: "Side projects" is a title, "Apollo project" names a project.
         let last = bare(&words[words.len() - 1]);
-        if let Some(trailing) = Scope::spoken(&last).filter(|scope| scope.word() == last) {
+        if let Some(trailing) = Scope::spoken(&last)
+            .filter(|scope| scope.word() == last)
+            .filter(agrees)
+        {
             scope = trailing;
             words.pop();
         }
@@ -440,7 +501,12 @@ fn subject(text: &str) -> (String, Option<String>, Scope) {
         }
     }
     let name = words.join(" ");
-    (tidy(&name).to_string(), provider.map(str::to_string), scope)
+    Subject {
+        name: tidy(&name).to_string(),
+        provider: provider.map(str::to_string),
+        scope,
+        strict: suffix != Scope::All,
+    }
 }
 
 /// Drops what only separates a prompt from the words before it. Punctuation that belongs to the
@@ -547,8 +613,9 @@ fn has_second_step(text: &str) -> bool {
     text.match_indices(' ').any(|(at, _)| {
         strip_word(&text[at + 1..], "then").is_some_and(|step| {
             is_screen_command(step)
-                || ["open", "find", "search", "drive", "do it in"]
+                || FIND_VERBS
                     .iter()
+                    .chain(&["open", "drive", "do it in"])
                     .any(|verb| strip_phrase(step, verb).is_some())
         })
     })
@@ -605,7 +672,12 @@ pub fn parse(utterance: &str) -> Command {
         if opens_browser(rest) {
             return Command::Drive;
         }
-        let (target, provider, scope) = subject(rest);
+        let Subject {
+            name: target,
+            provider,
+            scope,
+            strict,
+        } = subject(rest);
         return if target.is_empty() && provider.is_none() {
             Command::Empty { verb: "open" }
         } else {
@@ -613,12 +685,18 @@ pub fn parse(utterance: &str) -> Command {
                 target,
                 provider,
                 scope,
+                strict,
             }
         };
     }
-    for verb in ["find", "search"] {
-        if let Some(rest) = strip_word(text, verb) {
-            let (query, provider, scope) = subject(strip_word(rest, "for").unwrap_or(rest));
+    for &verb in FIND_VERBS {
+        if let Some(rest) = strip_phrase(text, verb) {
+            let Subject {
+                name: query,
+                provider,
+                scope,
+                strict,
+            } = subject(strip_word(rest, "for").unwrap_or(rest));
             return if query.is_empty() && provider.is_none() {
                 Command::Empty { verb }
             } else {
@@ -626,6 +704,7 @@ pub fn parse(utterance: &str) -> Command {
                     query,
                     provider,
                     scope,
+                    strict,
                 }
             };
         }
@@ -642,6 +721,7 @@ pub fn parse(utterance: &str) -> Command {
         query: tidy(&words.join(" ")).to_string(),
         provider,
         scope: Scope::All,
+        strict: false,
     }
 }
 
@@ -761,13 +841,14 @@ fn open_hit(hit: Hit, prompt: &str) -> Outcome {
 }
 
 /// The searches to try, in order. "dot matrix" may be a title rather than ".matrix", and
-/// "project" may be a word in the title rather than its kind.
-fn spellings(query: &str, scope: Scope) -> Vec<(String, Scope)> {
+/// "project" may be a word in the title rather than its kind. A strict kind never leaves its scope:
+/// "open Apollo in projects" must not open a chat called "Apollo project".
+fn spellings(query: &str, scope: Scope, strict: bool) -> Vec<(String, Scope)> {
     let mut tries = vec![(query.to_string(), scope)];
     if let Some(rest) = query.strip_prefix('.') {
         tries.push((format!("dot {rest}"), scope));
     }
-    if scope != Scope::All && !query.is_empty() {
+    if scope != Scope::All && !strict && !query.is_empty() {
         tries.push((format!("{query} {}", scope.word()), Scope::All));
     }
     tries
@@ -799,9 +880,10 @@ fn gather(
     query: &str,
     provider: Option<&str>,
     scope: Scope,
+    strict: bool,
     limit: usize,
 ) -> Result<Found, String> {
-    for (query, scope) in spellings(query, scope) {
+    for (query, scope) in spellings(query, scope, strict) {
         let hits = search(index, &query, provider, scope, limit)?;
         if !hits.is_empty() {
             return Ok(Found { query, scope, hits });
@@ -839,8 +921,9 @@ fn run_find(
     query: &str,
     provider: Option<&str>,
     scope: Scope,
+    strict: bool,
 ) -> Result<Outcome, String> {
-    let found = gather(index, query, provider, scope, HIT_LIMIT)?;
+    let found = gather(index, query, provider, scope, strict, HIT_LIMIT)?;
     if found.hits.is_empty() {
         return nothing(index, query, provider, scope, "");
     }
@@ -884,6 +967,7 @@ fn run_open(
     target: &str,
     provider: Option<&str>,
     scope: Scope,
+    strict: bool,
     prompt: &str,
 ) -> Result<Outcome, String> {
     if looks_like_url(target) {
@@ -892,7 +976,7 @@ fn run_open(
             None => nothing(index, target, None, scope, prompt)?,
         });
     }
-    let mut found = gather(index, target, provider, scope, EVERY_HIT)?;
+    let mut found = gather(index, target, provider, scope, strict, EVERY_HIT)?;
     let mut by_name = false;
     // "open Claude" names a service, not a chat, so a lone chat there is not what was asked for.
     if !target.is_empty() {
@@ -968,10 +1052,15 @@ fn run_ask(memory: Option<&dyn MemoryIndex>, request: &str) -> Result<Outcome, S
             words[at - 1].ends_with([',', ':']) || ASK_SPLITS.contains(&bare(&words[*at]).as_str())
         })
         .unwrap_or(words.len());
-    let (target, provider, scope) = subject(&words[..split].join(" "));
+    let Subject {
+        name: target,
+        provider,
+        scope,
+        strict,
+    } = subject(&words[..split].join(" "));
     let prompt = prompt_text(&words[split..]);
     match memory {
-        Some(index) => run_open(index, &target, provider.as_deref(), scope, &prompt),
+        Some(index) => run_open(index, &target, provider.as_deref(), scope, strict, &prompt),
         None => Ok(no_saved_chats(&target, &prompt)),
     }
 }
@@ -985,16 +1074,18 @@ pub fn execute(command: Command, utterance: &str, host: &Host) -> Outcome {
             query,
             provider,
             scope,
+            strict,
         } => match memory {
-            Some(index) => run_find(index, &query, provider.as_deref(), scope),
+            Some(index) => run_find(index, &query, provider.as_deref(), scope, strict),
             None => Ok(no_saved_chats(&query, "")),
         },
         Command::Open {
             target,
             provider,
             scope,
+            strict,
         } => match memory {
-            Some(index) => run_open(index, &target, provider.as_deref(), scope, ""),
+            Some(index) => run_open(index, &target, provider.as_deref(), scope, strict, ""),
             None => Ok(no_saved_chats(&target, "")),
         },
         Command::Ask { request } => run_ask(memory, &request),
@@ -1205,6 +1296,173 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_after_in_is_a_scope_and_not_part_of_the_name() {
+        let find = |query: &str, scope, provider: Option<&str>| Command::Find {
+            query: query.into(),
+            provider: provider.map(str::to_string),
+            scope,
+            // Every row with a kind says it after "in".
+            strict: scope != Scope::All,
+        };
+        for (said, query, scope, provider) in [
+            ("orbiter, look for gtd in chats", "gtd", Scope::Chat, None),
+            (
+                "orbiter, look for gtd in projects",
+                "gtd",
+                Scope::Project,
+                None,
+            ),
+            ("find gtd in my projects", "gtd", Scope::Project, None),
+            ("search gtd in bots", "gtd", Scope::Bot, None),
+            ("find gtd in my saved chat.", "gtd", Scope::Chat, None),
+            (
+                "look for gtd in chats in claude",
+                "gtd",
+                Scope::Chat,
+                Some("claude"),
+            ),
+            (
+                "look for gtd in claude chats",
+                "gtd",
+                Scope::Chat,
+                Some("claude"),
+            ),
+            (
+                "find gtd in claude in my chats",
+                "gtd",
+                Scope::Chat,
+                Some("claude"),
+            ),
+            (
+                "find lens in my chat gpt projects",
+                "lens",
+                Scope::Project,
+                Some("chatgpt"),
+            ),
+            // The alias "chat gpt" and the kind "chat" share a word.
+            ("find lens in chat gpt", "lens", Scope::All, Some("chatgpt")),
+            ("find chats about gtd in chats", "gtd", Scope::Chat, None),
+            (
+                "find project Apollo in chats",
+                "project Apollo",
+                Scope::Chat,
+                None,
+            ),
+            // No "in": the plural belongs to the title.
+            ("find Side projects", "Side projects", Scope::All, None),
+            (
+                "find Side projects in claude",
+                "Side projects",
+                Scope::All,
+                Some("claude"),
+            ),
+            (
+                "find work in progress",
+                "work in progress",
+                Scope::All,
+                None,
+            ),
+        ] {
+            assert_eq!(parse(said), find(query, scope, provider), "{said}");
+        }
+        assert_eq!(
+            parse("open gtd in claude chats"),
+            Command::Open {
+                target: "gtd".into(),
+                provider: Some("claude".into()),
+                scope: Scope::Chat,
+                strict: true,
+            }
+        );
+        assert_eq!(parse("find in chats"), Command::Empty { verb: "find" });
+    }
+
+    #[test]
+    fn every_way_to_say_find_is_find() {
+        for verb in ["find", "search", "look for", "look up", "show me", "show"] {
+            for prefix in ["", "Orbiter, "] {
+                let said = format!("{prefix}{verb} GTM");
+                assert_eq!(
+                    parse(&said),
+                    Command::Find {
+                        query: "GTM".into(),
+                        provider: None,
+                        scope: Scope::All,
+                        strict: false,
+                    },
+                    "{said}"
+                );
+            }
+            assert_eq!(parse(verb), Command::Empty { verb });
+        }
+        assert_eq!(parse("showcase ideas"), Command::Unresolved);
+        assert_eq!(parse("look at this"), Command::Unresolved);
+        assert_eq!(parse("find GTM then look up pricing"), Command::Screen);
+    }
+
+    /// "in projects" is a filter. "Apollo project" may be the title of a chat.
+    #[test]
+    fn only_a_bare_kind_is_retried_outside_its_scope() {
+        let index = FakeIndex::new(vec![item(
+            "chat",
+            "x",
+            "Apollo Project",
+            "claude",
+            "https://claude.ai/chat/x",
+        )]);
+        for said in [
+            "Open Apollo in projects",
+            "Orbiter, look for Apollo in projects",
+            "find Apollo in my saved projects",
+            "find project Apollo in projects",
+            "open Apollo in claude projects",
+            "ask Apollo in projects to plan the launch",
+        ] {
+            match resolve(said, &host(&index)) {
+                Outcome::ZeroHits { query, scope, .. } => {
+                    assert_eq!(
+                        (query.as_str(), scope),
+                        ("Apollo", Scope::Project),
+                        "{said}"
+                    );
+                }
+                other => panic!("{said}: {other:?}"),
+            }
+        }
+        for said in ["Open Apollo project", "open project Apollo"] {
+            match resolve(said, &host(&index)) {
+                Outcome::Open { hit } => assert_eq!(hit.id, "x", "{said}"),
+                other => panic!("{said}: {other:?}"),
+            }
+        }
+        match resolve("find Apollo project", &host(&index)) {
+            Outcome::Search { hits, scope, .. } => {
+                assert_eq!((hits[0].id.as_str(), scope), ("x", Scope::All));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A strict kind limits the search to that kind. It does not hide what is there.
+    #[test]
+    fn a_strict_kind_still_finds_its_own() {
+        let index = FakeIndex::new(vec![
+            item("chat", "c", "Apollo", "claude", "https://claude.ai/chat/c"),
+            item(
+                "project",
+                "p",
+                "Apollo Project",
+                "claude",
+                "https://claude.ai/project/p",
+            ),
+        ]);
+        match resolve("Open Apollo in projects", &host(&index)) {
+            Outcome::Open { hit } => assert_eq!(hit.id, "p"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn the_grammar_names_no_index_and_no_model() {
         let src = include_str!("intent.rs");
         let production = src.split("#[cfg(test)]").next().unwrap();
@@ -1276,7 +1534,7 @@ mod tests {
         ));
         assert!(matches!(resolve("find", &none), Outcome::EmptyQuery { .. }));
         assert!(matches!(
-            resolve("show me the robot", &none),
+            resolve("bring up the robot", &none),
             Outcome::Unresolved { .. }
         ));
     }
@@ -1626,9 +1884,9 @@ mod tests {
         let index = sample();
         let host = host(&index);
         assert_eq!(
-            resolve("please show me the robot.", &host),
+            resolve("please bring up the robot.", &host),
             Outcome::Unresolved {
-                utterance: "please show me the robot".into()
+                utterance: "please bring up the robot".into()
             }
         );
         assert_eq!(

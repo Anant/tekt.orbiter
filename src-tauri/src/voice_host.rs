@@ -574,6 +574,8 @@ fn error_line(error: &VoiceError) -> String {
         VoiceError::Audio(why) => format!("microphone: {why:?}"),
         VoiceError::Busy => BUSY_REFUSAL.into(),
         VoiceError::Spawn(why) => format!("capture worker: {why}"),
+        VoiceError::Insert(why) => format!("Dictation could not type that here: {why:?}."),
+        VoiceError::Focus(why) => format!("Dictation could not type that here: {why:?}."),
         other => format!("{other:?}"),
     }
 }
@@ -897,7 +899,7 @@ fn dispatch_transcript(
     let command = intent::parse(text);
     if command == Command::Unresolved {
         if models.intent.is_none() {
-            return Ok(());
+            return Err(intent::NOT_A_COMMAND.into());
         }
         return classify_unresolved(app, session, text, controller, models.intent);
     }
@@ -1040,7 +1042,8 @@ fn publish_outcome(app: &AppHandle, outcome: intent::Outcome) -> Result<(), Stri
         | Outcome::NoSavedChats { message, .. }
         | Outcome::ScreenControlOff { message }
         | Outcome::IndexError { message } => Err(message),
-        Outcome::Search { .. } | Outcome::ZeroHits { .. } | Outcome::Unresolved { .. } => Ok(()),
+        Outcome::Unresolved { .. } => Err(intent::NOT_A_COMMAND.into()),
+        Outcome::Search { .. } | Outcome::ZeroHits { .. } => Ok(()),
     }
 }
 
@@ -1089,7 +1092,7 @@ fn publish_routed(app: &AppHandle, routed: crate::voice::route::Routed) -> Resul
         | Routed::IndexError { message }
         | Routed::ModelUnavailable { message }
         | Routed::RecipientNotConfirmed { message, .. } => Err(message),
-        Routed::Unresolved { .. } => Ok(()),
+        Routed::Unresolved { .. } => Err(intent::NOT_A_COMMAND.into()),
         Routed::Cancelled => Err(STOPPED_DELIVERY.into()),
     }
 }
@@ -1234,6 +1237,22 @@ mod tests {
         );
         // Ordinary words are searched live, so the list is not cut at `HIT_LIMIT`.
         assert_eq!(find_event("find market")["ids"], serde_json::json!([]));
+    }
+
+    /// Find selects the tab this names, so every kind has to be sent, "all" included.
+    #[test]
+    fn find_is_told_which_tab_to_select() {
+        for (said, query, scope) in [
+            ("look for market in bots", "market", "bot"),
+            ("look for apollo in chats", "apollo", "chat"),
+            ("look for latency in projects", "latency", "project"),
+            ("look for gtd in projects", "gtd", "project"),
+            ("look for apollo", "apollo", "all"),
+        ] {
+            let event = find_event(said);
+            assert_eq!(event["query"], query, "{said}");
+            assert_eq!(event["scope"], scope, "{said}");
+        }
     }
 
     #[test]

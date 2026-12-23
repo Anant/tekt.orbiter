@@ -53,6 +53,8 @@ test('a spoken prompt keeps a leading minus sign', () => {
 test('App hands every part of a spoken search over apart', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.ok(app.includes("payload.scope||'all',payload.prompt,payload.ids)"), 'voice-find drops the scope, the prompt or the ids');
+  const show = app.slice(app.indexOf('const showFound='), app.indexOf('const drawer=useVoiceDrawer'));
+  assert.ok(show.includes('setScope(target)'), 'a spoken search leaves the previous scope tab selected');
   assert.ok(app.includes('findRequest(query,spoken)') && app.includes('chosenRows(data.items,spoken,filter,scope)'));
   assert.ok(!app.includes('> ${prompt}'), 'a title and a prompt are joined with ">" again');
 });

@@ -4,6 +4,7 @@
 
 export const NO_SAVED_CHATS = 'No saved chats yet. Import some?';
 export const SCREEN_CONTROL_OFF = 'Screen control is off. Open Drive to use it.';
+export const NOT_A_COMMAND = "Orbiter can't do that. Say find, open, ask or new chat.";
 
 const PROVIDERS = {
   claude: 'claude', claud: 'claude', 'claude code': 'claude-code',
@@ -14,6 +15,7 @@ const PROVIDERS = {
   codex: 'codex',
 };
 const PROVIDER_WORDS = 4;
+const FIND_VERBS = ['look for', 'look up', 'show me', 'show', 'find', 'search'];
 const BROWSERS = ['chrome', 'safari', 'firefox', 'edge', 'browser'];
 const SCREEN_VERBS = ['switch to', 'launch', 'export', 'send', 'click', 'delete', 'pay', 'type', 'download',
   'upload', 'scroll', 'press', 'paste', 'copy', 'save', 'print'];
@@ -75,6 +77,23 @@ function takeProviderSuffix(words) {
   return null;
 }
 
+/** "in chats", "in my saved projects" or "in Claude chats". A plural without "in" is a title. */
+function takeScopeSuffix(words) {
+  const kind = words.length - 1;
+  const scope = scopeOf(bare(words[kind]));
+  if (!scope) return null;
+  for (let n = Math.min(PROVIDER_WORDS, kind); n >= 0; n--) {
+    let at = kind - n;
+    const provider = n ? providerId(words.slice(at, kind).join(' ')) : null;
+    if (n && !provider) continue;
+    while (at > 0 && ['my', 'the', 'saved'].includes(bare(words[at - 1]))) at--;
+    if (at === 0 || bare(words[at - 1]) !== 'in') continue;
+    words.length = at - 1;
+    return { scope, provider };
+  }
+  return null;
+}
+
 function providerPrefix(words) {
   for (let n = Math.min(PROVIDER_WORDS, words.length); n > 0; n--) {
     const id = providerId(words.slice(0, n).join(' '));
@@ -83,22 +102,29 @@ function providerPrefix(words) {
   return null;
 }
 
+/** Said as "in projects", so a miss stays a miss. Absent for a bare kind, as Rust sends it. */
+const STRICT = { strict: true };
+
 function subject(text) {
   const words = toWords(tidy(text));
   let provider = takeProviderSuffix(words);
+  const suffix = takeScopeSuffix(words);
+  if (suffix) provider ??= suffix.provider ?? takeProviderSuffix(words);
+  // After "in chats", only another "chat" is redundant. "project Apollo in chats" is a name.
+  const agrees = kind => !suffix || suffix.scope === kind;
   for (const determiners of [['my', 'the'], ['saved']]) {
     if (words.length > 1 && determiners.includes(bare(words[0]))) words.shift();
   }
   joinDot(words);
-  let scope = 'all';
+  let scope = suffix?.scope ?? 'all';
   const leading = scopeOf(bare(words[0]));
   const last = bare(words.at(-1));
-  if (leading) {
+  if (leading && agrees(leading)) {
     scope = leading;
     words.shift();
     if (words.length > 1 && ['on', 'for', 'about'].includes(bare(words[0]))) words.shift();
     joinDot(words);
-  } else if (words.length > 1 && scopeOf(last) === last) {
+  } else if (words.length > 1 && scopeOf(last) === last && agrees(last)) {
     scope = last;
     words.pop();
   }
@@ -112,7 +138,7 @@ function subject(text) {
       joinDot(words);
     }
   }
-  return { name: tidy(words.join(' ')), provider, scope };
+  return { name: tidy(words.join(' ')), provider, scope, ...(suffix && STRICT) };
 }
 
 /** Drops what only separates a prompt from the words before it. "-5 degrees" and ".NET" keep theirs. */
@@ -165,7 +191,7 @@ const isScreenCommand = text => SCREEN_VERBS.some(verb => stripPhrase(text, verb
 const hasSecondStep = text => [...text.matchAll(/ /g)].some(({ index }) => {
   const step = stripWord(text.slice(index + 1), 'then');
   return step !== null && (isScreenCommand(step)
-    || ['open', 'find', 'search', 'drive', 'do it in'].some(verb => stripPhrase(step, verb) !== null));
+    || [...FIND_VERBS, 'open', 'drive', 'do it in'].some(verb => stripPhrase(step, verb) !== null));
 });
 
 function opensBrowser(target) {
@@ -180,7 +206,7 @@ function opensBrowser(target) {
 /**
  * The same command `voice/intent.rs` parses, in the same shape.
  * @returns {{intent: string, query?: string, target?: string, request?: string, provider?: string | null,
- *   scope?: string, prompt?: string, verb?: string, spoken?: string}}
+ *   scope?: string, strict?: boolean, prompt?: string, verb?: string, spoken?: string}}
  */
 export function parseCommand(utterance) {
   const addressed = address(utterance);
@@ -198,14 +224,14 @@ export function parseCommand(utterance) {
   const opened = stripWord(text, 'open');
   if (opened !== null) {
     if (opensBrowser(opened)) return { intent: 'drive' };
-    const { name, provider, scope } = subject(opened);
-    return name || provider ? { intent: 'open', target: name, provider, scope } : { intent: 'empty', verb: 'open' };
+    const { name, ...rest } = subject(opened);
+    return name || rest.provider ? { intent: 'open', target: name, ...rest } : { intent: 'empty', verb: 'open' };
   }
-  for (const verb of ['find', 'search']) {
-    const rest = stripWord(text, verb);
+  for (const verb of FIND_VERBS) {
+    const rest = stripPhrase(text, verb);
     if (rest === null) continue;
-    const { name, provider, scope } = subject(stripWord(rest, 'for') ?? rest);
-    return name || provider ? { intent: 'find', query: name, provider, scope } : { intent: 'empty', verb };
+    const { name, ...kind } = subject(stripWord(rest, 'for') ?? rest);
+    return name || kind.provider ? { intent: 'find', query: name, ...kind } : { intent: 'empty', verb };
   }
   if (addressed === null) return { intent: 'unresolved' };
   const words = toWords(text);
@@ -213,6 +239,12 @@ export function parseCommand(utterance) {
   joinDot(words);
   return { intent: 'find', query: tidy(words.join(' ')), provider, scope: 'all' };
 }
+
+/** Addressed speech with no verb is searched as a name. When nothing has that name, it was more
+ *  likely an instruction, such as "calculate 5x5 in calculator". */
+export const saysOnlyAName = command => parseCommand(address(command) ?? command).intent === 'unresolved';
+export const nothingNamed = query =>
+  `Nothing saved matches “${query}”, and Orbiter can't run other apps. Say find, open, ask or new chat.`;
 
 // Resolve the destination before adding the search title to the transcript.
 export function drawerRequest(command, { query, filter, preferred }) {
@@ -243,7 +275,7 @@ export function chromeHandoff(command) {
  * `run` goes back to Rust, which has the index and knows whether there is a clear winner.
  * `drive` is whether the Drive panel is open. Without it nothing may act on the screen.
  * @returns {{kind:'idle'|'guide'|'drive'|'clarify'|'run'} | {kind:'blocked', message:string} |
- *   {kind:'local', scope:'all'|'chat'|'project'|'bot', query:string, provider:string}}
+ *   {kind:'local', scope:'all'|'chat'|'project'|'bot', query:string, provider:string, strict?:boolean}}
  */
 export function routeCommand(command, clarified = false, drive = false) {
   const text = (address(command) ?? command).trim();
@@ -261,6 +293,7 @@ export function routeCommand(command, clarified = false, drive = false) {
       scope: /** @type {'all'|'chat'|'project'|'bot'} */ (parsed.scope),
       query: parsed.query ?? '',
       provider: parsed.provider ?? 'all',
+      ...(parsed.strict && STRICT),
     };
     default: return { kind: 'run' };
   }
@@ -268,17 +301,19 @@ export function routeCommand(command, clarified = false, drive = false) {
 
 /**
  * Searches to try in order, as in `voice/intent.rs`: "dot matrix" may be the title rather than
- * ".matrix", and "project" may be a word in it rather than its kind.
+ * ".matrix", and "project" may be a word in it rather than its kind. A strict kind, said as
+ * "in projects", never leaves its scope.
  * @template {string} S
  * @param {string} query
  * @param {S} scope
+ * @param {boolean} [strict]
  * @returns {{query: string, scope: S | 'all'}[]}
  */
-export function findSpellings(query, scope) {
+export function findSpellings(query, scope, strict = false) {
   /** @type {{query: string, scope: S | 'all'}[]} */
   const tries = [{ query, scope }];
   if (query.startsWith('.')) tries.push({ query: 'dot ' + query.slice(1), scope });
-  if (scope !== 'all' && query) tries.push({ query: query + ' ' + scope, scope: 'all' });
+  if (scope !== 'all' && !strict && query) tries.push({ query: query + ' ' + scope, scope: 'all' });
   return tries;
 }
 

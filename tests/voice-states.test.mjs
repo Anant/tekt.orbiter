@@ -142,6 +142,19 @@ test('errors hold red for 2.4 s with a plain sentence and keep the reason in the
   assert.equal(failedStt.phase, 'error');
 });
 
+test('a refusal written as a sentence is shown, and an adapter failure is not', () => {
+  for (const line of ["'yahoo' is not a known service.", "'Audio busy consent' has no saved link.",
+    'Say find and then what to look for.', 'Voice is turned off. Turn it on in Preferences to use the microphone.',
+    'AI intent routing is on, but the model client is not available.', 'Orbiter could not open its index: disk I/O error',
+    'Dictation could not type that here: FocusMoved.']) {
+    assert.equal(plainError(line), line);
+    assert.equal(voiceView({ phase: 'error', error: line }).title, line);
+  }
+  for (const raw of ['Stuck', 'capture worker: x', 'failed', '']) assert.equal(plainError(raw), ERROR_LINE, raw);
+  assert.equal(plainError('The microphone is off. Allow it in Preferences to use voice.'), 'Microphone is off. Click to allow it.');
+  assert.equal(plainError('Orbiter needs your consent before it uses the microphone.'), 'Microphone is off. Click to allow it.');
+});
+
 test('an arm the native side ignored settles back to idle', () => {
   const s = run([{ type: 'arm', at: 0 }, { type: 'status', status: { consent: 'granted', phase: null, error: null }, at: 10, settled: true }]);
   assert.equal(s.phase, 'idle');
