@@ -97,6 +97,13 @@ where
         let _ = request.respond(preflight(&admission));
         return;
     }
+    if path == "/recall" || path.starts_with("/message-text") {
+        if let Err(refusal) = token_holder(db, request.headers()) {
+            discard(&mut request);
+            let _ = request.respond(answer::<()>(Err(refusal), &admission));
+            return;
+        }
+    }
     let response = match (&method, path) {
         (Method::Get, "/health") => reply(
             200,
@@ -148,6 +155,20 @@ where
         ),
     };
     let _ = request.respond(response);
+}
+
+/// Message text, and the choice to keep it, need the pairing token. The rest of this API does not
+/// have one yet (#323), and a list of titles is not a transcript. A page cannot send the header:
+/// the preflight does not allow it, so the window uses its own commands instead.
+fn token_holder(db: &Mutex<rusqlite::Connection>, headers: &[Header]) -> Result<(), Fail> {
+    let authorization = header_value(headers, "Authorization");
+    if crate::service::stored_token_matches(&*lock(db)?, authorization.as_deref())? {
+        return Ok(());
+    }
+    Err(Fail {
+        status: 401,
+        message: "Message text needs Orbiter's pairing token.".into(),
+    })
 }
 
 fn answer<T: Serialize>(
@@ -1055,11 +1076,17 @@ mod tests {
     }
 
     #[test]
-    fn message_text_is_refused_until_one_provider_is_turned_on() {
+    fn message_text_needs_the_token_and_one_provider_turned_on() {
         const PAGE: Option<&str> = Some("http://127.0.0.1:1420");
         const CANARY: &str = "zxqvcanary";
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+        let token = "ab".repeat(32);
+        conn.execute_batch(
+            "CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE service (id INTEGER PRIMARY KEY, token TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO service (id, token) VALUES (1, ?1)", [&token])
             .unwrap();
         store::save_window(
             &conn,
@@ -1084,7 +1111,8 @@ mod tests {
             }
         });
         let ask = |method: &str, path: &str, origin: Option<&str>, body: Option<&str>| {
-            let (status, _, body) = exchange(port, method, path, origin, None, None, None, body);
+            let (status, _, body) =
+                exchange(port, method, path, origin, None, None, Some(&token), body);
             (status, serde_json::from_str(&body).unwrap_or(Value::Null))
         };
         let claude = |rows: &Value| {
@@ -1161,12 +1189,36 @@ mod tests {
         ] {
             assert_eq!(ask("GET", wrong, PAGE, None).0, 400, "{wrong}");
         }
+
+        // Text is stored and the provider is on, and still nobody without the token gets in.
+        let off = r#"{"provider":"claude","on":false}"#;
+        let erase = r#"{"itemId":"c1","messages":[]}"#;
+        let wrong = "cd".repeat(32);
+        for bearer in [None, Some(""), Some("ab"), Some(wrong.as_str())] {
+            for origin in [None, PAGE] {
+                for (method, path, body) in [
+                    ("GET", "/recall?q=zxqvcanary", None),
+                    ("GET", "/message-text", None),
+                    ("PUT", "/message-text", Some(off)),
+                    ("PUT", "/message-text/chat", Some(erase)),
+                ] {
+                    let (status, _, body) =
+                        exchange(port, method, path, origin, None, None, bearer, body);
+                    assert_eq!(status, 401, "{method} {path}");
+                    assert!(!body.contains(CANARY) && !body.contains(&token), "{body}");
+                }
+            }
+        }
+        let kept = claude(&ask("GET", "/message-text", PAGE, None).1);
+        assert_eq!((&kept["on"], &kept["messages"]), (&true.into(), &1.into()));
+        // A page served from localhost is not allowed to send the header at all.
+        let (_, headers, _) = exchange(port, "OPTIONS", "/recall", PAGE, None, None, None, None);
+        assert!(!headers.contains("authorization"), "{headers}");
         assert!(!ask("GET", "/workspace", PAGE, None)
             .1
             .to_string()
             .contains(CANARY));
 
-        let off = r#"{"provider":"claude","on":false}"#;
         let (status, rows) = ask("PUT", "/message-text", PAGE, Some(off));
         assert_eq!(status, 200);
         assert_eq!(claude(&rows)["messages"], 0);

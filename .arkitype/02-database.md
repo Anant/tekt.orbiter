@@ -34,6 +34,9 @@ tables:
     note: >
       A row is the consent to store that provider's message text. No row is off, the default. It
       is not in settings, so a backup, a restore or a window save cannot turn it on.
+  message_text_purges:
+    columns: [provider PK]
+    note: A deletion whose WAL truncate was blocked. Cleared by the retry that succeeds.
   message_text:
     columns: [id PK, item_id, provider, ordinal, role, body, "UNIQUE(item_id, ordinal)"]
     trigger: message_text_needs_consent aborts an insert whose provider has no consent row

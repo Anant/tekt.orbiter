@@ -12,6 +12,8 @@ use crate::{providers, store};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The trigger is the backstop. `replace_chat` asks first and answers in words, but a writer
@@ -20,6 +22,9 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS message_text_providers (
     provider TEXT PRIMARY KEY,
     enabled_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS message_text_purges (
+    provider TEXT PRIMARY KEY
 );
 CREATE TABLE IF NOT EXISTS message_text (
     id INTEGER PRIMARY KEY,
@@ -50,12 +55,14 @@ pub const RECALL_LIMIT: usize = 10;
 const SNIPPET_WORDS: u32 = 24;
 const SNIPPETS_PER_CHAT: usize = 3;
 
-/// Dropped from a spoken question so "What did I decide about pricing?" looks for "pricing".
-/// Every remaining word still has to match.
+/// Dropped from a question so "What did I decide about pricing?" looks for "pricing". A keyword
+/// search keeps every word. "us" is not here: "US taxes" typed in lower case is not a pronoun.
 const QUESTION_WORDS: &str =
     "a about an and are chat chats decide decided did didn discuss discussed do does for from \
     had have how i in is it ll me my of on or our re recall remember s said say t tell that \
-    the to us ve was we were what when where which who why with";
+    the to ve was we were what when where which who why with";
+/// What makes a search a question when it has no question mark.
+const QUESTION_OPENERS: &str = "what when where which who why how did do does tell recall remember";
 
 #[derive(Debug)]
 pub struct Fail {
@@ -93,6 +100,9 @@ pub struct ProviderText {
     pub chats: i64,
     pub chats_with_text: i64,
     pub messages: i64,
+    /// Off, and its rows are gone, but the write-ahead log could not be cleared. Only a retry of
+    /// the deletion ends this; turning the provider on is refused until it does.
+    pub purge_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,7 +216,8 @@ pub fn status(conn: &Connection) -> Result<Vec<ProviderText>, String> {
             "SELECT (SELECT enabled_at FROM message_text_providers WHERE provider = ?1),
                     (SELECT COUNT(*) FROM items WHERE provider = ?1 AND type = 'chat'),
                     (SELECT COUNT(DISTINCT item_id) FROM message_text WHERE provider = ?1),
-                    (SELECT COUNT(*) FROM message_text WHERE provider = ?1)",
+                    (SELECT COUNT(*) FROM message_text WHERE provider = ?1),
+                    EXISTS (SELECT 1 FROM message_text_purges WHERE provider = ?1)",
         )
         .map_err(|e| e.to_string())?;
     providers::PROVIDER_HOSTS
@@ -222,6 +233,7 @@ pub fn status(conn: &Connection) -> Result<Vec<ProviderText>, String> {
                         chats: row.get(1)?,
                         chats_with_text: row.get(2)?,
                         messages: row.get(3)?,
+                        purge_pending: row.get(4)?,
                     })
                 })
                 .map_err(|e| e.to_string())
@@ -239,6 +251,15 @@ pub fn set_provider(
     store::migrate(conn)?;
     ensure(conn)?;
     if on {
+        // Consent given over an unfinished deletion would read as "keep it".
+        let pending: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM message_text_purges WHERE provider = ?1)",
+            [provider],
+            |row| row.get(0),
+        )?;
+        if pending {
+            clear_log(conn, provider)?;
+        }
         // Kept in the FTS table's own config, so a later delete removes the words themselves
         // rather than leaving them in a segment beside a delete marker.
         conn.execute(
@@ -272,15 +293,25 @@ fn forget_provider(conn: &Connection, provider: &str) -> Result<(), Fail> {
             [],
         )?;
     }
+    tx.execute(
+        "INSERT INTO message_text_purges (provider) VALUES (?1) ON CONFLICT(provider) DO NOTHING",
+        [provider],
+    )?;
     tx.commit()?;
-    // The write-ahead log still holds the pages as they were when the text was saved.
+    clear_log(conn, provider)
+}
+
+/// The write-ahead log still holds the pages as they were when the text was saved.
+fn clear_log(conn: &Connection, provider: &str) -> Result<(), Fail> {
     let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
     if busy != 0 {
         return refuse(
             503,
-            format!("Message text for {provider} is off and deleted, but another Orbiter process was reading, so copies may remain in the database's write-ahead log. Turn it off again to clear them."),
+            format!("Message text for {provider} is off and deleted, but another Orbiter process was reading, so copies may remain in the database's write-ahead log. Retry the deletion to clear them."),
         );
     }
+    // The log is one file, so clearing it finished every provider's deletion.
+    conn.execute("DELETE FROM message_text_purges", [])?;
     Ok(())
 }
 
@@ -393,18 +424,35 @@ pub fn forget_chat(conn: &Connection, item_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn listed(words: &str, word: &str) -> bool {
+    words.split(' ').any(|listed| listed == word)
+}
+
+/// The words to look for, each once. An acronym in mixed-case text is a subject, so "US", "IT"
+/// and "WHO" stay even in a question.
 fn terms_of(query: &str) -> Vec<String> {
-    let words = index::fts_tokens(query);
-    let kept: Vec<String> = words
-        .iter()
-        .filter(|word| !QUESTION_WORDS.split(' ').any(|dropped| dropped == *word))
-        .cloned()
+    let shouted = !query.chars().any(char::is_lowercase);
+    let acronym =
+        |word: &str| !shouted && word.chars().count() > 1 && word.chars().all(|c| c.is_uppercase());
+    let words: Vec<(String, bool)> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| (word.to_lowercase(), acronym(word)))
         .collect();
-    if kept.is_empty() {
-        words
-    } else {
-        kept
+    let question = query.trim_end().ends_with('?')
+        || words
+            .first()
+            .is_some_and(|(word, acronym)| !acronym && listed(QUESTION_OPENERS, word));
+    let framing =
+        |(word, acronym): &&(String, bool)| question && !acronym && listed(QUESTION_WORDS, word);
+    let only_framing = words.iter().all(|word| framing(&word));
+    let mut terms: Vec<String> = Vec::new();
+    for word in words.iter().filter(|word| only_framing || !framing(word)) {
+        if !terms.contains(&word.0) {
+            terms.push(word.0.clone());
+        }
     }
+    terms
 }
 
 /// Answers a question with the saved chats it came from. Text matches come first, then titles.
@@ -425,7 +473,7 @@ pub fn recall(
         .into_iter()
         .filter(|row| provider.is_none_or(|provider| provider == row.provider))
         .collect();
-    let mut sources = text_sources(conn, &terms.join(" "), provider, limit)?;
+    let mut sources = text_sources(conn, &terms, provider, limit)?;
     let titled = index::search(
         conn,
         &SearchQuery {
@@ -463,56 +511,128 @@ fn cited(sources: &[Source], id: &str) -> Option<usize> {
         .position(|source| source.item["id"].as_str() == Some(id))
 }
 
+/// One message, and which of the terms it holds.
+struct Found {
+    id: i64,
+    role: String,
+    terms: Vec<usize>,
+    score: f64,
+}
+
+/// A chat matches when its messages hold every term between them. FTS5 answers for one message,
+/// so each term is asked alone and the answers are put together per chat.
 fn text_sources(
     conn: &Connection,
-    terms: &str,
+    terms: &[String],
     provider: Option<&str>,
     limit: usize,
 ) -> Result<Vec<Source>, Fail> {
-    let Some(matched) = index::fts_match(terms) else {
-        return Ok(Vec::new());
-    };
     // Consent is read again here: text whose provider is off is not an answer, whatever a
     // crash or an older build left behind.
-    let mut ranked = conn.prepare(
-        "SELECT m.id, m.item_id, m.role
+    let mut holding = conn.prepare(
+        "SELECT m.id, m.item_id, m.role, bm25(message_text_fts)
          FROM message_text_fts
          JOIN message_text m ON m.id = message_text_fts.rowid
          JOIN message_text_providers p ON p.provider = m.provider
-         WHERE message_text_fts MATCH ?1 AND (?2 = '' OR m.provider = ?2)
-         ORDER BY bm25(message_text_fts), m.id",
+         WHERE message_text_fts MATCH ?1 AND (?2 = '' OR m.provider = ?2)",
     )?;
+    let mut chats: HashMap<String, HashMap<i64, Found>> = HashMap::new();
+    for (at, term) in terms.iter().enumerate() {
+        let mut rows = holding.query(params![index::fts_match(term), provider.unwrap_or("")])?;
+        let mut held: HashSet<String> = HashSet::new();
+        while let Some(row) = rows.next()? {
+            let item_id: String = row.get(1)?;
+            // A chat that missed an earlier term cannot match any more.
+            if at > 0 && !chats.contains_key(&item_id) {
+                continue;
+            }
+            let id: i64 = row.get(0)?;
+            let role: String = row.get(2)?;
+            let score: f64 = row.get(3)?;
+            let found = chats
+                .entry(item_id.clone())
+                .or_default()
+                .entry(id)
+                .or_insert(Found {
+                    id,
+                    role,
+                    terms: Vec::new(),
+                    score: 0.0,
+                });
+            found.terms.push(at);
+            found.score += score;
+            held.insert(item_id);
+        }
+        chats.retain(|item_id, _| held.contains(item_id));
+    }
+
+    let mut ranked: Vec<(String, Vec<Found>)> = chats
+        .into_iter()
+        .map(|(item_id, found)| {
+            let mut found: Vec<Found> = found.into_values().collect();
+            found.sort_by(closest);
+            (item_id, found)
+        })
+        .collect();
+    // The chat whose best message says the most of the question comes first.
+    ranked.sort_by(|(a_id, a), (b_id, b)| closest(&a[0], &b[0]).then_with(|| a_id.cmp(b_id)));
+
     let mut snippet = conn.prepare(&format!(
         "SELECT snippet(message_text_fts, 0, '', '', '…', {SNIPPET_WORDS})
          FROM message_text_fts WHERE message_text_fts MATCH ?1 AND rowid = ?2"
     ))?;
     let mut sources: Vec<Source> = Vec::new();
-    let mut rows = ranked.query(params![matched, provider.unwrap_or("")])?;
-    while let Some(row) = rows.next()? {
-        let id: i64 = row.get(0)?;
-        let item_id: String = row.get(1)?;
-        let role: String = row.get(2)?;
-        let at = match cited(&sources, &item_id) {
-            Some(at) => at,
-            None if sources.len() < limit => {
-                let Some(item) = index::public_row(conn, &item_id)? else {
-                    continue;
-                };
-                sources.push(Source {
-                    item,
-                    matched_in: vec!["text"],
-                    snippets: Vec::new(),
-                });
-                sources.len() - 1
-            }
-            None => continue,
-        };
-        if sources[at].snippets.len() < SNIPPETS_PER_CHAT {
-            let text = snippet.query_row(params![matched, id], |row| row.get(0))?;
-            sources[at].snippets.push(Snippet { role, text });
+    for (item_id, found) in ranked {
+        if sources.len() == limit {
+            break;
         }
+        let Some(item) = index::public_row(conn, &item_id)? else {
+            continue;
+        };
+        let mut snippets = Vec::new();
+        for message in quoted(&found) {
+            let any = message
+                .terms
+                .iter()
+                .filter_map(|at| index::fts_match(&terms[*at]))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            snippets.push(Snippet {
+                role: message.role.clone(),
+                text: snippet.query_row(params![any, message.id], |row| row.get(0))?,
+            });
+        }
+        sources.push(Source {
+            item,
+            matched_in: vec!["text"],
+            snippets,
+        });
     }
     Ok(sources)
+}
+
+/// More of the terms first, then the better score. bm25 is lower when it is better.
+fn closest(a: &Found, b: &Found) -> Ordering {
+    b.terms
+        .len()
+        .cmp(&a.terms.len())
+        .then_with(|| a.score.total_cmp(&b.score))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+/// The messages to quote: first the ones that add a term not quoted yet, then the next closest.
+fn quoted(found: &[Found]) -> Vec<&Found> {
+    let mut shown: HashSet<usize> = HashSet::new();
+    let (adding, rest): (Vec<&Found>, Vec<&Found>) = found.iter().partition(|message| {
+        let adds = message.terms.iter().any(|term| !shown.contains(term));
+        shown.extend(&message.terms);
+        adds
+    });
+    adding
+        .into_iter()
+        .chain(rest)
+        .take(SNIPPETS_PER_CHAT)
+        .collect()
 }
 
 fn coverage(scope: &[ProviderText]) -> String {
@@ -750,10 +870,20 @@ mod tests {
             .unwrap();
         let stuck = set_provider(&conn, "claude", false).unwrap_err();
         assert_eq!(stuck.status, 503);
-        assert!(stuck.message.contains("Turn it off again"));
-        assert!(!row(&status(&conn).unwrap(), "claude").on);
+        assert!(stuck.message.contains("Retry the deletion"));
+        let pending = |conn: &Connection| {
+            let rows = status(conn).unwrap();
+            assert!(!row(&rows, "claude").on, "a blocked purge leaves it off");
+            assert!(!row(&rows, "chatgpt").purge_pending);
+            row(&rows, "claude").purge_pending
+        };
+        assert!(pending(&conn));
+        // Turning it on is not a way past the deletion that was asked for.
+        assert_eq!(set_provider(&conn, "claude", true).unwrap_err().status, 503);
+        assert!(pending(&conn));
         reader.execute_batch("COMMIT;").unwrap();
-        set_provider(&conn, "claude", false).unwrap();
+        let rows = set_provider(&conn, "claude", false).unwrap();
+        assert!(!row(&rows, "claude").on && !row(&rows, "claude").purge_pending);
         assert_eq!(files_holding(&dir, CANARY), Vec::<String>::new());
     }
 
@@ -896,6 +1026,91 @@ mod tests {
         recall(&conn, "pricing\" OR body:* -(", None, 10).unwrap();
         // A question made only of framing words still looks for something.
         assert_eq!(terms_of("what did we say"), ["what", "did", "we", "say"]);
+    }
+
+    #[test]
+    fn a_keyword_search_keeps_every_word_and_a_question_keeps_its_acronyms() {
+        for (query, terms) in [
+            ("US taxes", vec!["us", "taxes"]),
+            ("us taxes", vec!["us", "taxes"]),
+            ("IT budget", vec!["it", "budget"]),
+            ("chat history", vec!["chat", "history"]),
+            ("WHO guidelines", vec!["who", "guidelines"]),
+            ("What did I decide about US taxes?", vec!["us", "taxes"]),
+            ("what did we decide about us taxes", vec!["us", "taxes"]),
+            ("Did IT approve it?", vec!["it", "approve"]),
+            ("WHAT DID I DECIDE ABOUT PRICING?", vec!["pricing"]),
+            ("pricing pricing", vec!["pricing"]),
+        ] {
+            assert_eq!(terms_of(query), terms, "{query}");
+        }
+        let (_dir, conn) = db();
+        save(
+            &conn,
+            vec![
+                chat("c1", "claude", "US taxes"),
+                chat("c2", "claude", "UK taxes"),
+            ],
+        );
+        for query in ["US taxes", "What did I decide about US taxes?"] {
+            assert_eq!(ids(&recall(&conn, query, None, 10).unwrap()), ["c1"]);
+        }
+    }
+
+    #[test]
+    fn terms_may_be_spread_over_one_chats_messages_but_not_over_two_chats() {
+        let (_dir, conn) = db();
+        save(
+            &conn,
+            ["c1", "c2", "c3", "c4"]
+                .iter()
+                .map(|id| chat(id, "claude", "Tuesday"))
+                .collect(),
+        );
+        set_provider(&conn, "claude", true).unwrap();
+        replace_chat(
+            &conn,
+            "c1",
+            &[
+                said(Role::User, "Did we settle the renewal?"),
+                said(Role::User, "The renewal again."),
+                said(Role::User, "And the renewal once more."),
+                said(Role::User, "Renewal!"),
+                said(Role::Assistant, "The invoice is due Friday."),
+            ],
+        )
+        .unwrap();
+        replace_chat(&conn, "c2", &[said(Role::User, "renewal only")]).unwrap();
+        replace_chat(&conn, "c3", &[said(Role::User, "invoice only")]).unwrap();
+        let answer = recall(&conn, "renewal invoice", None, 10).unwrap();
+        assert_eq!(ids(&answer), ["c1"]);
+        assert_eq!(answer.sources[0].matched_in, ["text"]);
+        let snippets = &answer.sources[0].snippets;
+        assert_eq!(snippets.len(), SNIPPETS_PER_CHAT);
+        for term in ["renewal", "invoice"] {
+            assert!(
+                snippets
+                    .iter()
+                    .any(|snippet| snippet.text.to_lowercase().contains(term)),
+                "the answer quotes no message with {term}"
+            );
+        }
+
+        // Ranked before the limit: one message that says it all beats two that share it.
+        replace_chat(
+            &conn,
+            "c4",
+            &[said(Role::User, "the renewal invoice is paid")],
+        )
+        .unwrap();
+        let answer = recall(&conn, "renewal invoice", None, 10).unwrap();
+        assert_eq!(ids(&answer), ["c4", "c1"]);
+        let answer = recall(&conn, "renewal invoice", None, 1).unwrap();
+        assert_eq!(ids(&answer), ["c4"]);
+        assert!(recall(&conn, "renewal walrus", None, 10)
+            .unwrap()
+            .sources
+            .is_empty());
     }
 
     #[test]

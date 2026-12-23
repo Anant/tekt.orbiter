@@ -1886,7 +1886,10 @@ fn authorized(service: &Service, authorization: Option<&str>) -> bool {
     token_matches(expected.as_bytes(), presented.as_bytes())
 }
 
-fn stored_token_matches(db: &Connection, authorization: Option<&str>) -> Result<bool, String> {
+pub(crate) fn stored_token_matches(
+    db: &Connection,
+    authorization: Option<&str>,
+) -> Result<bool, String> {
     let Some(presented) = presented_bearer(authorization) else {
         return Ok(false);
     };

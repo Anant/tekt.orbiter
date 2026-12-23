@@ -148,7 +148,7 @@ preferences:
     tab: Providers & Sync
     title: Message text
     controls: [one switch per provider, Recall]
-    note: "Off for every provider. Turning one off asks first when that deletes text. Says the text is not encrypted, is left out of backups and MCP, and that nothing sends it yet. Recall lists source chats and what was searched."
+    note: "Off for every provider. Turning one off asks first when that deletes text. A deletion that could not finish shows Retry deletion in place of the switch. Desktop app only. Says the text is not encrypted, is left out of backups and MCP, and that nothing sends it yet. Recall lists source chats and what was searched."
   - id: appearance
     tab: More
     title: Appearance

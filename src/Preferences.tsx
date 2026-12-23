@@ -73,7 +73,7 @@ export default function Preferences({
   onApps: (change: { ok: boolean; reason: string; apps: Settings['apps']; defaultApp: Settings['defaultApp']; grok: boolean }) => void;
   onExport: () => void;
   onImport: (file: File) => void;
-  onOpen: (url: string) => void;
+  onOpen: (url: string, provider?: string) => void;
   onNotice: (message: string) => void;
   onPairing: (seconds: number) => void;
   onRefresh: () => void | Promise<unknown>;

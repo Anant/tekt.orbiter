@@ -20,9 +20,11 @@ it ahead of the roadmap on 2026-12-22, for voice recall.
 
 - `src-tauri/src/message_text.rs` holds a consent table, a text table and an FTS5 index of its own.
   A consent row is what "on" means. No row is off.
-- Workspace API: `GET` and `PUT /message-text`, `PUT /message-text/chat`, `GET /recall`.
+- Workspace API: `GET` and `PUT /message-text`, `PUT /message-text/chat`, `GET /recall`. All four
+  need the pairing token. The window uses its own commands, so no page is given the token.
 - Settings → Providers & Sync has one switch per provider, and a Recall box.
-- Recall returns the saved chats an answer came from, and a sentence saying what was searched.
+- Recall returns the saved chats an answer came from, and a sentence saying what was searched. A
+  chat matches when its messages hold every term between them.
 
 ## What is not here
 
@@ -36,8 +38,11 @@ it ahead of the roadmap on 2026-12-22, for voice recall.
 - **Encryption.** The roadmap says to *require* encryption before message text, and the issue says
   not to block on it. Those conflict. This lands with the text in plain SQLite and says so in
   Settings. Turning a provider on is the only way to be exposed to it.
-- **The workspace API has no token** (N4, #323). Any program on this computer can read `/recall`,
-  or turn a provider on. That was a list of titles before. With text on, it is the text.
+- **One token opens everything.** The message-text routes need the pairing token, ahead of N4
+  (#323) asking for it on the whole workspace API. A copied MCP connection holds that same token.
+  The MCP tools never return text, but an agent that can also make its own HTTP requests could
+  call `/recall` with it, or turn a provider on. A token of its own for message text would close
+  that.
 
 ## Ruled out
 
@@ -49,6 +54,11 @@ it ahead of the roadmap on 2026-12-22, for voice recall.
 - Letting the caller name the provider when it sends text. The saved row's provider decides.
 - A plain `DELETE` when turning off. The words stay in freed pages, FTS segments and the
   write-ahead log. Off scrubs all three, and says so when another process stops it finishing.
+- Offering the switch after a deletion that could not finish. The provider already reads as off, so
+  the switch would turn it back on. `purgePending` offers a retry, and on is refused until it works.
+- Dropping question words from a keyword search. "US taxes" is not a question about "taxes".
+- Message-text calls from a browser page over HTTP. It would need the token, so it is told to use
+  the desktop app.
 - An answer that only lists titles without saying that only titles were searched.
 - Guessing at undocumented provider conversation endpoints to have something to store.
 

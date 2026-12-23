@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { matchedLine, messageTextLine, offNeedsConfirm, offWarning, providerName } from '../src/message-text.mjs';
+import { matchedLine, messageTextLine, nextStep, offWarning, providerName } from '../src/message-text.mjs';
+import { openingBrowser } from '../src/default-browser.mjs';
 import { providers } from '../src/providers.mjs';
-import { emptyData, sanitizeData } from '../src/storage.ts';
+import { emptyData, messageTextStatus, recall, sanitizeData, setMessageText } from '../src/storage.ts';
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const row = change => ({ provider: 'claude', on: true, enabledAt: 1, chats: 1240, chatsWithText: 2, messages: 31, ...change });
@@ -16,10 +17,59 @@ test('a provider that is on but empty does not read as if its chats were searche
 });
 
 test('turning off asks first only when it would delete something', () => {
-  assert.equal(offNeedsConfirm(row()), true);
-  assert.equal(offNeedsConfirm(row({ messages: 0 })), false);
-  assert.equal(offNeedsConfirm(row({ on: false })), false);
+  assert.deepEqual(nextStep(row()), { kind: 'confirm', on: false });
+  assert.deepEqual(nextStep(row({ messages: 0 })), { kind: 'switch', on: false });
+  assert.deepEqual(nextStep(row({ on: false, messages: 0 })), { kind: 'switch', on: true });
   assert.equal(offWarning(row()), 'This deletes 31 messages of Claude text from this computer. The saved chats stay.');
+});
+
+async function section(t) {
+  const { createServer } = await import('vite');
+  const server = await createServer({
+    root: new URL('..', import.meta.url).pathname, logLevel: 'silent', appType: 'custom',
+    optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false },
+  });
+  t.after(() => server.close());
+  return server.ssrLoadModule('/src/settings/MessageTextSection.tsx');
+}
+
+test('after a blocked purge the only control retries the deletion and never turns text back on', async t => {
+  const { ProviderControl } = await section(t);
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const blocked = row({ on: false, messages: 0, chatsWithText: 0, purgePending: true });
+  const sent = [];
+  const control = change => ProviderControl({ row: change, busy: false, onAsk: () => sent.push('ask'), onChange: on => sent.push(on) });
+  const html = renderToStaticMarkup(control(blocked));
+  assert.match(html, />Retry deletion</);
+  assert.doesNotMatch(html, /role="switch"/);
+  control(blocked).props.onClick();
+  assert.deepEqual(sent, [false]);
+  assert.match(messageTextLine(blocked), /copies of the deleted text may remain/);
+  // Once the retry has worked, the provider is an ordinary one that is off.
+  const cleared = control({ ...blocked, purgePending: false });
+  assert.match(renderToStaticMarkup(cleared), /role="switch" aria-checked="false"/);
+  cleared.props.onClick();
+  control(row()).props.onClick();
+  assert.deepEqual(sent, [false, true, 'ask']);
+});
+
+test('a Recall result opens in the browser chosen for its provider', async t => {
+  const { SourceLink } = await section(t);
+  const opened = [];
+  const item = { id: 'c1', title: 'Budget', provider: 'claude', url: 'https://claude.ai/chat/c1' };
+  SourceLink({ item, onOpen: (...args) => opened.push(args) }).props.onClick();
+  assert.deepEqual(opened, [['https://claude.ai/chat/c1', 'claude']]);
+  const settings = { defaultBrowser: 'Google Chrome', providerBrowsers: { claude: 'Firefox' } };
+  assert.equal(openingBrowser(settings, opened[0][1]), 'Firefox');
+  assert.match(read('../src/App.tsx'), /onOpen=\{\(url,provider\)=>void\(provider\?openLink\(url,provider\):tryOpen\(url\)\)\}/);
+});
+
+test('a page outside the desktop app asks nothing over HTTP', async t => {
+  const asked = t.mock.method(globalThis, 'fetch', () => { throw Error('fetched'); });
+  for (const call of [() => messageTextStatus(), () => setMessageText('claude', true), () => recall('pricing')]) {
+    await assert.rejects(call, /only available in the Orbiter desktop app/);
+  }
+  assert.equal(asked.mock.callCount(), 0);
 });
 
 test('a title match is not presented as something that was said', () => {
