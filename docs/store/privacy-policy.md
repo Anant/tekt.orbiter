@@ -29,7 +29,7 @@ If this text changes what is read, kept or sent, Orbiter Link asks you again.
 | --- | --- | --- |
 | Titles, links, ids and dates of chats, projects and bots, and which project or bot a chat belongs to | You import, or an update reads Grok again | The Orbiter app on this computer |
 | The id of the chat-site account a chat came from. It is an opaque id. Email addresses are refused | Import | The Orbiter app on this computer |
-| The title and link of the open tab | The title is shown in the popup when the tab is a chat. It is saved when you click **Save current tab** | The Orbiter app on this computer |
+| The title and link of the open tab | The title is shown in the popup or side panel when the tab is a chat. It is saved when you click **Save current tab** | The Orbiter app on this computer |
 | What you type to search your saved chats | You search | The Orbiter app on this computer |
 | A prompt or dictated text you ask Orbiter to place in a chat | You choose to place it | The message box of the chat page you chose. Orbiter Link never sends the message. The site may keep what is typed on its page under its own terms |
 | The name of your browser | Each request to the Orbiter app | The Orbiter app on this computer, so a chat can open in the browser it came from |
@@ -77,7 +77,9 @@ Chrome Web Store User Data Policy, including the Limited Use requirements.
 
 - **Say no.** Choose **Not now** and nothing is imported.
 - **Turn import off.** In Orbiter Link, open settings, choose **What import reads, and turning it
-  off**, then **Turn import off**. A running import stops before its next list is read or sent.
+  off**, then **Turn import off**. A running import makes no further request to a chat site and sends
+  nothing more to the Orbiter app, even if you agree again straight away. What the app had already
+  saved stays there. If Claude's active organization was switched, it is still put back.
 - **Limit the sites.** Each chat site is a separate permission you can remove in the browser's
   extension settings.
 - **See and delete.** Everything imported is visible in the Orbiter app, and you can delete it there.

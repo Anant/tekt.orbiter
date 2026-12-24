@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { auditSourceManifest, DATA_COLLECTION } from '../scripts/package-extension.mjs';
 
-const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+// Windows can check these files out with CRLF, and the checks below look for whole lines.
+const lines = text => text.replace(/\r\n/g, '\n');
+const read = path => lines(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'));
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
 const store = {};
@@ -51,17 +53,15 @@ function reset(extra = {}) {
 
 const chatSites = () => seen.filter(url => !url.startsWith('http://127.0.0.1'));
 
-test('the privacy policy says every line of the disclosure, word for word', () => {
-  const policy = read('docs/store/privacy-policy.md');
+function policySaysDisclosure(policy) {
   assert.ok(DISCLOSURE.lines.length > 0);
   for (const { name, text } of DISCLOSURE.lines) {
     assert.ok(policy.includes(`- **${name}.** ${text}\n`), name);
   }
   assert.ok(policy.includes(`**Disclosure version:** ${DISCLOSURE_VERSION} `));
-});
+}
 
-test('each store listing links the policy, and Edge says it needs the desktop app', () => {
-  const listing = read('docs/store/orbiter-link.md');
+function listingsLinkPolicy(listing) {
   const section = name => {
     const at = listing.indexOf(`\n### ${name}\n`);
     assert.notEqual(at, -1, name);
@@ -73,6 +73,25 @@ test('each store listing links the policy, and Edge says it needs the desktop ap
   assert.ok(PRIVACY_POLICY_URL.endsWith('/docs/store/privacy-policy.md'));
   assert.match(section('Microsoft Edge Add-ons'), /\n> \*\*Requires the Orbiter desktop app\.\*\*/);
   for (const type of DATA_COLLECTION) assert.ok(section('Firefox Add-ons').includes(`| \`${type}\` |`), type);
+}
+
+test('the privacy policy says every line of the disclosure, word for word', () => {
+  policySaysDisclosure(read('docs/store/privacy-policy.md'));
+});
+
+test('each store listing links the policy, and Edge says it needs the desktop app', () => {
+  listingsLinkPolicy(read('docs/store/orbiter-link.md'));
+});
+
+test('both checks read a Windows checkout, where every line ends in CRLF', () => {
+  for (const [path, check] of [
+    ['docs/store/privacy-policy.md', policySaysDisclosure],
+    ['docs/store/orbiter-link.md', listingsLinkPolicy],
+  ]) {
+    const windows = read(path).replace(/\n/g, '\r\n');
+    assert.throws(() => check(windows), assert.AssertionError, `${path}: unread CRLF is what failed on Windows`);
+    check(lines(windows));
+  }
 });
 
 test('the packager refuses a Firefox manifest with no declaration, a false one, or an old Firefox', () => {
@@ -146,6 +165,13 @@ class Element {
   focus() { document.focused = this; }
   all() { return this.children.flatMap(node => (node instanceof Element ? [node, ...node.all()] : [])); }
 }
+
+test('both the popup and the docked panel can turn import off', () => {
+  for (const page of ['popup.html', 'panel.html']) {
+    const options = read(`browser-extension/${page}`).split('<section id="options"')[1].split('</section>')[0];
+    assert.match(options, /<button id="import-privacy"/, page);
+  }
+});
 
 test('the popup shows the disclosure before the first import and only Agree starts it', async () => {
   reset();

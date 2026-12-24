@@ -4,6 +4,7 @@
 // listing or a policy page does not count. The worker checks the record too, because the popup is
 // not the only thing that starts an import: the catch-up after an update has no window at all.
 import { api, stored } from '../orbit.js';
+import { cancelError } from '../providers/shared.js';
 
 /** Raise this when a line below changes what is read, kept or sent. Everyone is asked again. */
 export const DISCLOSURE_VERSION = 1;
@@ -59,4 +60,27 @@ export function agreeToImport() {
 
 export function turnImportOff() {
   return api.storage.local.remove('importConsent');
+}
+
+export const TURNED_OFF = 'import was turned off. What was already sent stays in Orbiter.';
+
+/**
+ * The answer as one import sees it. Once it is no, it stays no for that import: agreeing again
+ * starts a new one. The listener is what notices off and on again between two checks.
+ */
+export function watchAgreement() {
+  let off = false;
+  const heard = (changes, area) => {
+    if (area === 'local' && changes.importConsent && !agreedTo(changes.importConsent.newValue)) off = true;
+  };
+  api.storage.onChanged?.addListener(heard);
+  const agreed = async () => {
+    if (!off && !(await importAgreed())) off = true;
+    return !off;
+  };
+  return {
+    agreed,
+    check: async () => { if (!(await agreed())) throw cancelError(TURNED_OFF); },
+    close: () => api.storage.onChanged?.removeListener(heard),
+  };
 }

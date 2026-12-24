@@ -41,6 +41,9 @@ body.rail { width: auto; height: 100%; min-height: 0; max-height: none; padding:
 .rail #surface-choice { display: flex; align-items: center; justify-content: space-between }
 .rail #toolbar-surface { font: inherit; padding: 4px 6px; background: var(--rail-panel); border: 1px solid var(--rail-edge); color: var(--rail-text) }
 
+/* The question before the first import has the panel to itself, and scrolls in a short window. */
+.rail #disclosure { flex: 1 1 0; min-height: 0; overflow: auto; padding: 12px }
+
 /* What is wrong and the button that fixes it, together, above whatever it is holding up. */
 .rail #notices { flex: none }
 .rail #notices > * { width: 100%; margin-bottom: 10px }

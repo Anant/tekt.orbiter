@@ -433,7 +433,8 @@ function showDisclosure() {
   });
   document.body.append(section);
   document.body.classList.add('disclosing');
-  decline.focus();
+  // In a short panel, scrolling to the button would open this past its first lines.
+  decline.focus({ preventScroll: true });
 }
 
 el('import-privacy')?.addEventListener('click', showDisclosure);
@@ -922,6 +923,7 @@ if (rail) {
         renderImport(changes.import.newValue);
         if (changes.import.oldValue?.running && !changes.import.newValue?.running) void refreshPanel(true);
       }
+      if (changes.importConsent) setImportAllowed(agreedTo(changes.importConsent.newValue));
       // Paired from another page, or the token was refused and removed.
       if (changes.token && (changes.token.newValue ?? null) !== token) void beginOpen();
     },
