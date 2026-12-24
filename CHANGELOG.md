@@ -16,6 +16,8 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   dragging it across, or Settings → Window & Robot → Docked side moves it to the left, and it stays
   there after a restart. The move shortcut brings it to the screen you are using. The floating robot is
   still off by default and still goes where you put it. On Wayland the desktop places the window.
+- **The floating robot comes back exactly where you left it**, after a restart and after a spell as the
+  docked rail. It used to drift up and to the left at each launch on Linux.
 - **Orbiter is an ordinary, solid window** ([#366](https://github.com/Anant/tekt.orbiter/issues/366)).
   Nothing shows through it, it is not held above other windows, and it starts hidden until the
   shortcut or the tray calls it. Settings opens beside it, or above it on a small screen. The

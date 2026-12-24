@@ -87,6 +87,12 @@ function play() {
   };
   const one = selector => document.querySelector(selector);
   const told = () => calls.filter(([name]) => name === 'set_dock').map(([, { side, floating }]) => `${side}${floating ? ', floating' : ''}`);
+  /** Presses each place a drag can start from, and says what was asked for. */
+  const drag = (...places) => places.map(selector => {
+    const from = calls.length;
+    one(selector).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+    return calls.slice(from).map(([name]) => name).filter(name => /drag/.test(name)).join(', ');
+  });
   const sized = () => [...new Set(calls.map(([name]) => name).filter(name => /\|(set_size|set_position)$/.test(name)))].sort();
   const look = () => {
     const app = one('.app'), tabs = [...document.querySelectorAll('.rail-tabs > button')];
@@ -115,6 +121,7 @@ function play() {
       emit('tauri://focus'); emit('tauri://move', { x: 900, y: 80 });
       await wait(700);
       Object.assign(report, { at: look(), sized: sized(), told: told() });
+      if (kind !== 'floating') report.drag = drag('.rail-header strong', '.panel', '.rail-header button');
       if (kind === 'docked') {
         one('.rail-side').click();
         await until('the other side being told', () => told().length > 1);
@@ -147,6 +154,9 @@ test('the docked window draws the shared rail, says its side, and never sizes or
   assert.deepEqual(docked.at, { ...rail, sides: ['dock-left'], edge: '0px 1px 0px 0px', toggle: 'Dock to the right edge' });
   assert.deepEqual(docked.told, ['left']);
   assert.deepEqual(docked.sized, []);
+  // The release is watched for before the drag starts, wherever it starts from. A button starts none.
+  const followed = 'dock_drag, plugin:window|start_dragging';
+  assert.deepEqual(docked.drag, [followed, followed, '']);
   // The place kept for the floating robot survives a change of side.
   assert.deepEqual(docked.toggled, { ...rail, sides: ['dock-right'], edge: '0px 0px 0px 1px', toggle: 'Dock to the left edge', saved: ['right', 700, 300] });
   assert.deepEqual(docked.dragged, { sides: ['dock-left'], told: ['right', 'left'] });
@@ -154,8 +164,121 @@ test('the docked window draws the shared rail, says its side, and never sizes or
   // No edge is the screen's own there, so the window keeps a line all round.
   assert.deepEqual(unplaced.at, { ...rail, sides: [], edge: '1px', toggle: null });
   assert.deepEqual(unplaced.sized, []);
+  assert.deepEqual(unplaced.drag, ['plugin:window|start_dragging', 'plugin:window|start_dragging', '']);
 
   assert.deepEqual(floating.told, ['left, floating']);
   assert.deepEqual(floating.sized, ['plugin:window|set_position', 'plugin:window|set_size']);
   assert.deepEqual([floating.at.sides, floating.at.toggle, floating.at.grips, floating.at.header], [[], null, true, null]);
+});
+
+/** Runs in the page with a window that keeps its place: a laptop, a screen beside it, and the rail docked right on that one. */
+function playReturn() {
+  const callbacks = new Map(), listeners = [], errors = [];
+  const kind = location.hash.slice(1) || 'linux', windows = kind === 'windows', launch = kind === 'launch';
+  const saves = [];
+  let next = 1, floating = launch, reveals = 0, visible = !launch;
+  window.addEventListener('error', event => errors.push(String(event.error?.stack ?? event.message)));
+  const emit = (event, payload) => listeners.filter(l => l.event === event).forEach(l => callbacks.get(l.handler)({ event, id: 0, payload }));
+  const screen = (name, scaleFactor, x, width, height) => ({ name, scaleFactor, position: { x, y: 0 }, size: { width, height }, workArea: { position: { x, y: 0 }, size: { width, height: height - 40 } } });
+  // Only Windows is reported in one space of pixels whatever the scales, so only there do they differ.
+  const laptop = windows ? screen('laptop', 1.5, 0, 2160, 1440) : screen('laptop', 1, 0, 1440, 900);
+  const desk = screen('desk', 1, laptop.size.width, 1920, 1080), monitors = [laptop, desk];
+  const rail = { x: desk.position.x + 1520, y: 0, width: 400, height: 1040 };
+  const at = launch ? { x: desk.position.x + 700, y: 380, width: 354, height: 270 } : { ...rail };
+  const on = () => at.x + at.width / 2 < desk.position.x ? laptop : desk;
+  const pixels = (value, keys) => { const [unit, given] = Object.entries(JSON.parse(JSON.stringify(value)))[0]; return keys.map(key => Math.round(given[key] * (unit === 'Logical' ? on().scaleFactor : 1))); };
+  const left = windows ? { windowX: 600, windowY: 200, windowPhysicalX: 900, windowPhysicalY: 300 } : { windowX: 600, windowY: 200 };
+  const settings = { dockSide: 'right', floatingRobot: launch, robot: true, microphoneConsent: 'granted', ...left };
+  const answers = {
+    'plugin:event|listen': ({ event, handler }) => listeners.push({ event, handler }),
+    'plugin:window|is_visible': () => visible,
+    'plugin:window|is_minimized': () => false,
+    'plugin:window|is_maximized': () => false,
+    'plugin:window|is_focused': () => true,
+    'plugin:window|scale_factor': () => on().scaleFactor,
+    'plugin:window|outer_position': () => ({ x: at.x, y: at.y }),
+    // GTK gives a hidden window its new size when it is shown, and reports the old one until then.
+    'plugin:window|outer_size': () => visible ? { width: at.width, height: at.height } : { width: 620, height: 540 },
+    'plugin:window|inner_size': () => ({ width: at.width, height: at.height }),
+    'plugin:window|current_monitor': () => on(),
+    'plugin:window|primary_monitor': () => laptop,
+    'plugin:window|available_monitors': () => monitors,
+    'plugin:window|cursor_position': () => ({ x: desk.position.x + 900, y: 500 }),
+    // Windows keeps a window's size in points when it crosses onto a screen of another scale.
+    'plugin:window|set_position': ({ value }) => { const was = on().scaleFactor; [at.x, at.y] = pixels(value, ['x', 'y']); const by = on().scaleFactor / was; at.width = Math.round(at.width * by); at.height = Math.round(at.height * by); setTimeout(emit, 5, 'tauri://move', { x: at.x, y: at.y }); },
+    'plugin:window|set_size': ({ value }) => { [at.width, at.height] = pixels(value, ['width', 'height']); },
+    // What src-tauri/src/dock.rs does with the window.
+    set_dock: args => { floating = args.floating; if (!floating) { Object.assign(at, rail); setTimeout(emit, 5, 'tauri://move', { x: at.x, y: at.y }); } },
+    reveal_pill: () => { reveals += 1; visible = true; },
+    load_data: () => JSON.stringify({ items: [{ id: 'a', type: 'chat', title: 'Robot camera', provider: 'claude', url: 'https://claude.ai/chat/a' }], settings }),
+    save_data: ({ json }) => { saves.push(JSON.parse(json).settings); },
+    capabilities: () => ({ os: windows ? 'windows' : 'linux', session: windows ? undefined : 'x11', docks: true, tray: true, shortcut: true }),
+    voice_status: () => ({ consent: 'granted', microphone: true, listening: false, phase: null, error: null, session: 0 }),
+  };
+  window.isTauri = true;
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
+    transformCallback(callback) { callbacks.set(next, callback); return next++; },
+    unregisterCallback(id) { callbacks.delete(id); },
+    convertFileSrc: path => path,
+    async invoke(command, args) { await new Promise(done => setTimeout(done, 2)); return answers[command]?.(args) ?? null; },
+  };
+  const wait = ms => new Promise(done => setTimeout(done, ms));
+  const until = async (what, find) => {
+    for (const end = Date.now() + 15_000; Date.now() < end; await wait(25)) { const found = find(); if (found) return found; }
+    throw new Error(`${kind}: never saw ${what}. Page errors: ${errors.join('\n') || 'none'}`);
+  };
+  const kept = () => [...new Set(saves.map(s => [s.windowX, s.windowY, s.windowPhysicalX, s.windowPhysicalY].filter(Number.isFinite).join()))];
+  window.addEventListener('load', async () => {
+    const seen = JSON.parse(sessionStorage.seen ?? '{}');
+    const settingsWindow = new BroadcastChannel('orbiter-settings');
+    const toggle = async to => {
+      settingsWindow.postMessage({ name: 'onToggle', args: ['floatingRobot'] });
+      await until(`floating ${to}`, () => floating === to);
+      // The move listener waits a quarter of a second, and a save half of one.
+      await wait(1500);
+    };
+    const stand = () => ({ place: [at.x, at.y], screen: on().name, closed: at.height < 600, kept: kept(), reveals });
+    try {
+      const report = seen[kind] = {};
+      await until('the app', () => document.querySelector('.rail, .robot-button'));
+      await wait(1500);
+      if (launch) report.first = stand();
+      else {
+        await toggle(true); report.first = stand();
+        await toggle(false); report.docked = { place: [at.x, at.y], kept: kept() };
+        await toggle(true); report.again = stand();
+        // Back in place, a drag is remembered as before.
+        Object.assign(at, { x: at.x - 90, y: at.y + 45 }); emit('tauri://move', { x: at.x, y: at.y });
+        await wait(1500);
+        report.dragged = [[at.x, at.y], kept().at(-1)];
+      }
+      report.errors = errors;
+    } catch (error) { seen.error = String(error?.stack ?? error); }
+    const then = { linux: 'windows', windows: 'launch' }[kind];
+    if (then && !seen.error) { sessionStorage.seen = JSON.stringify(seen); location.hash = then; location.reload(); return; }
+    await fetch('/seen', { method: 'POST', body: JSON.stringify(seen) });
+  });
+}
+
+test('the floating robot comes back where it was left, not where the rail stood', { skip: !chrome && !process.env.CI }, async t => {
+  const { error, linux, windows, launch } = await inApp(t, playReturn);
+  assert.equal(error, undefined);
+  const back = { place: [600, 200], screen: 'laptop', closed: true, kept: ['600,200'] };
+  // Left on the laptop, with the rail then docked on the other screen: twice over, and never saved from there.
+  assert.deepEqual(linux.first, { ...back, reveals: 1 });
+  assert.deepEqual(linux.docked, { place: [2960, 0], kept: ['600,200'] });
+  assert.deepEqual(linux.again, { ...back, reveals: 2 });
+  assert.deepEqual(linux.dragged, [[510, 245], '510,245']);
+  // The laptop at 150%, where the corner is kept in pixels as well.
+  const physical = { ...back, place: [900, 300], kept: ['600,200,900,300'] };
+  assert.deepEqual(windows.first, { ...physical, reveals: 1 });
+  assert.deepEqual(windows.docked, { place: [3680, 0], kept: ['600,200,900,300'] });
+  assert.deepEqual(windows.again, { ...physical, reveals: 2 });
+  assert.deepEqual(windows.dragged, [[810, 345], '540,230,810,345']);
+  // Launched as the robot, with the window created in the middle of the other screen.
+  assert.deepEqual([launch.first.place, launch.first.screen, launch.first.reveals], [[600, 200], 'laptop', 1]);
+  assert.ok(launch.first.kept.every(place => place === '600,200'), launch.first.kept.join(' '));
+  for (const { errors } of [linux, windows, launch]) assert.deepEqual(errors, []);
 });

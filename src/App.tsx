@@ -84,6 +84,10 @@ export default function App() {
   // screen edge by src-tauri/src/dock.rs: it is open or hidden, and nothing here sizes or places it.
   const {floatingRobot:floating,dockSide}=data.settings;
   const [open,setExpanded]=useState(false);
+  // Changing the look while the window is up: the robot starts closed. Settled before anything is
+  // drawn, so the window is sized for it once.
+  const [look,setLook]=useState<boolean|null>(null);
+  if(ready&&look!==floating){setLook(floating);if(look!==null)setExpanded(false);}
   const expanded=!floating||open;
   // Escape closes the panel first and leaves the pill up; the next press sets `pillHidden`.
   const [pillHeld,setPillHeld]=useState(false);
@@ -138,13 +142,12 @@ export default function App() {
   const [nativeHeight,setNativeHeight]=useState<number|null>(null);
   const askedHeight=useRef<number|null>(null);
   const [frameHeights,setFrameHeights]=useState({collapsed:0,open:0,settings:0});
-  // Launch puts the closed window back where it was, and the closed width is per monitor, so the
-  // remembered top-left only means the same robot once the first sizing pass has run.
-  const sizedOnce=useRef<{done:Promise<void>;resolve:()=>void}|null>(null);
+  // Set at launch, and again whenever the rail takes the window: the floating robot has yet to be put
+  // back where it was left. Until it is, wherever the window stands is not a place to remember.
+  const restoring=useRef(true);
   // The robot stage the window is drawn with, as the last sizing pass applied it. After a move to
   // another screen it is not that screen's, and the robot has to be read with the one on screen.
   const drawnStage=useRef<number|null>(null);
-  if(!sizedOnce.current){let resolve=()=>{};const done=new Promise<void>(r=>{resolve=r;});sizedOnce.current={done,resolve};}
   const searchRef=useRef<HTMLTextAreaElement>(null);
   const [spoken,setSpoken]=useState<Spoken|null>(null);
   const editQuery=(next:string)=>{setQuery(next);setSpoken(retyped);};
@@ -367,6 +370,86 @@ export default function App() {
     askedHeight.current=target;
     setNativeHeight(target);
   },[expanded,settingsOpen,frameHeights,extraHeight]);
+  // Hidden, a window reports the size it was last drawn at, not the one it was last given.
+  const sizeNow=async(scale:number)=>{
+    const w=getCurrentWindow(),given=lastSize.current;
+    if(given&&(!await w.isVisible()||await w.isMinimized()))return {width:given.w,height:given.h};
+    const {width,height}=(await w.outerSize()).toLogical(scale);
+    return {width,height};
+  };
+  // Launch and a return to the floating robot use a remembered place. A later show only moves the
+  // window when that place is no longer on a monitor — hide and show already keeps a position the
+  // window manager still has. Says whether it moved, for the caller to size it for that screen.
+  const drawnNow=(size:{width:number;height:number})=>({width:size.width,height:size.height,stage:drawnStage.current??footprint({workWidth:0,workHeight:0}).stage,...placed.current});
+  const comeBack=async(saved:{x?:number;y?:number}|null,stale=()=>false)=>{
+    const w=getCurrentWindow();
+    const found=await availableMonitors();
+    const list=found.map(monitor=>{
+      const scale=monitor.scaleFactor||1;
+      const area=monitor.workArea;
+      const fit=monitorFootprint(monitor,!!dataRef.current.settings.robot);
+      return {fit,shape:fit.collapsed,left:area.position.x/scale,top:area.position.y/scale,right:(area.position.x+area.size.width)/scale,bottom:(area.position.y+area.size.height)/scale,scale};
+    });
+    if(!list.length)return false;
+    const scale=await w.scaleFactor();
+    const size=await sizeNow(scale);
+    const {windowPhysicalX,windowPhysicalY}=dataRef.current.settings;
+    const os=hostOs();
+    if(os==='windows'&&Number.isFinite(windowPhysicalX)&&Number.isFinite(windowPhysicalY)){
+      const physical=found.map(monitor=>({
+        scale:monitor.scaleFactor||1,
+        bounds:{x:monitor.position.x,y:monitor.position.y,width:monitor.size.width,height:monitor.size.height},
+        work:{x:monitor.workArea.position.x,y:monitor.workArea.position.y,width:monitor.workArea.size.width,height:monitor.workArea.size.height},
+      }));
+      const corner={x:windowPhysicalX as number,y:windowPhysicalY as number};
+      for(const [index,host] of physical.entries()){
+        const {fit,shape}=list[index];
+        const back=restorePhysical({saved:corner,monitors:[host],...shape});
+        if(!back)continue;
+        const saved={x:back.x/host.scale,y:back.y/host.scale};
+        const to=restoreAt({saved,fit,current:drawnNow(size),pad:WINDOW_PAD,top:list[index].top});
+        const at=await w.outerPosition();
+        if(Math.abs(at.x-to.x*host.scale)<2&&Math.abs(at.y-to.y*host.scale)<2||stale())return false;
+        holdPlace.current=true;
+        window.clearTimeout(holdTimer.current);
+        holdTimer.current=window.setTimeout(()=>{holdPlace.current=false;},700);
+        lastSet.current=to;
+        await w.setPosition(new PhysicalPosition(Math.round(to.x*host.scale),Math.round(to.y*host.scale)));
+        return true;
+      }
+    }
+    let pointer: {x:number;y:number}|null=null;
+    try{
+      const cursor=await cursorPosition();
+      const host=list.find(area=>cursor.x/area.scale>=area.left&&cursor.x/area.scale<area.right&&cursor.y/area.scale>=area.top&&cursor.y/area.scale<area.bottom)||list[0];
+      pointer={x:cursor.x/host.scale,y:cursor.y/host.scale};
+    }catch{pointer=null;}
+    const host=saved&&list.find(area=>positionFits([area],saved.x,saved.y,area.shape.width,area.shape.height));
+    const shape=host?.shape??size;
+    const next=restorePosition({saved:host?saved:null,monitors:list,pointer,width:shape.width,height:shape.height});
+    if(!next)return false;
+    const to=!host||next.centred?next:restoreAt({saved:next,fit:host.fit,current:drawnNow(size),pad:WINDOW_PAD,top:host.top});
+    const at=(await w.outerPosition()).toLogical(scale);
+    if(Math.abs(at.x-to.x)<2&&Math.abs(at.y-to.y)<2||stale())return false;
+    await w.setPosition(new LogicalPosition(to.x,to.y));
+    lastSet.current={x:to.x,y:to.y};
+    return true;
+  };
+  const savedNow=()=>{
+    const {windowX,windowY}=dataRef.current.settings;
+    return Number.isFinite(windowX)&&Number.isFinite(windowY)?{x:windowX,y:windowY}:null;
+  };
+  // Whatever overtakes this on the way, a newer pass or the rail, leaves it to be done again.
+  const standWhereLeft=async(stale:()=>boolean)=>{
+    let moved=false;
+    try{moved=await comeBack(savedNow(),stale);}catch{setNotice('Could not place the companion.');}
+    if(stale())return;
+    restoring.current=false;
+    // The move listener skips moves made here, so size for the screen it landed on explicitly.
+    if(moved)setSettle(n=>n+1);
+    // The window starts hidden and waits to be called. Only the floating robot is asked to be there.
+    void invoke('reveal_pill').catch(error=>setNotice(`Could not show Orbiter: ${String(error)}`));
+  };
   useEffect(()=>{
     // The saved settings say which of the two windows this is, so nothing is sized before them.
     if(!native||!(ready||loadingError))return;
@@ -377,7 +460,7 @@ export default function App() {
       placed.current={above:false,shift:0};
       setPlacement({above:false,shift:0,pill:0});
       setLayout('compact');
-      sizedOnce.current?.resolve();
+      restoring.current=true;
       return;
     }
     // A newer pass invalidates this one. Strict mode runs the effect twice; the first must not
@@ -398,7 +481,7 @@ export default function App() {
         const area=m?{width:m.workArea.size.width/s,height:m.workArea.size.height/s}:null;
         const fit=monitorFootprint(m,!!data.settings.robot);
         setLayout(fit.layout);
-        const before=(await w.outerSize()).toLogical(s);
+        const before=await sizeNow(s);
         // A window that is not on screen reports where it was last drawn, not where it was last put.
         const shown=await w.isVisible()&&!await w.isMinimized();
         const p=!shown&&lastSet.current?lastSet.current:(await w.outerPosition()).toLogical(s);
@@ -455,7 +538,7 @@ export default function App() {
         // Remember the collapsed robot, which is the place a later launch should come back to.
         // On Windows the logical value is not enough: restore multiplies it by whichever screen
         // the window starts on, so the physical corner is remembered beside it.
-        if(!extraHeight&&!expanded&&readyRef.current&&!stale()){
+        if(!extraHeight&&!expanded&&readyRef.current&&!restoring.current&&!stale()){
           const physical=hostOs()==='windows'?{windowPhysicalX:Math.round(next.x*s),windowPhysicalY:Math.round(next.y*s)}:null;
           setData(d=>{
             const same=d.settings.windowX===next.x&&d.settings.windowY===next.y&&(!physical||(d.settings.windowPhysicalX===physical.windowPhysicalX&&d.settings.windowPhysicalY===physical.windowPhysicalY));
@@ -463,7 +546,9 @@ export default function App() {
           });
         }
       }catch{setNotice('Could not resize the companion.');}
-      finally{sizedOnce.current?.resolve();}
+      // The remembered top-left is that of the closed window, whose width is per monitor, so it only
+      // means the same robot once the window has been sized.
+      finally{if(restoring.current&&readyRef.current&&!stale())await standWhereLeft(stale);}
     })();
   },[expanded,floating,data.settings.robot,settle,settingsOpen,extraHeight,ready,loadingError]);
   useEffect(()=>{
@@ -504,7 +589,7 @@ export default function App() {
       if(!floatingRef.current||expandedRef.current)return;
       const w=getCurrentWindow();
       // Windows parks a minimised window at -32000 and says it moved there.
-      if(!readyRef.current||await w.isMinimized()||!await w.isVisible())return;
+      if(!readyRef.current||restoring.current||await w.isMinimized()||!await w.isVisible())return;
       const q=payload.toLogical(await w.scaleFactor()),l=lastSet.current;
       // The shortcut's own report can disagree by a few pixels on GTK. A drag in the same moment
       // does not: it leaves the place the shortcut asked for. Only the near echo is dropped.
@@ -525,80 +610,15 @@ export default function App() {
         return {left:area.position.x/scale,top:area.position.y/scale,right:(area.position.x+area.size.width)/scale,bottom:(area.position.y+area.size.height)/scale,scale};
       });
     };
-    // Launch uses a remembered place. A later show only moves the window when that place is no
-    // longer on a monitor — hide and show already keeps a position the window manager still has.
-    const drawnNow=(size:{width:number;height:number})=>({width:size.width,height:size.height,stage:drawnStage.current??footprint({workWidth:0,workHeight:0}).stage,...placed.current});
-    const moveTo=(x:number,y:number)=>w.setPosition(new LogicalPosition(x,y)).then(()=>{lastSet.current={x,y};});
-    const comeBack=async(saved:{x?:number;y?:number}|null)=>{
-      const found=await availableMonitors();
-      const list=found.map(monitor=>{
-        const scale=monitor.scaleFactor||1;
-        const area=monitor.workArea;
-        const fit=monitorFootprint(monitor,!!dataRef.current.settings.robot);
-        return {fit,shape:fit.collapsed,left:area.position.x/scale,top:area.position.y/scale,right:(area.position.x+area.size.width)/scale,bottom:(area.position.y+area.size.height)/scale,scale};
-      });
-      if(!list.length)return;
-      const scale=await w.scaleFactor();
-      const size=(await w.outerSize()).toLogical(scale);
-      const {windowPhysicalX,windowPhysicalY}=dataRef.current.settings;
-      const os=hostOs();
-      if(os==='windows'&&Number.isFinite(windowPhysicalX)&&Number.isFinite(windowPhysicalY)){
-        const physical=found.map(monitor=>({
-          scale:monitor.scaleFactor||1,
-          bounds:{x:monitor.position.x,y:monitor.position.y,width:monitor.size.width,height:monitor.size.height},
-          work:{x:monitor.workArea.position.x,y:monitor.workArea.position.y,width:monitor.workArea.size.width,height:monitor.workArea.size.height},
-        }));
-        const corner={x:windowPhysicalX as number,y:windowPhysicalY as number};
-        for(const [index,host] of physical.entries()){
-          const {fit,shape}=list[index];
-          const back=restorePhysical({saved:corner,monitors:[host],...shape});
-          if(!back)continue;
-          const saved={x:back.x/host.scale,y:back.y/host.scale};
-          const to=restoreAt({saved,fit,current:drawnNow(size),pad:WINDOW_PAD});
-          const at=await w.outerPosition();
-          if(Math.abs(at.x-to.x*host.scale)<2&&Math.abs(at.y-to.y*host.scale)<2)return;
-          holdPlace.current=true;
-          window.clearTimeout(holdTimer.current);
-          holdTimer.current=window.setTimeout(()=>{holdPlace.current=false;},700);
-          lastSet.current=to;
-          await w.setPosition(new PhysicalPosition(Math.round(to.x*host.scale),Math.round(to.y*host.scale)));
-          setSettle(n=>n+1);
-          return;
-        }
-      }
-      let pointer: {x:number;y:number}|null=null;
-      try{
-        const cursor=await cursorPosition();
-        const host=list.find(area=>cursor.x/area.scale>=area.left&&cursor.x/area.scale<area.right&&cursor.y/area.scale>=area.top&&cursor.y/area.scale<area.bottom)||list[0];
-        pointer={x:cursor.x/host.scale,y:cursor.y/host.scale};
-      }catch{pointer=null;}
-      const host=saved&&list.find(area=>positionFits([area],saved.x,saved.y,area.shape.width,area.shape.height));
-      const shape=host?.shape??size;
-      const next=restorePosition({saved:host?saved:null,monitors:list,pointer,width:shape.width,height:shape.height});
-      if(!next)return;
-      const to=!host||next.centred?next:restoreAt({saved:next,fit:host.fit,current:drawnNow(size),pad:WINDOW_PAD});
-      const at=(await w.outerPosition()).toLogical(scale);
-      if(Math.abs(at.x-to.x)<2&&Math.abs(at.y-to.y)<2)return;
-      await moveTo(to.x,to.y);
-      // The move listener skips moves made here, so size for the screen it landed on explicitly.
-      setSettle(n=>n+1);
-    };
-    const savedNow=()=>{
-      const {windowX,windowY}=dataRef.current.settings;
-      return Number.isFinite(windowX)&&Number.isFinite(windowY)?{x:windowX,y:windowY}:null;
-    };
-    void sizedOnce.current!.done.then(()=>floatingRef.current?comeBack(savedNow()):undefined).catch(()=>setNotice('Could not place the companion.'))
-      // The window starts hidden and waits to be called. Only the floating robot is asked to be there.
-      .then(()=>{if(floatingRef.current)void invoke('reveal_pill').catch(error=>setNotice(`Could not show Orbiter: ${String(error)}`));});
     void w.onFocusChanged(({payload:focused})=>{
-      if(!focused||holdPlace.current||!floatingRef.current)return;
+      if(!focused||holdPlace.current||restoring.current||!floatingRef.current)return;
       void (async()=>{
         const list=await monitors();
         const scale=await w.scaleFactor();
         const size=(await w.outerSize()).toLogical(scale);
         const at=(await w.outerPosition()).toLogical(scale);
         if(positionFits(list,at.x,at.y,size.width,size.height))return;
-        await comeBack(null);
+        if(await comeBack(null))setSettle(n=>n+1);
       })().catch(()=>setNotice('Could not place the companion.'));
     }).then(unlisten=>{stopFocus=unlisten;});
     return()=>{stopFocus?.();};
@@ -756,15 +776,6 @@ export default function App() {
   const placeable=native&&!floating&&caps?.docks!==false;
   const otherSide:DockSide=dockSide==='left'?'right':'left';
   const OtherSide=otherSide==='left'?PanelLeft:PanelRight;
-  // Changing the look while the window is up: the robot starts closed.
-  const wasFloating=useRef<boolean|null>(null);
-  useEffect(()=>{
-    if(!ready)return;
-    const before=wasFloating.current;wasFloating.current=floating;
-    if(before===null||before===floating)return;
-    setExpanded(false);
-    if(native&&floating)void invoke('reveal_pill').catch(()=>setNotice('Could not show the floating robot.'));
-  },[ready,floating]);
   useEffect(()=>{
     if(!native)return;
     // Panel changes do not blur the window, so the shortcut still thinks All search
@@ -1111,7 +1122,12 @@ export default function App() {
   };
   const sort=chatSort(data.settings.chatSort);
   const showPair=pairBadgeVisible({known:serviceKnown,clients:service?.paired});
-  const dragWindow=(event:ReactMouseEvent)=>{if(native&&event.button===0&&!(event.target as Element).closest('button'))void getCurrentWindow().startDragging();};
+  // The rail is dropped where the pointer lets go, which only the native side can watch for.
+  const startDrag=()=>{
+    if(placeable)void invoke('dock_drag').catch(error=>setNotice(`Could not follow the drag: ${error instanceof Error?error.message:String(error)}`));
+    void getCurrentWindow().startDragging();
+  };
+  const dragWindow=(event:ReactMouseEvent)=>{if(native&&event.button===0&&!(event.target as Element).closest('button'))startDrag();};
   const askPair=(event:ReactMouseEvent)=>{event.preventDefault();event.stopPropagation();const next=pairBadgeTarget();pairNonce.current+=1;setSettingsFocus({section:next.section,nonce:pairNonce.current});if(native){openDesktop();return;}setView(next.view as View);setExpanded(next.expanded);setProject(null);setFilter('all');setSettle(n=>n+1);};
   const asked=findRequest(query,spoken);
   const localResults:Item[]=searchItems(data.items,asked.query,filter,view==='find'||view==='projects'?scope:'all',sort);
@@ -1179,7 +1195,7 @@ export default function App() {
         </div>:voice.view.asksConsent?null:voice.voiceLine}
       </nav>
       {expanded&&drawer.mode&&drawer.panel(voice.liveText,leaveDrawer,voice.stop)}
-      {!drawer.mode&&panelMounted(expanded)&&<section className={`panel${listView?' list-panel':''}`} aria-label={listView?(scope==='project'?'Projects':'Find'):undefined} onMouseDown={e=>{if(native&&e.button===0&&!(e.target as Element).closest('button,a,input,select,textarea,label,summary,.result-row'))void getCurrentWindow().startDragging();}}>
+      {!drawer.mode&&panelMounted(expanded)&&<section className={`panel${listView?' list-panel':''}`} aria-label={listView?(scope==='project'?'Projects':'Find'):undefined} onMouseDown={e=>{if(native&&e.button===0&&!(e.target as Element).closest('button,a,input,select,textarea,label,summary,.result-row'))startDrag();}}>
         {!listView&&<div className="panel-heading"><div><div className="eyebrow">{project?'PROJECT SPACE':view==='settings'?'MAKE IT YOURS':'PICK YOUR NEXT CONVERSATION'}</div><h2>{project?project.title:view==='new'?'Where shall we begin?':'Preferences.'}</h2></div>{floating&&<button className="icon-button" aria-label="Collapse panel" onClick={()=>setExpanded(false)}><Minimize2 size={17}/></button>}</div>}
         <div className="panel-body">
         {!ready&&<div className="inline-error">{loadingError?'Saved data could not be loaded. Reload before making changes.':'Loading your workspace…'}</div>}

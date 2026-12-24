@@ -11,6 +11,7 @@ commands:
   screen_pointer:   { returns: "{ x, y, points } or null", purpose: "the cursor, in points on macOS and physical pixels on Windows. Null on Linux; the window then asks Tao, and ignores Wayland's false (0, 0)." }
   focused_point:    { returns: "{ x, y, points } or null", purpose: "center of the focused window, physical pixels, Windows only. Elsewhere null — the pointer is the active screen." }
   set_dock:         { args: { side, floating }, behaviour: "src-tauri/src/dock.rs stands the rail against that edge. The webview owns the setting and calls this when it changes; at launch Rust reads the saved one itself. With floating true the rail stands down." }
+  dock_drag:        { behaviour: "called as a drag of the rail starts. Rust watches for the release and docks the rail on the screen under the pointer at that moment. Not called for the floating robot, or on Wayland." }
   reveal_pill:      { behaviour: "show and raise the window. Does not open Find. Windows and Linux ask for no keyboard focus; macOS may take it. An open Settings window stays above. The webview is not granted show or unminimize." }
   hide_window:      { behaviour: "put the window away, as the tray does. Stops a live microphone, since the window is its indicator." }
   load_data:        { returns: workspace JSON, purpose: read the whole workspace }

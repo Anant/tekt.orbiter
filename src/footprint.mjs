@@ -97,9 +97,12 @@ export function windowFor(anchor, { width, height, stage, shift = 0, above = fal
  * now; the sizing pass that follows resizes around the robot and ends on the remembered corner.
  * Moving the old-size window to the remembered corner would shift the robot by half the width
  * difference, and the shorter screen's layout would never be applied.
+ * Closed, `place` stands the robot at the foot of the window wherever the window then fits under
+ * `top`, the top of that screen's work area. Read from the head instead, the sizing pass would lift
+ * the window by the pill's height, and by as much again at every return.
  */
-export function restoreAt({ saved, fit, current, pad = 0 }) {
-  const robot = anchorOf({ x: saved.x, y: saved.y, width: fit.collapsed.width, height: fit.collapsed.height, stage: fit.stage, pad });
+export function restoreAt({ saved, fit, current, pad = 0, top = Infinity }) {
+  const robot = anchorOf({ x: saved.x, y: saved.y, width: fit.collapsed.width, height: fit.collapsed.height, stage: fit.stage, above: saved.y >= top, pad });
   const at = windowFor(robot, { ...current, pad });
   return { x: Math.round(at.x), y: Math.round(at.y) };
 }

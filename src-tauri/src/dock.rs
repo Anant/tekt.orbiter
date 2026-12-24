@@ -22,6 +22,8 @@ const MIN: (f64, f64) = (300., 180.);
 const SLACK: f64 = if cfg!(target_os = "linux") { 8. } else { 1. };
 /// Quiet time that ends a drag, once no mouse button is down.
 const SETTLE: Duration = Duration::from_millis(150);
+/// How often a held header is looked at. The pointer is read as it lets go, before it can move on.
+const HOLD: Duration = Duration::from_millis(10);
 /// How often the work area is read while the rail is up. Nothing reports a taskbar that moved.
 const FOLLOW: Duration = Duration::from_secs(2);
 
@@ -50,7 +52,52 @@ struct State {
     at: Option<Docked>,
     /// A place the window manager gave instead of the one asked for. Asked again once, never twice.
     refused: Option<Rect>,
-    dragged: bool,
+    drag: Drag,
+}
+
+/// A drag by the rail's own header, from the press to the release. Where it is dropped is where the
+/// pointer lets go: a full-height window can still be mostly on the screen it came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Drag {
+    #[default]
+    None,
+    Held {
+        from: Rect,
+    },
+    Dropped {
+        from: Rect,
+        at: Option<(f64, f64)>,
+    },
+}
+
+impl Drag {
+    fn release(&mut self, at: Option<(f64, f64)>) {
+        if let Self::Held { from } = *self {
+            *self = Self::Dropped { from, at };
+        }
+    }
+
+    /// Where a window that has come to rest was dropped. Nowhere, if it is where it was taken: that
+    /// was a click, or a drag called off with Escape.
+    fn landed(self, reported: Rect) -> Option<(f64, f64)> {
+        match self {
+            Self::Dropped { from, at } if from != reported => at,
+            _ => None,
+        }
+    }
+}
+
+impl State {
+    /// Whether a window at rest at `reported` has to be put back. `dropped` is the top-left of the
+    /// screen a drag ended on, which counts even when the window has hardly left its place.
+    fn astray(&mut self, reported: Rect, dropped: Option<(i32, i32)>) -> bool {
+        let home = self.at.filter(|at| near(at.rect, reported, at.scale));
+        if home.is_some_and(|at| dropped.is_none_or(|origin| origin == at.origin)) {
+            self.refused = None;
+            return false;
+        }
+        self.refused.replace(reported) != Some(reported) || dropped.is_some()
+    }
 }
 
 #[derive(Default)]
@@ -104,6 +151,38 @@ fn nearer_side(area: Rect, window: Rect, now: Side) -> Side {
     }
 }
 
+/// macOS and GTK report a window in pixels of its own screen's scale. The same place in another's.
+#[cfg(any(test, not(windows)))]
+fn rescaled(rect: Rect, own: f64, other: f64) -> Rect {
+    let to = |value: i32| (f64::from(value) / own * other).round() as i32;
+    Rect {
+        x: to(rect.x),
+        y: to(rect.y),
+        width: to(rect.width),
+        height: to(rect.height),
+    }
+}
+
+/// Windows has one space of pixels for every screen.
+#[cfg(windows)]
+fn on_scale(rect: Rect, _: f64, _: f64) -> Rect {
+    rect
+}
+
+#[cfg(not(windows))]
+fn on_scale(rect: Rect, own: f64, other: f64) -> Rect {
+    rescaled(rect, own, other)
+}
+
+/// On Wayland only the size a window reports means anything, so its place is never what is wrong.
+fn placed_by_compositor(asked: Option<Docked>, reported: Rect) -> Rect {
+    asked.map_or(reported, |at| Rect {
+        x: at.rect.x,
+        y: at.rect.y,
+        ..reported
+    })
+}
+
 fn near(asked: Rect, reported: Rect, scale: f64) -> bool {
     let slack = px(SLACK, scale);
     [
@@ -146,6 +225,7 @@ pub fn set_dock(app: AppHandle, side: Side, floating: bool) {
         state.floating = floating;
         if floating {
             state.at = None;
+            state.drag = Drag::None;
         }
         changed
     };
@@ -154,6 +234,56 @@ pub fn set_dock(app: AppHandle, side: Side, floating: bool) {
         settings_aside(&app);
         follow(&app);
     }
+}
+
+/// The header was pressed and the native drag is about to start. The release is watched for from here,
+/// because no event tells of it, and by the time the window is quiet the pointer may be elsewhere.
+#[tauri::command]
+pub fn dock_drag(app: AppHandle) {
+    if !is_on(&app) || wayland() {
+        return;
+    }
+    let from = app
+        .get_webview_window("main")
+        .and_then(|window| reported(&window));
+    let Some(from) = from else {
+        return;
+    };
+    let before = std::mem::replace(
+        &mut app.state::<Dock>().inner().lock().drag,
+        Drag::Held { from },
+    );
+    if matches!(before, Drag::Held { .. }) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let at = loop {
+            match hold(&app) {
+                Some((true, _)) => std::thread::sleep(HOLD),
+                Some((false, at)) => break at,
+                None => break None,
+            }
+        };
+        app.state::<Dock>().inner().lock().drag.release(at);
+        wait_for_quiet(&app);
+    });
+}
+
+/// Whether the button is still down, then where the pointer is.
+#[cfg(not(target_os = "linux"))]
+fn hold(_: &AppHandle) -> Option<(bool, Option<(f64, f64)>)> {
+    Some((button_down(), pointer()))
+}
+
+/// GTK answers only on the main thread. Nothing, when the app is on its way out.
+#[cfg(target_os = "linux")]
+fn hold(app: &AppHandle) -> Option<(bool, Option<(f64, f64)>)> {
+    let (tell, told) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tell.send((button_down(), pointer()));
+    })
+    .ok()?;
+    told.recv().ok()
 }
 
 /// Where the rail is, unless the floating robot is on.
@@ -265,6 +395,9 @@ fn place(window: &WebviewWindow, at: Docked) -> tauri::Result<()> {
         window.unmaximize()?;
     }
     window.set_size(tauri::LogicalSize::new(width, height))?;
+    if wayland() {
+        return Ok(());
+    }
     window.set_position(tauri::LogicalPosition::new(x, y))
 }
 
@@ -295,16 +428,18 @@ fn here(app: &AppHandle, window: &WebviewWindow) -> Option<Monitor> {
 }
 
 fn active(app: &AppHandle) -> Option<Monitor> {
-    let (x, y) = pointer()?;
+    let focus = || crate::screen::focus().map(|point| (point.x, point.y));
+    screen_at(app, pointer().or_else(focus)?)
+}
+
+fn screen_at(app: &AppHandle, (x, y): (f64, f64)) -> Option<Monitor> {
     app.monitor_from_point(x, y).ok().flatten()
 }
 
 /// In the space `monitor_from_point` takes: physical pixels on Windows, points elsewhere.
 #[cfg(not(target_os = "linux"))]
 fn pointer() -> Option<(f64, f64)> {
-    crate::screen::pointer()
-        .or_else(crate::screen::focus)
-        .map(|point| (point.x, point.y))
+    crate::screen::pointer().map(|point| (point.x, point.y))
 }
 
 #[cfg(target_os = "linux")]
@@ -334,6 +469,12 @@ pub fn wayland() -> bool {
 
 fn on_screen(window: &WebviewWindow) -> bool {
     window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+}
+
+/// The place and size the window says it has. GTK counts a border in the outer size.
+fn reported(window: &WebviewWindow) -> Option<Rect> {
+    let (at, size) = (window.outer_position().ok()?, window.inner_size().ok()?);
+    Some(Rect::new(at.x, at.y, size.width, size.height))
 }
 
 fn settings_aside(app: &AppHandle) {
@@ -397,47 +538,51 @@ fn settle(app: &AppHandle) {
     let dock = app.state::<Dock>();
     let Some(window) = app
         .get_webview_window("main")
-        .filter(|window| !wayland() && on_screen(window))
+        .filter(|window| on_screen(window))
     else {
-        dock.lock().dragged = false;
+        dock.lock().drag = Drag::None;
         return;
     };
-    // A drag held still is not over.
-    if button_down() {
-        dock.lock().dragged = true;
+    // A drag or a resize held still is not over.
+    if matches!(dock.lock().drag, Drag::Held { .. }) || button_down() {
         wait_for_quiet(app);
         return;
     }
-    let (Ok(at), Ok(size)) = (window.outer_position(), window.inner_size()) else {
+    let drag = std::mem::take(&mut dock.lock().drag);
+    let (Some(reported), Ok(own)) = (reported(&window), window.scale_factor()) else {
         return;
     };
-    let reported = Rect::new(at.x, at.y, size.width, size.height);
-    let dragged = {
+    // Only a drag of the header goes by the pointer. A resize, a tile or a move from elsewhere goes
+    // by the window.
+    let dropped = drag.landed(reported).and_then(|at| screen_at(app, at));
+    {
         let mut state = dock.lock();
-        let dragged = std::mem::take(&mut state.dragged);
         if state.floating {
             return;
         }
-        if state.at.is_some_and(|at| near(at.rect, reported, at.scale)) {
-            state.refused = None;
+        let reported = if wayland() {
+            placed_by_compositor(state.at, reported)
+        } else {
+            state
+                .at
+                .map_or(reported, |at| on_scale(reported, own, at.scale))
+        };
+        let origin = dropped.as_ref().map(|m| (m.position().x, m.position().y));
+        if !state.astray(reported, origin) {
             return;
         }
-        if state.refused.replace(reported) == Some(reported) {
-            return;
-        }
-        dragged
-    };
-    // A full-height window lags behind the pointer that carries it to another screen.
-    let Some(monitor) = dragged
-        .then(|| active(app))
-        .flatten()
-        .or_else(|| here(app, &window))
-    else {
+    }
+    let Some(monitor) = dropped.or_else(|| here(app, &window)) else {
         return;
     };
+    if wayland() {
+        stand(app, &window, &monitor);
+        return;
+    }
     let flipped = {
         let mut state = dock.lock();
-        let side = nearer_side(Rect::work_area(&monitor), reported, state.side);
+        let there = on_scale(reported, own, monitor.scale_factor());
+        let side = nearer_side(Rect::work_area(&monitor), there, state.side);
         (std::mem::replace(&mut state.side, side) != side).then_some(side)
     };
     stand(app, &window, &monitor);
@@ -508,6 +653,10 @@ fn button_down() -> bool {
 #[cfg(target_os = "linux")]
 fn button_down() -> bool {
     use gtk::gdk::{prelude::*, Display, ModifierType, Screen};
+    // The compositor takes the pointer for a move or a resize, and GTK never hears of the release.
+    if wayland() {
+        return false;
+    }
     let held = || {
         let pointer = Display::default()?.default_seat()?.pointer()?;
         let root = Screen::default()?.root_window()?;
@@ -629,6 +778,121 @@ mod tests {
         // On a screen whose coordinates are negative.
         let left = Rect::new(-1920, 0, 1920, 1040);
         assert_eq!(nearer_side(left, at(-500, 400), Side::Left), Side::Right);
+    }
+
+    /// A rail docked right on a 1920x1080 screen, with another screen of the same size to its right.
+    fn docked_right() -> State {
+        let area = Rect::new(0, 0, 1920, 1040);
+        State {
+            at: Some(Docked {
+                rect: rail(area, 1., Side::Right),
+                area,
+                scale: 1.,
+                origin: (0, 0),
+            }),
+            ..State::default()
+        }
+    }
+
+    #[test]
+    fn a_quick_drag_to_another_screen_lands_where_the_pointer_let_go() {
+        let mut state = docked_right();
+        let from = state.at.unwrap().rect;
+        let next = Rect::new(1920, 0, 1920, 1040);
+        state.drag = Drag::Held { from };
+        // Taken near the right end of the header, carried 40 pixels and let go without a pause. Most
+        // of the rail is still on the first screen, which is the one the window itself would name.
+        let reported = Rect {
+            x: from.x + 40,
+            ..from
+        };
+        assert_eq!(state.drag.landed(reported), None, "still held");
+        state.drag.release(Some((1935., 20.)));
+        let dropped = std::mem::take(&mut state.drag).landed(reported);
+        assert_eq!(dropped, Some((1935., 20.)));
+        assert!(state.astray(reported, Some((next.x, next.y))));
+        assert_eq!(nearer_side(next, reported, state.side), Side::Left);
+
+        // Hardly moved, but let go on the other screen: that is still where it was meant to go.
+        let mut state = docked_right();
+        let hardly = Rect {
+            x: from.x + 1,
+            ..from
+        };
+        assert!(state.astray(hardly, Some((next.x, next.y))));
+        assert!(!docked_right().astray(hardly, Some((0, 0))));
+    }
+
+    #[test]
+    fn a_click_an_escape_and_a_resize_do_not_go_by_the_pointer() {
+        let from = docked_right().at.unwrap().rect;
+        // Let go over the other screen, with the window back where it was taken.
+        let mut drag = Drag::Held { from };
+        drag.release(Some((1935., 20.)));
+        assert_eq!(drag.landed(from), None);
+        // A release nobody was waiting for, as after a resize or a move of our own.
+        let mut drag = Drag::None;
+        drag.release(Some((1935., 20.)));
+        assert_eq!(drag, Drag::None);
+        let wider = Rect {
+            x: from.x - 200,
+            width: from.width + 200,
+            ..from
+        };
+        assert_eq!(drag.landed(wider), None);
+        let mut state = docked_right();
+        assert!(state.astray(wider, None), "put back once");
+        assert!(!state.astray(wider, None), "and not argued with");
+        // Dropped there by hand, it is a new request.
+        assert!(state.astray(wider, Some((0, 0))));
+        assert!(!state.astray(wider, None));
+        assert!(!state.astray(from, None));
+        assert!(
+            state.astray(wider, None),
+            "asked again once it had gone home"
+        );
+    }
+
+    #[test]
+    fn a_window_on_a_screen_of_another_scale_is_measured_in_that_screens_pixels() {
+        // Dropped from a 2x screen of 1440 points onto a 1x one right of it, and still reported at 2x.
+        let reported = Rect::new(2160, 0, 800, 1800);
+        let there = rescaled(reported, 2., 1.);
+        assert_eq!(there, Rect::new(1080, 0, 400, 900));
+        let area = Rect::new(1440, 0, 1920, 1080);
+        assert_eq!(nearer_side(area, there, Side::Right), Side::Left);
+        // Near the far edge of a 2x screen left of a 1x one, whichever way it is said.
+        let far = Rect::new(1000, 0, 400, 900);
+        let area = Rect::new(0, 0, 2880, 1800);
+        assert_eq!(
+            nearer_side(area, rescaled(far, 1., 2.), Side::Left),
+            Side::Right
+        );
+        assert_eq!(rescaled(far, 1.5, 1.5), far);
+    }
+
+    #[test]
+    fn a_rail_resized_by_a_wayland_compositor_goes_back_to_its_size_and_keeps_its_place() {
+        let mut state = docked_right();
+        state.at.as_mut().unwrap().rect.height = 960;
+        let asked = state.at.unwrap().rect;
+        // Wayland says every window is at the origin.
+        let seen = |width, height| placed_by_compositor(state.at, Rect::new(0, 0, width, height));
+        let (home, wide, short, tiled) = (
+            seen(400, 960),
+            seen(700, 960),
+            seen(400, 500),
+            seen(960, 1040),
+        );
+        assert_eq!((home, wide.x, wide.y), (asked, asked.x, asked.y));
+        assert!(!state.astray(home, None), "the place alone is never wrong");
+        assert!(state.astray(wide, None));
+        assert!(!state.astray(home, None), "the size was taken");
+        assert!(state.astray(short, None));
+        // A tiling compositor that insists is asked once.
+        assert!(state.astray(tiled, None));
+        assert!(!state.astray(tiled, None));
+        assert!(!state.astray(tiled, None));
     }
 
     #[test]

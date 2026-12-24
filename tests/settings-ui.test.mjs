@@ -95,7 +95,7 @@ function matchesDragSkip(selector, node) {
 
 test('mousedown on a disclosure summary does not start a window drag', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const found = app.match(/className=\{`panel\$[^\n]*? onMouseDown=\{e=>\{if\(native&&e\.button===0&&!\(e\.target as Element\)\.closest\('([^']+)'\)\)void getCurrentWindow\(\)\.startDragging\(\)/);
+  const found = app.match(/className=\{`panel\$[^\n]*? onMouseDown=\{e=>\{if\(native&&e\.button===0&&!\(e\.target as Element\)\.closest\('([^']+)'\)\)startDrag\(\)/);
   assert.ok(found, 'panel drag guard');
   const selector = found[1];
   const summary = { tag: 'summary', parent: { tag: 'details' } };

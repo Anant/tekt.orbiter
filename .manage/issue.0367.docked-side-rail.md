@@ -49,11 +49,17 @@ shared shell (#369), and the desktop window docked to a screen edge. Both are bu
 - **Which screen.** Called from hidden, it comes up on the screen in use. Raised from behind other
   windows, it stays on its own. The move shortcut brings it to the screen in use, on the same side.
 - **A drag ends in a snap.** Once the mouse button is up, the rail goes to the nearer edge of the screen
-  it was dropped on. A size or place the window manager insists on is asked against once, not twice.
+  it was dropped on. That is the screen under the pointer as it lets go, read by watching the button from
+  the press on the header. The window can still be mostly on the screen it came from. A resize, a tile or
+  a move that did not start on the header goes by the window instead. A size or place the window manager insists on is asked against once, not twice.
 - **The work area is read every two seconds while the rail is up.** No event says a taskbar moved.
 - **On Wayland the side controls are off.** The compositor places windows. The rail stands where it is
-  put, with a line all round, and Settings says why.
-- **The place kept for the floating robot is left alone** while docked, so turning it on finds it.
+  put, with a line all round, and Settings says why. Its size is still ours, so a resize is undone there
+  as elsewhere: asked once, and a compositor that insists is left alone.
+- **The place kept for the floating robot is left alone** while docked. Turning it on goes through the
+  same restoration as launch, and nothing is saved until that has finished.
+- **On macOS, Settings and the rail are compared in points.** Each window is reported in pixels of its own
+  screen's scale, so on unlike screens the same pixels are different places.
 
 - **The shared files live in `browser-extension/`, not `src/ui/`.** A checkout loads that folder
   unbuilt, and a page there cannot reach `../src`. `providers/marks.js` is shared the same way.
@@ -96,12 +102,13 @@ bottom, made taller, and moved to the top; the toggle, Settings and a drag chang
 after a restart; a window manager's resize undone; two screens of different sizes with the second one
 lower, by summon, shortcut and drag; Settings beside the rail at 1366; the floating robot on, moved, off.
 
-Not checked: Windows, macOS, Wayland, or two screens with different scales. The arithmetic for those is
-unit-tested, and `dock.rs` was type-checked for Windows and macOS. On X11 under openbox GTK leaves a panel on the second screen out of its work area, so the
-rail covers that one.
+After review, the same way: a quick drag let go just over the join between the screens, both ways; the
+floating robot turned back on with the rail on the other screen, and after three restarts; and under
+sway, headless, the rail resized four ways, moved and tiled by the compositor.
 
-The floating robot comes back up and to the left of where it was after a restart under openbox. The same
-build without this change does it too.
+Not checked: Windows, macOS, or two screens with different scales. The arithmetic for those is unit-tested,
+and `dock.rs` and `settings_window.rs` were type-checked for Windows and macOS. On X11 under openbox GTK
+leaves a panel on the second screen out of its work area, so the rail covers that one.
 
 ## Checked by hand: the browser
 

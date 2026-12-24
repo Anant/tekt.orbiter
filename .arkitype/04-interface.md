@@ -16,7 +16,7 @@ default:
   header: flat robot glyph, the name, Pair when no browser is paired, dock to the other side, Settings, hide
   position: >
     SITE PROFILE.window.rail, flush with the left or right edge of the work area (dockSide). One 1px line,
-    on the side facing the work. A drag ends against the nearer edge of the screen it was dropped on. It
+    on the side facing the work. A drag ends against the nearer edge of the screen the pointer let go on. It
     follows the work area within two seconds. On Wayland the compositor places it, the line goes all
     round and the side controls are off.
   screen: >
