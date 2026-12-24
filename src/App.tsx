@@ -271,6 +271,10 @@ export default function App() {
     if(drawer.mode)setExpanded(false);
     drawer.close();
   };
+  // The summon opens Find, which an open drawer would sit on. Drive at work keeps its drawer: the
+  // approval it waits for, and what it has done, are only shown there.
+  const onSummon=useRef(()=>{});
+  onSummon.current=()=>{if(drawer.mode&&!drawer.busy)drawer.close();};
   const leaveDrawer=()=>{setExpanded(false);drawer.close();voice.stop();};
   voice.onExpand.current=()=>drawer.show('Guide');
   useEffect(()=>{
@@ -691,7 +695,7 @@ export default function App() {
   },[]);
   useEffect(()=>{
     if(!native)return;
-    const subscription=listen('open-launcher',()=>{setExpanded(true);setView('find');setScope('all');setProject(null);setTimeout(()=>focusFilter(searchRef.current),60);});
+    const subscription=listen('open-launcher',()=>{onSummon.current();setExpanded(true);setView('find');setScope('all');setProject(null);setTimeout(()=>focusFilter(searchRef.current),60);});
     const found=listen<{query?:string;provider?:string|null;scope?:typeof scope;prompt?:string;ids?:string[]}>('voice-find',({payload})=>{
       drawer.close();
       showFound(payload.query||'',payload.provider||'all',payload.scope||'all',payload.prompt,payload.ids);
@@ -749,14 +753,14 @@ export default function App() {
     // Panel changes do not blur the window, so the shortcut still thinks All search
     // is open unless this reports the screen that is actually showing.
     let current=true;
-    const open=allSearchOpen({expanded,view,scope,project});
+    const open=allSearchOpen({expanded,view,scope,project,drawer:!!drawer.mode&&!drawer.busy});
     void invoke('set_all_search_open',{open}).catch(error=>{
       if(!current)return;
       const message=error instanceof Error&&error.message?error.message:typeof error==='string'?error:'';
       setNotice(message?`Could not tell the shortcut whether All search is open: ${message}`:'Could not tell the shortcut whether All search is open.');
     });
     return()=>{current=false;};
-  },[expanded,view,scope,project]);
+  },[expanded,view,scope,project,drawer.mode,drawer.busy]);
   useEffect(()=>{
     if(!native)return;
     // The tray menu opens the companion straight onto a panel.
@@ -1040,7 +1044,7 @@ export default function App() {
     newChat:(id,prompt)=>{
       drawer.close();
       const service=providers.find(app=>app.id===(id||data.settings.defaultApp));
-      if(prompt||!service){setLaunchPrompt(prompt);navigate('new');}
+      if(prompt||!service){cameForVoice.current=false;setLaunchPrompt(prompt);navigate('new');}
       if(service)void launchPrimed(service,prompt);
     },
   };

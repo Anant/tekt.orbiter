@@ -28,7 +28,7 @@ commands:
 window_shell:
   decorations: false
   transparent: false                 # solid #10171c, so nothing behind it shows through
-  always_on_top: false               # raised once when summoned, never held
+  always_on_top: false               # raised once when summoned; held only while the microphone is open
   visible: false                     # starts hidden; minimised in the taskbar where there is no tray
   skip_taskbar: true
   shadow: false

@@ -18,6 +18,7 @@ test('summon then Projects, Settings, New chat, a project, or another scope is n
     ['Projects scope', { view: 'projects', scope: 'project' }],
     ['Bots', { scope: 'bot' }],
     ['a collapsed panel', { expanded: false }],
+    ['an idle voice drawer over Find', { drawer: true }],
   ];
   for (const [name, patch] of left) {
     assert.equal(allSearchOpen({ ...all, ...patch }), false, name);

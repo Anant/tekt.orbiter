@@ -33,6 +33,14 @@ nothing it covers is invisible. The floating robot and pill are kept as an opt-i
   over when that alone makes room. At 1366x768 the two overlap and Settings is the one on top.
 - **The microphone brings the window up.** It is the visible indicator (principle 8). The window goes
   away again when voice ends with nothing to show. Hiding the window stops a live capture.
+- **An open microphone holds the window on top until it closes.** Raised once is not enough: a
+  locked capture outlives the switch to a maximised window. The hold follows the capture itself, not
+  a status event, so however the capture ends it lets go. Where nothing can hold it (minimised, or a
+  Wayland compositor once Orbiter loses focus) the microphone closes instead.
+- **Settings is not raised where it would hide Orbiter.** Maximised, it keeps its size and the
+  summoned window comes up over it. While the microphone is open the same goes for the voice row.
+- **A summon leaves an idle voice drawer for Find.** Drive at work keeps its drawer, because the
+  approval it waits for is shown nowhere else.
 - **`floatingRobot` is a new setting**, false for every existing workspace.
 
 ## Ruled out
@@ -40,6 +48,8 @@ nothing it covers is invisible. The floating robot and pill are kept as an opt-i
 - Reusing `robot` for the opt-in. It is true in every saved workspace, so everyone would have been
   opted in to the behaviour this issue retires.
 - Settings as an owned or child window. It would move, hide and stack with its owner.
+- Raising the window again whenever something covers it. Nothing reports being covered, and polling
+  for it would fight whatever the user had just opened.
 - Always on top while focused. Focus moves to Settings first and the flag clears late.
 - A transparent window for the floating robot only. `transparent` is fixed when a window is created,
   so the opt-in robot sits on a solid `#10171c` square. That is the cost of the opt-in.
@@ -58,5 +68,8 @@ built: yes
 seen_running: >
   the debug binary under Xvfb and openbox at 1920x1080 and 1366x768, with and without a tray host.
   See .arkitype/agent.local.md
+microphone: >
+  on Linux with a noise file as the ALSA default device: held over a maximised window, let go when
+  the capture ends, closed when the window is minimised or hidden
 not_seen: Windows, macOS, Wayland, more than one monitor, a real microphone
 ```

@@ -19,11 +19,12 @@ test('the main window is opaque, hidden at launch and never held above other win
   assert.equal(main.visible, false);
   assert.equal(main.focus, false);
   assert.equal(main.resizable, true);
-  // Raising is on top and straight back. A lone `true` would leave the window over everything.
+  // Raising is on top and straight back to whatever it was. A lone `true` would leave the window over
+  // everything; only an open microphone holds it there (`held_on_top`, tested in main.rs).
   const rust = ['main', 'voice_host', 'settings_window'].map(name => read(`../src-tauri/src/${name}.rs`)).join('\n');
-  const calls = [...rust.matchAll(/set_always_on_top\((\w+)\);/g)].map(match => match[1]);
-  assert.deepEqual(calls, ['true', 'false']);
-  assert.match(rust, /set_always_on_top\(true\);\s*let _ = window\.set_always_on_top\(false\);/);
+  const calls = [...rust.matchAll(/set_always_on_top\((\w+)\)/g)].map(match => match[1]);
+  assert.deepEqual(calls, ['on', 'true', 'held']);
+  assert.match(rust, /set_always_on_top\(true\);\s*let _ = window\.set_always_on_top\(held\);/);
   assert.doesNotMatch(read('../src/App.tsx'), /setAlwaysOnTop/);
 });
 
@@ -79,4 +80,12 @@ test('keepInside pulls a window back whole, and pins one that cannot fit to the 
   assert.deepEqual(keepInside({ x: 1700, y: 900, ...size, area }), { x: 1300, y: 500 });
   assert.deepEqual(keepInside({ x: -80, y: -10, ...size, area }), { x: 0, y: 30 });
   assert.deepEqual(keepInside({ x: 50, y: 50, width: 620, height: 540, area: { left: 0, top: 0, right: 500, bottom: 400 } }), { x: 0, y: 0 });
+});
+
+test('the measures Rust judges the microphone indicator by are the ones the window draws', () => {
+  const rust = read('../src-tauri/src/settings_window.rs');
+  assert.match(rust, /const HEADER: f64 = 40\.;/);
+  assert.match(rules('.rail-header')[0], /height:40px/);
+  assert.match(rust, /const VOICE_ROW: f64 = 52\.;/);
+  assert.match(read('../src/App.tsx'), /const rowHeight=drawer\.mode\?32:capturing\|\|drawer\.clarify\?52:0;/);
 });

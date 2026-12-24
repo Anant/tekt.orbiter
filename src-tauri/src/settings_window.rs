@@ -88,8 +88,13 @@ pub fn open(app: &AppHandle) {
 
 /// Logical pixels left between Orbiter and Settings when they stand side by side.
 const GAP: f64 = 12.;
+const SLIVER: f64 = 24.;
+/// The header, the voice row under it, and how much of that row has to stay in sight. src/styles.css.
+const HEADER: f64 = 40.;
+const VOICE_ROW: f64 = 52.;
+const INDICATOR: f64 = 160.;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Rect {
     x: i32,
     y: i32,
@@ -128,6 +133,34 @@ impl Rect {
             && self.y < other.y + other.height
             && other.y < self.y + self.height
     }
+
+    /// Whether this, lying over `main`, leaves nothing useful of it to see. GTK counts an invisible
+    /// border in `main`, so an edge sticking out by less than `SLIVER` is not something to see.
+    fn hides(&self, main: &Self, scale: f64) -> bool {
+        self.hides_all_but(main, scale, SLIVER)
+    }
+
+    /// The same for the voice row, under the header at the top of `main`. Enough of its width has to
+    /// show to read as a live microphone.
+    fn hides_indicator(&self, main: &Self, scale: f64) -> bool {
+        let row = Self {
+            y: main.y + (HEADER * scale).round() as i32,
+            height: (VOICE_ROW * scale).round() as i32,
+            ..*main
+        };
+        self.hides_all_but(&row, scale, INDICATOR)
+    }
+
+    fn hides_all_but(&self, part: &Self, scale: f64, width: f64) -> bool {
+        let (across, down) = (
+            (width * scale).round() as i32,
+            (SLIVER * scale).round() as i32,
+        );
+        self.x <= part.x + across
+            && self.x + self.width >= part.x + part.width - across
+            && self.y <= part.y + down
+            && self.y + self.height >= part.y + part.height - down
+    }
 }
 
 /// Settings, when it is on the screen to be seen.
@@ -138,25 +171,40 @@ pub fn on_screen(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 }
 
 /// Settings opened first stands in the middle of the screen, where Orbiter then comes up as well.
-/// It steps aside, since it is the one kept on top; left alone when the two are already clear.
-pub fn make_room(app: &AppHandle) {
+/// It steps aside, since it is the one kept on top; left alone when the two are already clear, and
+/// when it is maximised, which is the user's choice of size. Says whether Settings may be raised:
+/// not when that would hide Orbiter.
+pub fn make_room(app: &AppHandle) -> bool {
     let (Some(settings), Some(main)) = (on_screen(app), app.get_webview_window("main")) else {
-        return;
+        return false;
     };
-    if settings.is_maximized().unwrap_or(true) {
-        return;
-    }
-    let step = || -> tauri::Result<()> {
-        let (ours, theirs) = (Rect::of(&main)?, Rect::of(&settings)?);
+    let step = || -> tauri::Result<bool> {
+        let (mut ours, mut theirs) = (Rect::of(&main)?, Rect::of(&settings)?);
         let Some(monitor) = main.current_monitor()?.filter(|_| ours.overlaps(&theirs)) else {
-            return Ok(());
+            return Ok(true);
         };
-        let (x, y) = beside(&main, &monitor, (theirs.width, theirs.height))?;
-        settings.set_position(tauri::PhysicalPosition::new(x, y))
+        if !settings.is_maximized()? {
+            // Judged by where they are sent: GTK reports the old places until it has moved them.
+            (ours, theirs.x, theirs.y) = beside(&main, &monitor, (theirs.width, theirs.height))?;
+            settings.set_position(tauri::PhysicalPosition::new(theirs.x, theirs.y))?;
+        }
+        Ok(!theirs.hides(&ours, monitor.scale_factor()))
     };
-    if let Err(error) = step() {
+    step().unwrap_or_else(|error| {
         eprintln!("Could not move Settings beside Orbiter: {error}");
-    }
+        true
+    })
+}
+
+/// Whether Settings is up and could lie over Orbiter without hiding the microphone indicator.
+pub fn clear_of_indicator(app: &AppHandle) -> bool {
+    let (Some(settings), Some(main)) = (on_screen(app), app.get_webview_window("main")) else {
+        return false;
+    };
+    let clear = || -> tauri::Result<bool> {
+        Ok(!Rect::of(&settings)?.hides_indicator(&Rect::of(&main)?, main.scale_factor()?))
+    };
+    clear().unwrap_or(false)
 }
 
 /// How far left or right Orbiter has to go for Settings to stand clear of it. Zero when a side
@@ -196,12 +244,12 @@ fn place(area: Rect, main: Option<Rect>, (w, h): (i32, i32), gap: i32) -> (i32, 
     )
 }
 
-/// Moves Orbiter over when that is what it takes, and says where Settings goes.
+/// Moves Orbiter over when that is what it takes. Says where it now is, and where Settings goes.
 fn beside(
     main: &tauri::WebviewWindow,
     monitor: &tauri::Monitor,
     size: (i32, i32),
-) -> tauri::Result<(i32, i32)> {
+) -> tauri::Result<(Rect, i32, i32)> {
     let gap = (GAP * monitor.scale_factor()).round() as i32;
     let (area, mut at) = (Rect::work_area(monitor), Rect::of(main)?);
     let by = nudge(area, at, size.0, gap);
@@ -209,7 +257,8 @@ fn beside(
         at.x += by;
         main.set_position(tauri::PhysicalPosition::new(at.x, at.y))?;
     }
-    Ok(place(area, Some(at), size, gap))
+    let (x, y) = place(area, Some(at), size, gap);
+    Ok((at, x, y))
 }
 
 /// The webview and its settings are warm. Apply the frame and reveal it in
@@ -236,7 +285,8 @@ pub fn show_settings(app: tauri::AppHandle) -> Result<(), String> {
                     window.set_size(tauri::LogicalSize::new(w, h))?;
                     let size = ((w * scale).round() as i32, (h * scale).round() as i32);
                     let (x, y) = if main.is_visible()? && !main.is_minimized()? {
-                        beside(&main, &monitor, size)?
+                        let (_, x, y) = beside(&main, &monitor, size)?;
+                        (x, y)
                     } else {
                         place(Rect::work_area(&monitor), None, size, 0)
                     };
@@ -262,6 +312,34 @@ fn settings_frames_are_independent_and_clamped() {
     assert_eq!(frames.size("laptop", 1280., 680.), (780., 560.));
     assert_eq!(frames.size("desk", 1920., 1040.), (910., 710.));
     assert_eq!(frames.size("desk", 768., 580.), (720., 500.));
+}
+
+#[test]
+fn settings_is_not_raised_where_it_would_hide_orbiter_or_a_live_microphone() {
+    let main = Rect::new(650, 265, 620, 540);
+    let maximised = Rect::new(0, 30, 1920, 1010);
+    assert!(maximised.hides(&main, 1.));
+    assert!(maximised.hides_indicator(&main, 1.));
+    // Flush against the edge, where GTK's invisible border hangs over it.
+    assert!(maximised.hides(&Rect::new(1310, 510, 620, 540), 1.));
+    // Maximised on the other monitor.
+    assert!(!Rect::new(1920, 0, 1920, 1080).hides(&main, 1.));
+    assert!(!Rect::new(1920, 0, 1920, 1080).hides_indicator(&main, 1.));
+
+    // 1366x768, where the two overlap and Settings is on top: the tabs and the indicator show.
+    let (small, beside) = (Rect::new(373, 114, 620, 540), Rect::new(585, 134, 780, 560));
+    assert!(!beside.hides(&small, 1.));
+    assert!(!beside.hides_indicator(&small, 1.));
+    // Dragged on until too little of the voice row shows, though the foot of the panel still does.
+    let over = Rect::new(500, 60, 780, 400);
+    assert!(!over.hides(&small, 1.));
+    assert!(over.hides_indicator(&small, 1.));
+    // Over the foot of the panel only.
+    assert!(!Rect::new(300, 300, 780, 560).hides_indicator(&small, 1.));
+    // The same picture at 200%.
+    let twice = |r: Rect| Rect::new(r.x * 2, r.y * 2, r.width as u32 * 2, r.height as u32 * 2);
+    assert!(!twice(beside).hides_indicator(&twice(small), 2.));
+    assert!(twice(over).hides_indicator(&twice(small), 2.));
 }
 
 #[test]

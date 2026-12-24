@@ -64,6 +64,26 @@ struct Capabilities {
 
 struct CapabilityState(Mutex<Capabilities>);
 
+/// Which windows are held on top because the microphone is open.
+#[derive(Default)]
+struct HeldOnTop(Mutex<Held>);
+
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+struct Held {
+    main: bool,
+    settings: bool,
+}
+
+/// Principle 8: while the microphone is open its indicator stays in sight, over a maximised window
+/// too. Settings goes over Orbiter only when it is not Orbiter that is in use, and only where that
+/// leaves the indicator showing.
+fn held_on_top(live: bool, main_focused: bool, settings_clear: bool) -> Held {
+    Held {
+        main: live,
+        settings: live && !main_focused && settings_clear,
+    }
+}
+
 struct PushToTalkHotkey(Mutex<Option<os::windows::PluginHotkey>>);
 struct PushToTalkId(Mutex<Option<os::HotkeyId>>);
 
@@ -364,8 +384,61 @@ fn focus_on_map(app: &tauri::AppHandle, focus: bool) {
     });
 }
 
+/// Applies `held_on_top` as the microphone opens and closes, and as either window moves meanwhile.
+pub(crate) fn hold_indicator(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let live = voice_host::listening(&handle);
+        let state = handle.state::<HeldOnTop>();
+        let mut held = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        // Every drag of either window comes through here.
+        if !live && *held == Held::default() {
+            return;
+        }
+        let window = |label: &str| handle.get_webview_window(label);
+        let next = held_on_top(
+            live,
+            window("main").is_some_and(|w| w.is_focused().unwrap_or(false)),
+            settings_window::clear_of_indicator(&handle),
+        );
+        let before = std::mem::replace(&mut *held, next);
+        drop(held);
+        // Settings last: the one changed last ends up above the other.
+        for (label, was, on) in [
+            ("main", before.main, next.main),
+            ("settings", before.settings, next.settings),
+        ] {
+            if let Some(window) = window(label).filter(|_| was != on) {
+                if let Err(error) = window.set_always_on_top(on) {
+                    eprintln!("Could not keep the microphone indicator in sight: {error}");
+                }
+            }
+        }
+    });
+}
+
+/// Where nothing can hold the window in sight, the microphone closes instead.
+fn guard_indicator(window: &tauri::Window, event: &tauri::WindowEvent) {
+    use tauri::WindowEvent::{Focused, Moved, Resized};
+    if !matches!(event, Focused(_) | Moved(_) | Resized(_)) {
+        return;
+    }
+    let app = window.app_handle();
+    if window.label() == "main" && voice_host::listening(app) {
+        // A Wayland compositor ignores always-on-top, and does not say what covers a window.
+        let unheld = matches!(event, Focused(false))
+            && cfg!(target_os = "linux")
+            && linux_session() == "wayland";
+        if unheld || window.is_minimized().unwrap_or(false) {
+            voice_host::stop_capture(app);
+        }
+    }
+    hold_indicator(app);
+}
+
 /// Brings the shown window to the front of the ordinary ones, and Settings, when it is open, beside
 /// and above it: summoning Orbiter must not cover its own Settings, nor come up unseen behind it.
+/// Settings that would hide it, maximised for one, stays below and keeps its size.
 fn bring_forward(app: &tauri::AppHandle, focus: bool) {
     #[cfg(target_os = "linux")]
     {
@@ -389,9 +462,10 @@ fn bring_forward(app: &tauri::AppHandle, focus: bool) {
                 } else if let Some(surface) = main.window() {
                     surface.raise();
                 }
-                settings_window::make_room(&handle);
-                if let Some(surface) = shown("settings").and_then(|w| w.window()) {
-                    surface.raise();
+                if settings_window::make_room(&handle) {
+                    if let Some(surface) = shown("settings").and_then(|w| w.window()) {
+                        surface.raise();
+                    }
                 }
             });
         });
@@ -399,17 +473,25 @@ fn bring_forward(app: &tauri::AppHandle, focus: bool) {
     #[cfg(not(target_os = "linux"))]
     {
         // Tauri has no raise that leaves the keyboard alone. On top and straight back again leaves a
-        // window at the front, where anything clicked later still covers it.
-        let raise = |window: &tauri::WebviewWindow| {
+        // window at the front, where anything clicked later still covers it. One held there for the
+        // microphone stays.
+        let held = *app
+            .state::<HeldOnTop>()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let raise = |window: &tauri::WebviewWindow, held: bool| {
             let _ = window.set_always_on_top(true);
-            let _ = window.set_always_on_top(false);
+            let _ = window.set_always_on_top(held);
         };
-        if let Some(main) = app.get_webview_window("main").filter(|_| !focus) {
-            raise(&main);
+        // Focus raises a window too, but it can be refused, which over a maximised Settings would
+        // leave nothing to see.
+        let above = settings_window::make_room(app);
+        if let Some(main) = app.get_webview_window("main").filter(|_| !focus || !above) {
+            raise(&main, held.main);
         }
-        settings_window::make_room(app);
-        if let Some(settings) = settings_window::on_screen(app) {
-            raise(&settings);
+        if let Some(settings) = settings_window::on_screen(app).filter(|_| above) {
+            raise(&settings, held.settings);
         }
     }
 }
@@ -1245,7 +1327,10 @@ fn desktop() {
                 })
                 .build(),
         )
+        // Managed here because a window can report a move before `setup` runs.
+        .manage(HeldOnTop::default())
         .on_window_event(|window, event| {
+            guard_indicator(window, event);
             if window.label() == "settings" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
@@ -1408,10 +1493,25 @@ fn desktop() {
 #[cfg(test)]
 mod tests {
     use super::{
-        effective_tray, move_shortcut, parse_dbus_bool, should_skip_taskbar,
-        status_notifier_host_available, summon, summon_log_line, summon_shortcut, Summon,
+        effective_tray, held_on_top, move_shortcut, parse_dbus_bool, should_skip_taskbar,
+        status_notifier_host_available, summon, summon_log_line, summon_shortcut, Held, Summon,
         SHORTCUT_LABEL,
     };
+
+    #[test]
+    fn only_an_open_microphone_holds_a_window_on_top() {
+        let held = |main, settings| Held { main, settings };
+        for focused in [false, true] {
+            for clear in [false, true] {
+                assert_eq!(held_on_top(false, focused, clear), held(false, false));
+                assert!(held_on_top(true, focused, clear).main);
+            }
+        }
+        assert_eq!(held_on_top(true, false, true), held(true, true));
+        // Settings that would hide the indicator, or that is not the one in use, stays below.
+        assert_eq!(held_on_top(true, false, false), held(true, false));
+        assert_eq!(held_on_top(true, true, true), held(true, false));
+    }
 
     #[test]
     fn the_summon_reveals_an_unfocused_window_and_hides_on_the_second_press() {

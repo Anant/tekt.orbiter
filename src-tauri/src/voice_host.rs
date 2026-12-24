@@ -36,6 +36,8 @@ pub trait Link: Send + Sync {
     fn level(&self, level: Level);
     /// A locked capture went quiet or ran out of time: send it as if tapped again.
     fn auto_send(&self);
+    /// The microphone has just opened, or has just closed for whatever reason.
+    fn microphone(&self) {}
     /// Route `text` while `session` is still live. The default does nothing, so a test
     /// that only checks the transcript never calls a model.
     fn deliver(
@@ -511,11 +513,12 @@ impl VoiceHost {
             .spawn(move || {
                 let started = Instant::now();
                 let mut heard = started;
+                link.microphone();
                 loop {
                     std::thread::sleep(LEVEL_PERIOD);
                     match controller.snapshot().active {
                         Some((id, _, Phase::Listening)) if id == session => {}
-                        _ => return,
+                        _ => break,
                     }
                     let now = Instant::now();
                     let dbfs = meter.dbfs();
@@ -529,9 +532,10 @@ impl VoiceHost {
                     let locked = lock(&gesture).locked();
                     if locked && lock_ends(now - started, now - heard) {
                         link.auto_send();
-                        return;
+                        break;
                     }
                 }
+                link.microphone();
             });
     }
 
@@ -691,6 +695,10 @@ impl Link for WindowLink {
             let _ = host.send(&link);
             link.status(host.status());
         }
+    }
+
+    fn microphone(&self) {
+        crate::hold_indicator(&self.0);
     }
 
     fn deliver(
@@ -1103,6 +1111,12 @@ fn reveal_for_voice(app: &AppHandle) {
     }
 }
 
+/// Whether the microphone is open now.
+pub fn listening(app: &AppHandle) -> bool {
+    app.try_state::<VoiceHost>()
+        .is_some_and(|host| host.status().listening)
+}
+
 /// Ends a live capture because the window showing it is going away. Nothing live, nothing to do.
 pub fn stop_capture(app: &AppHandle) {
     let Some(host) = app.try_state::<VoiceHost>() else {
@@ -1325,6 +1339,7 @@ mod tests {
     struct Recorder {
         statuses: Mutex<Vec<VoiceStatus>>,
         levels: Mutex<Vec<Level>>,
+        microphone: std::sync::atomic::AtomicUsize,
     }
 
     impl Link for Recorder {
@@ -1335,6 +1350,9 @@ mod tests {
             self.levels.lock().unwrap().push(level);
         }
         fn auto_send(&self) {}
+        fn microphone(&self) {
+            self.microphone.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     struct EchoStt;
@@ -1448,6 +1466,38 @@ mod tests {
         assert!(!levels.is_empty());
         assert!(levels.iter().all(|l| Some(l.session) == status.session));
         assert!(!host.status().locked);
+    }
+
+    /// Nothing reports a status when a capture is stopped from outside, and the window is still
+    /// held on top until it hears the microphone closed.
+    #[test]
+    fn the_window_hears_the_microphone_open_and_close_however_it_ends() {
+        let host = granted(Arc::new(EchoStt));
+        let recorder = Arc::new(Recorder::default());
+        let link: Arc<dyn Link> = recorder.clone();
+        let heard = |count: usize| {
+            let started = Instant::now();
+            while recorder.microphone.load(Ordering::SeqCst) != count {
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "never heard {count}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        host.edge_at(Edge::Pressed, 0, &link).unwrap();
+        assert!(host.edge_at(Edge::Released, 120, &link).unwrap().locked);
+        heard(1);
+        std::thread::sleep(LEVEL_PERIOD * 4);
+        assert_eq!(
+            recorder.microphone.load(Ordering::SeqCst),
+            1,
+            "a locked microphone is still open"
+        );
+        host.stop(StopReason::KillSwitch);
+        assert!(!host.status().listening);
+        heard(2);
+        assert!(recorder.statuses.lock().unwrap().is_empty());
     }
 
     #[test]

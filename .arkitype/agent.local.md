@@ -94,6 +94,9 @@ verification_status:
       by the real shortcut; no always-on-top state on the window; a clicked xterm covers it; Settings
       beside it at 1920 and above it at 1366; opaque over a magenta desktop. The webview against a
       mocked bridge in Chromium: voice, Drive approval, drag, move, restore, floating robot
+    - the microphone hold (#366, 2026-12-24, same setup, a noise file as the ALSA default device):
+      over a maximised xterm and a maximised Settings while listening, let go when the capture ends,
+      microphone closed on minimise and on hide
     - not observed for #366: Windows, macOS, Wayland, a second monitor, a real microphone
   static_analysis_only:
     - the in-page scripting.executeScript fallback, which has never run in a browser here

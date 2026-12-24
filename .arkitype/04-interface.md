@@ -6,7 +6,7 @@ Window behaviour, views, and the extension popup. Sizes, colours and fonts come 
 ## Window
 
 By default the window is the panel: header, tabs, view. It is opaque, starts hidden, is summoned by
-the shortcut or the tray, and is never held above other windows. Everything below about a robot
+the shortcut or the tray, and is held above other windows only while the microphone is open. Everything below about a robot
 stage, a pill, a collapsed state or an anchor applies only to the opt-in floating robot
 (`floatingRobot`), which shares the same opaque window.
 
@@ -14,13 +14,17 @@ stage, a pill, a collapsed state or an anchor applies only to the opt-in floatin
 default:
   header: flat robot glyph, the name, Pair when no browser is paired, and hide
   position: kept as left; pulled back whole into the work area when it no longer fits
-  summon: hidden, minimised or unfocused is raised; focused opens Find; focused on Find hides
+  summon: >
+    hidden, minimised or unfocused is raised; focused opens Find; focused on Find hides. An idle voice
+    drawer closes for Find. One Drive is using stays.
   settings: >
     beside Orbiter, which moves over if that alone makes room. Above it where the screen cannot hold
-    both. Never moved once it stands clear.
+    both. Never moved once it stands clear. Maximised, it keeps its size and Orbiter comes up over it.
   voice: >
     a live microphone brings the window up without focus, as its indicator. It goes away again when
-    voice ends with nothing to show. Hiding the window stops the microphone.
+    voice ends with nothing to show; a chooser or a result voice opened is something to show. Held on
+    top while the microphone is open. Hiding or minimising the window stops the microphone, and on
+    Wayland, which cannot hold a window on top, so does leaving it.
 floating_robot_states:
   collapsed: robot stage, with the pill appearing on hover or keyboard focus (native only)
   expanded:  robot stage + pill + panel
