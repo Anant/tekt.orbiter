@@ -3,7 +3,7 @@
 // same-origin with the signed-in session. Both transports share the Claude organization cookie
 // hooks, because a list retry switches org and then reads again through whichever attempt is live.
 import { api } from '../orbit.js';
-import { GROK_ROSTER_HELLO, grokRosterStep, isClaudeOrgId } from '../providers.js';
+import { GROK_ROSTER_HELLO, grokRosterStep, isClaudeOrgId, signInError } from '../providers.js';
 
 const REQUEST_MS = 20000;
 const TAB_READY_MS = 20000;
@@ -73,7 +73,7 @@ export async function direct(url, headers, body) {
     signal: AbortSignal.timeout(REQUEST_MS),
   });
   const text = await response.text();
-  return { status: response.status, data: parse(text), text };
+  return { status: response.status, url: response.url, data: parse(text), text };
 }
 
 /**
@@ -147,6 +147,19 @@ async function finishClaudeOrg() {
 
 direct.activateOrg = activateClaudeOrg;
 direct.finishOrg = finishClaudeOrg;
+
+/**
+ * Runs `spec` in the tab. A tab opened on a granted site that this extension may no longer read was
+ * redirected off it, and a signed-out site is what does that (login.microsoftonline.com).
+ */
+async function inject(spec) {
+  try {
+    return await api.scripting.executeScript(spec);
+  } catch (failure) {
+    if (!/cannot access|missing host permission/i.test(failure?.message ?? '')) throw failure;
+    throw signInError('that tab left the site for a page Orbiter Link cannot read. Open the site, sign in, and try again.');
+  }
+}
 
 /** The same request, run inside a tab on the provider, so it is same-origin with the live session. */
 export function inPage(tabId) {
@@ -228,7 +241,7 @@ export function inPage(tabId) {
       }
       return result;
     }
-    const results = await api.scripting.executeScript({
+    const results = await inject({
       target: { tabId },
       args: [url, headers ?? {}, body ?? null],
       // Isolated world (no world: MAIN). On Firefox, content.fetch sends the page's
@@ -242,7 +255,7 @@ export function inPage(tabId) {
         };
         const run = async fn => {
           const response = await fn(target, init);
-          return { status: response.status, text: await response.text() };
+          return { status: response.status, url: response.url, text: await response.text() };
         };
         try {
           if (typeof content !== 'undefined' && typeof content.fetch === 'function') {
@@ -263,7 +276,7 @@ export function inPage(tabId) {
     if (!result || result.status === 0) {
       throw Error(result?.failure || 'that page could not be reached.');
     }
-    return { status: result.status, data: parse(result.text), text: result.text };
+    return { status: result.status, url: result.url, data: parse(result.text), text: result.text };
   };
   request.activateOrg = activateClaudeOrg;
   request.finishOrg = finishClaudeOrg;
@@ -274,7 +287,11 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-/** A tab already on the provider, or a background one opened for the attempt and closed after. */
+/**
+ * A tab already on the provider, or a background one opened for the attempt and closed after. `url`
+ * is where it ended up, which a redirect can make another host. It is undefined on a host this
+ * extension may not read.
+ */
 export async function providerTab(scanner) {
   let open = [];
   try {
@@ -283,7 +300,8 @@ export async function providerTab(scanner) {
     open = [];
   }
   const usable = open.find(tab => typeof tab.id === 'number' && !tab.discarded);
-  if (usable) return { id: usable.id, opened: false };
+  if (usable) return { id: usable.id, url: usable.url, opened: false };
+  if (!scanner.home) return null;
   let created;
   try {
     created = await api.tabs.create({ url: scanner.home, active: false });
@@ -291,11 +309,13 @@ export async function providerTab(scanner) {
     return null;
   }
   if (typeof created?.id !== 'number') return null;
+  let url;
   for (let waited = 0; waited < TAB_READY_MS; waited += 400) {
     await sleep(400);
     const tab = await api.tabs.get(created.id).catch(() => null);
     if (!tab) return null;
+    url = tab.url;
     if (tab.status === 'complete') break;
   }
-  return { id: created.id, opened: true };
+  return { id: created.id, url, opened: true };
 }

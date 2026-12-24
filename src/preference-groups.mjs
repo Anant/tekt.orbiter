@@ -51,10 +51,11 @@ export const groups = [
   },
   {
     id: 'appearance',
-    title: 'Pill & Robot',
+    title: 'Window & Robot',
     controls: [
+      { id: 'floating-robot', label: 'Floating robot' },
       { id: 'robot', label: '3D robot' },
-      { id: 'pill-place', label: 'Move the pill' },
+      { id: 'pill-place', label: 'Move Orbiter' },
     ],
   },
   {
@@ -154,6 +155,7 @@ export function controlEnabled(id, state = {}) {
       return true;
     case 'restore':
     case 'resync':
+    case 'floating-robot':
     case 'robot':
     case 'pill-place':
     case 'default-browser':

@@ -10,6 +10,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Changed
 
+- **Orbiter is an ordinary, solid window** ([#366](https://github.com/Anant/tekt.orbiter/issues/366)).
+  Nothing shows through it, it is not held above other windows, and it starts hidden until the
+  shortcut or the tray calls it. Settings opens beside it, or above it on a small screen. The
+  shortcut now raises a window that is open behind others instead of hiding it. While the microphone
+  is open the window stays on top, so its indicator cannot be covered. The floating robot
+  and pill are off by default; turn them back on in Settings → Window & Robot → Floating robot.
 - **Find opens on results.** At the default widget size Find and Projects show five saved entries
   without a resize; they showed none. The heading is gone, the count is in the search box, scope,
   sort and Save chat share one bar, the tool filter is in the footer, and each entry is one line.
@@ -185,6 +191,14 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   [#5](https://github.com/Anant/tekt.orbiter/issues/5) tracks bringing Claude Code and Codex back.
 
 ### Fixed
+
+- **Gemini and Copilot import again** ([#170](https://github.com/Anant/tekt.orbiter/issues/170)).
+  One dash, accent or emoji in a chat title made the whole Gemini list unreadable. Copilot is read
+  from copilot.com, where copilot.microsoft.com now redirects, and the retry in a tab reads the site
+  that tab landed on. A signed-out Gemini or Copilot says to sign in instead of "did not return
+  JSON" or "came back as 411". Copilot agents are looked for on copilot.com and Microsoft 365 too,
+  and a sign-in the background read missed is retried in its own tab without losing the other,
+  and **Save current tab** works on both.
 
 - **Apps opened by Orbiter stay open** ([#338](https://github.com/Anant/tekt.orbiter/issues/338)).
   The launcher ended the app after five seconds. Drive's Backspace, Enter, Alt and Windows scroll
