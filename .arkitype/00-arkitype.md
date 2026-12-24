@@ -51,7 +51,8 @@ SITE PROFILE:
     grok:    { default: true, effect: "mirrored from apps.grok. The old Show Grok switch is not read as an off switch" }
     apps:    { default: { claude: true, chatgpt: true, grok: true, gemini: true, copilot: true }, effect: "each launcher app can be turned off; one stays on" }
     defaultApp: { default: "", effect: "optional; that app is offered first. Cleared when the app is off" }
-    robot:   { default: true,  effect: "3D robot; off loads a flat mark and never fetches Three.js" }
+    robot:   { default: true,  effect: "3D robot, only while floatingRobot is on; off loads a flat mark and never fetches Three.js" }
+    floatingRobot: { default: false, effect: "opt-in legacy robot and pill. Off, the panel fills the window" }
     compact: { default: false, effect: "derived from window width, not user-set" }
 
   service:
