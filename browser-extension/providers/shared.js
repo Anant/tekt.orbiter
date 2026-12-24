@@ -132,6 +132,30 @@ export function importSummary(counts) {
 }
 
 
+/** The consumer site, the work site, and the retired host that now redirects to the consumer one. */
+export const COPILOT_HOSTS = new Set(['copilot.com', 'm365.cloud.microsoft', 'copilot.microsoft.com']);
+const COPILOT_LISTS = new Set(['/c/api/conversations', '/c/api/agents', '/c/api/customgpts']);
+const SIGN_IN_HOSTS = new Set(['login.microsoftonline.com', 'login.live.com', 'accounts.google.com']);
+
+function parsedUrl(value) {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+/** A failure that means the session is missing, not that the endpoint moved. */
+export function signInError(message) {
+  return Object.assign(Error(message), { signedOut: true });
+}
+
+/** `landed` is where the redirects ended. A sign-in page there is not an answer to the request. */
+function signInPage(landed) {
+  const url = parsedUrl(landed);
+  return Boolean(url) && (SIGN_IN_HOSTS.has(url.hostname) || /^\/(login|sign-?in)(\/|$)/i.test(url.pathname));
+}
+
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /** Retries transient failures (such as a cold-start socket no-response) with backoff. */
@@ -255,8 +279,7 @@ function reportedUrl(url) {
   const hideAt = parsed.hostname === 'gemini.google.com' && parsed.searchParams.has('at');
   // The Copilot continuation cursor is an account-specific token, same as a Grok page token.
   // Agent lists page the same way. api-version is not a secret.
-  const copilotList = parsed.hostname === 'copilot.microsoft.com'
-    && (parsed.pathname === '/c/api/conversations' || parsed.pathname === '/c/api/agents' || parsed.pathname === '/c/api/customgpts');
+  const copilotList = COPILOT_HOSTS.has(parsed.hostname) && COPILOT_LISTS.has(parsed.pathname);
   const hideCopilot = copilotList && [...parsed.searchParams.keys()].some(key => key !== 'api-version');
   // The bot socket's uid is the session user id. It is not a title and does not belong in a paste.
   const hideGrokUid = parsed.hostname === 'grok.com' && parsed.searchParams.has('uid');
@@ -309,11 +332,19 @@ export function asker(transport, trace, signIn) {
     if (data === undefined && typeof response?.text === 'string') {
       data = geminiPage(response.text) ?? batchEnvelope(response.text) ?? undefined;
     }
+    const asked = parsedUrl(url);
+    const bounced = signInPage(response?.url);
+    // Without the session's cookies /app is still a 200: the guest page, which has no token.
+    const guest = status === 200 && data === undefined && asked?.hostname === 'gemini.google.com' && asked.pathname === '/app';
     // Log structured, redacted error detail only for HTTP 400 (#171); other errors keep field names only.
     const detail = status === 400 ? errorDetail(data) : '';
-    trace.push({ url: reportedUrl(url), status, held: detail ? `${held(data)} (${detail})` : held(data) });
-    if (status === 401 || status === 403) throw Error(signIn);
+    const what = bounced ? 'redirected to a sign-in page' : guest ? 'a signed-out page' : held(data);
+    trace.push({ url: reportedUrl(url), status, held: detail ? `${what} (${detail})` : what });
     if (status === 429) throw throttleError();
+    // Signed out, the Copilot hosts redirect the POST to /login, and what comes back is a 411.
+    if (status === 401 || status === 403 || bounced || guest || (status === 411 && COPILOT_HOSTS.has(asked?.hostname))) {
+      throw signInError(signIn);
+    }
     if (status < 200 || status >= 300) {
       throw Error(detail ? `that request came back as ${status} (${detail}).` : `that request came back as ${status}.`);
     }
@@ -491,45 +522,80 @@ export function slowed(failure) {
 // the transport does not depend on a provider module.
 /** The app HTML holds the batchexecute token. Values stay out of the import report. */
 export function geminiPage(text) {
-  if (typeof text !== 'string' || !text.includes('"SNlM0e"')) return null;
+  if (typeof text !== 'string') return null;
   const pick = key => {
     const match = text.match(new RegExp(`"${key}":"([^"\\\\]{1,400})"`));
     return match?.[1] ?? '';
   };
   const at = pick('SNlM0e');
-  if (!at) return null;
   // S06Grb is the Gaia id. The email beside it is not kept.
-  return { at, bl: pick('cfb2h'), sid: pick('FdrFJe'), gaiaId: pick('S06Grb') };
+  const gaiaId = pick('S06Grb');
+  // An account with no token is a key that moved, not a guest, and asking that person to sign in is wrong.
+  if (!at && !gaiaId) return null;
+  return { at, bl: pick('cfb2h'), sid: pick('FdrFJe'), gaiaId };
+}
+
+/** The index just past the JSON array that opens at `start`, or -1 when it never closes. */
+function arrayEnd(text, start) {
+  let depth = 0;
+  let quoted = false;
+  for (let at = start; at < text.length; at += 1) {
+    const ch = text[at];
+    if (quoted) {
+      if (ch === '\\') at += 1;
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') quoted = true;
+    else if (ch === '[') depth += 1;
+    else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) return at + 1;
+    }
+  }
+  return -1;
+}
+
+/** Every complete `wrb.fr` tuple, wherever it sits. Inside a string its quotes are escaped, so a title cannot match. */
+function scanTuples(text) {
+  const tuples = [];
+  const opening = /\[\s*"wrb\.fr"/g;
+  for (let match = opening.exec(text); match; match = opening.exec(text)) {
+    const end = arrayEnd(text, match.index);
+    if (end < 0) continue;
+    try { tuples.push(JSON.parse(text.slice(match.index, end))); } catch { /* not a tuple */ }
+    opening.lastIndex = end;
+  }
+  return tuples;
 }
 
 /**
  * A batchexecute body is `)]}'` plus length-prefixed JSON frames. The inner payload is a
  * JSON string on the `wrb.fr` tuple. Returns `{ batch: { rpcid: inner } }`, or null.
+ *
+ * The length is read as UTF-8 bytes. A public client reads it as UTF-16 units that include the
+ * newlines around the payload, and the two agree only by accident. So a length is trusted only while
+ * the bytes it names are whole JSON, and everything after the first that is not gets scanned.
  */
 export function batchEnvelope(text) {
   if (typeof text !== 'string' || !text.includes('wrb.fr')) return null;
+  const bytes = new TextEncoder().encode(text.replace(/^\)\]\}'\s*/, ''));
+  const read = (from, to) => new TextDecoder().decode(bytes.subarray(from, to));
   const frames = [];
-  let rest = text.replace(/^\)\]\}'\s*/, '');
-  for (let guard = 0; guard < 20 && rest.length; guard += 1) {
-    const nl = rest.indexOf('\n');
-    if (nl <= 0) break;
-    const len = Number(rest.slice(0, nl).trim());
-    if (!Number.isInteger(len) || len <= 0) break;
-    const chunk = rest.slice(nl + 1, nl + 1 + len);
-    if (chunk.length !== len) break;
+  let at = 0;
+  while (at < bytes.length) {
+    const nl = bytes.indexOf(10, at);
+    if (nl < 0) break;
+    const len = Number(read(at, nl));
+    const end = nl + 1 + len;
+    if (!Number.isInteger(len) || len <= 0 || end > bytes.length) break;
     try {
-      frames.push(JSON.parse(chunk));
+      frames.push(JSON.parse(read(nl + 1, end)));
     } catch {
       break;
     }
-    rest = rest.slice(nl + 1 + len).replace(/^\s+/, '');
+    at = end;
+    while (bytes[at] <= 32) at += 1;
   }
-  if (!frames.length) {
-    const start = text.indexOf('[');
-    if (start >= 0) {
-      try { frames.push(JSON.parse(text.slice(start))); } catch { /* not one JSON value */ }
-    }
-  }
+  frames.push(...scanTuples(read(at)));
   const batch = {};
   const visit = value => {
     if (!Array.isArray(value)) return;
