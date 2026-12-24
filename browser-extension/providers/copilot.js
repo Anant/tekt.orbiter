@@ -1,17 +1,17 @@
-// copilot.microsoft.com: agents and chats.
+// Copilot agents and chats: copilot.com, m365.cloud.microsoft, and the retired copilot.microsoft.com.
 
-import { accountKey, annotate, describe, isIncomplete, isThrottled, markIncomplete, markThrottled, newContext, pause, SAFETY_PAGES, slowed, stampAccount, title, toMillis } from './shared.js';
+import { COPILOT_HOSTS, accountKey, annotate, describe, isIncomplete, isThrottled, markIncomplete, markThrottled, newContext, notesOf, pause, SAFETY_PAGES, signInError, slowed, stampAccount, title, toMillis } from './shared.js';
 
 /**
- * Consumer Copilot used to list conversations at GET `/c/api/conversations`. That host's
- * history moved: copilot.com and Microsoft 365 both answer
+ * Consumer Copilot used to list conversations at GET `/c/api/conversations`. That host now
+ * redirects to copilot.com and its history moved: copilot.com and Microsoft 365 both answer
  * POST GetConversationPageHistoryList with `store.conversationPageHistoryList`.
  * The detail stream (`direction=`) and `enableLastMessage` are the transcript, so they
  * are not requested. Pages and notebooks stay out. `POST /c/api/start` creates a
  * conversation and is not called. A row does not name the account, so the list is not swept.
  */
 const COPILOT_LIST = 'https://copilot.microsoft.com/c/api/conversations';
-const SHELL_HOSTS = new Set(['copilot.microsoft.com', 'copilot.com', 'm365.cloud.microsoft']);
+const WORK_HOST = 'm365.cloud.microsoft';
 const HISTORY_ACTION = 'GetConversationPageHistoryList';
 
 function copilotListUrl(cursor) {
@@ -37,7 +37,7 @@ export function copilotConversationId(pathname) {
 /** The URL import stores. A trailing slash on the tab must not become a second row. */
 export function copilotChatUrl(pathname, host = 'copilot.microsoft.com') {
   const shell = /^\/chat\/conversation\/([A-Za-z0-9_-]+)\/?$/.exec(pathname || '');
-  if (shell && SHELL_HOSTS.has(host)) return `https://${host}/chat/conversation/${shell[1]}`;
+  if (shell && COPILOT_HOSTS.has(host)) return `https://${host}/chat/conversation/${shell[1]}`;
   const id = copilotConversationId(pathname);
   if (!id || host !== 'copilot.microsoft.com') return '';
   return `https://copilot.microsoft.com/chats/${id}`;
@@ -59,6 +59,10 @@ function copilotStored(raw, prefix = 'copilot') {
   return id.length <= 64 && /^[A-Za-z0-9-]+$/.test(id) ? id : '';
 }
 
+/** The two sign-ins keep their own rows, so an agent id both use is two agents. ':' is in no id. */
+const botPrefix = work => (work ? 'copilot-m365-bot' : 'copilot-bot');
+const agentKey = (raw, work) => (work ? `m365:${raw}` : raw);
+
 /** An agent id named on a conversation. The chat title is not that id. */
 function copilotAgentRef(row) {
   const nested = row?.agent ?? row?.gpt ?? row?.customGpt ?? row?.character;
@@ -69,19 +73,19 @@ function copilotAgentRef(row) {
 
 /** Consumer Copilot and Microsoft 365 are different sign-ins. Cache each host on its own. */
 function copilotIdentityHost(host) {
-  return host === 'm365.cloud.microsoft' ? 'm365.cloud.microsoft' : 'copilot.microsoft.com';
+  return host === WORK_HOST ? WORK_HOST : 'copilot.com';
 }
 
 /** The signed-in user id for one host. A miss leaves it empty, and those rows stay unstamped. */
 async function copilotAccountId(ask, context, host) {
-  const key = copilotIdentityHost(host || (typeof ask?.host === 'string' ? ask.host : '') || 'copilot.microsoft.com');
+  const key = copilotIdentityHost(host || (typeof ask?.host === 'string' ? ask.host : ''));
   if (context) context.copilotAccounts ??= {};
   if (context && typeof context.copilotAccounts[key] === 'string') return context.copilotAccounts[key];
   let id = '';
-  const tried = key === 'm365.cloud.microsoft'
-    ? ['m365.cloud.microsoft']
-    : ['copilot.microsoft.com', 'copilot.com'];
+  const tried = key === WORK_HOST ? [WORK_HOST] : ['copilot.com', 'copilot.microsoft.com'];
   for (const candidate of tried) {
+    // A tab can only ask its own site.
+    if (ask?.host && candidate !== ask.host) continue;
     try {
       const payload = await ask(`https://${candidate}/c/api/user`);
       id = accountKey(payload?.id) || accountKey(payload?.userId) || accountKey(payload?.oid);
@@ -113,34 +117,34 @@ function copilotChat(row, agents, prefix = 'copilot', linkFor = id => `https://c
     updated: toMillis(row.updatedAt ?? row.updateTimeUtc ?? row.continuedAt ?? row.createdAt ?? row.createTimeUtc),
   };
   const agent = copilotAgentRef(row);
-  const projectId = agent && agents?.has(agent) ? copilotStored(agent, 'copilot-bot') : '';
+  const work = prefix === 'copilot-m365';
+  const projectId = agent && agents?.has(agentKey(agent, work)) ? copilotStored(agent, botPrefix(work)) : '';
   if (projectId) item.projectId = projectId;
   return item;
 }
 
 /**
- * Consumer Copilot agents and custom GPTs. The same host as the chat list.
- * `/c/api/agents` is tried first, then `/c/api/customgpts`. A path that is not a
- * list is not this account's roster. Instructions and message bodies are not stored.
- * The list is not swept: a row does not name the account, and a read that stopped
- * early has not seen the agents a sweep would delete.
+ * Copilot agents and custom GPTs. `/c/api/agents` is tried first, then `/c/api/customgpts`, on
+ * each host. A path that is not a list is not this account's roster. Instructions and message
+ * bodies are not stored. The list is not swept: a row does not name the account, and a read that
+ * stopped early has not seen the agents a sweep would delete.
+ *
+ * One entry per sign-in. The retired host is the same consumer account as copilot.com, so it is
+ * asked only when copilot.com has no list. Microsoft 365 is always asked.
  */
-const COPILOT_AGENT_PATHS = [
-  'https://copilot.microsoft.com/c/api/agents?api-version=2',
-  'https://copilot.microsoft.com/c/api/customgpts?api-version=2',
-];
+const COPILOT_AGENT_SITES = [['copilot.com', 'copilot.microsoft.com'], [WORK_HOST]];
+const COPILOT_AGENT_PATHS = ['/c/api/agents', '/c/api/customgpts'];
 
-function copilotAgentListUrl(cursor, pathname) {
+function copilotAgentListUrl(cursor, start) {
   if (!cursor) return '';
+  const base = new URL(start);
   let url;
   try {
-    url = new URL(cursor, 'https://copilot.microsoft.com');
+    url = new URL(cursor, base.origin);
   } catch {
     return '';
   }
-  if (url.protocol !== 'https:' || url.hostname !== 'copilot.microsoft.com') return '';
-  if (url.pathname !== pathname) return '';
-  return url.href;
+  return url.origin === base.origin && url.pathname === base.pathname ? url.href : '';
 }
 
 function copilotAgentPage(payload) {
@@ -151,24 +155,24 @@ function copilotAgentPage(payload) {
   return { rows, next: typeof payload.next === 'string' ? payload.next : '' };
 }
 
-function copilotAgent(row) {
+function copilotAgent(row, host) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
   const raw = [row.id, row.agentId, row.gptId, row.customGptId].find(value => typeof value === 'string' && value.trim());
-  const id = copilotStored(typeof raw === 'string' ? raw.trim() : '', 'copilot-bot');
+  const id = copilotStored(typeof raw === 'string' ? raw.trim() : '', botPrefix(host === WORK_HOST));
   if (!id) return null;
   return {
     id,
     type: 'project',
     provider: 'copilot',
     title: title(row.name ?? row.displayName ?? row.title, 'Agent'),
-    url: `https://copilot.microsoft.com/agents/${raw.trim()}`,
+    url: `https://${host}/agents/${raw.trim()}`,
     updated: toMillis(row.updatedAt ?? row.modifiedAt ?? row.createdAt),
     tags: ['bot'],
   };
 }
 
 async function copilotAgentPages(ask, start, onProgress, context) {
-  const pathname = new URL(start).pathname;
+  const host = new URL(start).hostname;
   const found = [];
   const seen = new Set();
   const used = new Set();
@@ -177,7 +181,7 @@ async function copilotAgentPages(ask, start, onProgress, context) {
   let skipped = 0;
   let hitCap = true;
   for (let page = 0; page < SAFETY_PAGES; page += 1) {
-    const url = cursor ? copilotAgentListUrl(cursor, pathname) : start;
+    const url = cursor ? copilotAgentListUrl(cursor, start) : start;
     if (!url) {
       more = true;
       hitCap = false;
@@ -201,7 +205,7 @@ async function copilotAgentPages(ask, start, onProgress, context) {
       break;
     }
     for (const row of parsed.rows) {
-      const item = copilotAgent(row);
+      const item = copilotAgent(row, host);
       if (!item) {
         if (row && typeof row === 'object') skipped += 1;
         continue;
@@ -210,7 +214,7 @@ async function copilotAgentPages(ask, start, onProgress, context) {
       seen.add(item.id);
       found.push(item);
       const raw = [row.id, row.agentId, row.gptId, row.customGptId].find(value => typeof value === 'string' && value.trim());
-      if (typeof raw === 'string') context.copilotAgents.add(raw.trim());
+      if (typeof raw === 'string') context.copilotAgents.add(agentKey(raw.trim(), host === WORK_HOST));
     }
     onProgress(found.length);
     const next = parsed.next.trim();
@@ -218,7 +222,7 @@ async function copilotAgentPages(ask, start, onProgress, context) {
       hitCap = false;
       break;
     }
-    if (used.has(next) || !copilotAgentListUrl(next, pathname)) {
+    if (used.has(next) || !copilotAgentListUrl(next, start)) {
       more = true;
       hitCap = false;
       break;
@@ -234,36 +238,110 @@ async function copilotAgentPages(ask, start, onProgress, context) {
   return { found, more };
 }
 
+/** The host has no such list. copilot.com is one page app, so a path it does not know may answer with that page. */
+function agentsAbsent(error) {
+  return error?.absent === true || shellAbsent(error) || /did not return JSON/.test(error?.message ?? '');
+}
+
+/**
+ * One sign-in's roster, from the first host and path that answers. Throws the failure worth reading:
+ * a refusal, then anything else, then a missing list. A refusal is not the end of the walk, because
+ * one path can refuse while the next one still answers. Only a throttle is.
+ */
+async function copilotAgentSite(ask, hosts, onProgress, context) {
+  let failure = null;
+  for (const host of hosts) {
+    for (const path of COPILOT_AGENT_PATHS) {
+      try {
+        const result = await copilotAgentPages(ask, `https://${host}${path}?api-version=2`, onProgress, context);
+        await stampCopilotHost(ask, context, result.found, 0, host);
+        return result;
+      } catch (error) {
+        if (slowed(error)) throw error;
+        if (signedOut(error)) {
+          if (!failure?.signedOut) failure = signInError(`Open ${host}, sign in, and try again.`);
+        } else if (!failure || (!failure.signedOut && !agentsAbsent(error))) failure = error;
+      }
+    }
+  }
+  throw failure;
+}
+
+/**
+ * Both sign-ins in one list. `unread` names the ones that did not answer, on the list or on the
+ * thrown error, so a tab can retry those alone. `settleCopilotAgents` reports what is left.
+ */
 export async function copilotAgents(ask, onProgress, context = newContext()) {
   context.copilotAgents ??= new Set();
   // Stays set if this throws or stops early. Chats must not treat a partial roster as complete.
   context.copilotAgentsIncomplete = true;
-  let failure = null;
-  let result = null;
-  for (const path of COPILOT_AGENT_PATHS) {
+  const only = typeof ask.host === 'string' ? ask.host : '';
+  const found = [];
+  const unread = [];
+  let answered = false;
+  let more = false;
+  for (const site of COPILOT_AGENT_SITES) {
+    const hosts = only ? site.filter(host => host === only) : site;
+    if (!hosts.length) continue;
     try {
-      result = await copilotAgentPages(ask, path, onProgress, context);
-      failure = null;
-      break;
+      const result = await copilotAgentSite(ask, hosts, count => onProgress(found.length + count), context);
+      answered = true;
+      found.push(...result.found);
+      for (const note of notesOf(result.found)) annotate(found, note);
+      if (isIncomplete(result.found)) markIncomplete(found);
+      if (result.more) more = true;
+      if (isThrottled(result.found)) {
+        context.rateLimited = true;
+        markThrottled(found);
+        break;
+      }
     } catch (error) {
       if (slowed(error)) {
         context.rateLimited = true;
-        throw error;
+        if (!found.length) throw error;
+        markThrottled(found);
+        more = true;
+        break;
       }
-      failure = error;
+      unread.push({ hosts: site, failure: error });
     }
   }
-  if (!result) throw failure ?? Error('could not read Copilot agents.');
-  if (isThrottled(result.found)) context.rateLimited = true;
-  if (result.more) {
+  if (!answered) {
+    const failures = unread.map(site => site.failure);
+    const failure = failures.find(error => error.signedOut) ?? failures.find(error => !agentsAbsent(error))
+      ?? Object.assign(Error('no Copilot site answered with an agent list, so agents were not indexed.'), { absent: true });
+    throw Object.assign(failure, { unread });
+  }
+  if (more) {
     markIncomplete(annotate(
-      result.found,
-      `listed ${result.found.length} and stopped while Copilot still had another page of agents, so later agents were not indexed`,
+      found,
+      `listed ${found.length} and stopped while Copilot still had another page of agents, so later agents were not indexed`,
     ));
   }
-  context.copilotAgentsIncomplete = result.more || isIncomplete(result.found);
-  await stampCopilotHost(ask, context, result.found, 0, 'copilot.microsoft.com');
-  return result.found;
+  context.copilotAgentsIncomplete = isIncomplete(found);
+  Object.defineProperty(found, 'unread', { value: unread });
+  return found;
+}
+
+/**
+ * Runs once the worker and any tab retry are merged into `found`. `hosts` is what a tab read, and
+ * `failures` is what a tab was told instead, by host. A sign-in nobody read is named here.
+ */
+export function settleCopilotAgents(found, unread, { hosts, failures }, context) {
+  for (const site of unread) {
+    if (site.hosts.some(host => hosts.has(host))) continue;
+    const inTab = site.hosts.map(host => failures.get(host)).find(Boolean);
+    // The tab is the live session, so its answer replaces the worker's. A tab with no answer has none.
+    const failure = inTab && (inTab.signedOut || !inTab.noResponse) ? inTab : site.failure;
+    if (agentsAbsent(failure)) continue;
+    if (failure.signedOut) annotate(found, `${failure.message} Those agents were not indexed.`);
+    else {
+      if (slowed(failure)) markThrottled(found);
+      markIncomplete(annotate(found, `could not read every Copilot agent list (${failure.message}), so what it holds was not indexed`));
+    }
+  }
+  // Each tab read set this for its own site. A chat needs to know about all of them.
+  context.copilotAgentsIncomplete = isIncomplete(found);
 }
 
 const SHELL_SOURCES = [
@@ -275,7 +353,7 @@ const SHELL_SOURCES = [
     session: true,
   },
   {
-    host: 'm365.cloud.microsoft',
+    host: WORK_HOST,
     url: 'https://m365.cloud.microsoft/chat',
     route: 'chat',
     prefix: 'copilot-m365',
@@ -334,8 +412,13 @@ function shellPage(payload) {
   return { rows: history.chats, next: typeof history.syncState === 'string' ? history.syncState : '' };
 }
 
+/** The session is missing. A signed-out POST is redirected to /login and comes back as a 411. */
+function signedOut(error) {
+  return error?.signedOut === true || /signed out|\b(401|403|411)\b/.test(error?.message ?? '');
+}
+
 function shellSignIn(error) {
-  return /sign in|signed out|not granted|401|403/i.test(error?.message ?? '');
+  return signedOut(error) || /sign in|not granted/i.test(error?.message ?? '');
 }
 
 function shellAbsent(error) {
@@ -387,7 +470,7 @@ async function readShell(ask, source, agents, found, seen, loose, onProgress) {
         if (row && typeof row === 'object') skipped += 1;
         continue;
       }
-      if (ref && !agents.has(ref)) loose.add(item.id);
+      if (ref && !item.projectId) loose.add(item.id);
       if (seen.has(item.id)) continue;
       seen.add(item.id);
       found.push(item);

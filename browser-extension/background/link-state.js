@@ -6,8 +6,8 @@ export const PROVIDER_SIGN_IN = [
   { id: 'chatgpt', name: 'ChatGPT', host: 'chatgpt.com', url: 'https://chatgpt.com/auth/login', path: /\/(auth|login|sign-?in)\b/i },
   { id: 'grok', name: 'Grok', host: 'grok.com', url: 'https://grok.com/', path: /\/(login|sign-?in)\b/i },
   { id: 'gemini', name: 'Gemini', host: 'gemini.google.com', url: 'https://gemini.google.com/app', path: /\/(login|sign-?in|signin)\b/i },
-  { id: 'copilot', name: 'Copilot', host: 'copilot.microsoft.com', url: 'https://copilot.microsoft.com/', path: /\/(login|sign-?in)\b/i },
   { id: 'copilot', name: 'Copilot', host: 'copilot.com', url: 'https://copilot.com/', path: /\/(login|sign-?in)\b/i },
+  { id: 'copilot', name: 'Copilot', host: 'copilot.microsoft.com', url: 'https://copilot.microsoft.com/', path: /\/(login|sign-?in)\b/i },
   { id: 'copilot', name: 'Microsoft 365 Copilot', host: 'm365.cloud.microsoft', url: 'https://m365.cloud.microsoft/chat/', path: /\/(login|sign-?in)\b/i },
 ];
 
