@@ -38,6 +38,11 @@ collapse) waits for #366, which owns `src-tauri/` and the desktop shell.
   browser that accepts the panel and then shows nothing.
 - **New chat puts `>` in the search field.** The field already means `search > prompt`, so the tab
   needs no second text box. Deleting the `>` goes back to Find.
+- **The popup's text is addressed to a window.** Session storage is shared by every open panel, so
+  the key carries the window id, and only the panel docked there takes it. When something else is
+  already typed in that panel, it shows the popup's text and asks; neither text is dropped.
+- **The waiting saves have one sender at a time.** Panels in several windows share the queue, so
+  sending holds a Web Lock and then removes only what it sent (`browser-extension/queue.js`).
 
 ## Ruled out
 
@@ -49,6 +54,8 @@ collapse) waits for #366, which owns `src-tauri/` and the desktop shell.
 - **Escape closing the panel.** It closes a popup. A docked panel is closed by what docked it.
 - **A second Firefox command, `_execute_sidebar_action`.** It would ignore the popup choice, and Chrome
   would list it as a shortcut that does nothing.
+- **One shared key for the popup's text, and clearing the queue after a send.** Both were built
+  first. The first let another window take the text, and the second lost a chat saved mid-send.
 
 ## Checked by hand
 

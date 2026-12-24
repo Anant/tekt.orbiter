@@ -8,9 +8,10 @@ import { linkSurfaceState, signedOutProvider } from './background/link-state.js'
 import { SURFACE_KEY, openPanel, panelKind } from './background/surface.js';
 import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannerOrigins, scannersFor } from './providers.js';
 import { splitFindPrompt, withoutHandoff } from './prime.js';
+import { drainSaves, holdSave } from './queue.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
-import { PANEL_REFRESH_MS, createRail, fieldForTab, watchBrowser } from './panel.js';
+import { PANEL_REFRESH_MS, createRail, draftKey, fieldForTab, isDraftKey, watchBrowser } from './panel.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -57,16 +58,6 @@ function setStatus(text, state) {
   dot.className = `dot ${state}`;
 }
 
-async function queued() {
-  const { queue = [] } = await stored('queue');
-  return queue;
-}
-
-async function setQueue(queue) {
-  await api.storage.local.set({ queue });
-  showQueue(queue.length);
-}
-
 function showQueue(count) {
   queueHint.hidden = count === 0;
   queueHint.textContent = count === 1
@@ -76,25 +67,19 @@ function showQueue(count) {
 
 /** Sends anything that was saved while Orbiter was closed. */
 async function flush() {
-  const waiting = await queued();
-  if (!waiting.length || !token || !port) return { sent: 0 };
+  if (!token || !port) return { sent: 0 };
   try {
-    await sendChats(port, token, waiting);
-    await setQueue([]);
-    message.textContent = waiting.length === 1
+    const { sent, waiting } = await drainSaves(items => sendChats(port, token, items));
+    if (!sent) return { sent };
+    showQueue(waiting);
+    message.textContent = sent === 1
       ? 'Sent the chat that was waiting for Orbiter.'
-      : `Sent ${waiting.length} chats that were waiting for Orbiter.`;
-    return { sent: waiting.length };
+      : `Sent ${sent} chats that were waiting for Orbiter.`;
+    return { sent };
   } catch {
     // Left in the queue for the next attempt.
     return { sent: 0 };
   }
-}
-
-async function hold(item) {
-  const waiting = await queued();
-  if (!waiting.some(entry => entry.url === item.url)) waiting.push(item);
-  await setQueue(waiting);
 }
 
 function fillLines(node, lines) {
@@ -453,7 +438,7 @@ saveButton.addEventListener('click', async () => {
     if (rail && added) void refreshPanel(true);
   } catch (failure) {
     // Nothing is lost either way: the chat stays queued until a save succeeds.
-    await hold(item);
+    showQueue(await holdSave(item));
     message.textContent = failure.message;
   } finally {
     saveButton.disabled = false;
@@ -508,7 +493,12 @@ let selected = -1;
 let barePrompt = false;
 let query = '';
 
+// What the shared list holds. Voice hides that list without changing it, so a refresh there has to
+// ask for the same thing again.
+let shownType = 'all';
+
 function findType() {
+  if (rail?.tab === 'voice') return shownType;
   return rail?.tab === 'projects' ? 'project' : 'all';
 }
 
@@ -554,10 +544,12 @@ if (panelKind()) {
     openPanelButton.addEventListener('click', async () => {
       try {
         const opened = openPanel(windowId);
-        if (findInput.value) await api.storage.session.set({ panelDraft: findInput.value });
+        if (findInput.value) await api.storage.session.set({ [draftKey(windowId)]: findInput.value });
         await opened;
         window.close();
       } catch (failure) {
+        // No panel to take it. Left there, it would turn up in one opened later.
+        void api.storage.session.remove(draftKey(windowId));
         message.textContent = `Could not open the side panel: ${failure.message}`;
       }
     });
@@ -641,7 +633,8 @@ function toolButton(label, selected, onClick, markId) {
 }
 
 function drawTools() {
-  const filters = findProviders(appState?.apps, savedProviders);
+  // The filter in use keeps its button while the probes decide whether it stays.
+  const filters = findProviders(appState?.apps, [...savedProviders, findProvider]);
   const list = appState === undefined ? [] : launchList(NEW_CHATS, appState);
   findTools.replaceChildren(
     toolButton('All', findProvider === 'all', () => { findProvider = 'all'; drawTools(); void runFind(); }),
@@ -755,7 +748,6 @@ function updateInput() {
 }
 
 /** Runs after the rail changes tab. The popup has no rail and never gets here. */
-let shownType = 'all';
 function showTab(tab, byHand) {
   showOptions(false);
   if (tab === 'voice') return;
@@ -772,29 +764,75 @@ function showTab(tab, byHand) {
   if (byHand) findInput.focus();
 }
 
+let refreshing = 0;
+let probesOwed = false; // A refresh that was overtaken between its two stages leaves this for the next.
+
 /** Reads Orbiter again without blanking the panel. Offline and unpaired go back through the opening. */
 async function refreshPanel(now = false) {
   if (!bridgeSettled || (!now && Date.now() - refreshed < PANEL_REFRESH_MS)) return;
   refreshed = Date.now();
   if (!port || !token) return void beginOpen();
+  const [mine, open] = [++refreshing, opening];
+  const current = () => mine === refreshing && open === opening;
   try {
     const next = await readApps(port, token);
-    if (JSON.stringify(next) !== JSON.stringify(appState)) applyShell({ appState: next });
+    if (!current()) return;
+    // As at opening: the app list shows now, and the filter waits for the probes.
+    if (JSON.stringify(next) !== JSON.stringify(appState)) {
+      probesOwed = true;
+      applyShell({ appState: next, probesPending: true });
+    }
+    // Sent before the probes and the search, so both can see what was waiting.
+    await flush();
+    const saved = await providersWithSavedChats();
+    if (!current()) return;
+    if (probesOwed || saved.join() !== savedProviders.join()) applyShell({ appState: next, savedProviders: saved });
+    probesOwed = false;
     await runFind(true);
   } catch {
-    void beginOpen();
+    if (current()) void beginOpen();
   }
 }
 
-async function takeDraft() {
-  const { panelDraft } = await api.storage.session.get('panelDraft');
-  if (typeof panelDraft !== 'string' || !panelDraft) return;
-  await api.storage.session.remove('panelDraft');
-  findInput.value = panelDraft;
+let offered = ''; // Text from the popup that arrived while something else was typed here.
+
+function offerDraft(text) {
+  offered = text;
+  el('draft-offer').hidden = !text;
+  el('draft-text').textContent = text ? `From the popup: ${text}` : '';
+}
+
+function useDraft(text) {
+  offerDraft('');
+  // Where the popup would show it. updateInput moves a bare prompt on to New chat.
+  rail.select('find');
+  barePrompt = false;
+  findInput.value = text;
   updateInput();
 }
 
+/** Only the panel docked in the popup's own window takes the text. The rail in a tab is not that panel. */
+const draftWindow = rail ? Promise.all([api.windows.getCurrent(), api.tabs.getCurrent()])
+  .then(([here, tab]) => tab ? null : here.id) : null;
+
+async function takeDraft() {
+  const windowId = await draftWindow;
+  if (windowId === null) return;
+  const key = draftKey(windowId);
+  const { [key]: draft } = await api.storage.session.get(key);
+  if (typeof draft !== 'string' || !draft) return;
+  await api.storage.session.remove(key);
+  showOptions(false);
+  const typed = splitFindPrompt(findInput.value);
+  if (findInput.value === draft) return;
+  // Two texts and one field. Neither is dropped without the person saying so.
+  if (typed.query.trim() || typed.prompt) offerDraft(draft);
+  else useDraft(draft);
+}
+
 if (rail) {
+  el('draft-use').addEventListener('click', () => useDraft(offered));
+  el('draft-keep').addEventListener('click', () => offerDraft(''));
   void takeDraft();
   watchBrowser(api, {
     tab: () => {
@@ -802,7 +840,7 @@ if (rail) {
       void refreshPanel();
     },
     stored: (changes, area) => {
-      if (area === 'session' && changes.panelDraft?.newValue) void takeDraft();
+      if (area === 'session' && Object.keys(changes).some(key => isDraftKey(key) && changes[key].newValue)) void takeDraft();
       if (area !== 'local') return;
       if (changes[SURFACE_KEY]) surfaceChoice.value = changes[SURFACE_KEY].newValue === 'popup' ? 'popup' : 'panel';
       if (changes.queue) showQueue(changes.queue.newValue?.length ?? 0);

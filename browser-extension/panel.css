@@ -46,6 +46,8 @@ body.rail { width: auto; height: 100%; min-height: 0; max-height: none; padding:
 .rail #notices > * { width: 100%; margin-bottom: 10px }
 .rail #notices button { background: var(--rail-panel); border: 1px solid var(--rail-edge); padding: 8px 10px; align-self: stretch }
 .rail #grant { display: flex; flex-direction: column; gap: 6px }
+.rail #draft-text { display: block; margin-bottom: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.rail #draft-offer .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px }
 .rail #grant:has(> button[hidden]) { display: none }
 
 .rail #current { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--rail-line) }

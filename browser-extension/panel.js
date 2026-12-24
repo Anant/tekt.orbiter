@@ -6,6 +6,11 @@ import { RAIL_TABS, ROBOT_GLYPH } from './rail.js';
 /** How often following the person's tabs may read Orbiter again. */
 export const PANEL_REFRESH_MS = 15000;
 
+/** Session storage is shared by every window, so a draft is addressed to the one it was typed in. */
+const DRAFT = 'panelDraft:';
+export const draftKey = windowId => `${DRAFT}${windowId}`;
+export const isDraftKey = key => key.startsWith(DRAFT);
+
 const VIEWS = {
   voice: ['voice-view'],
   new: ['compose', 'new-view'],
