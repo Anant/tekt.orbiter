@@ -10,6 +10,11 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Changed
 
+- **Local speech keeps up with you** ([#334](https://github.com/Anant/tekt.orbiter/issues/334)).
+  Orbiter hears where you start and pause, shows the first words about 0.45 s after you begin, and
+  finishes each part of a long recording as you go. It used to read the last 8 seconds over and
+  over. The time allowed for transcribing now grows with the recording; it was 8 seconds for all of
+  them, so a long one was given up on.
 - **Find opens on results.** At the default widget size Find and Projects show five saved entries
   without a resize; they showed none. The heading is gone, the count is in the search box, scope,
   sort and Save chat share one bar, the tool filter is in the footer, and each entry is one line.
