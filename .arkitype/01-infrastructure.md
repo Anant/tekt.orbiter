@@ -17,7 +17,7 @@ runtime:
 commands:
   install: pnpm install
   dev_desktop: pnpm tauri dev
-  dev_browser: pnpm dev              # http://127.0.0.1:1420; the real workspace when Orbiter is running, otherwise this browser only
+  dev_browser: pnpm dev              # http://127.0.0.1:1420; the real workspace when Orbiter is running and the address had #token=<pairing token>, otherwise this browser only
   build_frontend: pnpm build         # tsc && vite build
   build_installers: pnpm tauri build
   test_frontend: pnpm test           # node --test tests/

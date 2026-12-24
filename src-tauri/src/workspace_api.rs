@@ -3,7 +3,11 @@
 //! The desktop window and the browser preview both speak this. It is a different listener from
 //! the companion service: that one is write-only and will only talk to a paired extension. This
 //! one answers the app itself. A page that is not the app is refused before any read or write,
-//! and it is not given `Access-Control-Allow-Origin`. Nothing here is a pairing token.
+//! and it is not given `Access-Control-Allow-Origin`.
+//!
+//! Being on this computer is not enough either: everything but `/health` needs a bearer token.
+//! The window has one of its own, made at each launch and handed over by a Tauri command. Any
+//! other client presents the pairing token. No response carries either.
 
 use crate::message_text::{self, Fail};
 use crate::store;
@@ -23,7 +27,26 @@ const BIND_HOST: &str = "127.0.0.1";
 const BODY_LIMIT: usize = 16 * 1024 * 1024;
 
 pub struct Api {
-    pub port: u16,
+    port: u16,
+    /// Opens `/workspace` for this run's window. It is not the pairing token, so the window is
+    /// never given that one and Forget pairing does not cut the window off.
+    window_token: String,
+}
+
+/// What the window needs to use this API. Only a Tauri command returns it, never a response.
+#[derive(Serialize)]
+pub struct Access {
+    port: u16,
+    token: String,
+}
+
+impl Api {
+    pub fn access(&self) -> Access {
+        Access {
+            port: self.port,
+            token: self.window_token.clone(),
+        }
+    }
 }
 
 enum Admission {
@@ -34,14 +57,18 @@ enum Admission {
 }
 
 pub fn start(app: &AppHandle) -> Result<Arc<Api>, String> {
+    let window_token = new_token()?;
     let (server, port) = bind_ports()?;
-    let api = Arc::new(Api { port });
+    let api = Arc::new(Api {
+        port,
+        window_token: window_token.clone(),
+    });
     let handle = app.clone();
     std::thread::Builder::new()
         .name("orbit-workspace".into())
         .spawn(move || loop {
             match server.recv() {
-                Ok(request) => respond_app(&handle, request),
+                Ok(request) => respond_app(&handle, &window_token, request),
                 Err(error) => {
                     eprintln!("Workspace service stopped: {error}");
                     break;
@@ -50,6 +77,17 @@ pub fn start(app: &AppHandle) -> Result<Arc<Api>, String> {
         })
         .map_err(|error| error.to_string())?;
     Ok(api)
+}
+
+/// SQLite seeds its PRNG from the OS, as it does for the pairing token.
+fn new_token() -> Result<String, String> {
+    rusqlite::Connection::open_in_memory()
+        .and_then(|db| {
+            db.query_row("SELECT lower(hex(randomblob(32)))", [], |row| {
+                row.get::<_, String>(0)
+            })
+        })
+        .map_err(|error| format!("Could not make the window's token: {error}"))
 }
 
 fn bind_ports() -> Result<(Server, u16), String> {
@@ -63,10 +101,11 @@ fn bind_ports() -> Result<(Server, u16), String> {
         .ok_or_else(|| "Every workspace port is already in use.".into())
 }
 
-fn respond_app(app: &AppHandle, request: Request) {
+fn respond_app(app: &AppHandle, window_token: &str, request: Request) {
     let state: State<Database> = app.state();
     respond(
         &state.0,
+        window_token,
         &|document, write| {
             let _ = app.emit("workspace-changed", &Changed { write, document });
             crate::voice_host::sync_consent_from_store(app);
@@ -75,8 +114,12 @@ fn respond_app(app: &AppHandle, request: Request) {
     );
 }
 
-fn respond<N>(db: &Mutex<rusqlite::Connection>, notify: &N, mut request: Request)
-where
+fn respond<N>(
+    db: &Mutex<rusqlite::Connection>,
+    window_token: &str,
+    notify: &N,
+    mut request: Request,
+) where
     N: Fn(Value, Option<String>),
 {
     let method = request.method().clone();
@@ -94,11 +137,13 @@ where
         return;
     };
     if method == Method::Options {
-        let _ = request.respond(preflight(&admission));
+        let _ = request.respond(preflight(&admission, path));
         return;
     }
-    if path == "/recall" || path.starts_with("/message-text") {
-        if let Err(refusal) = token_holder(db, request.headers()) {
+    // Ahead of the route, so a path added later is refused until it is named here. `/health` says
+    // only that this is Orbiter's port, which is how a client finds where to present its token.
+    if path != "/health" {
+        if let Err(refusal) = authorize(db, window_token, path, request.headers()) {
             discard(&mut request);
             let _ = request.respond(answer::<()>(Err(refusal), &admission));
             return;
@@ -157,17 +202,36 @@ where
     let _ = request.respond(response);
 }
 
-/// Message text, and the choice to keep it, need the pairing token. The rest of this API does not
-/// have one yet (#323), and a list of titles is not a transcript. A page cannot send the header:
-/// the preflight does not allow it, so the window uses its own commands instead.
-fn token_holder(db: &Mutex<rusqlite::Connection>, headers: &[Header]) -> Result<(), Fail> {
+fn is_message_text(path: &str) -> bool {
+    path == "/recall" || path.starts_with("/message-text")
+}
+
+/// The window's token opens the workspace and nothing else. Message text, and the choice to keep
+/// it, need the pairing token: a list of titles is not a transcript, and the window has its own
+/// commands for the text.
+fn authorize(
+    db: &Mutex<rusqlite::Connection>,
+    window_token: &str,
+    path: &str,
+    headers: &[Header],
+) -> Result<(), Fail> {
     let authorization = header_value(headers, "Authorization");
+    if !is_message_text(path)
+        && crate::service::bearer_matches(window_token, authorization.as_deref())
+    {
+        return Ok(());
+    }
     if crate::service::stored_token_matches(&*lock(db)?, authorization.as_deref())? {
         return Ok(());
     }
     Err(Fail {
         status: 401,
-        message: "Message text needs Orbiter's pairing token.".into(),
+        message: if is_message_text(path) {
+            "Message text needs Orbiter's pairing token."
+        } else {
+            "The workspace needs Orbiter's token."
+        }
+        .into(),
     })
 }
 
@@ -702,7 +766,9 @@ fn denied() -> Response<std::io::Cursor<Vec<u8>>> {
     .with_header(header("Cache-Control", "no-store"))
 }
 
-fn preflight(admission: &Admission) -> Response<std::io::Cursor<Vec<u8>>> {
+/// The window and the preview are pages, and present a token for the workspace, so that header is
+/// allowed there. It is not on the message-text routes, even for a page holding the pairing token.
+fn preflight(admission: &Admission, path: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     match admission {
         Admission::App(origin) => Response::from_string(String::new())
             .with_status_code(204)
@@ -710,7 +776,11 @@ fn preflight(admission: &Admission) -> Response<std::io::Cursor<Vec<u8>>> {
             .with_header(header("Access-Control-Allow-Methods", "GET, PUT, OPTIONS"))
             .with_header(header(
                 "Access-Control-Allow-Headers",
-                "Content-Type, X-Orbiter-Write",
+                if is_message_text(path) {
+                    "Content-Type, X-Orbiter-Write"
+                } else {
+                    "Authorization, Content-Type, X-Orbiter-Write"
+                },
             ))
             .with_header(header("Access-Control-Max-Age", "600"))
             .with_header(header("Vary", "Origin")),
@@ -881,6 +951,7 @@ mod tests {
                 let guard = Arc::clone(&notified);
                 respond(
                     &notified,
+                    &"ee".repeat(32),
                     &move |document, write| {
                         let free = guard.try_lock().is_ok();
                         let _ = tx.send((free, write, document));
@@ -924,7 +995,7 @@ mod tests {
             Some("http://127.0.0.1:1420"),
             None,
             Some(write),
-            None,
+            Some(&token),
             Some(&created),
         );
         assert_eq!(status, 204, "{body}");
@@ -1043,7 +1114,7 @@ mod tests {
             Some("http://127.0.0.1:1420"),
             Some("evil.example"),
             None,
-            None,
+            Some(&token),
             Some(&intruder),
         );
         assert_eq!(status, 403, "{body}");
@@ -1105,6 +1176,7 @@ mod tests {
             while let Ok(request) = server.recv() {
                 respond(
                     &served,
+                    &"ee".repeat(32),
                     &|_, _| panic!("message text must not be broadcast"),
                     request,
                 );
@@ -1194,7 +1266,15 @@ mod tests {
         let off = r#"{"provider":"claude","on":false}"#;
         let erase = r#"{"itemId":"c1","messages":[]}"#;
         let wrong = "cd".repeat(32);
-        for bearer in [None, Some(""), Some("ab"), Some(wrong.as_str())] {
+        // The window's own token opens the workspace, not this.
+        let window = "ee".repeat(32);
+        for bearer in [
+            None,
+            Some(""),
+            Some("ab"),
+            Some(wrong.as_str()),
+            Some(window.as_str()),
+        ] {
             for origin in [None, PAGE] {
                 for (method, path, body) in [
                     ("GET", "/recall?q=zxqvcanary", None),
@@ -1223,6 +1303,157 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(claude(&rows)["messages"], 0);
         assert_eq!(claude(&rows)["chats"], 1);
+    }
+
+    #[test]
+    fn the_workspace_needs_a_token_and_takes_the_window_s_or_the_pairing_one() {
+        const PAGE: Option<&str> = Some("http://127.0.0.1:1420");
+        let (pairing, window) = ("ab".repeat(32), "ee".repeat(32));
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE service (id INTEGER PRIMARY KEY, token TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO service (id, token) VALUES (1, ?1)", [&pairing])
+            .unwrap();
+        // A note, because a window's save does not change a provider's title.
+        let workspace = |note: &str| {
+            serde_json::json!({ "items": [{
+                "id": "c1", "type": "chat", "title": "Budget", "provider": "claude",
+                "url": "https://claude.ai/chat/c1", "updated": 4, "note": note
+            }] })
+        };
+        store::save_window(&conn, &workspace("mine"), &[]).unwrap();
+        let db = Arc::new(Mutex::new(conn));
+        let server = Server::http(format!("{BIND_HOST}:0")).expect("bind");
+        let port = server.server_addr().to_ip().expect("loopback").port();
+        let (tx, rx) = mpsc::channel();
+        let (served, secret) = (db.clone(), window.clone());
+        std::thread::spawn(move || {
+            while let Ok(request) = server.recv() {
+                respond(
+                    &served,
+                    &secret,
+                    &|document, _| drop(tx.send(document)),
+                    request,
+                );
+            }
+        });
+        let note = || {
+            store::load_value(&db.lock().unwrap()).unwrap()["items"][0]["note"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+
+        let intruder = workspace("Intruder").to_string();
+        let wrong = "cd".repeat(32);
+        let longer = format!("{window}ee");
+        for bearer in [
+            None,
+            Some(""),
+            Some("ab"),
+            Some(wrong.as_str()),
+            Some(longer.as_str()),
+        ] {
+            for origin in [None, PAGE, Some("tauri://localhost")] {
+                for (method, path, body) in [
+                    ("GET", "/workspace", None),
+                    ("GET", "/workspace?token=ee", None),
+                    ("PUT", "/workspace", Some(intruder.as_str())),
+                    ("GET", "/not-a-route", None),
+                ] {
+                    let (status, _, body) =
+                        exchange(port, method, path, origin, None, None, bearer, body);
+                    assert_eq!(status, 401, "{method} {path} {origin:?} {bearer:?}");
+                    for secret in ["Budget", pairing.as_str(), window.as_str()] {
+                        assert!(!body.contains(secret), "{body}");
+                    }
+                }
+            }
+        }
+        assert_eq!(note(), "mine", "a refused write still landed");
+        assert!(rx.try_recv().is_err(), "a refused write was announced");
+
+        for (bearer, origin, name) in [
+            (&window, Some("tauri://localhost"), "From the window"),
+            (&window, PAGE, "From the dev window"),
+            (&pairing, PAGE, "From the preview"),
+            (&pairing, None, "From a local client"),
+        ] {
+            let put = workspace(name).to_string();
+            let (status, _, body) = exchange(
+                port,
+                "PUT",
+                "/workspace",
+                origin,
+                None,
+                None,
+                Some(bearer),
+                Some(&put),
+            );
+            assert_eq!(status, 204, "{name}: {body}");
+            let announced = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(announced["items"][0]["note"], name);
+            let (status, headers, body) = exchange(
+                port,
+                "GET",
+                "/workspace",
+                origin,
+                None,
+                None,
+                Some(bearer),
+                None,
+            );
+            assert_eq!(status, 200, "{name}: {body}");
+            assert!(body.contains(name), "{body}");
+            for secret in [&pairing, &window] {
+                assert!(!body.contains(secret.as_str()) && !headers.contains(secret.as_str()));
+            }
+        }
+
+        // Forget pairing: the copied token stops at once, and the window does not notice.
+        let next = "12".repeat(32);
+        db.lock()
+            .unwrap()
+            .execute("UPDATE service SET token = ?1 WHERE id = 1", [&next])
+            .unwrap();
+        for (bearer, expected) in [(&pairing, 401), (&next, 200), (&window, 200)] {
+            let (status, _, _) = exchange(
+                port,
+                "GET",
+                "/workspace",
+                None,
+                None,
+                None,
+                Some(bearer),
+                None,
+            );
+            assert_eq!(status, expected);
+        }
+
+        // The page may present a token for the workspace, and still not for message text.
+        for (path, allowed) in [("/workspace", true), ("/recall", false)] {
+            let (status, headers, _) =
+                exchange(port, "OPTIONS", path, PAGE, None, None, None, None);
+            assert_eq!(status, 204);
+            assert_eq!(headers.contains("authorization"), allowed, "{headers}");
+        }
+    }
+
+    #[test]
+    fn each_launch_makes_its_own_window_token() {
+        let (one, two) = (new_token().unwrap(), new_token().unwrap());
+        for token in [&one, &two] {
+            assert_eq!(token.len(), 64);
+            assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        }
+        assert_ne!(one, two);
+        // An empty expected token must not be opened by an empty or missing one.
+        for presented in [None, Some(""), Some("Bearer "), Some("Bearer x")] {
+            assert!(!crate::service::bearer_matches("", presented));
+        }
     }
 
     fn exchange(

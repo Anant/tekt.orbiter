@@ -190,6 +190,10 @@ pnpm dev            # browser-only preview at http://127.0.0.1:1420
 pnpm build && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
+The browser preview keeps its own copy of the workspace. To read and save the one in a running
+Orbiter, open `http://127.0.0.1:1420/#token=<pairing token>` in a new tab. The token is in the JSON that
+**Settings → Browser & MCP → Copy connection JSON** copies.
+
 Or open the repository in the devcontainer and skip installing any of it — **Reopen in Container**
 in VS Code, or a GitHub Codespace. It matches what CI builds on and brings its own desktop, since
 Orbiter is a window rather than a web page: the app opens at <http://localhost:6080>. See

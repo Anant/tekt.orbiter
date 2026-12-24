@@ -18,21 +18,39 @@ export function canonical(value) {
   return encoded === undefined ? 'null' : encoded;
 }
 
+/** Both of Orbiter's tokens are 32 random bytes in hex. Anything else is not one. */
+export function isToken(value) {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+/**
+ * The pairing token someone gave the browser preview, as `#token=…`. A fragment is not sent to
+ * the server that serves the page.
+ * @param {string} hash
+ * @returns {string | null}
+ */
+export function tokenInHash(hash) {
+  const token = new URLSearchParams(hash.replace(/^#/, '')).get('token');
+  return isToken(token) ? token : null;
+}
+
 /**
  * The first choice sticks. A later probe must not move a save onto another store.
- * @param {{ kind: 'http', port: number } | { kind: 'ipc' } | { kind: 'browser' } | null} current
- * @param {number | null} discovered
+ * @param {{ kind: 'http', port: number, token: string } | { kind: 'ipc' } | { kind: 'browser' } | null} current
+ * @param {{ port: number, token: string } | null} access
  * @param {boolean} tauri
- * @returns {{ kind: 'http', port: number } | { kind: 'ipc' } | { kind: 'browser' }}
+ * @returns {{ kind: 'http', port: number, token: string } | { kind: 'ipc' } | { kind: 'browser' }}
  */
-export function stickBackend(current, discovered, tauri) {
+export function stickBackend(current, access, tauri) {
   if (current) return current;
-  if (typeof discovered === 'number') return { kind: 'http', port: discovered };
+  if (access) return { kind: 'http', port: access.port, token: access.token };
   return { kind: tauri ? 'ipc' : 'browser' };
 }
 
-export function sourceCaption(source) {
+/** `locked` is Orbiter answering, and this page having no token it accepts. */
+export function sourceCaption(source, locked = false) {
   if (source === 'http') return 'Reading the workspace from Orbiter on this computer.';
+  if (source === 'browser' && locked) return 'Orbiter is running but this page has no valid token, so it is using this browser only. Open it with #token= and the pairing token.';
   if (source === 'browser') return 'Orbiter is not running, so this preview is using this browser only.';
   return '';
 }
@@ -157,7 +175,7 @@ export function watchChanges(previous, next) {
     : { items, removed };
 }
 
-export function previewCaption(source, current) {
+export function previewCaption(source, current, locked = false) {
   if (current !== STOCK_CAPTION) return current;
-  return sourceCaption(source) || current;
+  return sourceCaption(source, locked) || current;
 }

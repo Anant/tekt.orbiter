@@ -2020,6 +2020,13 @@ fn authorized(service: &Service, authorization: Option<&str>) -> bool {
     token_matches(expected.as_bytes(), presented.as_bytes())
 }
 
+/// A missing header, or an empty expected token, matches nothing.
+pub(crate) fn bearer_matches(expected: &str, authorization: Option<&str>) -> bool {
+    !expected.is_empty()
+        && presented_bearer(authorization)
+            .is_some_and(|presented| token_matches(expected.as_bytes(), presented.as_bytes()))
+}
+
 pub(crate) fn stored_token_matches(
     db: &Connection,
     authorization: Option<&str>,
