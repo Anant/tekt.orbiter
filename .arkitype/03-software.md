@@ -294,14 +294,20 @@ open_decisions:
     decision: >
       One loopback HTTP API on ports 41489–41493 calls the row-store read and write. The desktop
       uses it, and falls back to the direct connection when it is not there. The browser preview
-      reads the same workspace when Orbiter is running.
+      reads the same workspace when Orbiter is running and it was given the pairing token. Every
+      path but GET /health and GET /proof answers 401 without a bearer token. The window's is made at
+      each launch and comes from the workspace_access command. The preview asks GET /proof?nonce= to
+      show it is Orbiter, then presents a key derived from the pairing token for that port and
+      launch. Other clients present the pairing token. The token is checked again under the lock that
+      each write commits under (#323).
     rules_out: >
       Widening the companion service, which stays write-only for a paired extension. Sending
       Access-Control-Allow-Origin to a public page, including Origin null. Choosing the store
       again on each save. Treating a pin, a note, or a folder as unchanged because the title,
-      the project, and updated did not move.
+      the project, and updated did not move. Giving the window the pairing token. Handing a token
+      to a page over HTTP. Sending the pairing token to a port because it answered /health. Trusting an Origin in place of a token.
     affects: [01, 03, 04]
-    see: .manage/issue.0007.workspace-api.md
+    see: .manage/issue.0007.workspace-api.md, .manage/issue.0323.workspace-api-token.md
   - id: message-text
     decided: 2026-12-22
     decision: >
@@ -314,9 +320,9 @@ open_decisions:
       the pairing token and answer 401 without it. The window uses only the commands.
     rules_out: >
       Text in GET /workspace, workspace-changed, MCP or the companion service. An error that
-      quotes the text it refused. Allowing Authorization in the preflight, which would let a page
-      served from localhost present a token.
-    open: A copied MCP connection holds the same token. The rest of the workspace API has none (#323).
+      quotes the text it refused. Allowing Authorization in these routes' preflight, which would let
+      a page served from localhost present a token. Accepting the window's token here.
+    open: A copied MCP connection holds the same token.
     affects: [02, 03, 04]
     see: .manage/issue.0329.message-text-index.md
   - id: read-endpoint

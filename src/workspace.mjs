@@ -18,21 +18,66 @@ export function canonical(value) {
   return encoded === undefined ? 'null' : encoded;
 }
 
+/** Both of Orbiter's tokens are 32 random bytes in hex. Anything else is not one. */
+export function isToken(value) {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+/**
+ * The pairing token someone gave the browser preview, as `#token=…`. A fragment is not sent to
+ * the server that serves the page.
+ * @param {string} hash
+ * @returns {string | null}
+ */
+export function tokenInHash(hash) {
+  const token = new URLSearchParams(hash.replace(/^#/, '')).get('token');
+  return isToken(token) ? token : null;
+}
+
+const hex = bytes => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
+async function keyed(token, message) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', encoder.encode(token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(message))));
+}
+
+export const newNonce = () => hex(crypto.getRandomValues(new Uint8Array(32)));
+
+/**
+ * What to present to the program on `port` in place of the pairing token, or null when its answer
+ * to `/proof` does not show it holds that token. The port is the one this page asked: a program on
+ * another port can get an answer from Orbiter, and it names Orbiter's port. `Launch` in
+ * `workspace_api.rs` makes the same two values.
+ * @param {string} token
+ * @param {number} port
+ * @param {string} nonce
+ * @param {any} answer
+ * @returns {Promise<string | null>}
+ */
+export async function sessionKey(token, port, nonce, answer) {
+  if (!isToken(answer?.launch) || !isToken(answer.proof)) return null;
+  if (answer.proof !== await keyed(token, `orbiter-workspace-proof\n${port}\n${answer.launch}\n${nonce}`)) return null;
+  return keyed(token, `orbiter-workspace-session\n${port}\n${answer.launch}`);
+}
+
 /**
  * The first choice sticks. A later probe must not move a save onto another store.
- * @param {{ kind: 'http', port: number } | { kind: 'ipc' } | { kind: 'browser' } | null} current
- * @param {number | null} discovered
+ * @param {{ kind: 'http', port: number, token: string } | { kind: 'ipc' } | { kind: 'browser' } | null} current
+ * @param {{ port: number, token: string } | null} access
  * @param {boolean} tauri
- * @returns {{ kind: 'http', port: number } | { kind: 'ipc' } | { kind: 'browser' }}
+ * @returns {{ kind: 'http', port: number, token: string } | { kind: 'ipc' } | { kind: 'browser' }}
  */
-export function stickBackend(current, discovered, tauri) {
+export function stickBackend(current, access, tauri) {
   if (current) return current;
-  if (typeof discovered === 'number') return { kind: 'http', port: discovered };
+  if (access) return { kind: 'http', port: access.port, token: access.token };
   return { kind: tauri ? 'ipc' : 'browser' };
 }
 
-export function sourceCaption(source) {
+/** `locked` is Orbiter answering, and this page having no token it accepts. */
+export function sourceCaption(source, locked = false) {
   if (source === 'http') return 'Reading the workspace from Orbiter on this computer.';
+  if (source === 'browser' && locked) return 'Orbiter is running but this page has no valid token, so it is using this browser only. Open it with #token= and the pairing token.';
   if (source === 'browser') return 'Orbiter is not running, so this preview is using this browser only.';
   return '';
 }
@@ -157,7 +202,7 @@ export function watchChanges(previous, next) {
     : { items, removed };
 }
 
-export function previewCaption(source, current) {
+export function previewCaption(source, current, locked = false) {
   if (current !== STOCK_CAPTION) return current;
-  return sourceCaption(source) || current;
+  return sourceCaption(source, locked) || current;
 }

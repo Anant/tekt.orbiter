@@ -8,6 +8,16 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ## [Unreleased]
 
+### Security
+
+- **The workspace API needs a token** ([#323](https://github.com/Anant/tekt.orbiter/issues/323)).
+  Any local program, or any page served from `localhost`, could read or replace the whole index on
+  ports 41489–41493. Now every request but the port check is refused without one, and
+  Forget pairing also refuses a write that is still arriving. The desktop window
+  gets its own at each launch, so nothing changes there, and Orbiter Link and MCP are not affected.
+  The `pnpm dev` preview needs the pairing token to show the real workspace; see the README. It makes
+  Orbiter prove itself first and never sends that token.
+
 ### Changed
 
 - **Import asks first** ([#325](https://github.com/Anant/tekt.orbiter/issues/325)).
