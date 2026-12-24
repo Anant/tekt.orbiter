@@ -95,11 +95,6 @@ export function place({ anchor, width, height, minHeight = height, stage, expand
   return { x, y, above, shift, height: tall };
 }
 
-/** A window nudged back into the work area whole, or pinned to its top-left where it is too big. */
-export function keepInside({ x, y, width, height, area }) {
-  return { x: snapInside(x, area.left, area.right - width), y: snapInside(y, area.top, area.bottom - height) };
-}
-
 /** The top of the window has to sit inside a work area. A remembered corner of a monitor that is
  * gone does not. */
 export function positionFits(monitors, x, y, width, height) {

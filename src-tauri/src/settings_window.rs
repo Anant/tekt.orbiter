@@ -89,21 +89,22 @@ pub fn open(app: &AppHandle) {
 /// Logical pixels left between Orbiter and Settings when they stand side by side.
 const GAP: f64 = 12.;
 const SLIVER: f64 = 24.;
-/// The header, the voice row under it, and how much of that row has to stay in sight. src/styles.css.
-const HEADER: f64 = 40.;
+/// The header, the voice row under it, and how much of that row has to stay in sight.
+/// browser-extension/rail.css and src/styles.css.
+const HEADER: f64 = 44.;
 const VOICE_ROW: f64 = 52.;
 const INDICATOR: f64 = 160.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Rect {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
 }
 
 impl Rect {
-    fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
+    pub fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
         Self {
             x,
             y,
@@ -117,7 +118,7 @@ impl Rect {
         Ok(Self::new(at.x, at.y, size.width, size.height))
     }
 
-    fn work_area(monitor: &tauri::Monitor) -> Self {
+    pub fn work_area(monitor: &tauri::Monitor) -> Self {
         let area = monitor.work_area();
         Self::new(
             area.position.x,
@@ -127,7 +128,7 @@ impl Rect {
         )
     }
 
-    fn overlaps(&self, other: &Self) -> bool {
+    pub fn overlaps(&self, other: &Self) -> bool {
         self.x < other.x + other.width
             && other.x < self.x + self.width
             && self.y < other.y + other.height
@@ -178,6 +179,22 @@ pub fn make_room(app: &AppHandle) -> bool {
     let (Some(settings), Some(main)) = (on_screen(app), app.get_webview_window("main")) else {
         return false;
     };
+    // The rail holds its edge and Settings steps off it, no further than it has to.
+    if let Some(at) = crate::dock::docked(app) {
+        let step = || -> tauri::Result<bool> {
+            let mut theirs = Rect::of(&settings)?;
+            if theirs.overlaps(&at.rect) && !settings.is_maximized()? {
+                let gap = (GAP * at.scale).round() as i32;
+                (theirs.x, theirs.y) = clear(at.area, at.rect, theirs, gap);
+                settings.set_position(tauri::PhysicalPosition::new(theirs.x, theirs.y))?;
+            }
+            Ok(!theirs.hides(&at.rect, at.scale))
+        };
+        return step().unwrap_or_else(|error| {
+            eprintln!("Could not move Settings off the rail: {error}");
+            true
+        });
+    }
     let step = || -> tauri::Result<bool> {
         let (mut ours, mut theirs) = (Rect::of(&main)?, Rect::of(&settings)?);
         let Some(monitor) = main.current_monitor()?.filter(|_| ours.overlaps(&theirs)) else {
@@ -244,6 +261,19 @@ fn place(area: Rect, main: Option<Rect>, (w, h): (i32, i32), gap: i32) -> (i32, 
     )
 }
 
+/// Settings off the docked rail by the shortest way that keeps it on the screen. Where the screen
+/// cannot hold both it takes the edge across from the rail, and overlaps as little as it can.
+fn clear(area: Rect, rail: Rect, settings: Rect, gap: i32) -> (i32, i32) {
+    let across = area.x + area.width - settings.width;
+    let x = if rail.x > area.x {
+        settings.x.min(rail.x - gap - settings.width)
+    } else {
+        settings.x.max(rail.x + rail.width + gap).min(across)
+    };
+    let down = area.y + area.height - settings.height;
+    (x.max(area.x), settings.y.min(down).max(area.y))
+}
+
 /// Moves Orbiter over when that is what it takes. Says where it now is, and where Settings goes.
 fn beside(
     main: &tauri::WebviewWindow,
@@ -284,7 +314,16 @@ pub fn show_settings(app: tauri::AppHandle) -> Result<(), String> {
                             .size(&screen(&monitor), size.width, size.height);
                     window.set_size(tauri::LogicalSize::new(w, h))?;
                     let size = ((w * scale).round() as i32, (h * scale).round() as i32);
-                    let (x, y) = if main.is_visible()? && !main.is_minimized()? {
+                    let up = main.is_visible()? && !main.is_minimized()?;
+                    let (x, y) = if let Some(at) = crate::dock::docked(&app).filter(|_| up) {
+                        let (x, y) = place(at.area, None, size, 0);
+                        let centred = Rect::new(x, y, size.0 as u32, size.1 as u32);
+                        if centred.overlaps(&at.rect) {
+                            clear(at.area, at.rect, centred, (GAP * at.scale).round() as i32)
+                        } else {
+                            (x, y)
+                        }
+                    } else if up {
                         let (_, x, y) = beside(&main, &monitor, size)?;
                         (x, y)
                     } else {
@@ -384,5 +423,39 @@ fn settings_open_beside_orbiter_and_never_off_the_screen() {
     assert_eq!(
         place(small, Some(Rect::new(-640, 50, 620, 540)), size, 12),
         (-1280, 50)
+    );
+}
+
+#[test]
+fn settings_steps_off_the_docked_rail_and_the_rail_never_gives_way() {
+    let area = Rect::new(0, 0, 1366, 728);
+    let settings = Rect::new(293, 84, 780, 560);
+    let (left, right) = (Rect::new(0, 0, 400, 728), Rect::new(966, 0, 400, 728));
+    assert!(settings.overlaps(&left) && settings.overlaps(&right));
+    // Just far enough, and no higher or lower than it was.
+    assert_eq!(clear(area, right, settings, 12), (174, 84));
+    assert_eq!(clear(area, left, settings, 12), (412, 84));
+    // Dragged somewhere clear already, it is not asked to move; asked anyway, it stays.
+    let away = Rect::new(20, 90, 780, 560);
+    assert_eq!(clear(area, right, away, 12), (20, 90));
+    // Low on the screen it is lifted until its foot is in the work area.
+    assert_eq!(clear(area, right, Rect::new(293, 400, 780, 560), 12).1, 168);
+
+    // Too narrow for both: against the far edge, whole.
+    let small = Rect::new(-1024, 40, 1024, 700);
+    let at = Rect::new(-900, 100, 780, 560);
+    assert_eq!(
+        clear(small, Rect::new(-400, 40, 400, 700), at, 12),
+        (-1024, 100)
+    );
+    assert_eq!(
+        clear(small, Rect::new(-1024, 40, 400, 700), at, 12),
+        (-780, 100)
+    );
+    // At 200% everything doubles.
+    let twice = |r: Rect| Rect::new(r.x * 2, r.y * 2, r.width as u32 * 2, r.height as u32 * 2);
+    assert_eq!(
+        clear(twice(area), twice(right), twice(settings), 24),
+        (348, 168)
     );
 }

@@ -7,9 +7,10 @@ rules. Product-specific values come from the `SITE PROFILE` in `00`.
 
 ```yaml
 commands:
-  capabilities:     { returns: "{ os, shortcut, shortcut_label, move_shortcut, move_shortcut_label }", purpose: what this platform supports }
+  capabilities:     { returns: "{ os, docks, shortcut, shortcut_label, move_shortcut, move_shortcut_label }", purpose: what this platform supports }
   screen_pointer:   { returns: "{ x, y, points } or null", purpose: "the cursor, in points on macOS and physical pixels on Windows. Null on Linux; the window then asks Tao, and ignores Wayland's false (0, 0)." }
   focused_point:    { returns: "{ x, y, points } or null", purpose: "center of the focused window, physical pixels, Windows only. Elsewhere null — the pointer is the active screen." }
+  set_dock:         { args: { side, floating }, behaviour: "src-tauri/src/dock.rs stands the rail against that edge. The webview owns the setting and calls this when it changes; at launch Rust reads the saved one itself. With floating true the rail stands down." }
   reveal_pill:      { behaviour: "show and raise the window. Does not open Find. Windows and Linux ask for no keyboard focus; macOS may take it. An open Settings window stays above. The webview is not granted show or unminimize." }
   hide_window:      { behaviour: "put the window away, as the tray does. Stops a live microphone, since the window is its indicator." }
   load_data:        { returns: workspace JSON, purpose: read the whole workspace }
@@ -164,7 +165,9 @@ voice_intent_routing:
 
 events_emitted:
   open-launcher: shortcut or tray asked for the finder
-  move-pill:     the move shortcut asked the window to place the pill; the window saves the new position the same way a drag does
+  dock-side:     the rail was dragged to the other edge; the window saves the side
+  dock-notice:   a sentence to show, when the move shortcut could not move the rail
+  move-pill:     floating robot only. The move shortcut asked the window to place the pill; the window saves the new position the same way a drag does
   chats-added:   items the service added or re-linked, so the window merges rather than re-reads
   source-browsers-changed: Link stored a source browser for at least one indexed item
   voice-status:  the voice session started, stopped or changed phase

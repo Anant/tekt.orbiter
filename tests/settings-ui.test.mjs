@@ -57,7 +57,7 @@ test('footer Settings link has at least a 32x24 hit target and toasts sit above 
 
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   const toastsAt = app.indexOf('<div className="panel-toasts">');
-  const footerAt = app.indexOf('<footer className="panel-footer">');
+  const footerAt = app.indexOf('<footer className={`panel-footer');
   assert.ok(toastsAt > 0 && footerAt > toastsAt, 'panel toasts must render above the panel footer');
 });
 

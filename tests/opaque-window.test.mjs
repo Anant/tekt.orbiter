@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { keepInside } from '../src/placement.mjs';
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const conf = JSON.parse(read('../src-tauri/tauri.conf.json'));
@@ -65,27 +64,18 @@ test('the floating robot is opt-in, and a workspace saved before the choice exis
   assert.equal(sanitizeData({ items: [], settings: { robot: true, floatingRobot: true } }).settings.floatingRobot, true);
 });
 
-test('the flat robot is drawn in the header and in the Voice view', () => {
+test('the flat robot is Orbiter Link\'s, and is drawn in the header and in the Voice view', () => {
+  assert.match(read('../src/ui/robot-glyph.tsx'), /d=\{ROBOT_GLYPH\}/);
   const app = read('../src/App.tsx');
   assert.match(app, /\{floating\?<div className="robot-stage"/);
   assert.match(app, /:<header className="rail-header"[^\n]*<RobotGlyph\/>/);
   assert.match(read('../src/VoiceDrawer.tsx'), /className="voice-path"><RobotGlyph/);
 });
 
-test('keepInside pulls a window back whole, and pins one that cannot fit to the top left', () => {
-  const area = { left: 0, top: 30, right: 1920, bottom: 1040 };
-  const size = { width: 620, height: 540 };
-  assert.deepEqual(keepInside({ x: 200, y: 100, ...size, area }), { x: 200, y: 100 });
-  // Where the small robot used to sit, low and to the right.
-  assert.deepEqual(keepInside({ x: 1700, y: 900, ...size, area }), { x: 1300, y: 500 });
-  assert.deepEqual(keepInside({ x: -80, y: -10, ...size, area }), { x: 0, y: 30 });
-  assert.deepEqual(keepInside({ x: 50, y: 50, width: 620, height: 540, area: { left: 0, top: 0, right: 500, bottom: 400 } }), { x: 0, y: 0 });
-});
-
 test('the measures Rust judges the microphone indicator by are the ones the window draws', () => {
   const rust = read('../src-tauri/src/settings_window.rs');
-  assert.match(rust, /const HEADER: f64 = 40\.;/);
-  assert.match(rules('.rail-header')[0], /height:40px/);
+  assert.match(rust, /const HEADER: f64 = 44\.;/);
+  assert.match(read('../browser-extension/rail.css'), /\.rail-header \{[^}]*height: 44px/);
   assert.match(rust, /const VOICE_ROW: f64 = 52\.;/);
   assert.match(read('../src/App.tsx'), /const rowHeight=drawer\.mode\?32:capturing\|\|drawer\.clarify\?52:0;/);
 });

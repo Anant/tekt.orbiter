@@ -11,7 +11,7 @@ import { defaultVoiceSettings as defaultVoice, isKeyVendor, sanitizeSttSettings,
 export type Data = { items: Item[]; settings: Settings };
 const fresh = appSettings(undefined);
 const defaultModels = (): ModelSettings => ({ intent: null, guide: null });
-export const emptyData: Data = { items: [], settings: { grok: fresh.grok, compact: false, robot: true, floatingRobot: false, insertDraft: false, microphoneConsent: 'unset', apps: fresh.apps, defaultApp: '', pillPlace: 'cursor', chatSort: 'recent', defaultBrowser: '', providerBrowsers: {}, voice: defaultVoice(), models: defaultModels() } };
+export const emptyData: Data = { items: [], settings: { grok: fresh.grok, compact: false, robot: true, floatingRobot: false, dockSide: 'right', insertDraft: false, microphoneConsent: 'unset', apps: fresh.apps, defaultApp: '', pillPlace: 'cursor', chatSort: 'recent', defaultBrowser: '', providerBrowsers: {}, voice: defaultVoice(), models: defaultModels() } };
 function keptText(raw: unknown, max: number): string | null {
   if (typeof raw !== 'string') return null;
   const text = raw.trim();
@@ -81,7 +81,7 @@ export function sanitizeData(raw: unknown): Data {
   const choice = appSettings(data.settings);
   const place = pillPlace(data.settings?.pillPlace) as PillPlace;
   const updateChannel = keptReleaseChannel(data.settings?.updateChannel);
-  return { items, settings: { grok: choice.grok, compact: data.settings?.compact === true, robot: data.settings?.robot !== false, floatingRobot: data.settings?.floatingRobot === true, insertDraft: data.settings?.insertDraft === true, microphoneConsent: keptConsent(data.settings?.microphoneConsent), apps: choice.apps, defaultApp: choice.defaultApp, pillPlace: place, chatSort: chatSort(data.settings?.chatSort), defaultBrowser: keptDefaultBrowser(data.settings?.defaultBrowser), providerBrowsers: keptProviderBrowsers(data.settings?.providerBrowsers), voice: keptVoice(data.settings?.voice), models: keptModels(data.settings?.models), ...(updateChannel ? { updateChannel } : {}), ...(Number.isFinite(windowX) && Number.isFinite(windowY) ? { windowX, windowY } : {}), ...(Number.isFinite(windowPhysicalX) && Number.isFinite(windowPhysicalY) ? { windowPhysicalX, windowPhysicalY } : {}) } };
+  return { items, settings: { grok: choice.grok, compact: data.settings?.compact === true, robot: data.settings?.robot !== false, floatingRobot: data.settings?.floatingRobot === true, dockSide: data.settings?.dockSide === 'left' ? 'left' : 'right', insertDraft: data.settings?.insertDraft === true, microphoneConsent: keptConsent(data.settings?.microphoneConsent), apps: choice.apps, defaultApp: choice.defaultApp, pillPlace: place, chatSort: chatSort(data.settings?.chatSort), defaultBrowser: keptDefaultBrowser(data.settings?.defaultBrowser), providerBrowsers: keptProviderBrowsers(data.settings?.providerBrowsers), voice: keptVoice(data.settings?.voice), models: keptModels(data.settings?.models), ...(updateChannel ? { updateChannel } : {}), ...(Number.isFinite(windowX) && Number.isFinite(windowY) ? { windowX, windowY } : {}), ...(Number.isFinite(windowPhysicalX) && Number.isFinite(windowPhysicalY) ? { windowPhysicalX, windowPhysicalY } : {}) } };
 }
 
 /** Where this page reads and writes. Chosen once; a later save does not switch stores. */

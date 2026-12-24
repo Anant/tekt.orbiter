@@ -12,14 +12,22 @@ stage, a pill, a collapsed state or an anchor applies only to the opt-in floatin
 
 ```yaml
 default:
-  header: flat robot glyph, the name, Pair when no browser is paired, and hide
-  position: kept as left; pulled back whole into the work area when it no longer fits
+  shell: the rail Orbiter Link draws, from browser-extension/rail.css and rail.js. Text tabs, no icons
+  header: flat robot glyph, the name, Pair when no browser is paired, dock to the other side, Settings, hide
+  position: >
+    SITE PROFILE.window.rail, flush with the left or right edge of the work area (dockSide). One 1px line,
+    on the side facing the work. A drag ends against the nearer edge of the screen it was dropped on. It
+    follows the work area within two seconds. On Wayland the compositor places it, the line goes all
+    round and the side controls are off.
+  screen: >
+    called from hidden, the one in use; raised from behind other windows, its own. The move shortcut
+    brings it to the one in use, on the same side.
   summon: >
     hidden, minimised or unfocused is raised; focused opens Find; focused on Find hides. An idle voice
     drawer closes for Find. One Drive is using stays.
   settings: >
-    beside Orbiter, which moves over if that alone makes room. Above it where the screen cannot hold
-    both. Never moved once it stands clear. Maximised, it keeps its size and Orbiter comes up over it.
+    centred, and off the rail if that would cover it. Above it where the screen cannot hold
+    both. The rail never moves for it. A floating Orbiter moves over instead, if that alone makes room. Maximised, it keeps its size and Orbiter comes up over it.
   voice: >
     a live microphone brings the window up without focus, as its indicator. It goes away again when
     voice ends with nothing to show; a chooser or a result voice opened is something to show. Held on
@@ -58,7 +66,7 @@ sizing:
     1280x680 work area: 330x430 open, 318x180 closed. 1536x824 (1080p at 125%): 330x460 and
     318x180. 1920x1040: 386x621 and 318x205. Large screens: 510x820 and 354x270. Unit-tested and
     rendered in Chromium; not yet seen in a native window at these sizes.
-dragging: from the header, the robot or any empty part of the open panel; a click under 5px still toggles
+dragging: from the rail's header (see position), the robot or any empty part of the open panel; a click under 5px still toggles
 double_click: >
   on the robot, hides Orbit to the tray — only when a tray exists, so it can never strand the
   window. A single click on a collapsed robot waits 220ms to tell the two apart; an open one
@@ -67,7 +75,7 @@ chrome: no decorations, opaque, an ordinary window in the stack, absent from the
 shortcuts:
   global: SITE PROFILE.window.shortcut toggles visibility, also in the tray menu
   move: >
-    SITE PROFILE.window.move_shortcut moves the pill onto the active screen. The place is chosen
+    SITE PROFILE.window.move_shortcut moves the rail onto the active screen. For the floating robot the place is chosen
     in About: under the cursor (the pill's center, clamped to the work area), the center, or a
     corner with a small margin inside the work area. The pointer picks the screen; the focused
     window is the fallback when the pointer cannot be read. The chord is not rebindable — the
@@ -115,7 +123,7 @@ find_and_projects:
     screen in every open layout, including the 330×430 floor. They keep to one row: under 480px
     wide they are icons, and at a larger UI scale they scroll sideways.
 resize_affordance: >
-  No decorations, and the window is resizable. Edges and corners draw a grip. The bottom-right
+  The floating robot's window only. No decorations, and the window is resizable. Edges and corners draw a grip. The bottom-right
   corner is the clear one. A grip calls startResizeDragging. The footprint pass still owns
   open and close, and layoutOf stays on the footprint width.
 voice:

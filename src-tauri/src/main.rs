@@ -5,6 +5,7 @@ mod browsers;
 mod claude_desktop;
 mod clients;
 mod disclosure;
+mod dock;
 mod handoff;
 mod index;
 mod install_page;
@@ -53,6 +54,8 @@ struct Capabilities {
     /// Linux: `x11`, `wayland` or `unknown`; other platforms: `native`.
     session: String,
     desktop: String,
+    /// Whether the window can be put against a screen edge. A Wayland compositor does not let it.
+    docks: bool,
     tray: bool,
     shortcut: bool,
     shortcut_label: &'static str,
@@ -349,17 +352,27 @@ pub(crate) fn show_quietly(app: &tauri::AppHandle) -> Result<(), String> {
     let Some(window) = app.get_webview_window("main") else {
         return Err("The companion window is not open.".into());
     };
+    let minimized = window.is_minimized().unwrap_or(false);
+    let away = minimized || !window.is_visible().unwrap_or(false);
     #[cfg(windows)]
     {
+        // A minimised window has no place to give it until it is back.
+        if !minimized {
+            dock::before_show(app, away);
+        }
         show_without_activating(&window)?;
+        if minimized {
+            dock::before_show(app, away);
+        }
     }
     #[cfg(not(windows))]
     {
         #[cfg(target_os = "linux")]
         focus_on_map(app, false);
-        if window.is_minimized().unwrap_or(false) {
+        if minimized {
             window.unminimize().map_err(|e| e.to_string())?;
         }
+        dock::before_show(app, away);
         if !window.is_visible().unwrap_or(false) {
             window.show().map_err(|e| e.to_string())?;
         }
@@ -918,7 +931,9 @@ fn show_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     let window = app.get_webview_window("main")?;
     #[cfg(target_os = "linux")]
     focus_on_map(app, true);
+    let away = !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false);
     let _ = window.unminimize();
+    dock::before_show(app, away);
     let _ = window.show();
     let _ = window.set_focus();
     bring_forward(app, true);
@@ -1320,7 +1335,11 @@ fn desktop() {
                     }
                     if shortcut == &move_shortcut() {
                         eprintln!("Global shortcut ({MOVE_SHORTCUT_LABEL}): MovePill");
-                        let _ = app.emit("move-pill", ());
+                        if dock::is_on(app) {
+                            dock::to_active(app);
+                        } else {
+                            let _ = app.emit("move-pill", ());
+                        }
                     } else if shortcut == &summon_shortcut() {
                         toggle(app);
                     }
@@ -1329,8 +1348,10 @@ fn desktop() {
         )
         // Managed here because a window can report a move before `setup` runs.
         .manage(HeldOnTop::default())
+        .manage(dock::Dock::default())
         .on_window_event(|window, event| {
             guard_indicator(window, event);
+            dock::moved(window, event);
             if window.label() == "settings" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
@@ -1405,6 +1426,7 @@ fn desktop() {
             app.manage(workspace);
 
             let mut caps = base_capabilities();
+            caps.docks = !dock::wayland();
             // A shortcut collision or an unsupported compositor must not prevent the companion from opening.
             match app.global_shortcut().register(summon_shortcut()) {
                 Ok(()) => caps.shortcut = true,
@@ -1441,6 +1463,15 @@ fn desktop() {
             #[cfg(not(target_os = "linux"))]
             let host_available = tray_built;
             caps.tray = effective_tray(tray_built, host_available);
+            {
+                let state: State<Database> = app.state();
+                let settings = state.0.lock().map_err(|e| e.to_string()).and_then(|db| store::load_settings(&db));
+                let settings = settings.unwrap_or_else(|error| {
+                    eprintln!("Docking on the default side, the saved one could not be read: {error}");
+                    serde_json::Value::Null
+                });
+                dock::setup(app.handle(), &settings);
+            }
             if let Some(window) = app.get_webview_window("main") {
                 // Without a tray or shortcut the taskbar/dock entry is the only reliable way back to a hidden window.
                 if !should_skip_taskbar(caps.tray, caps.shortcut) {
@@ -1479,7 +1510,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![settings_window::show_settings, settings_snapshot::settings_snapshot, capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, message_text_status, message_text_set, recall, start_pairing, stop_pairing, prime_handoff, prime_withdraw, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, hide_window, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::drive::drive_browser, voice_host::drive::drive_start, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send, voice_host::voice_run, voice_host::set_drive_open])
+        .invoke_handler(tauri::generate_handler![dock::set_dock, settings_window::show_settings, settings_snapshot::settings_snapshot, capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_port, index_status, search_index, message_text_status, message_text_set, recall, start_pairing, stop_pairing, prime_handoff, prime_withdraw, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, hide_window, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::drive::drive_browser, voice_host::drive::drive_start, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send, voice_host::voice_run, voice_host::set_drive_open])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

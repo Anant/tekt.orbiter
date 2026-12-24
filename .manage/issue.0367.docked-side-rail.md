@@ -12,11 +12,10 @@ prerequisites: [366]
 
 # One docked rail, in the browser and on the desktop
 
-GitHub issue #367. This file is our reading of it. The issue has two halves. The browser half and the
-shared shell are built. The desktop half (dock left or right of the work area, the dock-side toggle,
-collapse) waits for #366, which owns `src-tauri/` and the desktop shell.
+GitHub issue #367. This file is our reading of it. The issue has two halves: the browser panel with the
+shared shell (#369), and the desktop window docked to a screen edge. Both are built.
 
-## What was built
+## What was built: the browser
 
 - `browser-extension/rail.css` and `rail.js`: colours, header, tabs, view, footer, the four tab names
   and the flat robot. `src/ui/rail.css` and `src/ui/rail.ts` hand the same files to the desktop. Every
@@ -29,7 +28,32 @@ collapse) waits for #366, which owns `src-tauri/` and the desktop shell.
 - `package-extension.mjs` writes three manifests: the zip keeps every key, the `.xpi` drops
   `side_panel` and `sidePanel`, the store zips drop `sidebar_action`.
 
+## What was built: the desktop
+
+- `src-tauri/src/dock.rs` places the window: 400 logical pixels wide, the full height of the work area,
+  flush with its left or right edge. It runs before the window is shown and again when the work area,
+  the resolution or the scale changes.
+- `dockSide` is saved with the other settings; right is the default. The header has a button for the
+  other side, Settings → Window & Robot has the same choice, and dragging the header to the other half
+  of a screen changes it too.
+- The header, tabs, colours, footer and robot are the shared ones. One 1px line faces the work.
+- Settings is centred, and steps off the rail only if it would cover it. The rail never moves for it.
+- With the floating robot on, none of this runs and `src/placement.mjs` works as before.
+
 ## Decisions
+
+- **Rust places the rail, not the webview.** It has to be right before the window is shown, and flush in
+  the screen's own pixels. Windows is told physical pixels, position then size then position again,
+  because moving onto a screen with another scale makes Windows resize the window. macOS and GTK are
+  told points, size first.
+- **Which screen.** Called from hidden, it comes up on the screen in use. Raised from behind other
+  windows, it stays on its own. The move shortcut brings it to the screen in use, on the same side.
+- **A drag ends in a snap.** Once the mouse button is up, the rail goes to the nearer edge of the screen
+  it was dropped on. A size or place the window manager insists on is asked against once, not twice.
+- **The work area is read every two seconds while the rail is up.** No event says a taskbar moved.
+- **On Wayland the side controls are off.** The compositor places windows. The rail stands where it is
+  put, with a line all round, and Settings says why.
+- **The place kept for the floating robot is left alone** while docked, so turning it on finds it.
 
 - **The shared files live in `browser-extension/`, not `src/ui/`.** A checkout loads that folder
   unbuilt, and a page there cannot reach `../src`. `providers/marks.js` is shared the same way.
@@ -46,6 +70,14 @@ collapse) waits for #366, which owns `src-tauri/` and the desktop shell.
 
 ## Ruled out
 
+- **Reserving the space, so other windows stop at the rail.** That is an AppBar, and the collapsed edge
+  sliver goes with it. Both are #368. Until then the rail covers what is under it.
+- **A width the person can drag.** The rail is the browser panel's design width. The window stays
+  `resizable` because a fixed one ignores `setSize`, and a pulled edge goes back.
+- **A docked window that can also be left anywhere.** That was the plain window of #366. A free place and
+  a kept side would argue over every drag. The floating robot is the one that goes where it is put.
+- **Asking again until the window reports the place asked for.** GTK never quite does.
+- **Moving a visible rail to the pointer's screen on every summon.** It would jump while being read.
 - **A panel on provider sites only**, as `issue.draft.extension-surface-sidebar-newtab.md` had it. The
   approved design is the same rail everywhere. That draft's other limit stands: no notes on pages.
 - **The `tabs` permission.** It would let the panel see every page's address. Without it the panel can
@@ -57,7 +89,21 @@ collapse) waits for #366, which owns `src-tauri/` and the desktop shell.
 - **One shared key for the popup's text, and clearing the queue after a send.** Both were built
   first. The first let another window take the text, and the second lost a chat saved mid-send.
 
-## Checked by hand
+## Checked by hand: the desktop
+
+The debug build on Linux, Xvfb and openbox: both edges at 1920x1080 and 1366x768 and at 2x; a bar at the
+bottom, made taller, and moved to the top; the toggle, Settings and a drag changing side; the side kept
+after a restart; a window manager's resize undone; two screens of different sizes with the second one
+lower, by summon, shortcut and drag; Settings beside the rail at 1366; the floating robot on, moved, off.
+
+Not checked: Windows, macOS, Wayland, or two screens with different scales. The arithmetic for those is
+unit-tested, and `dock.rs` was type-checked for Windows and macOS. On X11 under openbox GTK leaves a panel on the second screen out of its work area, so the
+rail covers that one.
+
+The floating robot comes back up and to the left of where it was after a restart under openbox. The same
+build without this change does it too.
+
+## Checked by hand: the browser
 
 Chromium and Firefox 162 on Linux, against a stand-in for the companion service: the icon (Chromium)
 and the shortcut (both) open and close the panel, "Open in side panel" from the popup, Firefox with its
@@ -67,5 +113,4 @@ Not checked: Edge, Brave, Vivaldi, Opera, Arc, macOS, Windows, a real Orbiter, o
 
 ## Done when
 
-The desktop draws the same rail, docks left or right and keeps the choice, and the issue's list is
-ticked on `dev`.
+The desktop half is on `dev`, someone has seen it on Windows and macOS, and the issue's list is ticked.
