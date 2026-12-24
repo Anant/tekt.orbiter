@@ -58,13 +58,14 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, MONITORINFOF_PRIMARY,
+    EnumChildWindows, EnumWindows, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE,
+    MONITORINFOF_PRIMARY,
 };
 
 use super::capture::{self as decide, RawWindow};
 use crate::os::capture::{AppIdentity, CaptureSource};
-use crate::os::{CaptureError, CaptureFrame, CaptureTarget};
+use crate::os::{CaptureError, CaptureFrame, CaptureTarget, PermittedCapture};
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
@@ -200,6 +201,10 @@ fn raw_window(h: HWND) -> RawWindow {
             iconic: IsIconic(h).as_bool(),
             bounds: [r.left, r.top, r.right, r.bottom],
             child_pids: child_pids(h),
+            app_window: decide::is_app_window(
+                GetWindowTextLengthW(h) > 0,
+                GetWindowLongW(h, GWL_EXSTYLE) as u32,
+            ),
         }
     }
 }
@@ -211,6 +216,15 @@ fn raw_windows() -> Result<Vec<RawWindow>, CaptureError> {
         |e| CaptureError::ExclusionUnknown(format!("EnumWindows failed: {}", e.message())),
     )?;
     Ok(hwnds.into_iter().map(raw_window).collect())
+}
+
+/// Reads window positions and process names only. No capture API is touched and no title is read.
+pub fn front_window() -> Result<Option<PermittedCapture>, CaptureError> {
+    Ok(decide::front_window(
+        &raw_windows()?,
+        std::process::id(),
+        &image_name,
+    ))
 }
 
 unsafe extern "system" fn collect_monitor(

@@ -227,15 +227,16 @@ impl MultimodalPlannerModel for ClientsModel<'_> {
     }
 }
 
-/// Drive's planner: one text-only call per step. Before the first, it asks the provider whether
-/// the selected model is still offered, so no model id is ever assumed here.
-pub struct DriveModel {
+/// The planner behind Drive (one text-only call per step) and Guide (one picture per turn). Before
+/// the first call it asks the provider whether the selected model is still offered, so no model id
+/// is ever assumed here.
+pub struct OfferedModel {
     edges: Edges<'static>,
     selection: Selection,
     offered: AtomicBool,
 }
 
-impl DriveModel {
+impl OfferedModel {
     pub fn new(edges: Edges<'static>, selection: Selection) -> Self {
         Self {
             edges,
@@ -243,22 +244,55 @@ impl DriveModel {
             offered: AtomicBool::new(false),
         }
     }
+
+    async fn still_offered(
+        &self,
+        timeout: Duration,
+        cancel: &model_clients::CancelToken,
+    ) -> Result<(), model_clients::ModelError> {
+        if !self.offered.load(Ordering::SeqCst) {
+            model_clients::bounded(
+                model_clients::check_offered(&self.edges, &self.selection),
+                timeout,
+                cancel,
+            )
+            .await?;
+            self.offered.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
 }
 
-impl PlannerModel for DriveModel {
+impl MultimodalPlannerModel for OfferedModel {
+    fn complete_with_screen(
+        &self,
+        user: &str,
+        screen: &PermittedScreenContext,
+        cancel: &CancelToken,
+    ) -> Result<String, PlanError> {
+        let request = MultimodalRequest::guide(user, screen.clone());
+        run_with_cancel(cancel, |model_cancel| {
+            block_on(async {
+                self.still_offered(request.timeout(), model_cancel).await?;
+                model_clients::complete_multimodal(
+                    &self.edges,
+                    &self.selection,
+                    &request,
+                    model_cancel,
+                )
+                .await
+            })
+            .map(|r| r.text)
+        })
+    }
+}
+
+impl PlannerModel for OfferedModel {
     fn complete(&self, user: &str, cancel: &CancelToken) -> Result<String, PlanError> {
         let request = TextRequest::drive(user);
         run_with_cancel(cancel, |model_cancel| {
             block_on(async {
-                if !self.offered.load(Ordering::SeqCst) {
-                    model_clients::bounded(
-                        model_clients::check_offered(&self.edges, &self.selection),
-                        request.timeout(),
-                        model_cancel,
-                    )
-                    .await?;
-                    self.offered.store(true, Ordering::SeqCst);
-                }
+                self.still_offered(request.timeout(), model_cancel).await?;
                 model_clients::complete_text(&self.edges, &self.selection, &request, model_cancel)
                     .await
             })

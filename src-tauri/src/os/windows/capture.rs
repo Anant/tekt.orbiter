@@ -9,8 +9,8 @@
 //! THIRD_PARTY_LICENSES/freefall-MIT.txt. Changed for Orbiter: errors are `CaptureError` variants
 //! rather than strings, the Windows build is checked, and owners are collected for exclusions.
 
-use crate::os::capture::AppIdentity;
-use crate::os::{CaptureError, CaptureFrame};
+use crate::os::capture::{normalize_app_id, AppIdentity};
+use crate::os::{CaptureError, CaptureFrame, CaptureTarget, PermittedCapture};
 
 /// Windows 10 1903, the first build with `CreateForWindow` and `CreateForMonitor`.
 pub const WGC_MIN_BUILD: u32 = 18_362;
@@ -176,6 +176,19 @@ pub struct RawWindow {
     /// app's own CoreWindow as a child, and any window can host another process's child window,
     /// so every one of them counts as an owner of the pixels.
     pub child_pids: Vec<u32>,
+    /// See [`is_app_window`].
+    pub app_window: bool,
+}
+
+/// Whether a window is one a person would say they are "in". Menus and tooltips have no title. The
+/// taskbar, the desktop, other tools' overlays and always-on-top strips carry one of these styles,
+/// and most sort in front of the real window.
+pub fn is_app_window(titled: bool, ex_style: u32) -> bool {
+    const TOPMOST: u32 = 0x0000_0008;
+    const TRANSPARENT: u32 = 0x0000_0020;
+    const TOOLWINDOW: u32 = 0x0000_0080;
+    const NOACTIVATE: u32 = 0x0800_0000;
+    titled && ex_style & (TOPMOST | TRANSPARENT | TOOLWINDOW | NOACTIVATE) == 0
 }
 
 impl RawWindow {
@@ -220,6 +233,30 @@ fn identities(pids: impl Iterator<Item = u32>, image: ImageName) -> Vec<AppIdent
 /// Owners of a window capture: the window's process and its child windows'.
 pub fn window_owners(window: &RawWindow, image: ImageName) -> Vec<AppIdentity> {
     identities(window.pids(), image)
+}
+
+/// The app window nearest the front that is not `own`'s: what the user was looking at before they
+/// turned to Orbiter. `windows` is in EnumWindows order, front first. The app id is empty when the
+/// process would not say, which every later check refuses.
+pub fn front_window(windows: &[RawWindow], own: u32, image: ImageName) -> Option<PermittedCapture> {
+    let window = windows
+        .iter()
+        .find(|w| w.pid != own && w.app_window && w.on_screen())?;
+    // A Store app's own process, not the host that frames it.
+    let owners = window_owners(window, image);
+    let app = owners
+        .iter()
+        .find(|o| normalize_app_id(&o.app_id) != "applicationframehost")
+        .or(owners.first())?;
+    let [left, top, right, bottom] = window.bounds;
+    Some(PermittedCapture {
+        target: CaptureTarget::Window(window.hwnd),
+        app_id: app.app_id.clone(),
+        origin_x: left,
+        origin_y: top,
+        width: u32::try_from(right.checked_sub(left)?).ok()?,
+        height: u32::try_from(bottom.checked_sub(top)?).ok()?,
+    })
 }
 
 /// Owners of a display capture: every on-screen top-level window overlapping `monitor`, with its
@@ -411,6 +448,61 @@ mod tests {
         let owners = window_owners(&frame, &names);
         let ids: Vec<_> = owners.iter().map(|o| o.app_id.as_str()).collect();
         assert_eq!(ids, ["ApplicationFrameHost.exe", "1Password.exe"]);
+    }
+
+    #[test]
+    fn the_front_window_is_the_one_behind_orbiter_not_the_taskbar_or_a_menu() {
+        let app = |hwnd, pid, bounds| RawWindow {
+            app_window: true,
+            ..win(hwnd, pid, bounds)
+        };
+        let mut minimized = app(4, 21, [0, 0, 9, 9]);
+        minimized.iconic = true;
+        let windows = [
+            win(1, 10, [0, 1040, 1920, 1080]),
+            app(2, 99, [900, 0, 1200, 400]),
+            win(3, 30, [10, 10, 90, 200]),
+            minimized,
+            app(5, 30, [-1900, 20, -1100, 620]),
+            app(6, 21, [0, 0, 1920, 1080]),
+        ];
+        assert_eq!(
+            front_window(&windows, 99, &names),
+            Some(PermittedCapture {
+                target: CaptureTarget::Window(5),
+                app_id: "notepad.exe".into(),
+                origin_x: -1900,
+                origin_y: 20,
+                width: 800,
+                height: 600,
+            })
+        );
+        assert_eq!(front_window(&windows[..4], 99, &names), None);
+    }
+
+    #[test]
+    fn a_store_app_in_front_is_named_by_the_app_and_a_protected_one_by_nothing() {
+        let mut store = win(1, 20, [0, 0, 100, 100]);
+        store.app_window = true;
+        store.child_pids = vec![20, 21];
+        let front = |w: &RawWindow| front_window(std::slice::from_ref(w), 99, &names);
+        assert_eq!(front(&store).unwrap().app_id, "1Password.exe");
+        store.pid = 77;
+        store.child_pids.clear();
+        assert_eq!(front(&store).unwrap().app_id, "");
+    }
+
+    #[test]
+    fn only_a_titled_window_without_overlay_styles_is_an_app_window() {
+        assert!(is_app_window(true, 0x0000_0100));
+        assert!(!is_app_window(false, 0x0000_0100));
+        for style in [0x8, 0x20, 0x80, 0x0800_0000] {
+            assert!(!is_app_window(true, 0x0000_0100 | style), "{style:#x}");
+        }
+        assert!(!is_app_window(
+            true,
+            super::super::overlay::OVERLAY_EX_STYLE
+        ));
     }
 
     #[test]

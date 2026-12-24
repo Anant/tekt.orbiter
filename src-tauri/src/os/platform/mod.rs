@@ -35,3 +35,17 @@ pub fn drive_hands() -> impl crate::assist::drive::stage::Hands + Send {
 pub fn drive_hands() -> impl crate::assist::drive::stage::Hands + Send {
     crate::assist::drive::stage::NoHands
 }
+
+/// Whether Guide can look at a window and point at it here. Only Windows has both the capture
+/// backend (#225) and the pointer overlay (#236) it needs.
+pub const GUIDES: bool = cfg!(target_os = "windows");
+
+/// The window Guide would look at. Reading it takes no picture.
+pub fn guide_target() -> Result<Option<super::PermittedCapture>, super::CaptureError> {
+    super::windows::front_window()
+}
+
+/// Guide's capture gate. Off Windows it exists and refuses to open.
+pub fn guide_capture(exclusions: super::capture::Exclusions) -> super::capture::AssistCapture {
+    super::windows::assist_capture(exclusions)
+}

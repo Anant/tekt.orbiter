@@ -74,7 +74,7 @@ test('Guide requires confirmation and excludes even CLI entries marked vision ca
   await preview.select('guide', choices[0]);
   await preview.save({ guide: true });
   assert.equal(preview.voice.guide, false);
-  assert.match(voice(), /aria-label="Guide mode \(Beta\)"[^>]*disabled/);
+  assert.match(voice(), /aria-label="Guide mode \(Preview\)"[^>]*disabled/);
   await preview.select('guide', choices[1]);
   assert.equal(preview.guideReady(), true);
   await preview.save({ guide: true });

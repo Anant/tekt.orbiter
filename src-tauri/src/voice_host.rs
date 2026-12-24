@@ -2,6 +2,7 @@
 //! the window calls. `voice/` itself names no Tauri type.
 
 pub mod drive;
+pub mod guide;
 use crate::os::{self, AudioIn, Edge, KillSwitch, KillTrip};
 use crate::ptt::{Gesture, GestureStep, TalkMode};
 use crate::session::{
@@ -80,31 +81,32 @@ pub struct VoiceHost {
     last_error: Arc<Mutex<Option<String>>>,
     /// The final text of the last finished capture, held in memory only for the ready flash.
     transcript: Arc<Mutex<Option<(SessionId, String)>>>,
+    guide: guide::Desk,
     /// Serializes store reads with applying them, so a slower refresh cannot restore an older row.
     refresh: Mutex<()>,
 }
 
 /// Who needs the Esc-Esc hook. It observes keys everywhere, so it is on while voice is, or while a
-/// Drive approval the user started is open, and at no other time (principle 8).
+/// Drive approval or a Guide turn the user started is open, and at no other time (principle 8).
 #[derive(Default)]
 struct KillHolds {
     armed: bool,
     voice: bool,
-    drives: usize,
+    turns: usize,
 }
 
-/// Keeps the hook for one Drive session.
-pub struct DriveEscape {
+/// Keeps the hook for one Drive session, or for one Guide turn and its pointer.
+pub struct EscapeHold {
     app: AppHandle,
     /// False where the platform cannot observe keys outside Orbiter's own window.
     pub armed: bool,
 }
 
-impl DriveEscape {
+impl EscapeHold {
     pub fn hold(app: &AppHandle) -> Self {
         let armed = app
             .state::<VoiceHost>()
-            .hold_kill_switch(|holds| holds.drives += 1, trip(app.clone()));
+            .hold_kill_switch(|holds| holds.turns += 1, trip(app.clone()));
         Self {
             app: app.clone(),
             armed,
@@ -112,11 +114,11 @@ impl DriveEscape {
     }
 }
 
-impl Drop for DriveEscape {
+impl Drop for EscapeHold {
     fn drop(&mut self) {
         self.app
             .state::<VoiceHost>()
-            .release_kill_switch(|holds| holds.drives = holds.drives.saturating_sub(1));
+            .release_kill_switch(|holds| holds.turns = holds.turns.saturating_sub(1));
     }
 }
 
@@ -197,6 +199,7 @@ impl VoiceHost {
             kill_armed: Mutex::default(),
             last_error: Arc::new(Mutex::new(None)),
             transcript: Arc::new(Mutex::new(None)),
+            guide: guide::Desk::default(),
             refresh: Mutex::new(()),
         }
     }
@@ -247,6 +250,9 @@ impl VoiceHost {
                 self.set_consent(MicConsent::Granted);
             }
             self.arm_kill_switch(app.clone());
+            if !voice.guide {
+                self.stop_guide();
+            }
         } else {
             self.stop(StopReason::Indicator);
             // An explicit refusal stays denied. Turning it back into Unset reopens the prompt.
@@ -313,7 +319,7 @@ impl VoiceHost {
         let wanted = {
             let mut holds = lock(&self.kill_armed);
             release(&mut holds);
-            holds.voice || holds.drives > 0
+            holds.voice || holds.turns > 0
         };
         if !wanted {
             kill.disarm();
@@ -325,7 +331,17 @@ impl VoiceHost {
     pub fn stop(&self, reason: StopReason) -> Option<crate::session::SessionId> {
         self.clear_error();
         lock(&self.gesture).reset();
+        // The pointer outlives its turn, so the session alone does not reach it.
+        self.guide.clear();
         self.controller.stop(reason)
+    }
+
+    /// Takes Guide's pointer down and stops its turn. A voice or Drive session goes on.
+    fn stop_guide(&self) {
+        self.guide.clear();
+        if let Some((_, SessionKind::Guide, _)) = self.controller.snapshot().active {
+            self.controller.stop(StopReason::Indicator);
+        }
     }
 
     /// One edge of the chord or the mic button, timed by the host's clock.
@@ -1637,19 +1653,19 @@ mod tests {
             .controller
             .begin(crate::session::SessionKind::Drive)
             .unwrap();
-        assert!(host.hold_kill_switch(|holds| holds.drives += 1, trip()));
+        assert!(host.hold_kill_switch(|holds| holds.turns += 1, trip()));
         double_escape(0);
         assert!(session.token.is_cancelled());
 
         // Voice turned on during the approval keeps the hook when Drive ends, and Drive keeps it
         // when voice is turned off.
         host.hold_kill_switch(|holds| holds.voice = true, trip());
-        host.release_kill_switch(|holds| holds.drives -= 1);
+        host.release_kill_switch(|holds| holds.turns -= 1);
         assert!(host.status().kill_switch);
-        host.hold_kill_switch(|holds| holds.drives += 1, trip());
+        host.hold_kill_switch(|holds| holds.turns += 1, trip());
         host.disarm_kill_switch();
         assert!(host.status().kill_switch);
-        host.release_kill_switch(|holds| holds.drives -= 1);
+        host.release_kill_switch(|holds| holds.turns -= 1);
         assert!(!host.status().kill_switch);
         let session = host
             .controller

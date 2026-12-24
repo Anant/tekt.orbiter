@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { DriveLog } from './DriveLog';
+import { guideQuestion, useGuide } from './GuidePanel';
 import { updateLog, type DriveEntry } from './live-events';
 import { LAUNCH_IDS, providers } from './providers.mjs';
 import { chromeHandoff, drawerRequest, routeCommand, saysOnlyAName } from './voice-routing.mjs';
@@ -48,6 +49,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
   const [task, setTask] = useState('');
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState('');
+  const guide = useGuide();
   const command = useRef<(text: string) => void>(() => {});
   const show = (next: Mode, text = '') => {
     setClarify(false);
@@ -55,6 +57,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
     setError('');
     setReport('');
     setTask(text.replace(/^drive\b[\s,:]*/i, ''));
+    guide.reset(next === 'Guide' ? guideQuestion(text) : '');
     setMode(next);
     setRequest(drawerRequest(text, context));
     open();
@@ -65,6 +68,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
     setClarify(false);
     setLog([]);
     setReport('');
+    guide.reset();
   };
   command.current = text => {
     const route = routeCommand(text, clarify, mode === 'Drive');
@@ -100,10 +104,10 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
   }, []);
   // Speech that was not addressed to Orbiter is refused in Rust, so Rust has to know too.
   useEffect(() => {
-    if (isTauri()) void invoke('set_drive_open', {open: mode === 'Drive'}).catch(reason => setError(String(reason)));
+    if (isTauri()) void invoke('set_drive_open', {open: mode === 'Drive'}).catch(reason => say(String(reason)));
   }, [mode]);
   const entry = log.at(-1);
-  const busy = running || !!entry && !['done','stopped'].includes(entry.phase);
+  const busy = running || guide.busy || !!entry && !['done','stopped'].includes(entry.phase);
   const { browser: app, provider } = request;
   const label = mode + ' Preview' + (app ? ' · ' + app : '');
   const status = entry && mode === 'Drive'
@@ -134,15 +138,15 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
     <div className="panel-body">
       <div className="voice-path"><b>In Orbiter</b> → <b className={mode === 'Drive' ? 'amber' : ''}>{label}</b></div>
       <div className="scope-switch">{(['Guide','Drive'] as const).map(tab =>
-        <button key={tab} disabled={busy} aria-pressed={tab === mode} className={tab === mode ? 'active' : ''} onClick={() => setMode(tab)}>{tab} Preview</button>)}</div>
+        <button key={tab} disabled={busy} aria-pressed={tab === mode} className={tab === mode ? 'active' : ''} onClick={() => { if (tab !== mode) guide.reset(); setMode(tab); }}>{tab} Preview</button>)}</div>
       <p className="spoken" aria-live="polite">{partial || request.text || 'Tell Orbiter what you want to do.'}</p>
-      <div className="eyebrow">ACTION LOG</div>
-      {mode === 'Guide' ? <p role="log">You control the next step. Say “Orbiter, find GTM in Claude” to search, or “Orbiter, open GTM” to open it.</p>
+      <div className="eyebrow">{mode === 'Guide' ? 'POINTS AND EXPLAINS ONLY' : 'ACTION LOG'}</div>
+      {mode === 'Guide' ? <>{guide.panel}<p>To search, say “Orbiter, find GTM in Claude”. To open a saved chat, say “Orbiter, open GTM”.</p></>
         : entry ? <DriveLog log={log}/> : handoff ?
           <ChromeReview provider={provider} choose={id => setRequest({...request, provider: id})} review={launch}/>
           : <p role="log">{isTauri() ? 'No actions have run.' : 'Drive runs in the desktop app.'}</p>}
-      {report&&<p className="drive-report" role="status">{report}</p>}
-      {error&&<p className="drive-report" role="alert">{error}</p>}
+      {mode === 'Drive' && report && <p className="drive-report" role="status">{report}</p>}
+      {mode === 'Drive' && error && <p className="drive-report" role="alert">{error}</p>}
       {mode === 'Drive' && isTauri() && !handoff && (busy
         ? <button type="button" className="outline-button danger drive-stop" onClick={halt}>Stop Drive</button>
         : <DriveStart text={task} change={setTask} start={start}/>)}

@@ -92,7 +92,7 @@ export default function VoiceSection({wizard=false,children}: {wizard?:boolean;c
       {input.shortcut}
     </Toggle>}
     {!wizard && <><Toggle label="Dictation" checked={voice.dictation} onClick={() => api.save({ dictation: !voice.dictation })} />
-    <Toggle label="Guide mode (Beta)" checked={voice.guide} disabled={!api.guideReady()}
+    <Toggle label="Guide mode (Preview)" checked={voice.guide} disabled={!api.guideReady()}
       onClick={() => api.save({ guide: !voice.guide })}>
       {!api.guideReady() && 'Confirm a vision model under AI & Voice.'}
     </Toggle>

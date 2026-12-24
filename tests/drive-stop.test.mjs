@@ -14,11 +14,11 @@ const chrome = platform === 'win32'
     : ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'].find(name => spawnSync('which', [name]).status === 0);
 const REPORT = 'Drive stopped. Stopped by you. Steps that ran: open "Notepad". They were not undone.';
 
-/** Runs in the page: the real App on a Tauri bridge that only plays the Drive worker. */
+/** Runs in the page: the real App on a Tauri bridge that only plays the Drive and Guide workers. */
 function drive(report) {
   const callbacks = new Map(), listeners = [];
-  let next = 1, worker = null, entry = null;
-  const calls = [], errors = [];
+  let next = 1, worker = null, entry = null, looks = 0, looking = null;
+  const calls = [], errors = [], shown = [];
   window.addEventListener('error', event => errors.push(String(event.error?.stack ?? event.message)));
   window.addEventListener('unhandledrejection', event => errors.push(String(event.reason?.stack ?? event.reason)));
   const emit = (event, payload) => listeners.filter(l => l.event === event).forEach(l => callbacks.get(l.handler)({ event, id: 0, payload }));
@@ -26,6 +26,12 @@ function drive(report) {
   const answers = {
     'plugin:event|listen': ({ event, handler }) => listeners.push({ event, handler }),
     drive_start: () => new Promise((_, reject) => { worker = reject; row({ phase: 'pending' }); }),
+    guide_look: ({ request }) => ({ id: ++looks, app: 'Notepad', disclosure: 'One picture goes to Example for: ' + request }),
+    guide_start: ({ id }) => new Promise((done, reject) => {
+      looking = { answer: () => done({ id, text: ['Use the File menu.'], cues: ['File menu', 'Save as'], notes: ['Guide only points and explains.'], escape: true }), reject };
+    }),
+    guide_hide: () => { if (looking) looking.reject('Guide mode was cancelled.'); else emit('guide:pointer', { id: looks, why: 'The pointer is hidden.' }); looking = null; return null; },
+    guide_show: ({ cue }) => { shown.push(cue); return null; },
     voice_stop: () => {
       if (!worker) return null;
       row({ ...entry, phase: 'stopped' });
@@ -83,13 +89,40 @@ function drive(report) {
       button('← Back to Orbiter').click();
       await until('Back to close the drawer', () => !drawer());
       seen.back = { stopped: stops() > before };
+
+      const asked = name => calls.filter(c => c === name).length;
+      const guide = seen.guide = {};
+      await say('guide me how do I save');
+      guide.question = drawer().querySelector('#guide-request').value;
+      button('Ask Guide').click();
+      await until('the approval', () => button('Take one picture'));
+      guide.approval = text('.guide-approve');
+      guide.startedUnasked = asked('guide_start');
+      button('Cancel').click();
+      await until('the question again', () => button('Ask Guide'));
+      button('Ask Guide').click();
+      (await until('the approval', () => button('Take one picture'))).click();
+      (await until('a turn to stop', () => button('Stop Guide'))).click();
+      guide.stopped = await until('the last word of a stopped turn', () => text('[role=alert]'));
+      button('Ask Guide').click();
+      (await until('the approval', () => button('Take one picture'))).click();
+      await until('the turn', () => button('Stop Guide'));
+      looking.answer(); looking = null;
+      (await until('the first step', () => button('Next step'))).click();
+      await until('the second step', () => text('[aria-current]') === 'Save as');
+      guide.shown = shown.slice();
+      guide.next = !!button('Next step');
+      button('Hide pointer').click();
+      guide.lowered = await until('the pointer to come down', () => text('.guide-answer').includes('The pointer is hidden.'));
+      guide.answer = text('.guide-answer [role=status]');
+      guide.drove = asked('drive_start') - 4;
     } catch (error) { seen.error = String(error?.stack ?? error); }
     await fetch('/seen', { method: 'POST', body: JSON.stringify(seen) });
   });
 }
 
 // Skipping is for a developer without Chrome. On CI it would pass a platform nobody tested.
-test('Stop keeps the drawer until Drive says what ran, and "open Chrome" is Drive\'s', { skip: !chrome && !env.CI }, async t => {
+test('Stop keeps the drawer until Drive says what ran, "open Chrome" is Drive\'s, and Guide asks before it looks', { skip: !chrome && !env.CI }, async t => {
   assert.ok(chrome, 'Google Chrome is not where this test looks for it on ' + platform);
   const { build, preview } = await import('vite');
   const temp = mkdtempSync(join(tmpdir(), 'drive-stop-'));
@@ -136,5 +169,16 @@ test('Stop keeps the drawer until Drive says what ran, and "open Chrome" is Driv
     row: { stopped: 1, again: true },
     escape: { stopped: 1, again: true },
     back: { stopped: true },
+    guide: {
+      question: 'how do I save',
+      approval: 'Let Guide look at Notepad?One picture goes to Example for: how do I saveCancelTake one picture',
+      startedUnasked: 0,
+      stopped: 'Guide mode was cancelled.',
+      shown: [1],
+      next: false,
+      lowered: true,
+      answer: 'Use the File menu.',
+      drove: 0,
+    },
   });
 });

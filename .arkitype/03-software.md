@@ -101,11 +101,27 @@ commands:
       `apply_guide_plan` renders non-acting point/draw/explain lines via `GuideOverlay` (#236)
       while refusing every acting command at the client boundary (`bad_command: guide mode never
       acts`) with no input-posting trait imported. Phase 1A stays free of screen-capture prompts.
+      `voice_host::guide` connects it (#337); see `guide_look`.
       Phase 1B Drive (#227) starts only through an explicit Drive::begin with a native window
       prompt and a live takeover monitor. Drive::run_turn rechecks planner gates, asks once per
       action and compares live target identity and parameters before each tagged event. The
       Windows adapter requires a pinned foreground window and live application parameters.
       Consent, approvals and input state stay in memory and end with the session.
+  guide_look:
+    args: { request }
+    returns: "{ id, app, disclosure }"
+    behaviour: >
+      Windows only. Names the front app window that is not Orbiter's and who would receive its
+      picture. Takes no picture and sends nothing. Refuses unless Guide mode is on, its model is a
+      confirmed recipient, and the app is not excluded.
+  guide_start:
+    args: { id }
+    returns: "{ id, text[], cues[], notes[], escape }"
+    behaviour: >
+      One approval, one picture, one model call. Refuses a used or replaced id, a changed model and
+      a window that moved. The pointer stays up after the reply. No position is returned.
+  guide_show: { args: { id, cue }, behaviour: move the pointer to another step of that answer; no picture and no model call }
+  guide_hide: { behaviour: take the pointer down and stop a running Guide turn; a voice or Drive session goes on }
   model_cancel:     { args: { call_id }, returns: bool, behaviour: cancel an in-flight model call; the request is aborted or the CLI child killed }
   model_key_set:    { args: { vendor, key }, behaviour: "store the user's own key in the OS keychain only; never returned" }
   model_key_present: { args: { vendor }, returns: bool }
@@ -168,6 +184,7 @@ events_emitted:
   source-browsers-changed: Link stored a source browser for at least one indexed item
   voice-status:  the voice session started, stopped or changed phase
   voice-command: speech for the window's own panels (Guide, Drive), or addressed to Orbiter
+  guide:pointer: "the Guide pointer came down; carries the answer's id and why"
   voice-find:    show matches; carries query, provider, scope, the prompt apart from the query, and
                  ids when a bot's alias chose the rows, since no index holds an alias
   voice-open:    open one saved link; carries a prompt when one was spoken, which is never sent
