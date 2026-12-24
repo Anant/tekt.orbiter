@@ -65,3 +65,11 @@ footer div { flex: 1; min-width: 0 }
 #options hr { display: none }
 
 #voice-text { display: block; width: 100%; border: 1px solid currentColor; resize: vertical }
+body.disclosing > :not(#disclosure) { display: none !important }
+#disclosure h1 { margin: 0; font: 700 16px var(--font-heading,system-ui) }
+#disclosure dl { margin: 10px 0 }
+#disclosure dt { font-weight: 600; color: var(--accent) }
+#disclosure dd { margin: 0 0 8px }
+#disclosure a { color: var(--accent) }
+.answers { display: flex; gap: 8px; margin-top: 12px }
+.answers button { flex: 1; background: var(--panel,#182126); border: var(--edge) }

@@ -7,6 +7,7 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from '../orbit.js';
+import { NOT_AGREED, importAgreed } from './disclosure.js';
 import { buildImportReport } from './import-report.js';
 import { IMPORT_HEARTBEAT_MS, createImportWriter, staleImportState } from './import-lock.js';
 import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, annotate, asker, coverImport, isIncomplete, isThrottled, isThrottleError, markIncomplete, markThrottled, newContext, notesOf, projectSweep, restoreContext, scannerOrigins, scannersFor, snapshotContext, upgradeImportStamp } from '../providers.js';
@@ -14,6 +15,7 @@ import { onMessage } from './messages.js';
 import { direct, inPage, providerTab } from './page.js';
 
 const BATCH = 100;
+const TURNED_OFF = 'import was turned off. Lists that were already sent stay in Orbiter.';
 let running = false;
 let pendingFullImport = false;
 let heartbeat = null;
@@ -292,6 +294,10 @@ export async function runImport(providers, options = {}) {
   running = true;
   startHeartbeat();
   try {
+    if (!(await importAgreed())) {
+      if (options.quiet) return { running: false, error: NOT_AGREED, skipped: true };
+      throw Error(NOT_AGREED);
+    }
     const port = await findOrbit();
     const { token } = await stored('token');
     if (!port || !token) {
@@ -412,11 +418,14 @@ export async function runImport(providers, options = {}) {
     };
     for (const scanner of runnable) {
       if (throttledProviders.has(scanner.provider)) continue;
+      // Turning import off has to stop the one that is running, not only the next one.
+      if (!(await importAgreed())) throw Error(TURNED_OFF);
       const progress = extra =>
         report({ running: true, provider: scanner.label, added, skipped, linked, renamed, removed, ...extra });
       await progress({ found: 0 });
       try {
         const result = await readScanner(scanner, count => void progress({ found: count }), context);
+        if (!(await importAgreed())) throw Error(TURNED_OFF);
         trace.push({ scanner: scanner.id, requests: result.trace });
         counts.push({ label: scanner.label, found: result.found.length });
         if (result.reason) problems.push(`${scanner.label}: ${result.reason}`);

@@ -22,6 +22,14 @@ export const HOST_PERMISSIONS = [
   'https://m365.cloud.microsoft/*',
 ];
 
+/**
+ * What leaves the browser, in Firefox's words. The desktop app counts as outside the browser, so
+ * `none` would be false. Each one has its reason in docs/store/orbiter-link.md.
+ */
+export const DATA_COLLECTION = ['browsingActivity', 'personallyIdentifyingInfo', 'searchTerms', 'websiteContent'];
+/** The first Firefox that shows the declaration at install. An older one would skip the question. */
+export const FIREFOX_MIN_VERSION = 140;
+
 function repoRoot() {
   return join(dirname(fileURLToPath(import.meta.url)), '..');
 }
@@ -65,6 +73,14 @@ export function auditSourceManifest(manifest) {
   }
   if (manifest.browser_specific_settings?.gecko?.id !== 'orbit@anant.us') {
     throw Error('Firefox id is not orbit@anant.us.');
+  }
+  const { required = [], optional = [] } = manifest.browser_specific_settings.gecko.data_collection_permissions ?? {};
+  if ([...required].sort().join(',') !== DATA_COLLECTION.join(',') || optional.length) {
+    throw Error(`Firefox data_collection_permissions are ${[...required, ...optional].join(', ') || 'missing'}. Expected required ${DATA_COLLECTION.join(', ')}. The privacy policy and docs/store/orbiter-link.md change with them.`);
+  }
+  const minimum = manifest.browser_specific_settings.gecko.strict_min_version;
+  if (!(Number.parseInt(minimum, 10) >= FIREFOX_MIN_VERSION)) {
+    throw Error(`Firefox strict_min_version is ${minimum ?? 'missing'}. Data consent at install needs ${FIREFOX_MIN_VERSION}.`);
   }
   if (manifest.background?.service_worker !== 'background.js') {
     throw Error('background.service_worker is not background.js.');

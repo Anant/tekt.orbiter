@@ -10,6 +10,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Changed
 
+- **Import asks first** ([#325](https://github.com/Anant/tekt.orbiter/issues/325)).
+  Before the first import, Orbiter Link says what it reads, what it keeps and where it goes, and
+  reads nothing until you choose Agree and import. A browser that was already paired is asked once
+  too, and the Grok catch-up after an update waits for that answer. You can turn import off in the
+  popup's settings. The [privacy policy](docs/store/privacy-policy.md) says the same thing, the
+  Firefox manifest declares the data it handles, and Orbiter Link now needs Firefox 140 or later.
 - **Find opens on results.** At the default widget size Find and Projects show five saved entries
   without a resize; they showed none. The heading is gone, the count is in the search box, scope,
   sort and Save chat share one bar, the tool filter is in the footer, and each entry is one line.

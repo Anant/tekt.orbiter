@@ -1,6 +1,7 @@
 // Saves the current conversation into Orbiter's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 import { api, ORBIT_ORIGINS, findOrbit, linkUrl, readApps, searchChats, sendChats, stored } from './orbit.js';
+import { DISCLOSURE, PRIVACY_POLICY_URL, agreeToImport, importAgreed, turnImportOff } from './background/disclosure.js';
 import { visibleImportLines, formatImportReport } from './background/import-report.js';
 import { importIsLive, staleImportState } from './background/import-lock.js';
 import { linkSurfaceState, signedOutProvider } from './background/link-state.js';
@@ -376,7 +377,79 @@ grantProvidersButton?.addEventListener('click', async () => {
   }
 });
 
-importButton.addEventListener('click', async () => {
+let importAllowed = false; // The person agreed to the disclosure as it reads now.
+let closeDisclosure = null;
+
+function setImportAllowed(allowed) {
+  importAllowed = allowed;
+  const review = el('import-privacy');
+  if (review) review.hidden = !allowed;
+}
+
+/**
+ * Takes over the window, because Chrome wants the disclosure seen before the answer. Built here
+ * from the shared text, so the page cannot say something the policy does not.
+ */
+function showDisclosure() {
+  if (closeDisclosure) return;
+  const node = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+  const section = node('section', '');
+  section.id = 'disclosure';
+  section.setAttribute('role', 'dialog');
+  section.setAttribute('aria-modal', 'true');
+  section.setAttribute('aria-labelledby', 'disclosure-title');
+  const heading = node('h1', DISCLOSURE.title);
+  heading.id = 'disclosure-title';
+  const list = node('dl', '');
+  for (const { name, text } of DISCLOSURE.lines) list.append(node('dt', name), node('dd', text));
+  const policy = node('a', 'Read the privacy policy');
+  Object.assign(policy, { href: PRIVACY_POLICY_URL, target: '_blank', rel: 'noopener noreferrer' });
+  const accept = node('button', 'Agree and import');
+  const decline = node('button', importAllowed ? 'Close' : 'Not now');
+  const stop = node('button', 'Turn import off');
+  const answers = node('div', '');
+  answers.className = 'answers';
+  answers.append(...(importAllowed ? [decline, stop] : [accept, decline]));
+  section.append(heading, list, policy, answers);
+
+  closeDisclosure = () => {
+    closeDisclosure = null;
+    section.remove();
+    document.body.classList.remove('disclosing');
+    importButton.focus();
+  };
+  accept.addEventListener('click', () => {
+    const saved = agreeToImport();
+    setImportAllowed(true);
+    closeDisclosure();
+    // Not awaited first: the site permission has to be asked for inside this click.
+    void startImport(saved);
+  });
+  decline.addEventListener('click', () => closeDisclosure());
+  stop.addEventListener('click', async () => {
+    try {
+      await turnImportOff();
+      setImportAllowed(false);
+      message.textContent = 'Import is off. What Orbiter already has stays in Orbiter.';
+    } catch (failure) {
+      message.textContent = `Could not turn import off: ${failure.message}`;
+    }
+    closeDisclosure();
+  });
+  document.body.append(section);
+  document.body.classList.add('disclosing');
+  decline.focus();
+}
+
+el('import-privacy')?.addEventListener('click', showDisclosure);
+void importAgreed().then(setImportAllowed);
+
+importButton.addEventListener('click', () => {
+  if (importAllowed) void startImport();
+  else showDisclosure();
+});
+
+async function startImport(agreement) {
   try {
     // Asked for only when it is used, so the permission prompt has an obvious reason.
     const origins = scanOrigins(appState?.apps);
@@ -399,13 +472,14 @@ importButton.addEventListener('click', async () => {
     importButton.disabled = true;
     progress.hidden = false;
     progress.textContent = 'Starting…';
+    await agreement; // The worker reads the record before it starts.
     await api.runtime.sendMessage({ type: 'import' });
     watchImport();
   } catch (failure) {
     importButton.disabled = false;
     message.textContent = `Could not start the import: ${failure.message}`;
   }
-});
+}
 
 reportButton.addEventListener('click', async () => {
   const text = reportButton.dataset.report ?? '';
@@ -666,6 +740,14 @@ function updateInput() {
 findInput.addEventListener('input', updateInput);
 document.addEventListener('keydown', event => {
   if (event.isComposing) return;
+  if (closeDisclosure) {
+    // The search box behind it must not hear these. Escape is Not now.
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeDisclosure();
+    }
+    return;
+  }
   const { key, ctrlKey, metaKey, shiftKey, target } = event;
   if (key === 'Escape') {
     event.preventDefault();
