@@ -113,6 +113,7 @@ function skipClass(reason) {
   const text = String(reason ?? '');
   if (/not in this catch-up/.test(text)) return 'catch-up';
   if (/is off/.test(text)) return 'off';
+  if (/turned off/.test(text)) return 'stopped';
   if (/no permission/.test(text)) return 'permission';
   if (/slow down/.test(text)) return 'halted';
   if (/was not read/.test(text)) return 'unread';
@@ -126,6 +127,7 @@ function skipSentence(reason) {
     return `${name} is off, so it was not read.`;
   }
   if (kind === 'catch-up') return 'Not in this catch-up run.';
+  if (kind === 'stopped') return 'Import was turned off, so this list was not read.';
   if (kind === 'permission') return 'Permission to read that list was not granted.';
   if (kind === 'halted') return 'This service asked to slow down, so this list was not read.';
   return 'This list was not read.';
@@ -364,7 +366,8 @@ function stoppedRetry(error) {
 export function visibleImportLines(state) {
   if (!state || state.running) return [];
   if (state.report?.rows?.length) {
-    return formatImportReport(state.report, { renamed: state.renamed, removed: state.removed });
+    const lines = formatImportReport(state.report, { renamed: state.renamed, removed: state.removed });
+    return state.error ? [`Import stopped: ${state.error}`, ...lines] : lines;
   }
   if (state.error) {
     const lines = [`Import stopped: ${state.error}`];

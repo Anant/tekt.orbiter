@@ -1,6 +1,6 @@
 // claude.ai: organizations, projects, Project Coordinators and chats.
 
-import { annotate, describe, isIncomplete, isThrottled, isThrottleError, markIncomplete, markOrgGap, markThrottled, newContext, pages, pause, projectReference, rememberLinks, rowsOf, SAFETY_PAGES, slowed, stampAccount, title, toMillis } from './shared.js';
+import { annotate, describe, isIncomplete, isThrottled, isThrottleError, markIncomplete, markOrgGap, markThrottled, newContext, pages, pause, projectReference, rememberLinks, rethrowCancel, rowsOf, SAFETY_PAGES, slowed, stampAccount, title, toMillis } from './shared.js';
 
 /** An organization uuid, and nothing a cookie assignment could treat as a second attribute. */
 export function isClaudeOrgId(value) {
@@ -59,6 +59,7 @@ async function orgAttempt(askForOrg, org, read) {
     await read(org, batch, new Set(), askForOrg);
     return { ok: true, batch, failure: null };
   } catch (failure) {
+    rethrowCancel(failure);
     return { ok: false, batch, failure };
   }
 }
@@ -105,7 +106,8 @@ async function tryOrg(ask, org, read, found, seen) {
   if (typeof ask.activateOrg === 'function' && isClaudeOrgId(org.uuid)) {
     try {
       switched = (await ask.activateOrg(org.uuid)) === true;
-    } catch {
+    } catch (failure) {
+      rethrowCancel(failure);
       switched = false;
     }
   }
@@ -390,6 +392,7 @@ export async function claudeProjects(ask, onProgress, context = newContext()) {
       ),
     );
   } catch (failure) {
+    rethrowCancel(failure);
     if (isThrottleError(failure)) throw failure;
     legacyFailure = failure;
   }
@@ -399,6 +402,7 @@ export async function claudeProjects(ask, onProgress, context = newContext()) {
   try {
     await claudeCoordinators(ask, onProgress, found, context);
   } catch (failure) {
+    rethrowCancel(failure);
     if (isThrottleError(failure) && !found.length) throw failure;
     coordinatorFailure = failure;
   }

@@ -110,7 +110,7 @@ and the address to paste. Those `chrome://` and `about:` addresses cannot be lin
    uninstalls it. A git checkout can load `browser-extension/` instead.
 2. **Chrome, Edge, Brave, Vivaldi, Opera:** turn on Developer mode, choose **Load unpacked**, and
    select that folder. Use `Orbiter-Link-<version>.zip` for this. The browser still wants the folder.
-3. **Firefox:** `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** →
+3. **Firefox 140 or later:** `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** →
    `Orbiter-Link-<version>.xpi`, or the folder's `manifest.json`. Firefox drops a temporary add-on
    when it quits. The xpi is unsigned, so it is not a permanent install. That zip and xpi keep the
    Firefox id `orbit@anant.us`.
@@ -131,8 +131,10 @@ workspace is `https://grok.com/project/…`, and a Grok bot is `https://grok.com
 chat is `https://gemini.google.com/app/…` and a Gem is `https://gemini.google.com/gem/…`. A
 Copilot chat is `https://copilot.com/chat/conversation/…`, or the same path on
 `m365.cloud.microsoft` for a work account. x.com/i/grok is not scanned. Message
-content is never read. A browser that was already paired keeps that pairing when Orbiter Link is
-updated, and the new build reads Grok again without asking you to pair a second time.
+content is never read. Before the first import, Orbiter Link shows what it reads and waits for
+**Agree and import**. The [privacy policy](docs/store/privacy-policy.md) says the same. A browser
+that was already paired keeps that pairing when Orbiter Link is updated, and once you have agreed
+the new build reads Grok again without asking you to pair a second time.
 
 The install page has no pairing token and no workspace in it.
 

@@ -1,6 +1,6 @@
 // gemini.google.com: gems and chats, through batchexecute.
 
-import { accountKey, annotate, describe, markIncomplete, markThrottled, newContext, pause, SAFETY_PAGES, slowed, stampAccount, title, toMillis } from './shared.js';
+import { accountKey, annotate, describe, markIncomplete, markThrottled, newContext, pause, rethrowCancel, SAFETY_PAGES, slowed, stampAccount, title, toMillis } from './shared.js';
 
 /**
  * gemini.google.com lists chats and gems through batchexecute (`MaZiqc`, `CNgdBe`). The ids,
@@ -172,6 +172,7 @@ export async function geminiGems(ask, onProgress, context = newContext()) {
       }
       onProgress(found.length);
     } catch (error) {
+      rethrowCancel(error);
       failure = error;
     }
   }
@@ -274,6 +275,7 @@ async function geminiChatCategory(ask, session, category, allowBare, gems, onPro
     try {
       parsed = await geminiChatPages(ask, session, payload, gems, onProgress, found, seen, skipped);
     } catch (error) {
+      rethrowCancel(error);
       const missed = /could not find a list/.test(String(error?.message ?? ''));
       if (allowBare && cursor == null && !slowed(error) && missed) {
         if (shape === 'classic') {
