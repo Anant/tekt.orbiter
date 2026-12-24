@@ -14,7 +14,7 @@ const connection = JSON.stringify({
 const link = { url, connection };
 
 test('settings order, keyboard navigation and saved destinations', () => {
-  assert.deepEqual(settingsSectionOrder(), ['Sync', 'Providers', 'Pill & Robot', 'Voice', 'Opening Chats', 'Updates & About', 'Pair Browser', 'Agents / MCP', 'AI Models']);
+  assert.deepEqual(settingsSectionOrder(), ['Sync', 'Providers', 'Window & Robot', 'Voice', 'Opening Chats', 'Updates & About', 'Pair Browser', 'Agents / MCP', 'AI Models']);
   assert.deepEqual(settingsTabs.map(tab => tab.title), ['Work', 'Preferences', 'Connect']);
   const ids = settingsTabs.map(tab => tab.id);
   assert.equal(settingsTabKey('work', 'ArrowLeft', ids), 'connect');
@@ -35,7 +35,7 @@ test('settings order, keyboard navigation and saved destinations', () => {
   assert.deepEqual(groups.find(group => group.id === 'sync').controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
   assert.deepEqual(groups.find(group => group.id === 'advanced').controls.map(control => control.label), ['Release channel', 'Check now']);
   assert.deepEqual(groups.find(group => group.id === 'behavior').controls.map(control => control.label), ['Default browser', 'Provider browser', 'Type into an open chat']);
-  assert.deepEqual(groups.find(group => group.id === 'appearance').controls.map(control => control.label), ['3D robot', 'Move the pill']);
+  assert.deepEqual(groups.find(group => group.id === 'appearance').controls.map(control => control.label), ['Floating robot', '3D robot', 'Move Orbiter']);
   assert.deepEqual(groups.find(group => group.id === 'voice').controls.map(control => control.label), ['Microphone', 'Push to talk']);
   assert.equal(groups.some(group => group.controls.some(control => control.id === 'sync' || control.note === 'Coming soon')), false);
 });
@@ -47,7 +47,7 @@ test('the panel has no dead Sync or Show Grok control', () => {
   assert.equal(panel.includes('Show Grok'), false);
   assert.ok(panel.includes('pages.map'));
   assert.ok(panel.includes('aria-current'));
-  for (const label of ['Re-sync now', 'Check now', 'Release channel', 'Forget pairing', 'Copy connection JSON', '3D robot', 'Move the pill', 'Push to talk', 'Default browser', 'Provider browser', 'Default browser for ', 'Type into an open chat', 'Microphone']) {
+  for (const label of ['Re-sync now', 'Check now', 'Release channel', 'Forget pairing', 'Copy connection JSON', 'Floating robot', '3D robot', 'Move Orbiter', 'Push to talk', 'Default browser', 'Provider browser', 'Default browser for ', 'Type into an open chat', 'Microphone']) {
     assert.equal(panel.includes(label), true, label);
   }
   assert.equal(panel.includes('PILL_PLACES.map'), true);

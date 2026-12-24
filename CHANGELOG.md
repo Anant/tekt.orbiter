@@ -15,6 +15,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   finishes each part of a long recording as you go. It used to read the last 8 seconds over and
   over. The time allowed for transcribing now grows with the recording; it was 8 seconds for all of
   them, so a long one was given up on.
+- **Orbiter is an ordinary, solid window** ([#366](https://github.com/Anant/tekt.orbiter/issues/366)).
+  Nothing shows through it, it is not held above other windows, and it starts hidden until the
+  shortcut or the tray calls it. Settings opens beside it, or above it on a small screen. The
+  shortcut now raises a window that is open behind others instead of hiding it. While the microphone
+  is open the window stays on top, so its indicator cannot be covered. The floating robot
+  and pill are off by default; turn them back on in Settings → Window & Robot → Floating robot.
 - **Find opens on results.** At the default widget size Find and Projects show five saved entries
   without a resize; they showed none. The heading is gone, the count is in the search box, scope,
   sort and Save chat share one bar, the tool filter is in the footer, and each entry is one line.

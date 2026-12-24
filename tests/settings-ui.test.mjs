@@ -28,8 +28,8 @@ test('Preferences toggles keep a 33px track that cannot shrink beside a long lab
 
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
   const switches = panel.match(/role="switch"[^>]*className=\{`toggle \$\{/g) || [];
-  assert.equal(switches.length, 5);
-  for (const label of ['3D robot', 'Push to talk', 'Type into an open chat', 'Microphone']) {
+  assert.equal(switches.length, 6);
+  for (const label of ['Floating robot', '3D robot', 'Push to talk', 'Type into an open chat', 'Microphone']) {
     assert.match(panel, new RegExp(`aria-label="${label}"[^>]*className=\\{\`toggle`));
   }
 });
@@ -65,7 +65,7 @@ test('Settings shows six persistent destinations and a four-step wizard', async 
   const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
   assert.match(panel, /<nav aria-label="Settings"/);
   assert.doesNotMatch(panel,/setup-strip|role="tablist"/);
-  for(const label of ['Setup Wizard','AI & Voice','Providers & Sync','Browser & MCP','Pill & Robot','Updates']) assert.ok(panel.includes(label));
+  for(const label of ['Setup Wizard','AI & Voice','Providers & Sync','Browser & MCP','Window & Robot','Updates']) assert.ok(panel.includes(label));
   const {wizardSteps,keyPages}=await import('../src/first-run.mjs');
   assert.deepEqual(wizardSteps,['OpenRouter Key','OpenAI Key (optional)','Mic & Voice','Pair Browser']);
   assert.deepEqual(Object.values(keyPages),['https://openrouter.ai/keys','https://platform.openai.com/api-keys']);
