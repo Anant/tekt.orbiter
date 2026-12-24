@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { DriveLog } from './DriveLog';
-import { guideQuestion, useGuide } from './GuidePanel';
+import { useGuide } from './GuidePanel';
 import RobotGlyph from './ui/robot-glyph';
 import { updateLog, type DriveEntry } from './live-events';
 import { LAUNCH_IDS, providers } from './providers.mjs';
-import { chromeHandoff, drawerRequest, routeCommand, saysOnlyAName } from './voice-routing.mjs';
+import { chromeHandoff, drawerRequest, guideQuestion, routeCommand, saysOnlyAName } from './voice-routing.mjs';
 
 type Mode = 'Guide' | 'Drive';
 type Scope = 'all' | 'chat' | 'project' | 'bot';

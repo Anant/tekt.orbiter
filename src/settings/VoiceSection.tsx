@@ -1,5 +1,5 @@
 import Dropdown from './Dropdown';
-import { useRef, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { catalog, devices, engines, usePreview } from './voice-preview';
 import { routerSttModels, routerSttRecipient, type RouterSttModel, STT_OPENAI_RECIPIENT, type LocalSttModel, type SttEngine } from './voice-contract';
 import './voice-models.css';
@@ -67,6 +67,32 @@ function Recognition() {
   </div>;
 }
 
+/** Stays editable while Guide is off, so the list can be right before the first look. */
+export function GuideExclusions() {
+  const api = usePreview();
+  const apps = api.voice.guide_excluded;
+  const [name, setName] = useState('');
+  const [error, setError] = useState('');
+  const keep = (next: string[]) => api.save({ guide_excluded: next })
+    .then(() => { setError(''); return true; }, reason => { setError(String(reason)); return false; });
+  const add = () => { if (name.trim()) void keep([...apps, name.trim()]).then(saved => { if (saved) setName(''); }); };
+  return <div className="vm-under">
+    <span><strong>Apps Guide never looks at</strong>
+      <small>Password managers and system sign-in windows are always on this list. Add any other app by its program name, such as outlook.exe. Guide also shows the name when it asks to look.</small></span>
+    {apps.map(app => <div key={app} className="vm-line"><span>{app}</span>
+      <button type="button" className="outline-button" aria-label={'Let Guide look at ' + app + ' again'}
+        onClick={() => void keep(apps.filter(other => other !== app))}>Remove</button></div>)}
+    <div className="vm-line">
+      <input type="text" aria-label="App Guide never looks at" placeholder="outlook.exe" maxLength={260} value={name}
+        onChange={event => setName(event.target.value)}
+        // Preferences is a form, and Enter in it would save and close.
+        onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); add(); } }} />
+      <button type="button" className="outline-button" disabled={!name.trim()} onClick={add}>Add</button>
+    </div>
+    {error && <small role="alert">{error}</small>}
+  </div>;
+}
+
 export default function VoiceSection({wizard=false,children}: {wizard?:boolean;children?:ReactNode} = {}) {
   const api = usePreview();
   const { voice, input } = api;
@@ -96,6 +122,7 @@ export default function VoiceSection({wizard=false,children}: {wizard?:boolean;c
       onClick={() => api.save({ guide: !voice.guide })}>
       {!api.guideReady() && 'Confirm a vision model under AI & Voice.'}
     </Toggle>
+    <GuideExclusions />
     </>}
     {!api.native && <p className="muted">Preview only. Devices and downloads are simulated. Your microphone stays off.</p>}
     <dialog ref={sheet} className="modal" aria-labelledby="vm-consent">

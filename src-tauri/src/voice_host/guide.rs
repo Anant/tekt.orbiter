@@ -2,7 +2,7 @@
 //! a step. The app, the window, the model and every position are resolved here. Nothing in this
 //! file can click, type, focus or open anything, and a test below keeps it so.
 use super::{lock, EscapeHold, VoiceHost};
-use crate::assist::drive::safety::{PreviewSafety, Safety};
+use crate::assist::drive::safety::EXCLUDED;
 use crate::assist::guide::{
     hold_pointer, run_guide_turn, Answer, Ask, Down, GuideError, GuideOutcome, POINTER_MAX,
 };
@@ -12,6 +12,7 @@ use crate::os::capture::{AppIdentity, AssistCapture, Exclusions};
 use crate::os::{self, platform, switcher, CaptureError, GuideOverlay, PermittedCapture};
 use crate::session::{CancelToken, Controller, Phase, Session, SessionKind, StopReason};
 use crate::voice_settings::{ModelSettings, VoiceSettings};
+use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Mutex;
@@ -72,7 +73,7 @@ impl Desk {
         }
     }
 
-    fn raise(&self, id: u64) -> (CancelToken, Receiver<Ask>) {
+    pub(super) fn raise(&self, id: u64) -> (CancelToken, Receiver<Ask>) {
         let (asks, asked) = std::sync::mpsc::channel();
         let stop = CancelToken::new();
         let up = Up {
@@ -151,8 +152,9 @@ pub async fn guide_look(
     let permitted = platform::guide_target()
         .map_err(|e| words(GuideError::Capture(e)))?
         .ok_or("Open the app you want help with, then ask again.")?;
-    let name = app_name(&permitted, PreviewSafety::default().exclusions())?;
-    let id = app.state::<VoiceHost>().guide.offer(Pending {
+    let host = app.state::<VoiceHost>();
+    let name = app_name(&permitted, &host.guide_excluded)?;
+    let id = host.guide.offer(Pending {
         request,
         permitted,
         selection,
@@ -200,11 +202,12 @@ fn start(
     }
     let turn = Turn::begin(&host.controller)?;
     let (stop, asks) = host.guide.raise(id);
+    let excluded = host.guide_excluded.clone();
     drop(host);
     tauri::async_runtime::spawn_blocking(move || {
         let escape = EscapeHold::hold(&app);
         let mut overlay = os::guide_overlay();
-        let mut capture = platform::guide_capture(PreviewSafety::default().exclusions().clone());
+        let mut capture = platform::guide_capture(excluded);
         let model = OfferedModel::new(super::live_edges(), pending.selection);
         let result = turn.run(
             &mut capture,
@@ -376,19 +379,32 @@ fn saved_permission(app: &AppHandle) -> Result<(Selection, Recipient), String> {
         .try_state::<crate::Database>()
         .ok_or("Settings are not ready yet.")?;
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    permission(
-        &crate::voice_settings::load_voice(&conn)?,
-        &crate::voice_settings::load_models(&conn)?,
-    )
+    allowed(&app.state::<VoiceHost>(), &conn)
 }
 
-/// Guide mode in Settings is the standing consent to look at a window at all. The model there has
-/// to be one that was confirmed as a recipient and can take a picture.
+/// Read again before the approval and before the picture, because Settings are open all the while.
+fn allowed(host: &VoiceHost, conn: &Connection) -> Result<(Selection, Recipient), String> {
+    let voice = crate::voice_settings::load_voice(conn)?;
+    exclude(host, &voice);
+    permission(&voice, &crate::voice_settings::load_models(conn)?)
+}
+
+/// The user's list only adds to the built-in one. Called with the database held, so that an older
+/// read cannot put back a list the user has just added to.
+pub fn exclude(host: &VoiceHost, voice: &VoiceSettings) {
+    let user = voice.guide_excluded.iter().map(String::as_str);
+    host.guide_excluded
+        .set(EXCLUDED.iter().copied().chain(user));
+}
+
+/// Guide mode in Settings is the standing consent to look at a window at all. It is not the
+/// microphone's: a typed question needs none. The model has to be one that was confirmed as a
+/// recipient and can take a picture.
 fn permission(
     voice: &VoiceSettings,
     models: &ModelSettings,
 ) -> Result<(Selection, Recipient), String> {
-    if !voice.guide || !crate::voice_settings::consent_is_current(&voice.consent) {
+    if !voice.guide {
         return Err("Turn on Guide mode in Settings first.".into());
     }
     let selection = models
@@ -442,7 +458,7 @@ mod tests {
     use crate::os::capture::CaptureSource;
     use crate::os::fake::{FakeCaptureSource, FakeGuideOverlay};
     use crate::os::{CaptureTarget, KillTrip};
-    use crate::voice_settings::{ConsentRecord, CONSENT_VERSION};
+    use crate::voice::consent::MicConsent;
     use std::sync::Arc;
 
     fn selection(confirmed: bool) -> Selection {
@@ -479,14 +495,24 @@ mod tests {
         }
     }
 
+    /// The settings a user can reach with a confirmed Guide model, in the real store.
+    fn settings() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        let models = serde_json::json!({ "guide": selection(true), "intent": null });
+        crate::voice_settings::save_models(&conn, &models).unwrap();
+        conn
+    }
+
+    fn save(conn: &Connection, voice: serde_json::Value) {
+        crate::voice_settings::save_voice(conn, &voice).unwrap();
+    }
+
     #[test]
     fn nothing_is_looked_at_until_guide_mode_and_its_recipient_are_confirmed() {
         let on = VoiceSettings {
             guide: true,
-            consent: Some(ConsentRecord {
-                version: CONSENT_VERSION,
-                at: 1,
-            }),
             ..VoiceSettings::default()
         };
         let models = |guide| ModelSettings {
@@ -495,20 +521,44 @@ mod tests {
         };
         let refused = |voice: &VoiceSettings, guide| permission(voice, &models(guide)).unwrap_err();
         assert!(permission(&on, &models(Some(selection(true)))).is_ok());
-        let off = VoiceSettings {
-            guide: false,
-            ..on.clone()
-        };
-        let stale = VoiceSettings {
-            consent: None,
-            ..on.clone()
-        };
-        for voice in [&off, &stale, &VoiceSettings::default()] {
-            let why = refused(voice, Some(selection(true)));
-            assert_eq!(why, "Turn on Guide mode in Settings first.");
-        }
+        assert_eq!(
+            refused(&VoiceSettings::default(), Some(selection(true))),
+            "Turn on Guide mode in Settings first."
+        );
         assert!(refused(&on, None).starts_with("Choose a Guide & Drive model"));
         assert!(refused(&on, Some(selection(false))).starts_with("Confirm the Guide & Drive"));
+    }
+
+    /// Principle 8: the microphone and the picture are separate permissions.
+    #[test]
+    fn typed_guide_works_with_microphone_consent_unset_and_denied() {
+        let conn = settings();
+        let host = VoiceHost::new();
+        assert!(allowed(&host, &conn).is_err());
+        save(&conn, serde_json::json!({ "guide": true }));
+        assert_eq!(host.consent(), MicConsent::Unset);
+        assert!(allowed(&host, &conn).is_ok());
+
+        let turn = Turn::begin(&host.controller).unwrap();
+        let (stop, _asked) = host.guide.raise(1);
+        crate::voice_settings::persist_microphone_choice(&conn, false).unwrap();
+        host.set_consent(MicConsent::Denied);
+        assert!(allowed(&host, &conn).is_ok());
+        assert!(!turn.session.token.is_cancelled());
+        assert!(!stop.is_cancelled());
+        drop(turn);
+
+        let source = FakeCaptureSource::new(vec![notepad(1)]);
+        let answer = run(
+            &host.controller,
+            &source,
+            Says(r#"{"summary":"Open File.","lines":["point 1 1 \"File\""]}"#),
+            &mut FakeGuideOverlay::default(),
+        );
+        assert_eq!(answer.unwrap().answer().cues, ["File"]);
+        // Guide's own switch still ends it, whatever the microphone says.
+        save(&conn, serde_json::json!({ "guide": false }));
+        assert!(allowed(&host, &conn).is_err());
     }
 
     #[test]
@@ -531,8 +581,11 @@ mod tests {
 
     #[test]
     fn an_excluded_or_unnamed_app_is_refused_before_the_user_is_asked() {
-        let safety = PreviewSafety::default();
-        let name = |app: &str| app_name(&window(app), safety.exclusions());
+        let host = VoiceHost::new();
+        // Settings that were never read refuse everything.
+        assert!(app_name(&window("notepad.exe"), &host.guide_excluded).is_err());
+        exclude(&host, &VoiceSettings::default());
+        let name = |app: &str| app_name(&window(app), &host.guide_excluded);
         assert_eq!(name("notepad.exe").unwrap(), "Notepad");
         assert!(name("1Password.exe")
             .unwrap_err()
@@ -540,6 +593,89 @@ mod tests {
         assert!(name("").unwrap_err().contains("could not tell which app"));
         assert!(question("  ").is_err());
         assert!(question(&"x".repeat(MAX_REQUEST_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn an_app_the_user_excluded_is_refused_before_the_approval_and_by_the_capture() {
+        let conn = settings();
+        let host = VoiceHost::new();
+        let look = |app: &str| app_name(&window(app), &host.guide_excluded);
+        let take = |app: &str, source: &FakeCaptureSource| {
+            let mut overlay = FakeGuideOverlay::default();
+            let excluded = host.guide_excluded.clone();
+            let says = Says(r#"{"summary":"Open File.","lines":["point 1 1 \"File\""]}"#);
+            turn(&host.controller, source, excluded, app, says, &mut overlay)
+        };
+        let of = |app: &str| {
+            FakeCaptureSource::new(vec![AppIdentity {
+                app_id: app.into(),
+                pid: 1,
+            }])
+        };
+        save(&conn, serde_json::json!({ "guide": true }));
+        allowed(&host, &conn).unwrap();
+        assert!(look("outlook.exe").is_ok());
+        assert!(take("outlook.exe", &of("outlook.exe")).is_ok());
+
+        let list = [r"C:\Office\OUTLOOK.EXE", "Google Chrome"];
+        save(
+            &conn,
+            serde_json::json!({ "guide": true, "guide_excluded": list }),
+        );
+        allowed(&host, &conn).unwrap();
+        for app in ["outlook.exe", "chrome.exe", "1Password.exe"] {
+            assert!(look(app).unwrap_err().contains("excluded from Guide"));
+            let source = of(app);
+            let refused = take(app, &source).unwrap_err();
+            assert!(words(refused).contains("No picture was taken"), "{app}");
+            assert_eq!((source.grabs(), source.live()), (0, 0), "{app}");
+        }
+        assert!(look("notepad.exe").is_ok());
+
+        // Added while the picture is being taken: the picture is thrown away.
+        save(&conn, serde_json::json!({ "guide": true }));
+        let late = VoiceSettings {
+            guide_excluded: vec!["notepad".into()],
+            ..VoiceSettings::default()
+        };
+        let source = of("notepad.exe");
+        let live = Arc::new(VoiceHost::new());
+        exclude(&live, &VoiceSettings::default());
+        let adding = live.clone();
+        source.during_grab(move || exclude(&adding, &late));
+        let refused = turn(
+            &live.controller,
+            &source,
+            live.guide_excluded.clone(),
+            "notepad.exe",
+            Says(""),
+            &mut FakeGuideOverlay::default(),
+        );
+        assert!(words(refused.unwrap_err()).contains("excluded from Guide"));
+    }
+
+    #[test]
+    fn stopping_while_the_first_frame_is_awaited_closes_the_capture_at_once() {
+        let host = Arc::new(VoiceHost::new());
+        let source = FakeCaptureSource::new(vec![notepad(1)]);
+        source.never_frames(Duration::from_secs(60));
+        let (waiting, awaited) = std::sync::mpsc::channel();
+        source.during_grab(move || waiting.send(()).unwrap());
+        let stopper = host.clone();
+        let hand = std::thread::spawn(move || {
+            awaited.recv().unwrap();
+            // Long enough for the wait itself to have begun.
+            std::thread::sleep(Duration::from_millis(50));
+            stopper.stop(StopReason::KillSwitch);
+            std::time::Instant::now()
+        });
+        let mut overlay = FakeGuideOverlay::default();
+        let result = run(&host.controller, &source, Says(""), &mut overlay);
+        let took = hand.join().unwrap().elapsed();
+        assert!(matches!(result, Err(GuideError::Cancelled)));
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert_eq!((source.grabs(), source.live()), (1, 0));
+        assert!(overlay.shown().is_empty());
     }
 
     #[test]
@@ -613,14 +749,27 @@ mod tests {
         model: Says,
         overlay: &mut FakeGuideOverlay,
     ) -> Result<GuideOutcome, GuideError> {
+        let excluded = Exclusions::default();
+        excluded.set(EXCLUDED);
+        turn(controller, source, excluded, "notepad.exe", model, overlay)
+    }
+
+    fn turn(
+        controller: &Controller,
+        source: &FakeCaptureSource,
+        excluded: Exclusions,
+        app: &str,
+        model: Says,
+        overlay: &mut FakeGuideOverlay,
+    ) -> Result<GuideOutcome, GuideError> {
         let opener = source.clone();
         let mut capture = AssistCapture::new(
             Box::new(move || -> Result<Box<dyn CaptureSource>, CaptureError> { opener.open() }),
-            PreviewSafety::default().exclusions().clone(),
+            excluded,
         );
         Turn::begin(controller).unwrap().run(
             &mut capture,
-            &window("notepad.exe"),
+            &window(app),
             &model,
             overlay,
             "How do I save?",
@@ -663,47 +812,60 @@ mod tests {
         assert_eq!(controller.snapshot().active, None);
     }
 
+    /// The first means to act in the part of `source` that ships. A Windows checkout has CRLF line
+    /// ends, which must not hide where the tests begin.
+    fn reaches(source: &str) -> Option<&'static str> {
+        let source = source.replace("\r\n", "\n");
+        let code: String = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap()
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect();
+        assert!(code.len() > 1_000, "the source was not read");
+        [
+            "SendInput",
+            "TextInput",
+            "text_input",
+            "mouse_event",
+            "keybd_event",
+            "SetCursorPos",
+            "SetForegroundWindow",
+            "SetFocus",
+            "drive_hands",
+            "Hands",
+            "launcher",
+            "switcher::native",
+            "a11y_tree",
+            "drive::stage",
+            "drive::Drive",
+            "Command::new",
+            "open_url",
+        ]
+        .into_iter()
+        .find(|means| code.contains(means))
+    }
+
     /// Guide's own refusals live in `assist/guide.rs`. This keeps the means to act out of reach of
     /// all the code behind the Guide commands, so a later change has to delete a line here to add one.
     #[test]
     fn no_guide_code_can_reach_anything_that_acts() {
-        let sources = [
+        for (file, source) in [
             ("voice_host/guide.rs", include_str!("guide.rs")),
             ("assist/guide.rs", include_str!("../assist/guide.rs")),
             (
                 "os/windows/overlay.rs",
                 include_str!("../os/windows/overlay.rs"),
             ),
-        ];
-        for (file, source) in sources {
-            let code: String = source
-                .split("#[cfg(test)]\nmod tests")
-                .next()
-                .unwrap()
-                .lines()
-                .filter(|line| !line.trim_start().starts_with("//"))
-                .collect();
-            assert!(code.len() > 1_000, "{file} was not read");
-            for means in [
-                "SendInput",
-                "TextInput",
-                "text_input",
-                "mouse_event",
-                "keybd_event",
-                "SetCursorPos",
-                "SetForegroundWindow",
-                "SetFocus",
-                "drive_hands",
-                "Hands",
-                "launcher",
-                "switcher::native",
-                "a11y_tree",
-                "drive::stage",
-                "drive::Drive",
-                "Command::new",
-                "open_url",
-            ] {
-                assert!(!code.contains(means), "{file} can reach {means}");
+        ] {
+            let unix = source.replace("\r\n", "\n");
+            for text in [unix.clone(), unix.replace('\n', "\r\n")] {
+                assert_eq!(reaches(&text), None, "{file}");
+                let acting =
+                    text.replacen("#[cfg(test)]", "fn act() { SendInput(); }\n#[cfg(test)]", 1);
+                assert_ne!(acting, text, "{file}");
+                assert_eq!(reaches(&acting), Some("SendInput"), "{file}");
             }
         }
     }

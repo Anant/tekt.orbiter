@@ -55,7 +55,10 @@ impl std::error::Error for GuideError {}
 
 impl From<CaptureError> for GuideError {
     fn from(e: CaptureError) -> Self {
-        Self::Capture(e)
+        match e {
+            CaptureError::Cancelled => Self::Cancelled,
+            other => Self::Capture(other),
+        }
     }
 }
 
@@ -257,11 +260,12 @@ pub fn run_guide_turn(
         return Err(GuideError::EmptyRequest);
     }
 
-    let screen = capture_to_screen_context(capture, permitted)?;
+    let screen = capture_to_screen_context(capture, permitted, cancel);
     if cancel.is_cancelled() {
         overlay.hide();
         return Err(GuideError::Cancelled);
     }
+    let screen = screen?;
 
     let mut plan_req = PlanRequest::new(trimmed);
     plan_req.mode = Mode::Guide;
@@ -651,7 +655,11 @@ mod tests {
         fn owners(&mut self, _target: &CaptureTarget) -> Result<Vec<AppIdentity>, CaptureError> {
             Ok(self.owners.clone())
         }
-        fn grab(&mut self, _target: &CaptureTarget) -> Result<CaptureFrame, CaptureError> {
+        fn grab(
+            &mut self,
+            _target: &CaptureTarget,
+            _cancel: &CancelToken,
+        ) -> Result<CaptureFrame, CaptureError> {
             Ok(self.frame.clone())
         }
     }

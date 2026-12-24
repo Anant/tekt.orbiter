@@ -666,6 +666,7 @@ mod tests {
             }),
             dictation: false,
             guide: false,
+            guide_excluded: Vec::new(),
             stt: SttSettings {
                 engine: SttEngine::OpenAi,
                 confirmed_recipient: Some(STT_OPENAI_RECIPIENT.into()),

@@ -3,6 +3,7 @@
 
 pub mod drive;
 pub mod guide;
+use crate::os::capture::Exclusions;
 use crate::os::{self, AudioIn, Edge, KillSwitch, KillTrip};
 use crate::ptt::{Gesture, GestureStep, TalkMode};
 use crate::session::{
@@ -83,7 +84,10 @@ pub struct VoiceHost {
     last_error: Arc<Mutex<Option<String>>>,
     /// The final text of the last finished capture, held in memory only for the ready flash.
     transcript: Arc<Mutex<Option<(SessionId, String)>>>,
-    guide: guide::Desk,
+    /// Shared with the worker that hears a spoken stop.
+    guide: Arc<guide::Desk>,
+    /// What Guide never looks at. A capture in progress reads it too, so an app added now counts now.
+    guide_excluded: Exclusions,
     /// Serializes store reads with applying them, so a slower refresh cannot restore an older row.
     refresh: Mutex<()>,
 }
@@ -201,7 +205,8 @@ impl VoiceHost {
             kill_armed: Mutex::default(),
             last_error: Arc::new(Mutex::new(None)),
             transcript: Arc::new(Mutex::new(None)),
-            guide: guide::Desk::default(),
+            guide: Arc::default(),
+            guide_excluded: Exclusions::default(),
             refresh: Mutex::new(()),
         }
     }
@@ -247,16 +252,16 @@ impl VoiceHost {
             root,
             crate::stt::upload_guard(&app.state::<crate::Database>(), voice),
         ));
+        if !voice.guide {
+            self.stop_guide();
+        }
         if ready {
             if self.consent() != MicConsent::Granted {
                 self.set_consent(MicConsent::Granted);
             }
             self.arm_kill_switch(app.clone());
-            if !voice.guide {
-                self.stop_guide();
-            }
         } else {
-            self.stop(StopReason::Indicator);
+            self.stop_listening();
             // An explicit refusal stays denied. Turning it back into Unset reopens the prompt.
             if self.consent() == MicConsent::Granted {
                 self.set_consent(MicConsent::Unset);
@@ -279,7 +284,7 @@ impl VoiceHost {
     pub fn set_consent(&self, consent: MicConsent) {
         *self.consent.lock().unwrap_or_else(|e| e.into_inner()) = consent;
         if !consent.allows_mic() {
-            self.stop(StopReason::Indicator);
+            self.stop_listening();
             self.disarm_kill_switch();
         }
     }
@@ -336,6 +341,18 @@ impl VoiceHost {
         // The pointer outlives its turn, so the session alone does not reach it.
         self.guide.clear();
         self.controller.stop(reason)
+    }
+
+    /// The microphone was turned off. Guide does not use it, so its turn and its pointer go on.
+    fn stop_listening(&self) {
+        self.clear_error();
+        lock(&self.gesture).reset();
+        if !matches!(
+            self.controller.snapshot().active,
+            Some((_, SessionKind::Guide, _))
+        ) {
+            self.controller.stop(StopReason::Indicator);
+        }
     }
 
     /// Takes Guide's pointer down and stops its turn. A voice or Drive session goes on.
@@ -423,6 +440,7 @@ impl VoiceHost {
                 self.clear_error();
                 let status = self.status();
                 let controller = self.controller.clone();
+                let guide = self.guide.clone();
                 let errors = self.last_error.clone();
                 let transcript = self.transcript.clone();
                 let link = link.clone();
@@ -437,9 +455,11 @@ impl VoiceHost {
                                     controller.end(&utterance.session, StopReason::Spoken);
                                 }
                             }
+                            // `end` refuses an utterance that is no longer the live one. The pointer
+                            // belongs to no session, so it has to be told.
                             Ok(Some(text)) if spoken_stop(&text) => {
-                                if controller.is_live(&utterance.session) {
-                                    controller.end(&utterance.session, StopReason::Spoken);
+                                if controller.end(&utterance.session, StopReason::Spoken) {
+                                    guide.clear();
                                 }
                             }
                             Ok(Some(text)) => {
@@ -755,10 +775,11 @@ pub fn refresh_from_store(app: &AppHandle) {
     // Hold this across the read and the apply. Releasing after the read lets a later
     // disable land first, then this older enabled snapshot turns the microphone back on.
     let _refresh = lock(&host.refresh);
-    let voice =
-        db.0.lock()
-            .ok()
-            .and_then(|conn| crate::voice_settings::load_voice(&conn).ok());
+    let voice = db.0.lock().ok().and_then(|conn| {
+        let voice = crate::voice_settings::load_voice(&conn).ok()?;
+        guide::exclude(&host, &voice);
+        Some(voice)
+    });
     let Some(voice) = voice else {
         return;
     };
@@ -1635,6 +1656,49 @@ mod tests {
             );
             Ok(())
         }
+    }
+
+    struct SaysStop;
+    impl Transcriber for SaysStop {
+        fn transcribe(&self, _: &[i16], _: &CancelToken) -> Result<String, SttError> {
+            Ok("Stop.".into())
+        }
+    }
+
+    #[test]
+    fn a_spoken_stop_takes_the_guide_pointer_down() {
+        let host = granted(Arc::new(SaysStop));
+        let recorder = Arc::new(Recorder::default());
+        let link: Arc<dyn Link> = recorder.clone();
+        let (pointer, _asked) = host.guide.raise(1);
+        host.edge_at(Edge::Pressed, 0, &link).unwrap();
+        assert!(!pointer.is_cancelled());
+        host.edge_at(Edge::Released, 400, &link).unwrap();
+        let done = wait_for(&recorder, |s| s.phase.is_none());
+        assert_eq!(done.last_stop, Some(StopReason::Spoken));
+        assert!(pointer.is_cancelled());
+    }
+
+    /// The transcript arrives after its utterance was replaced.
+    struct StopsLate(Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Transcriber for StopsLate {
+        fn transcribe(&self, _: &[i16], _: &CancelToken) -> Result<String, SttError> {
+            let _ = self.0.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            Ok("stop".into())
+        }
+    }
+
+    #[test]
+    fn a_stop_heard_from_a_finished_utterance_leaves_a_newer_pointer_up() {
+        let (release, held) = std::sync::mpsc::channel();
+        let host = granted(Arc::new(StopsLate(Mutex::new(held))));
+        let link: Arc<dyn Link> = Arc::new(Silent);
+        host.edge_at(Edge::Pressed, 0, &link).unwrap();
+        host.edge_at(Edge::Released, 400, &link).unwrap();
+        host.stop(StopReason::Indicator);
+        let (pointer, _asked) = host.guide.raise(2);
+        release.send(()).unwrap();
+        assert!(pointer.wait(Duration::from_millis(300)).is_ok());
     }
 
     #[test]

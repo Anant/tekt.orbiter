@@ -115,6 +115,35 @@ function drive(report) {
       button('Hide pointer').click();
       guide.lowered = await until('the pointer to come down', () => text('.guide-answer').includes('The pointer is hidden.'));
       guide.answer = text('.guide-answer [role=status]');
+
+      // The native event is heard by a listener installed on the first render.
+      const point = async () => {
+        button('Ask Guide').click();
+        (await until('the approval', () => button('Take one picture'))).click();
+        await until('the turn', () => button('Stop Guide'));
+        looking.answer(); looking = null;
+        await until('the pointer', () => button('Hide pointer'));
+      };
+      await say('please guide me how do I save');
+      guide.polite = drawer().querySelector('#guide-request').value;
+      await point();
+      const hidden = asked('guide_hide');
+      emit('voice-find', { query: 'budget', provider: null, scope: 'all', prompt: '', ids: [] });
+      await until('the results to replace Guide', () => !drawer());
+      guide.find = asked('guide_hide') - hidden;
+
+      // Typed from Find, with no speech and no microphone consent.
+      const search = await until('the search box', () => document.querySelector('.find-row textarea'));
+      guide.searched = search.value;
+      (await until('nothing saved', () => button('Do it in Chrome', document))).click();
+      (await until('the Guide tab', () => button('Guide Preview'))).click();
+      const box = await until('the question box', () => document.querySelector('#guide-request'));
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, 'where is File');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      await until('the typed question', () => !button('Ask Guide').disabled);
+      await point();
+      guide.typed = text('.guide-answer [role=status]');
+      guide.microphone = calls.filter(c => ['voice_ptt', 'set_microphone_consent', 'voice_consent_set'].includes(c));
       guide.drove = asked('drive_start') - 4;
     } catch (error) { seen.error = String(error?.stack ?? error); }
     await fetch('/seen', { method: 'POST', body: JSON.stringify(seen) });
@@ -178,6 +207,11 @@ test('Stop keeps the drawer until Drive says what ran, "open Chrome" is Drive\'s
       next: false,
       lowered: true,
       answer: 'Use the File menu.',
+      polite: 'how do I save',
+      find: 1,
+      searched: 'budget',
+      typed: 'Use the File menu.',
+      microphone: [],
       drove: 0,
     },
   });

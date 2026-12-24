@@ -67,19 +67,20 @@ export function GuidePanel({ view, change, ask, approve, cancel, show, hide }: {
   </div>;
 }
 
-/** What was said, without the words that only opened the panel. */
-export const guideQuestion = (said: string) => {
-  const rest = said.replace(/^guide(\s+me)?\b[\s,:]*/i, '');
-  return rest === said ? '' : rest;
-};
-
 export function useGuide() {
   const [view, setView] = useState<GuideView>(GUIDE_IDLE);
+  // Native events close this panel from a callback kept since the first render, so whether there is
+  // anything to take down cannot be read from that render.
+  const phase = useRef<Phase>('ask');
   // Bumped whenever the panel moves on, so an answer to the previous question is dropped.
   const turn = useRef(0);
   // The pointer can come down before the answer it belongs to has reached this window.
   const fallen = useRef({ id: -1, why: '' });
-  const update = (change: Partial<GuideView>) => setView(current => ({ ...current, ...change }));
+  const update = (change: Partial<GuideView>) => {
+    phase.current = change.phase ?? phase.current;
+    setView(current => ({ ...current, ...change }));
+  };
+  const restart = (change: Partial<GuideView>) => update({ ...GUIDE_IDLE, ...change });
   useEffect(() => {
     if (!isTauri()) return;
     const lowered = listen<{ id: number; why: string }>('guide:pointer', ({ payload }) => {
@@ -92,14 +93,14 @@ export function useGuide() {
   const lower = () => { if (isTauri()) void invoke('guide_hide').catch(reason => update({ error: String(reason) })); };
   const reset = (text = '') => {
     turn.current++;
-    if (view.phase !== 'ask') lower();
-    setView({ ...GUIDE_IDLE, text });
+    if (phase.current !== 'ask') lower();
+    restart({ text });
   };
   const ask = () => {
     const request = view.text.trim();
     if (!isTauri() || !request || view.phase === 'looking') return;
     const mine = ++turn.current;
-    setView({ ...GUIDE_IDLE, text: view.text, phase: 'looking' });
+    restart({ text: view.text, phase: 'looking' });
     void invoke<GuideLook>('guide_look', { request }).then(
       look => { if (mine === turn.current) update({ phase: 'approve', look }); },
       reason => { if (mine === turn.current) update({ phase: 'ask', error: String(reason) }); });

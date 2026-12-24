@@ -25,7 +25,12 @@ and called only by tests. This connects them to the Guide Preview panel.
    window moves, closes or is no longer in front, and after two minutes.
 
 Guide mode in Settings had a switch that nothing read. It is now the consent for this capability:
-without it nothing is looked at.
+without it nothing is looked at. Microphone consent is another permission, so a typed question works
+with voice off, and refusing the microphone leaves a Guide turn and its pointer alone.
+
+Settings also has a list of apps Guide never looks at. It adds to the built-in list, and is checked
+before the approval, before the picture and after the picture. An app added during the capture
+counts, and the picture is thrown away.
 
 ## Why it cannot act
 
@@ -48,6 +53,10 @@ without it nothing is looked at.
 - **Keeping the voice session open while the pointer is up.** Push-to-talk would be refused for up to
   two minutes. The pointer has its own stop, and every Stop reaches both.
 - **Falling back to text when the model cannot take a picture.** Guide says so and stops.
+- **Putting Guide back under microphone consent.** Principle 8 asks for one switch per capability.
+- **A list of excluded apps that quietly shrinks.** An entry that names no app is refused, a window
+  that has not seen the list cannot empty it, and a list that cannot be read turns Guide off.
+- **Waiting out a capture after Stop.** The wait for a frame watches the stop and closes the session.
 - **Calling it Beta.** #318 decided on "Preview". The Settings switch said Beta and now does not.
 
 ## Still open
@@ -61,5 +70,9 @@ without it nothing is looked at.
 - A window that fills a 4K display can exceed the 8 MB limit on a picture. Guide then refuses.
 - An always-on-top window is passed over, because the taskbar and overlays look the same. The
   approval names the window that was found instead.
-- The exclusions are Drive's preview list (#338). There is no list the user can edit yet.
+- An excluded app is matched by its program name. "Word" does not match `WINWORD.EXE`; Settings says
+  to use the name Guide shows when it asks.
+- Drive does not read the user's list. It has the built-in one only (#338).
+- With voice off there is no button for Guide. The way in is a Find with no results, Do it in Chrome,
+  then the Guide tab.
 - macOS and Linux have no pointer overlay. Guide says it is Windows only before anything else.

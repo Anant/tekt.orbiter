@@ -162,6 +162,7 @@ mod tests {
             }),
             dictation: false,
             guide: true,
+            guide_excluded: Vec::new(),
             stt: SttSettings {
                 engine: SttEngine::OpenAi,
                 ..SttSettings::default()

@@ -213,7 +213,10 @@ mod tests {
         let mut cap = assist_capture(ex);
         cap.permit(CaptureTarget::Display(0));
         assert_eq!(
-            cap.capture(&CaptureTarget::Display(0)),
+            cap.capture(
+                &CaptureTarget::Display(0),
+                &crate::session::CancelToken::new()
+            ),
             Err(CaptureError::AssistOff)
         );
         if !cfg!(target_os = "windows") {

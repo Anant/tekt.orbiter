@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { guideQuestion, routeCommand } from '../src/voice-routing.mjs';
 
-const source = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+// A Windows checkout can have CRLF line ends.
+const source = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 
 /** SSR in a child process, so vite's server cannot keep this one open. */
 function rendered() {
@@ -13,7 +15,7 @@ function rendered() {
     import { renderToStaticMarkup as html } from 'react-dom/server';
     const server = await createServer({ configFile: false, logLevel: 'error', appType: 'custom', esbuild: { jsx: 'automatic' }, server: { middlewareMode: true, hmr: false, ws: false } });
     try {
-      const { GuidePanel, GUIDE_IDLE, guideQuestion } = await server.ssrLoadModule('/src/GuidePanel.tsx');
+      const { GuidePanel, GUIDE_IDLE } = await server.ssrLoadModule('/src/GuidePanel.tsx');
       const none = () => {};
       const panel = view => html(React.createElement(GuidePanel, { view: { ...GUIDE_IDLE, ...view }, change: none, ask: none, approve: none, cancel: none, show: none, hide: none }));
       const look = { id: 1, app: 'Notepad', disclosure: 'One picture goes to Example.' };
@@ -23,7 +25,6 @@ function rendered() {
         approve: panel({ phase: 'approve', look }),
         up: panel({ phase: 'answer', look, reply }),
         down: panel({ phase: 'answer', look, reply, lowered: 'The window moved.' }),
-        questions: ['guide me how do I save', 'Guide, where is File', 'guide me', 'guidelines for GTM', 'find chat'].map(guideQuestion),
       }));
     } finally { await server.close(); }`;
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
@@ -43,7 +44,19 @@ test('Guide asks before it looks, and an answer never looks like an action', () 
   assert.match(seen.up, /&lt;b&gt;File/, 'the model\'s text is text, not markup');
   assert.match(seen.down, /The window moved\./);
   assert.doesNotMatch(seen.down, /Next step|Hide pointer|aria-current/);
-  assert.deepEqual(seen.questions, ['how do I save', 'where is File', '', '', '']);
+});
+
+test('whatever opens Guide leaves the question and nothing else', () => {
+  const said = {
+    'guide me how do I save': 'how do I save', 'Guide, where is File': 'where is File', 'guide me': '', 'please guide me.': '',
+    'please guide me how do I save': 'how do I save', 'Orbiter, please guide me, how do I save?': 'how do I save?',
+    'Hey Orbiter guide where is File': 'where is File',
+  };
+  for (const [words, question] of Object.entries(said)) {
+    assert.equal(routeCommand(words).kind, 'guide', words);
+    assert.equal(guideQuestion(words), question, words);
+  }
+  for (const words of ['guidelines for GTM', 'find chat', '']) assert.equal(guideQuestion(words), '', words);
 });
 
 test('the window calls only Guide commands that are registered, and none that act', () => {

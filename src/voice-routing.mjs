@@ -203,6 +203,19 @@ function opensBrowser(target) {
   return !before.length || ['in', 'using', 'with'].includes(before.at(-1));
 }
 
+/** What was asked, without the wake word and the "please" that no command depends on. */
+function politely(utterance) {
+  const said = collapse(address(utterance) ?? utterance);
+  return stripWord(said, 'please') ?? said;
+}
+
+/** The question in "guide me how do I save", read as `parseCommand` reads it. Empty when the words
+ *  only opened the panel. */
+export function guideQuestion(said) {
+  const asked = stripWord(politely(said), 'guide');
+  return asked === null ? '' : stripWord(asked, 'me') ?? asked;
+}
+
 /**
  * The same command `voice/intent.rs` parses, in the same shape.
  * @returns {{intent: string, query?: string, target?: string, request?: string, provider?: string | null,
@@ -210,8 +223,7 @@ function opensBrowser(target) {
  */
 export function parseCommand(utterance) {
   const addressed = address(utterance);
-  const said = collapse(addressed ?? utterance);
-  const heard = stripWord(said, 'please') ?? said;
+  const heard = politely(utterance);
   const text = tidy(heard);
   if (!text) return { intent: 'unresolved' };
   if (stripWord(text, 'guide') !== null) return { intent: 'guide' };
