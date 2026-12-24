@@ -1,0 +1,74 @@
+/* The rail Orbiter Link and the desktop app share (#367). The desktop imports this file through
+   src/ui/rail.css. Every rule hangs off .rail, so loading it changes nothing that has not asked. */
+.rail {
+  --rail-width: 400px;
+  --rail-canvas: #10171c;
+  --rail-panel: #182126;
+  --rail-line: #344148;
+  --rail-edge: #39484e;
+  --rail-accent: #9be6d5;
+  --rail-text: #e3edee;
+  --rail-muted: #8d9da6;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  background: var(--rail-canvas);
+  color: var(--rail-text);
+  color-scheme: dark;
+}
+.rail *, .rail *::before, .rail *::after { box-sizing: border-box }
+.rail :where(button, input, textarea, select) { border-radius: 0 }
+
+.rail-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 44px;
+  margin: 0;
+  padding: 0 6px 0 12px;
+  background: var(--rail-panel);
+  border-bottom: 1px solid var(--rail-edge);
+}
+.rail-robot { display: block; flex: none; color: var(--rail-accent) }
+
+.rail-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  flex: none;
+  background: var(--rail-panel);
+  border-bottom: 1px solid var(--rail-edge);
+}
+.rail .rail-tab {
+  min-width: 0;
+  height: 38px;
+  padding: 0 4px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--rail-muted);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rail .rail-tab + .rail-tab { border-left: 1px solid var(--rail-line) }
+.rail .rail-tab:hover { color: var(--rail-text) }
+.rail .rail-tab[aria-selected="true"] {
+  background: var(--rail-canvas);
+  border-bottom-color: var(--rail-accent);
+  color: var(--rail-accent);
+}
+
+.rail-view { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 12px }
+.rail-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-height: 34px;
+  padding: 0 12px;
+  background: var(--rail-panel);
+  border-top: 1px solid var(--rail-edge);
+}

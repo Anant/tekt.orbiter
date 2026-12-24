@@ -187,6 +187,14 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Gemini and Copilot import again** ([#170](https://github.com/Anant/tekt.orbiter/issues/170)).
+  One dash, accent or emoji in a chat title made the whole Gemini list unreadable. Copilot is read
+  from copilot.com, where copilot.microsoft.com now redirects, and the retry in a tab reads the site
+  that tab landed on. A signed-out Gemini or Copilot says to sign in instead of "did not return
+  JSON" or "came back as 411". Copilot agents are looked for on copilot.com and Microsoft 365 too,
+  and a sign-in the background read missed is retried in its own tab without losing the other,
+  and **Save current tab** works on both.
+
 - **Apps opened by Orbiter stay open** ([#338](https://github.com/Anant/tekt.orbiter/issues/338)).
   The launcher ended the app after five seconds. Drive's Backspace, Enter, Alt and Windows scroll
   direction are also corrected.

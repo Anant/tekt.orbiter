@@ -1,13 +1,17 @@
 // Saves the current conversation into Orbiter's loopback companion service, and starts a one-off
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
+// panel.html, the docked rail, loads this file too: `rail` is null in the popup.
 import { api, ORBIT_ORIGINS, findOrbit, linkUrl, readApps, searchChats, sendChats, stored } from './orbit.js';
 import { visibleImportLines, formatImportReport } from './background/import-report.js';
 import { importIsLive, staleImportState } from './background/import-lock.js';
 import { linkSurfaceState, signedOutProvider } from './background/link-state.js';
+import { SURFACE_KEY, openPanel, panelKind } from './background/surface.js';
 import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannerOrigins, scannersFor } from './providers.js';
 import { splitFindPrompt, withoutHandoff } from './prime.js';
+import { drainSaves, holdSave } from './queue.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
+import { PANEL_REFRESH_MS, createRail, draftKey, fieldForTab, isDraftKey, watchBrowser } from './panel.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -20,6 +24,7 @@ let port = null;    // Where Orbiter answered.
 let token = null;   // Pairing token, once this browser is paired.
 let polling = null;
 let missingOrigins = []; // Provider host permissions not yet granted (opt-in on Firefox MV3).
+const rail = document.body?.dataset?.surface === 'panel' ? createRail(el, showTab) : null;
 
 /**
  * Mirrors the provider rules in `src/providers.mjs`; Orbiter validates again before saving.
@@ -32,7 +37,7 @@ function conversation(tab) {
     : url.hostname === 'chatgpt.com' ? 'chatgpt'
     : url.hostname === 'grok.com' ? 'grok'
     : url.hostname === 'gemini.google.com' ? 'gemini'
-    : url.hostname === 'copilot.microsoft.com' ? 'copilot'
+    : ['copilot.com', 'm365.cloud.microsoft', 'copilot.microsoft.com'].includes(url.hostname) ? 'copilot'
     : null;
   if (url.protocol !== 'https:' || url.username || url.password || url.port || !provider) {
     throw Error('Open a conversation on Claude, ChatGPT, Grok, Gemini, or Copilot first.');
@@ -41,7 +46,7 @@ function conversation(tab) {
     throw Error('Orbiter saves web chats. Claude Code and Codex are launched from Orbiter itself.');
   }
   if (provider === 'copilot') {
-    const saved = copilotChatUrl(url.pathname);
+    const saved = copilotChatUrl(url.pathname, url.hostname);
     if (!saved) throw Error('Open a Copilot conversation first.');
     return { url: saved, provider, hostname: url.hostname };
   }
@@ -53,16 +58,6 @@ function setStatus(text, state) {
   dot.className = `dot ${state}`;
 }
 
-async function queued() {
-  const { queue = [] } = await stored('queue');
-  return queue;
-}
-
-async function setQueue(queue) {
-  await api.storage.local.set({ queue });
-  showQueue(queue.length);
-}
-
 function showQueue(count) {
   queueHint.hidden = count === 0;
   queueHint.textContent = count === 1
@@ -72,25 +67,19 @@ function showQueue(count) {
 
 /** Sends anything that was saved while Orbiter was closed. */
 async function flush() {
-  const waiting = await queued();
-  if (!waiting.length || !token || !port) return { sent: 0 };
+  if (!token || !port) return { sent: 0 };
   try {
-    await sendChats(port, token, waiting);
-    await setQueue([]);
-    message.textContent = waiting.length === 1
+    const { sent, waiting } = await drainSaves(items => sendChats(port, token, items));
+    if (!sent) return { sent };
+    showQueue(waiting);
+    message.textContent = sent === 1
       ? 'Sent the chat that was waiting for Orbiter.'
-      : `Sent ${waiting.length} chats that were waiting for Orbiter.`;
-    return { sent: waiting.length };
+      : `Sent ${sent} chats that were waiting for Orbiter.`;
+    return { sent };
   } catch {
     // Left in the queue for the next attempt.
     return { sent: 0 };
   }
-}
-
-async function hold(item) {
-  const waiting = await queued();
-  if (!waiting.some(entry => entry.url === item.url)) waiting.push(item);
-  await setQueue(waiting);
 }
 
 function fillLines(node, lines) {
@@ -178,6 +167,8 @@ function paintLinkState() {
   if (connectButton && connectButton.hidden === false) {
     if (retryButton) retryButton.hidden = true;
     if (signInButton) signInButton.hidden = true;
+    // The rail's status line is one short row, and this is the first thing a new person has to read.
+    if (rail) findHint.textContent = statusText.textContent;
     return { kind: 'permission' };
   }
   const state = linkSurfaceState({ port, token, signedOut: port && token ? signedOut : null });
@@ -199,7 +190,7 @@ function paintLinkState() {
 }
 
 function applyShell(partial) {
-  if (partial.trayOpen != null && !barePrompt) setTray(partial.trayOpen);
+  if (partial.trayOpen != null && !barePrompt && !rail) setTray(partial.trayOpen);
   if (partial.token !== undefined) token = partial.token;
   if ('port' in partial) port = partial.port || null;
   if (partial.queue) showQueue(partial.queue.length);
@@ -213,7 +204,8 @@ function applyShell(partial) {
     else if (grantProvidersButton) grantProvidersButton.hidden = true;
   }
   if (partial.importState) renderImport(partial.importState);
-  if (partial.matches && (!partial.refreshing || !splitFindPrompt(findInput.value).query)) drawMatches(partial.matches);
+  // The cached rows are recent chats, so they are not what an open Projects tab asked for.
+  if (partial.matches && (!partial.refreshing || (!splitFindPrompt(findInput.value).query && findType() === 'all'))) drawMatches(partial.matches);
   if (partial.hint != null) findHint.textContent = partial.hint;
   if (partial.message) message.textContent = partial.message;
   if (partial.appState !== undefined) {
@@ -244,10 +236,12 @@ function applyShell(partial) {
 }
 
 let opening = 0;
+let refreshed = 0;
 
 /** Draws cached rows, then talks to Orbiter. Not awaited at top level: that await hid the popup. */
 function beginOpen() {
   const mine = ++opening;
+  refreshed = Date.now();
   appState = undefined;
   drawTools();
   return openPopup({
@@ -259,7 +253,7 @@ function beginOpen() {
       now: () => performance.now(),
       permissions: () => api.permissions.contains({ origins: ORBIT_ORIGINS }),
       findOrbit,
-      query: () => ({ q: splitFindPrompt(findInput.value).query, provider: findProvider, type: 'all' }),
+      query: findQuery,
       search: searchChats,
       apps: async (nextPort, nextToken, ready) => {
         port = nextPort;
@@ -368,6 +362,7 @@ grantProvidersButton?.addEventListener('click', async () => {
       return;
     }
     await refreshProviderPermissions();
+    if (rail) void readTab();
     message.textContent = missingOrigins.length
       ? 'Some chat site permissions are still missing.'
       : 'Access granted for all chat sites.';
@@ -440,28 +435,50 @@ saveButton.addEventListener('click', async () => {
     message.textContent = added ? 'Saved to Orbiter.'
       : skipped ? 'Orbiter already has this chat.'
       : 'Orbiter did not accept this chat.';
+    if (rail && added) void refreshPanel(true);
   } catch (failure) {
     // Nothing is lost either way: the chat stays queued until a save succeeds.
-    await hold(item);
+    showQueue(await holdSave(item));
     message.textContent = failure.message;
   } finally {
     saveButton.disabled = false;
   }
 });
 
-void (async () => {
+let readingTab = 0;
+let tabTitle = '';
+
+async function readTab() {
+  const mine = ++readingTab;
+  let tab;
+  let next = null;
   try {
-    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-    signedOut = signedOutProvider(tab?.url);
-    current = conversation(tab);
-    title.value = tab.title || 'Saved conversation';
-    el('service').textContent = NEW_CHATS.find(app => app.id === current.provider)?.name || current.hostname;
-    el('current').hidden = false;
+    [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    next = conversation(tab);
   } catch {
     // Ordinary tabs have no save action.
   }
+  if (mine !== readingTab) return;
+  const wasSignedOut = signedOut;
+  signedOut = signedOutProvider(tab?.url);
+  // Only the panel sees a second tab, and what it said was about the first one.
+  if (current && next?.url !== current.url) message.textContent = '';
+  if (wasSignedOut && !signedOut && port && token) {
+    findHint.textContent = '';
+    setStatus('Connected to Orbiter.', 'ok');
+  }
+  if (next) {
+    // The site renames its tab after loading. A title the person has edited is theirs.
+    if (next.url !== current?.url || title.value === tabTitle) title.value = tab.title || 'Saved conversation';
+    tabTitle = tab.title || 'Saved conversation';
+    el('service').textContent = NEW_CHATS.find(app => app.id === next.provider)?.name || next.hostname;
+  }
+  current = next;
+  el('current').hidden = !next;
   paintLinkState();
-})();
+}
+
+void readTab();
 
 const findInput = el('find');
 const findTools = el('find-tools');
@@ -476,20 +493,68 @@ let selected = -1;
 let barePrompt = false;
 let query = '';
 
+// What the shared list holds. Voice hides that list without changing it, so a refresh there has to
+// ask for the same thing again.
+let shownType = 'all';
+
+function findType() {
+  if (rail?.tab === 'voice') return shownType;
+  return rail?.tab === 'projects' ? 'project' : 'all';
+}
+
+function findQuery() {
+  return { q: splitFindPrompt(findInput.value).query, provider: findProvider, type: findType() };
+}
+
 function setTray(open) {
+  if (rail) {
+    if (open) rail.select('new');
+    return;
+  }
   launch.hidden = !open;
   el('toggle').setAttribute('aria-expanded', String(open));
 }
 
-el('toggle').addEventListener('click', () => {
+el('toggle')?.addEventListener('click', () => {
   setTray(launch.hidden);
   void api.storage.local.set({ trayOpen: !launch.hidden });
 });
-el('settings').addEventListener('click', event => {
-  const options = el('options');
-  options.hidden = !options.hidden;
-  event.currentTarget.setAttribute('aria-expanded', String(!options.hidden));
-});
+function showOptions(open) {
+  el('options').hidden = !open;
+  el('settings').setAttribute('aria-expanded', String(open));
+}
+
+el('settings').addEventListener('click', () => showOptions(el('options').hidden));
+
+const surfaceChoice = el('toolbar-surface');
+const openPanelButton = el('open-panel');
+if (panelKind()) {
+  el('surface-choice').hidden = false;
+  void stored(SURFACE_KEY).then(saved => { surfaceChoice.value = saved[SURFACE_KEY] === 'popup' ? 'popup' : 'panel'; });
+  surfaceChoice.addEventListener('change', () => {
+    void api.storage.local.set({ [SURFACE_KEY]: surfaceChoice.value });
+  });
+  if (openPanelButton) {
+    // Asked for now: a click that waits for the window id has lost the gesture the panel needs.
+    let windowId;
+    void api.windows.getCurrent().then(here => {
+      windowId = here.id;
+      openPanelButton.hidden = false;
+    });
+    openPanelButton.addEventListener('click', async () => {
+      try {
+        const opened = openPanel(windowId);
+        if (findInput.value) await api.storage.session.set({ [draftKey(windowId)]: findInput.value });
+        await opened;
+        window.close();
+      } catch (failure) {
+        // No panel to take it. Left there, it would turn up in one opened later.
+        void api.storage.session.remove(draftKey(windowId));
+        message.textContent = `Could not open the side panel: ${failure.message}`;
+      }
+    });
+  }
+}
 
 el('full').addEventListener('click', async () => {
   const url = new URL(api.runtime.getURL('search.html'));
@@ -548,11 +613,13 @@ async function openFound(item) {
   await openPrimed(url, item.provider);
 }
 
-el('new-chat').addEventListener('click', () => {
+function openDefaultChat() {
   if (appState === undefined) return;
   const provider = launchList(NEW_CHATS, appState)[0];
   if (provider) void openPrimed(provider.url, provider.id);
-});
+}
+
+el('new-chat')?.addEventListener('click', openDefaultChat);
 
 function toolButton(label, selected, onClick, markId) {
   const button = document.createElement('button');
@@ -566,7 +633,8 @@ function toolButton(label, selected, onClick, markId) {
 }
 
 function drawTools() {
-  const filters = findProviders(appState?.apps, savedProviders);
+  // The filter in use keeps its button while the probes decide whether it stays.
+  const filters = findProviders(appState?.apps, [...savedProviders, findProvider]);
   const list = appState === undefined ? [] : launchList(NEW_CHATS, appState);
   findTools.replaceChildren(
     toolButton('All', findProvider === 'all', () => { findProvider = 'all'; drawTools(); void runFind(); }),
@@ -576,15 +644,24 @@ function drawTools() {
       void runFind();
     }, provider.id)),
   );
-  el('new-chat').disabled = el('toggle').disabled = !list.length;
-  el('new-chat').title = appState === undefined ? 'Loading providers…' : list.length ? `New ${list[0].name}` : 'No enabled providers';
+  if (rail) {
+    el('launch-hint').textContent = appState === undefined ? 'Loading providers…'
+      : list.length ? 'Anything after > is pasted into the new chat. Orbiter never sends it.'
+      : 'Every app is turned off in Orbiter.';
+  } else {
+    el('new-chat').disabled = el('toggle').disabled = !list.length;
+    el('new-chat').title = appState === undefined ? 'Loading providers…' : list.length ? `New ${list[0].name}` : 'No enabled providers';
+  }
   launch.replaceChildren(...list.map((provider, index) => {
     const label = index === 0 ? `New ${provider.name} · default` : `New ${provider.name}`;
     return toolButton(label, null, () => { void openPrimed(provider.url, provider.id); }, provider.id);
   }));
 }
 
+let drawn = '[]';
+
 function drawMatches(matches) {
+  drawn = JSON.stringify(matches);
   selected = -1;
   findInput.removeAttribute('aria-activedescendant');
   results.replaceChildren(...matches.map((item, index) => {
@@ -596,7 +673,7 @@ function drawMatches(matches) {
     const project = item.type === 'project';
     button.className = 'result ui-result-row' + (project ? '' : ' chat');
     const name = document.createElement('span');
-    name.textContent = (project ? 'Project · ' : '') + (item.title || 'Saved');
+    name.textContent = (project && findType() !== 'project' ? 'Project · ' : '') + (item.title || 'Saved');
     const meta = document.createElement('small');
     const source = item.sourceBrowser?.name || item.sourceBrowser;
     const date = new Date(item.updated);
@@ -611,26 +688,31 @@ function drawMatches(matches) {
   }));
 }
 
-async function runFind() {
-  drawMatches([]);
-  el('heading').textContent = query || findProvider !== 'all' ? 'Search results' : 'Recent chats';
+/** `quiet` is the panel keeping up on its own: rows that have not changed stay put, and it throws. */
+async function runFind(quiet = false) {
+  if (!quiet) drawMatches([]);
+  el('heading').textContent = findType() === 'project' ? 'Projects'
+    : query || findProvider !== 'all' ? 'Search results' : 'Recent chats';
   if (!port || !token) {
     paintLinkState();
     results.replaceChildren();
     return;
   }
-  findHint.textContent = 'Searching…';
-  const asked = { q: splitFindPrompt(findInput.value).query, provider: findProvider, type: 'all' };
+  if (!quiet) findHint.textContent = 'Searching…';
+  const asked = findQuery();
   try {
     const found = await searchChats(port, token, asked);
     token = (await stored('token')).token ?? token;
-    if (!sameQuery(asked, { q: splitFindPrompt(findInput.value).query, provider: findProvider, type: 'all' })) return;
-    drawMatches(found.matches);
-    findHint.textContent = found.matches.length ? '' : 'Nothing matches yet.';
+    if (!sameQuery(asked, findQuery())) return;
+    if (!quiet || JSON.stringify(found.matches) !== drawn) {
+      drawMatches(found.matches);
+      findHint.textContent = found.matches.length ? '' : 'Nothing matches yet.';
+    }
     if (isRecentList(asked)) {
       await api.storage.local.set({ findCache: { matches: found.matches, total: found.total, at: Date.now() } });
     }
   } catch (failure) {
+    if (quiet) throw failure;
     findHint.textContent = failure.message;
     if (!(await stored('token')).token) token = null;
   }
@@ -655,6 +737,8 @@ function updateInput() {
   }
   if (primed && !next.query && !barePrompt) setTray(true);
   barePrompt = primed && !next.query;
+  // Deleting the `>` turns a new chat's prompt back into a search.
+  if (rail?.tab === 'new' && !raw.includes('>')) rail.select('find');
   // Editing the prompt alone must preserve selection and never send prompt text to search.
   if (query === next.query) return;
   query = next.query;
@@ -663,20 +747,139 @@ function updateInput() {
   findTimer = setTimeout(() => void runFind(), 200);
 }
 
+/** Runs after the rail changes tab. The popup has no rail and never gets here. */
+function showTab(tab, byHand) {
+  showOptions(false);
+  if (tab === 'voice') return;
+  const kept = fieldForTab(tab, findInput.value);
+  if (kept !== findInput.value) {
+    findInput.value = kept;
+    updateInput();
+  }
+  if (findType() !== shownType) {
+    shownType = findType();
+    clearTimeout(findTimer);
+    void runFind();
+  }
+  if (byHand) findInput.focus();
+}
+
+let refreshing = 0;
+let probesOwed = false; // A refresh that was overtaken between its two stages leaves this for the next.
+
+/** Reads Orbiter again without blanking the panel. Offline and unpaired go back through the opening. */
+async function refreshPanel(now = false) {
+  if (!bridgeSettled || (!now && Date.now() - refreshed < PANEL_REFRESH_MS)) return;
+  refreshed = Date.now();
+  if (!port || !token) return void beginOpen();
+  const [mine, open] = [++refreshing, opening];
+  const current = () => mine === refreshing && open === opening;
+  try {
+    const next = await readApps(port, token);
+    if (!current()) return;
+    // As at opening: the app list shows now, and the filter waits for the probes.
+    if (JSON.stringify(next) !== JSON.stringify(appState)) {
+      probesOwed = true;
+      applyShell({ appState: next, probesPending: true });
+    }
+    // Sent before the probes and the search, so both can see what was waiting.
+    await flush();
+    const saved = await providersWithSavedChats();
+    if (!current()) return;
+    if (probesOwed || saved.join() !== savedProviders.join()) applyShell({ appState: next, savedProviders: saved });
+    probesOwed = false;
+    await runFind(true);
+  } catch {
+    if (current()) void beginOpen();
+  }
+}
+
+let offered = ''; // Text from the popup that arrived while something else was typed here.
+
+function offerDraft(text) {
+  offered = text;
+  el('draft-offer').hidden = !text;
+  el('draft-text').textContent = text ? `From the popup: ${text}` : '';
+}
+
+function useDraft(text) {
+  offerDraft('');
+  // Where the popup would show it. updateInput moves a bare prompt on to New chat.
+  rail.select('find');
+  barePrompt = false;
+  findInput.value = text;
+  updateInput();
+}
+
+/** Only the panel docked in the popup's own window takes the text. The rail in a tab is not that panel. */
+const draftWindow = rail ? Promise.all([api.windows.getCurrent(), api.tabs.getCurrent()])
+  .then(([here, tab]) => tab ? null : here.id) : null;
+
+async function takeDraft() {
+  const windowId = await draftWindow;
+  if (windowId === null) return;
+  const key = draftKey(windowId);
+  const { [key]: draft } = await api.storage.session.get(key);
+  if (typeof draft !== 'string' || !draft) return;
+  await api.storage.session.remove(key);
+  showOptions(false);
+  const typed = splitFindPrompt(findInput.value);
+  if (findInput.value === draft) return;
+  // Two texts and one field. Neither is dropped without the person saying so.
+  if (typed.query.trim() || typed.prompt) offerDraft(draft);
+  else useDraft(draft);
+}
+
+if (rail) {
+  el('draft-use').addEventListener('click', () => useDraft(offered));
+  el('draft-keep').addEventListener('click', () => offerDraft(''));
+  void takeDraft();
+  watchBrowser(api, {
+    tab: () => {
+      void readTab();
+      void refreshPanel();
+    },
+    stored: (changes, area) => {
+      if (area === 'session' && Object.keys(changes).some(key => isDraftKey(key) && changes[key].newValue)) void takeDraft();
+      if (area !== 'local') return;
+      if (changes[SURFACE_KEY]) surfaceChoice.value = changes[SURFACE_KEY].newValue === 'popup' ? 'popup' : 'panel';
+      if (changes.queue) showQueue(changes.queue.newValue?.length ?? 0);
+      if (changes.import) {
+        renderImport(changes.import.newValue);
+        if (changes.import.oldValue?.running && !changes.import.newValue?.running) void refreshPanel(true);
+      }
+      // Paired from another page, or the token was refused and removed.
+      if (changes.token && (changes.token.newValue ?? null) !== token) void beginOpen();
+    },
+  });
+}
+
 findInput.addEventListener('input', updateInput);
 document.addEventListener('keydown', event => {
   if (event.isComposing) return;
   const { key, ctrlKey, metaKey, shiftKey, target } = event;
+  if (rail && key === 'Escape' && !el('options').hidden) {
+    event.preventDefault();
+    return showOptions(false);
+  }
+  // The dictation box has the focus on Voice, and the field these keys drive is not on screen.
+  if (rail?.tab === 'voice') return;
   if (key === 'Escape') {
     event.preventDefault();
-    if (!findInput.value) return window.close();
+    // A docked panel is closed by the thing that docked it.
+    if (!findInput.value) return rail ? undefined : window.close();
     findInput.value = findInput.value.includes('>') ? splitFindPrompt(findInput.value).query : '';
     findInput.focus();
     updateInput();
   } else if (key === 'Enter' && (ctrlKey || metaKey)) {
     event.preventDefault();
-    el('new-chat').click();
+    openDefaultChat();
   } else if (target === findInput && !shiftKey) {
+    if (rail?.tab === 'new') {
+      if (key !== 'Enter') return;
+      event.preventDefault();
+      return openDefaultChat();
+    }
     const rows = results.children;
     if (key === 'Enter') {
       event.preventDefault();

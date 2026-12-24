@@ -77,3 +77,65 @@ export const GROK_UID = 'user-abc-123';
 
 export const COPILOT_AGENTS = 'https://copilot.microsoft.com/c/api/agents';
 export const COPILOT_GPTS = 'https://copilot.microsoft.com/c/api/customgpts';
+
+// orbit.js keeps the browser object it first saw, so every import below shares this one.
+const browser = { runtime: {} };
+
+/** The real import of one provider, over a browser whose worker and tabs answer separately. */
+export async function importOne(provider, { worker, inTab, landing = {}, granted = () => true }) {
+  const store = { token: 'paired', port: 41479 };
+  const opened = [], removed = [], saved = [], tabs = new Map();
+  const answer = value => new Response(typeof value.body === 'string' ? value.body : JSON.stringify(value.body ?? {}), { status: value.status ?? 200 });
+  const apps = Object.fromEntries(['claude', 'chatgpt', 'grok', 'gemini', 'copilot'].map(id => [id, id === provider]));
+  const fetchFrom = site => async (url, init = {}) => {
+    const href = String(url);
+    if (href.includes('/health')) return answer({ body: { orbit: true } });
+    if (href.includes('/apps')) return answer({ body: { apps } });
+    if (href.startsWith('http://127.0.0.1')) {
+      saved.push(...(JSON.parse(init.body ?? '{}').items ?? []));
+      return answer({ body: { added: 1, skipped: 0, linked: 0, renamed: 0, removed: 0 } });
+    }
+    return answer(site(href));
+  };
+  const before = { chrome: globalThis.chrome, fetch: globalThis.fetch, setTimeout: globalThis.setTimeout };
+  // A tab here is loaded at once, so the 400 ms between looks at it is not waited out.
+  globalThis.setTimeout = (fn, ms, ...args) => before.setTimeout(fn, ms === 400 ? 0 : ms, ...args);
+  globalThis.chrome = Object.assign(browser, {
+    storage: { local: {
+      get: async keys => Object.fromEntries([keys ?? Object.keys(store)].flat().map(key => [key, store[key]])),
+      set: async data => { Object.assign(store, data); },
+      remove: async key => { delete store[key]; },
+    } },
+    permissions: { contains: async ({ origins }) => origins.every(granted) },
+    tabs: {
+      query: async () => [],
+      create: async ({ url }) => {
+        const id = opened.push(url);
+        tabs.set(id, landing[url] ?? url);
+        return { id };
+      },
+      get: async id => ({ id, status: 'complete', url: tabs.get(id) }),
+      remove: async id => { removed.push(id); },
+    },
+    scripting: {
+      executeScript: async ({ target, args, func }) => {
+        const host = new URL(tabs.get(target.tabId)).hostname;
+        if (host === 'login.microsoftonline.com') throw Error('Cannot access contents of the page. Extension manifest must request permission to access the respective host.');
+        const outer = globalThis.fetch;
+        globalThis.fetch = fetchFrom(href => (new URL(href).hostname === host ? inTab(href) : { status: 599 }));
+        try {
+          return [{ result: await func(...args) }];
+        } finally {
+          globalThis.fetch = outer;
+        }
+      },
+    },
+  });
+  globalThis.fetch = fetchFrom(worker);
+  try {
+    const { runImport } = await import('../../browser-extension/background/import.js');
+    return { state: await runImport([provider]), opened, removed, saved };
+  } finally {
+    Object.assign(globalThis, before);
+  }
+}
