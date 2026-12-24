@@ -41,6 +41,9 @@ struct Open {
     heard_from: usize,
     voiced: usize,
     last_voiced: usize,
+    /// Began at a forced cut, in the middle of speech already known to be speech. However little is
+    /// left of it is the end of a word, not a knock.
+    continues: bool,
 }
 
 #[derive(Default)]
@@ -100,6 +103,7 @@ impl Endpointer {
                     heard_from: onset,
                     voiced: ONSET_FRAMES,
                     last_voiced: self.at,
+                    continues: false,
                 });
             }
             return None;
@@ -137,6 +141,7 @@ impl Endpointer {
             voiced: levels.iter().filter(|level| loud(level)).count(),
             last_voiced: end + levels.iter().rposition(loud).map_or(0, |i| (i + 1) * FRAME),
             levels,
+            continues: true,
         };
         self.cut = end;
         self.open.replace(rest).and_then(|open| spoken(&open, end))
@@ -166,7 +171,8 @@ impl Endpointer {
 }
 
 fn spoken(open: &Open, end: usize) -> Option<Range<usize>> {
-    (open.voiced >= MIN_VOICED_FRAMES).then_some(open.start..end)
+    let least = if open.continues { 1 } else { MIN_VOICED_FRAMES };
+    (open.voiced >= least).then_some(open.start..end)
 }
 
 #[cfg(test)]
@@ -265,6 +271,34 @@ pub(super) mod tests {
         assert!(cuts.iter().all(|c| c.len() <= MAX_UTTERANCE), "{cuts:?}");
         assert!(cuts.windows(2).all(|w| w[0].end == w[1].start), "{cuts:?}");
         assert_eq!(cuts.last().unwrap().end, 33_040 * MS);
+    }
+
+    #[test]
+    fn the_end_of_a_word_after_a_forced_cut_is_kept_however_short() {
+        // The quietest place is 20 ms before the limit, so 80 ms of speech is left after it.
+        let speech = || [tone(14_980, -25.0), tone(20, -30.0), tone(60, -25.0)].concat();
+        let released = heard(&[speech()]);
+        assert_eq!(
+            released.iter().map(ms).collect::<Vec<_>>(),
+            vec![(0, 14_980), (14_980, 15_060)]
+        );
+        // The same at a pause. The knock after it is a new utterance and still too short.
+        let paused = heard(&[
+            speech(),
+            tone(1_000, -65.0),
+            tone(80, -25.0),
+            tone(1_000, -65.0),
+        ]);
+        assert_eq!(
+            paused.iter().map(ms).collect::<Vec<_>>(),
+            vec![(0, 14_980), (14_980, 15_360)]
+        );
+    }
+
+    #[test]
+    fn silence_after_a_forced_cut_is_not_an_utterance() {
+        let cuts = heard(&[tone(14_900, -25.0), tone(1_000, -65.0)]);
+        assert_eq!(cuts.iter().map(ms).collect::<Vec<_>>(), vec![(0, 14_900)]);
     }
 
     #[test]

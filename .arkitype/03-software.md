@@ -147,10 +147,10 @@ voice_settings_contract:
   local_models: "moonshine-tiny-en default English; parakeet-tdt-0.6b larger/multilingual. Downloaded only on consent. url and sha256 pinned in Lane C2."
 
 voice_recognition:   # src-tauri/src/voice (#334)
-  endpoint.rs: "loudness against a learned noise floor. Cuts at a 600 ms pause, 200 ms once 10 s long, always by 15 s. No model."
+  endpoint.rs: "loudness against a learned noise floor. Cuts at a 600 ms pause, 200 ms once 10 s long, always by 15 s. What follows a cut at 15 s is kept however short. No model."
   live.rs: "each sample goes in once. A finished utterance is recognised once and kept; only the open one is read again. A word shows when two readings agree."
   partial.rs: the preview worker and its voice:partial-transcript events
-  deadline.rs: "8 s plus the length of the recording"
+  deadline.rs: "8 s plus the length of the recording. Also the OpenAI upload limit, there never under 21 s. OpenRouter goes through post_json and still stops at 21 s."
   final_text: "15 s or shorter is recognised whole; longer is the kept utterances plus the last. A hosted engine always gets the whole recording."
 
 voice_intent_routing:

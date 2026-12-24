@@ -343,6 +343,17 @@ mod tests {
     }
 
     #[test]
+    fn speech_released_just_after_a_forced_cut_reaches_the_engine_to_the_last_sample() {
+        let (mut live, token) = (Live::default(), CancelToken::default());
+        let engine = Script::new([Ok("All of"), Ok("it.")]);
+        live.push(&speech(14_980));
+        live.push(&tone(20, -30.0));
+        live.push(&speech(60));
+        assert_eq!(live.finish(&engine, &token), Ok("All of it.".into()));
+        assert_eq!(engine.calls(), [14_980, 80]);
+    }
+
+    #[test]
     fn a_guess_shown_for_a_last_knock_is_not_in_the_final_text() {
         let (mut live, token) = (Live::default(), CancelToken::default());
         let engine = Script::new([Ok("All of it."), Ok("Oh.")]);

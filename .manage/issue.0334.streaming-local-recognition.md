@@ -28,7 +28,8 @@ GitHub issue #334 (`N15`). This file is our reading of it, and a record of how i
 - `voice/live.rs`: each sample goes in once. A finished utterance is recognised once and kept; only
   the open one is read again. A word shows once two readings agree on it.
 - `voice/partial.rs`: only the worker and its events. It loads the model as listening starts.
-- `voice/deadline.rs`: 8 s plus the length of the recording.
+- `voice/deadline.rs`: 8 s plus the length of the recording. OpenAI's upload gets the same limit,
+  and never less than the 21 s every other model request has.
 - The event the window receives is unchanged.
 
 ## Done when
@@ -49,6 +50,10 @@ GitHub issue #334 (`N15`). This file is our reading of it, and a record of how i
   cut, and a recording in which it hears nothing is still recognised.
 - **Cutting short recordings at pauses for the final text.** "Open my plan … in ChatGPT" would gain a
   full stop in the middle, and the grammar would read two sentences. 15 s or less goes in whole.
+- **Holding what follows a forced cut to the minimum for a new utterance.** It is the end of a word
+  already being spoken. Released 60 ms after a cut, a recording lost that end without an error.
+- **A longer limit for every model request.** Only the caller knows how much it uploads, so the limit
+  is an argument of `post_multipart`. `post_json` and `get_json` keep 21 s.
 - **Showing the first reading.** It is often a guess. Two must agree.
 - **Ending a recording at a pause.** Release, tap or the locked capture's own silence rule still
   decide that. Endpointing only divides the work.
