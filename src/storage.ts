@@ -6,7 +6,7 @@ import { pillPlace } from './placement.mjs';
 import { keptDefaultBrowser, keptProviderBrowsers } from './default-browser.mjs';
 import { keptConsent } from './voice-ui.mjs';
 import { keptReleaseChannel } from './updates.mjs';
-import { PORTS, canonical, isToken, previewCaption, sourceCaption, stickBackend, tokenInHash, watchChanges } from './workspace.mjs';
+import { PORTS, canonical, isToken, newNonce, previewCaption, sessionKey, sourceCaption, stickBackend, tokenInHash, watchChanges } from './workspace.mjs';
 import { defaultVoiceSettings as defaultVoice, isKeyVendor, sanitizeSttSettings, type ModelSettings, type Selection, type VoiceSettings } from './settings/voice-contract.ts';
 export type Data = { items: Item[]; settings: Settings };
 const fresh = appSettings(undefined);
@@ -95,6 +95,7 @@ let baseline: Data | null = null;
 let seen: Data | null = null;
 const ownWrites = new Set<string>();
 
+/** `token` is what this page presents: the window's own, or the preview's key for this launch. */
 type Access = { port: number; token: string };
 /** Orbiter answered and would not let this page in. The preview says so instead of "not running". */
 let locked = false;
@@ -113,6 +114,16 @@ function previewToken(): string | null {
   return isToken(kept) ? kept : null;
 }
 
+/** Any program can answer `/health`. This one has to show it holds the pairing token before it is
+ *  sent anything, and even then it is sent a key made from that token, never the token. */
+async function prove(port: number, token: string): Promise<string | null> {
+  const nonce = newNonce();
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/proof?nonce=${nonce}`, { cache: 'no-store', signal: AbortSignal.timeout(2000) });
+    return response.ok ? await sessionKey(token, port, nonce, await response.json()) : null;
+  } catch { return null; /* No proof, so nothing is sent. */ }
+}
+
 async function discover(): Promise<Access | null> {
   if (isTauri()) {
     try {
@@ -128,15 +139,25 @@ async function discover(): Promise<Access | null> {
       if (!response.ok) continue;
       const body = await response.json();
       if (!body || body.workspace !== true || Object.keys(body).length !== 1) continue;
-      locked = !token;
-      return token ? { port, token } : null;
+      locked = true;
+      const key = token && await prove(port, token);
+      if (!key) continue; // Orbiter may be on a later port, behind a program that took this one.
+      locked = false;
+      return { port, token: key };
     } catch { /* Nothing is listening on this port. */ }
   }
   return null;
 }
 
-async function bind(): Promise<Backend> {
-  if (backend) return backend;
+let binding: Promise<Backend> | null = null;
+/** Two loads at once share one choice. Apart, a slow answer to one of them could move both. */
+function bind(): Promise<Backend> {
+  if (backend) return Promise.resolve(backend);
+  binding ??= choose().finally(() => { binding = null; });
+  return binding;
+}
+
+async function choose(): Promise<Backend> {
   const access = await discover();
   if (access) {
     try {
@@ -146,8 +167,6 @@ async function bind(): Promise<Backend> {
     } catch (error) {
       if (!isTauri()) {
         if (!(error instanceof Refused)) throw error;
-        // Forget pairing replaced it. Keeping it would only be refused again on the next load.
-        sessionStorage.removeItem(PREVIEW_TOKEN);
         locked = true;
       }
     }
@@ -156,10 +175,20 @@ async function bind(): Promise<Backend> {
   return backend;
 }
 
-const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
+async function ask(access: Access, init: RequestInit = {}): Promise<Response> {
+  const send = () => fetch(`http://127.0.0.1:${access.port}/workspace`, { ...init, cache: 'no-store', headers: { ...init.headers, Authorization: `Bearer ${access.token}` } });
+  const response = await send();
+  if (response.status !== 401 || isTauri()) return response;
+  // Orbiter was restarted, which ended the preview's key. It has to prove itself again.
+  const token = previewToken();
+  const key = token && await prove(access.port, token);
+  if (!key || key === access.token) return response;
+  access.token = key;
+  return send();
+}
 
-async function readHttp({ port, token }: Access): Promise<Data> {
-  const response = await fetch(`http://127.0.0.1:${port}/workspace`, { cache: 'no-store', headers: bearer(token) });
+async function readHttp(access: Access): Promise<Data> {
+  const response = await ask(access);
   if (response.status === 401) throw new Refused('Orbiter did not accept this page\'s token.');
   if (!response.ok) throw Error('Orbiter could not read the workspace.');
   const raw = await response.text();
@@ -233,10 +262,9 @@ async function saveHttp(access: Access, data: Data, removed: string[]) {
   const write = crypto.randomUUID();
   ownWrites.add(write);
   try {
-    const response = await fetch(`http://127.0.0.1:${access.port}/workspace`, {
+    const response = await ask(access, {
       method: 'PUT',
-      cache: 'no-store',
-      headers: { ...bearer(access.token), 'Content-Type': 'application/json', 'X-Orbiter-Write': write },
+      headers: { 'Content-Type': 'application/json', 'X-Orbiter-Write': write },
       body: JSON.stringify({ baseline: base, local: data, removed }),
     });
     if (!response.ok) throw Error('Orbiter could not save the workspace.');

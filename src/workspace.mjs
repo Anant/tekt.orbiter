@@ -34,6 +34,33 @@ export function tokenInHash(hash) {
   return isToken(token) ? token : null;
 }
 
+const hex = bytes => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
+async function keyed(token, message) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', encoder.encode(token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(message))));
+}
+
+export const newNonce = () => hex(crypto.getRandomValues(new Uint8Array(32)));
+
+/**
+ * What to present to the program on `port` in place of the pairing token, or null when its answer
+ * to `/proof` does not show it holds that token. The port is the one this page asked: a program on
+ * another port can get an answer from Orbiter, and it names Orbiter's port. `Launch` in
+ * `workspace_api.rs` makes the same two values.
+ * @param {string} token
+ * @param {number} port
+ * @param {string} nonce
+ * @param {any} answer
+ * @returns {Promise<string | null>}
+ */
+export async function sessionKey(token, port, nonce, answer) {
+  if (!isToken(answer?.launch) || !isToken(answer.proof)) return null;
+  if (answer.proof !== await keyed(token, `orbiter-workspace-proof\n${port}\n${answer.launch}\n${nonce}`)) return null;
+  return keyed(token, `orbiter-workspace-session\n${port}\n${answer.launch}`);
+}
+
 /**
  * The first choice sticks. A later probe must not move a save onto another store.
  * @param {{ kind: 'http', port: number, token: string } | { kind: 'ipc' } | { kind: 'browser' } | null} current

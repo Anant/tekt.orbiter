@@ -5,9 +5,11 @@
 //! one answers the app itself. A page that is not the app is refused before any read or write,
 //! and it is not given `Access-Control-Allow-Origin`.
 //!
-//! Being on this computer is not enough either: everything but `/health` needs a bearer token.
-//! The window has one of its own, made at each launch and handed over by a Tauri command. Any
-//! other client presents the pairing token. No response carries either.
+//! Being on this computer is not enough either: everything but `/health` and `/proof` needs a
+//! bearer token. The window has one of its own, made at each launch and handed over by a Tauri
+//! command. The browser preview has the pairing token but cannot know who is listening, so it asks
+//! for a proof and then presents a key derived from that token. Any other client presents the
+//! pairing token itself. No response carries any of them.
 
 use crate::message_text::{self, Fail};
 use crate::store;
@@ -27,10 +29,60 @@ const BIND_HOST: &str = "127.0.0.1";
 const BODY_LIMIT: usize = 16 * 1024 * 1024;
 
 pub struct Api {
+    launch: Launch,
+}
+
+/// What this run of the service is, to the clients that can tell it from another program.
+struct Launch {
+    /// The port that was really bound. A proof names it, so a program on another port cannot pass
+    /// a question on to Orbiter and use the answer as its own.
     port: u16,
     /// Opens `/workspace` for this run's window. It is not the pairing token, so the window is
     /// never given that one and Forget pairing does not cut the window off.
     window_token: String,
+    /// Public. It ends a derived key with the launch it was made for.
+    id: String,
+}
+
+impl Launch {
+    fn new(port: u16) -> Result<Self, String> {
+        Ok(Self {
+            port,
+            window_token: new_token()?,
+            id: new_token()?,
+        })
+    }
+
+    /// Only a holder of the pairing token can answer a nonce it has not seen before.
+    fn proof(&self, pairing: &str, nonce: &str) -> String {
+        keyed(
+            pairing,
+            &format!(
+                "orbiter-workspace-proof\n{}\n{}\n{nonce}",
+                self.port, self.id
+            ),
+        )
+    }
+
+    /// What the preview presents in place of the pairing token. Whoever takes this port after
+    /// Orbiter quits can be sent this, and it opens nothing at the next launch.
+    fn session(&self, pairing: &str) -> String {
+        keyed(
+            pairing,
+            &format!("orbiter-workspace-session\n{}\n{}", self.port, self.id),
+        )
+    }
+}
+
+/// The first line of each message says what it is for, so a proof is never a session key.
+fn keyed(pairing: &str, message: &str) -> String {
+    use ring::hmac;
+    let key = hmac::Key::new(hmac::HMAC_SHA256, pairing.as_bytes());
+    hmac::sign(&key, message.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// What the window needs to use this API. Only a Tauri command returns it, never a response.
@@ -43,8 +95,8 @@ pub struct Access {
 impl Api {
     pub fn access(&self) -> Access {
         Access {
-            port: self.port,
-            token: self.window_token.clone(),
+            port: self.launch.port,
+            token: self.launch.window_token.clone(),
         }
     }
 }
@@ -57,18 +109,16 @@ enum Admission {
 }
 
 pub fn start(app: &AppHandle) -> Result<Arc<Api>, String> {
-    let window_token = new_token()?;
     let (server, port) = bind_ports()?;
     let api = Arc::new(Api {
-        port,
-        window_token: window_token.clone(),
+        launch: Launch::new(port)?,
     });
-    let handle = app.clone();
+    let (handle, served) = (app.clone(), api.clone());
     std::thread::Builder::new()
         .name("orbit-workspace".into())
         .spawn(move || loop {
             match server.recv() {
-                Ok(request) => respond_app(&handle, &window_token, request),
+                Ok(request) => respond_app(&handle, &served.launch, request),
                 Err(error) => {
                     eprintln!("Workspace service stopped: {error}");
                     break;
@@ -87,7 +137,7 @@ fn new_token() -> Result<String, String> {
                 row.get::<_, String>(0)
             })
         })
-        .map_err(|error| format!("Could not make the window's token: {error}"))
+        .map_err(|error| format!("Could not make a token: {error}"))
 }
 
 fn bind_ports() -> Result<(Server, u16), String> {
@@ -101,11 +151,11 @@ fn bind_ports() -> Result<(Server, u16), String> {
         .ok_or_else(|| "Every workspace port is already in use.".into())
 }
 
-fn respond_app(app: &AppHandle, window_token: &str, request: Request) {
+fn respond_app(app: &AppHandle, launch: &Launch, request: Request) {
     let state: State<Database> = app.state();
     respond(
         &state.0,
-        window_token,
+        launch,
         &|document, write| {
             let _ = app.emit("workspace-changed", &Changed { write, document });
             crate::voice_host::sync_consent_from_store(app);
@@ -114,12 +164,8 @@ fn respond_app(app: &AppHandle, window_token: &str, request: Request) {
     );
 }
 
-fn respond<N>(
-    db: &Mutex<rusqlite::Connection>,
-    window_token: &str,
-    notify: &N,
-    mut request: Request,
-) where
+fn respond<N>(db: &Mutex<rusqlite::Connection>, launch: &Launch, notify: &N, mut request: Request)
+where
     N: Fn(Value, Option<String>),
 {
     let method = request.method().clone();
@@ -140,10 +186,16 @@ fn respond<N>(
         let _ = request.respond(preflight(&admission, path));
         return;
     }
+    let caller = Caller {
+        launch,
+        authorization: header_value(request.headers(), "Authorization"),
+        message_text: is_message_text(path),
+    };
     // Ahead of the route, so a path added later is refused until it is named here. `/health` says
-    // only that this is Orbiter's port, which is how a client finds where to present its token.
-    if path != "/health" {
-        if let Err(refusal) = authorize(db, window_token, path, request.headers()) {
+    // only that something is on this port, and `/proof` that it is Orbiter. A client asks both
+    // before it presents anything.
+    if !matches!(path, "/health" | "/proof") {
+        if let Err(refusal) = open(db, &caller).map(drop) {
             discard(&mut request);
             let _ = request.respond(answer::<()>(Err(refusal), &admission));
             return;
@@ -156,42 +208,40 @@ fn respond<N>(
             "application/json; charset=utf-8",
             &admission,
         ),
-        (Method::Get, "/workspace") => match with_db(db, store::load_json) {
-            Ok(document) => reply(
-                200,
-                if document.is_empty() {
-                    "{\"items\":[],\"settings\":{}}".into()
-                } else {
-                    document
-                },
-                "application/json; charset=utf-8",
-                &admission,
-            ),
-            Err(reason) => reply(
-                500,
-                serde_json::json!({ "error": reason }).to_string(),
-                "application/json; charset=utf-8",
-                &admission,
-            ),
-        },
-        (Method::Put, "/workspace") => match put_workspace(db, &mut request, notify, write) {
-            Ok(()) => reply(204, String::new(), "text/plain", &admission),
-            Err(reason) => reply(
-                400,
-                serde_json::json!({ "error": reason }).to_string(),
-                "application/json; charset=utf-8",
-                &admission,
-            ),
-        },
+        (Method::Get, "/proof") => answer(prove(db, launch, &raw), &admission),
+        (Method::Get, "/workspace") => {
+            match open(db, &caller).and_then(|db| Ok(store::load_json(&db)?)) {
+                Ok(document) => reply(
+                    200,
+                    if document.is_empty() {
+                        "{\"items\":[],\"settings\":{}}".into()
+                    } else {
+                        document
+                    },
+                    "application/json; charset=utf-8",
+                    &admission,
+                ),
+                Err(fail) => answer::<()>(Err(fail), &admission),
+            }
+        }
+        (Method::Put, "/workspace") => {
+            match put_workspace(db, &caller, &mut request, notify, write) {
+                Ok(()) => reply(204, String::new(), "text/plain", &admission),
+                Err(fail) => answer::<()>(Err(fail), &admission),
+            }
+        }
         (Method::Get, "/message-text") => answer(
-            with_db(db, message_text::status).map_err(Fail::from),
+            open(db, &caller).and_then(|db| Ok(message_text::status(&db)?)),
             &admission,
         ),
-        (Method::Put, "/message-text") => {
-            answer(put_message_text_choice(db, &mut request), &admission)
+        (Method::Put, "/message-text") => answer(
+            put_message_text_choice(db, &caller, &mut request),
+            &admission,
+        ),
+        (Method::Put, "/message-text/chat") => {
+            answer(put_chat_text(db, &caller, &mut request), &admission)
         }
-        (Method::Put, "/message-text/chat") => answer(put_chat_text(db, &mut request), &admission),
-        (Method::Get, "/recall") => answer(get_recall(db, &raw), &admission),
+        (Method::Get, "/recall") => answer(get_recall(db, &caller, &raw), &admission),
         _ => reply(
             404,
             serde_json::json!({ "error": "Not found." }).to_string(),
@@ -206,33 +256,69 @@ fn is_message_text(path: &str) -> bool {
     path == "/recall" || path.starts_with("/message-text")
 }
 
-/// The window's token opens the workspace and nothing else. Message text, and the choice to keep
-/// it, need the pairing token: a list of titles is not a transcript, and the window has its own
-/// commands for the text.
-fn authorize(
-    db: &Mutex<rusqlite::Connection>,
-    window_token: &str,
-    path: &str,
-    headers: &[Header],
-) -> Result<(), Fail> {
-    let authorization = header_value(headers, "Authorization");
-    if !is_message_text(path)
-        && crate::service::bearer_matches(window_token, authorization.as_deref())
-    {
-        return Ok(());
-    }
-    if crate::service::stored_token_matches(&*lock(db)?, authorization.as_deref())? {
-        return Ok(());
-    }
-    Err(Fail {
-        status: 401,
-        message: if is_message_text(path) {
-            "Message text needs Orbiter's pairing token."
-        } else {
-            "The workspace needs Orbiter's token."
+struct Caller<'a> {
+    launch: &'a Launch,
+    authorization: Option<String>,
+    message_text: bool,
+}
+
+impl Caller<'_> {
+    /// The window's token and a derived key open the workspace and nothing else. Message text, and
+    /// the choice to keep it, need the pairing token: a list of titles is not a transcript, and the
+    /// window has its own commands for the text.
+    fn check(&self, db: &rusqlite::Connection) -> Result<(), Fail> {
+        let presented = self.authorization.as_deref();
+        let matches = |expected: &str| crate::service::bearer_matches(expected, presented);
+        if !self.message_text && matches(&self.launch.window_token) {
+            return Ok(());
         }
-        .into(),
-    })
+        if presented.is_some() {
+            let pairing = crate::service::stored_token(db)?;
+            if matches(&pairing) || (!self.message_text && matches(&self.launch.session(&pairing)))
+            {
+                return Ok(());
+            }
+        }
+        Err(Fail {
+            status: 401,
+            message: if self.message_text {
+                "Message text needs Orbiter's pairing token."
+            } else {
+                "The workspace needs Orbiter's token."
+            }
+            .into(),
+        })
+    }
+}
+
+/// The only way to the storage for a caller. Forget pairing replaces the token under this lock, so
+/// a request it overtook, while its body was still arriving, is refused here and commits nothing.
+fn open<'a>(
+    db: &'a Mutex<rusqlite::Connection>,
+    caller: &Caller,
+) -> Result<std::sync::MutexGuard<'a, rusqlite::Connection>, Fail> {
+    let db = lock(db)?;
+    caller.check(&db)?;
+    Ok(db)
+}
+
+/// `GET /proof?nonce=`. Answers anyone: the answer is no use without the pairing token to check it.
+fn prove(db: &Mutex<rusqlite::Connection>, launch: &Launch, raw: &str) -> Result<Value, Fail> {
+    let nonce = raw
+        .split_once("?nonce=")
+        .map(|(_, nonce)| nonce)
+        .filter(|nonce| {
+            nonce.len() == 64
+                && nonce
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        .ok_or_else(|| bad("Send a nonce of 32 random bytes in lowercase hex."))?;
+    let pairing = crate::service::stored_token(&*lock(db)?)?;
+    if pairing.is_empty() {
+        return Err("Orbiter has no pairing token to prove.".to_string().into());
+    }
+    Ok(serde_json::json!({ "launch": launch.id, "proof": launch.proof(&pairing, nonce) }))
 }
 
 fn answer<T: Serialize>(
@@ -278,29 +364,38 @@ fn read_body(request: &mut Request) -> Result<Value, Fail> {
 /// `{ provider, on }`. One provider per request: there is no switch for all of them.
 fn put_message_text_choice(
     db: &Mutex<rusqlite::Connection>,
+    caller: &Caller,
     request: &mut Request,
 ) -> Result<Vec<message_text::ProviderText>, Fail> {
     let body = read_body(request)?;
     let (Some(provider), Some(on)) = (body["provider"].as_str(), body["on"].as_bool()) else {
         return Err(bad("Send one provider, and on as true or false."));
     };
-    let db = lock(db)?;
+    let db = open(db, caller)?;
     message_text::set_provider(&db, provider, on)
 }
 
 /// `{ itemId, messages: [{ role, text }] }`. Replaces that chat's text; an empty list deletes it.
-fn put_chat_text(db: &Mutex<rusqlite::Connection>, request: &mut Request) -> Result<Value, Fail> {
+fn put_chat_text(
+    db: &Mutex<rusqlite::Connection>,
+    caller: &Caller,
+    request: &mut Request,
+) -> Result<Value, Fail> {
     let body = read_body(request)?;
     let item_id = body["itemId"]
         .as_str()
         .ok_or_else(|| bad("Send the itemId of a saved chat."))?;
     let messages = message_text::parse_messages(&body["messages"])?;
-    let db = lock(db)?;
+    let db = open(db, caller)?;
     let saved = message_text::replace_chat(&db, item_id, &messages)?;
     Ok(serde_json::json!({ "saved": saved }))
 }
 
-fn get_recall(db: &Mutex<rusqlite::Connection>, raw: &str) -> Result<message_text::Recall, Fail> {
+fn get_recall(
+    db: &Mutex<rusqlite::Connection>,
+    caller: &Caller,
+    raw: &str,
+) -> Result<message_text::Recall, Fail> {
     let query = raw.split_once('?').map(|(_, query)| query).unwrap_or("");
     let param = |name: &str| {
         url::form_urlencoded::parse(query.as_bytes())
@@ -317,7 +412,7 @@ fn get_recall(db: &Mutex<rusqlite::Connection>, raw: &str) -> Result<message_tex
             .filter(|limit| (1..=40).contains(limit))
             .ok_or_else(|| bad("limit must be a number from 1 to 40."))?,
     };
-    let db = lock(db)?;
+    let db = open(db, caller)?;
     message_text::recall(
         &db,
         &param("q").unwrap_or_default(),
@@ -553,10 +648,11 @@ fn merge_settings(base: Option<&Value>, local: Option<&Value>, fresh: Option<&Va
 /// wait on this request, and this request must not wait on the window.
 fn put_workspace<N>(
     db: &Mutex<rusqlite::Connection>,
+    caller: &Caller,
     request: &mut Request,
     notify: &N,
     write: Option<String>,
-) -> Result<(), String>
+) -> Result<(), Fail>
 where
     N: Fn(Value, Option<String>),
 {
@@ -568,16 +664,16 @@ where
         .is_err()
         || body.len() > BODY_LIMIT;
     if failed {
-        return Err("Could not read that workspace.".into());
+        return Err(bad("Could not read that workspace."));
     }
     let mut value: Value =
-        serde_json::from_str(&body).map_err(|_| "Could not read that workspace.".to_string())?;
+        serde_json::from_str(&body).map_err(|_| bad("Could not read that workspace."))?;
     let merged = value
         .get("local")
         .filter(|local| local["items"].is_array())
         .cloned();
     if merged.is_none() && !value["items"].is_array() {
-        return Err("Invalid workspace data".into());
+        return Err(bad("Invalid workspace data"));
     }
     let baseline = value
         .get("baseline")
@@ -598,9 +694,7 @@ where
         object.remove("local");
     }
     let changed = {
-        let db = db
-            .lock()
-            .map_err(|_| "Orbiter could not reach its own storage.".to_string())?;
+        let db = open(db, caller)?;
         let before = store::load_value(&db)?;
         // The client's picture of the row can already be stale. Merge against the row this
         // lock is holding, then write, before any other save can land in between.
@@ -616,13 +710,6 @@ where
         notify(document, write);
     }
     Ok(())
-}
-
-fn with_db<T>(
-    db: &Mutex<rusqlite::Connection>,
-    read: fn(&rusqlite::Connection) -> Result<T, String>,
-) -> Result<T, String> {
-    read(&*lock(db)?)
 }
 
 #[derive(Serialize)]
@@ -766,7 +853,7 @@ fn denied() -> Response<std::io::Cursor<Vec<u8>>> {
     .with_header(header("Cache-Control", "no-store"))
 }
 
-/// The window and the preview are pages, and present a token for the workspace, so that header is
+/// The window and the preview are pages, and present a key for the workspace, so that header is
 /// allowed there. It is not on the message-text routes, even for a page holding the pairing token.
 fn preflight(admission: &Admission, path: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     match admission {
@@ -951,7 +1038,7 @@ mod tests {
                 let guard = Arc::clone(&notified);
                 respond(
                     &notified,
-                    &"ee".repeat(32),
+                    &launch(port),
                     &move |document, write| {
                         let free = guard.try_lock().is_ok();
                         let _ = tx.send((free, write, document));
@@ -1176,7 +1263,7 @@ mod tests {
             while let Ok(request) = server.recv() {
                 respond(
                     &served,
-                    &"ee".repeat(32),
+                    &launch(port),
                     &|_, _| panic!("message text must not be broadcast"),
                     request,
                 );
@@ -1268,12 +1355,14 @@ mod tests {
         let wrong = "cd".repeat(32);
         // The window's own token opens the workspace, not this.
         let window = "ee".repeat(32);
+        let session = launch(port).session(&token);
         for bearer in [
             None,
             Some(""),
             Some("ab"),
             Some(wrong.as_str()),
             Some(window.as_str()),
+            Some(session.as_str()),
         ] {
             for origin in [None, PAGE] {
                 for (method, path, body) in [
@@ -1329,12 +1418,12 @@ mod tests {
         let server = Server::http(format!("{BIND_HOST}:0")).expect("bind");
         let port = server.server_addr().to_ip().expect("loopback").port();
         let (tx, rx) = mpsc::channel();
-        let (served, secret) = (db.clone(), window.clone());
+        let served = db.clone();
         std::thread::spawn(move || {
             while let Ok(request) = server.recv() {
                 respond(
                     &served,
-                    &secret,
+                    &launch(port),
                     &|document, _| drop(tx.send(document)),
                     request,
                 );
@@ -1442,9 +1531,228 @@ mod tests {
         }
     }
 
+    fn launch(port: u16) -> Launch {
+        Launch {
+            port,
+            window_token: "ee".repeat(32),
+            id: "12".repeat(32),
+        }
+    }
+
+    fn paired_db(pairing: &str) -> Arc<Mutex<rusqlite::Connection>> {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE service (id INTEGER PRIMARY KEY, token TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO service (id, token) VALUES (1, ?1)", [pairing])
+            .unwrap();
+        store::save_window(
+            &conn,
+            &serde_json::json!({ "items": [{
+                "id": "c1", "type": "chat", "title": "Budget", "provider": "claude",
+                "url": "https://claude.ai/chat/c1", "updated": 4, "note": "mine"
+            }] }),
+            &[],
+        )
+        .unwrap();
+        Arc::new(Mutex::new(conn))
+    }
+
+    /// Serves until the test ends, and passes on every notice.
+    fn serve(db: &Arc<Mutex<rusqlite::Connection>>) -> (u16, mpsc::Receiver<Value>) {
+        let server = Server::http(format!("{BIND_HOST}:0")).expect("bind");
+        let port = server.server_addr().to_ip().expect("loopback").port();
+        let (tx, rx) = mpsc::channel();
+        let served = db.clone();
+        std::thread::spawn(move || {
+            while let Ok(request) = server.recv() {
+                respond(
+                    &served,
+                    &launch(port),
+                    &|document, _| drop(tx.send(document)),
+                    request,
+                );
+            }
+        });
+        (port, rx)
+    }
+
+    fn forget_pairing(db: &Mutex<rusqlite::Connection>) {
+        db.lock()
+            .unwrap()
+            .execute(
+                "UPDATE service SET token = ?1 WHERE id = 1",
+                ["34".repeat(32)],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn the_proof_and_the_key_are_the_ones_the_preview_computes() {
+        let shared: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/workspace-proof.json"))
+                .unwrap();
+        let text = |key: &str| shared[key].as_str().unwrap();
+        let launch = Launch {
+            port: shared["port"].as_u64().unwrap() as u16,
+            window_token: String::new(),
+            id: text("launch").into(),
+        };
+        assert_eq!(launch.proof(text("token"), text("nonce")), text("proof"));
+        assert_eq!(launch.session(text("token")), text("session"));
+    }
+
+    #[test]
+    fn a_proof_needs_no_token_and_the_key_it_leads_to_opens_only_this_launch() {
+        const PAGE: Option<&str> = Some("http://127.0.0.1:1420");
+        let pairing = "ab".repeat(32);
+        let db = paired_db(&pairing);
+        let (port, _rx) = serve(&db);
+        let get = |path: &str, bearer: Option<&str>| {
+            let (status, headers, body) =
+                exchange(port, "GET", path, PAGE, None, None, bearer, None);
+            (status, format!("{headers}{body}"), body)
+        };
+
+        let nonce = "cd".repeat(32);
+        let (status, whole, body) = get(&format!("/proof?nonce={nonce}"), None);
+        assert_eq!(status, 200, "{body}");
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        // The port is the one that was bound, whatever `Host` says, so an answer fetched through
+        // a program on another port does not pass for that program's own.
+        assert_eq!(answer["proof"], launch(port).proof(&pairing, &nonce));
+        assert_ne!(answer["proof"], launch(port ^ 1).proof(&pairing, &nonce));
+        let session = launch(port).session(&pairing);
+        for secret in [&pairing, &session, &"ee".repeat(32)] {
+            assert!(!whole.contains(secret.as_str()), "{whole}");
+        }
+        for wrong in [
+            "/proof".to_string(),
+            "/proof?nonce=".into(),
+            "/proof?nonce=cd".into(),
+            format!("/proof?nonce={}", "CD".repeat(32)),
+            format!("/proof?nonce={nonce}0a"),
+            format!("/proof?nonce={}%0A", "cd".repeat(31)),
+        ] {
+            assert_eq!(get(&wrong, None).0, 400, "{wrong}");
+        }
+        assert_eq!(get("/health", None).2, r#"{"workspace":true}"#);
+
+        let mut relaunched = launch(port);
+        relaunched.id = "56".repeat(32);
+        assert_eq!(get("/workspace", Some(&session)).0, 200);
+        for dead in [
+            relaunched.session(&pairing),
+            launch(port ^ 1).session(&pairing),
+            launch(port).session(&"34".repeat(32)),
+            launch(port).proof(&pairing, &nonce),
+        ] {
+            assert_eq!(get("/workspace", Some(&dead)).0, 401);
+        }
+        forget_pairing(&db);
+        assert_eq!(get("/workspace", Some(&session)).0, 401);
+    }
+
+    /// Sends the head of a write and waits for `100 Continue`, which tiny_http sends when the
+    /// handler starts on the body. The token has been accepted by then and nothing is stored.
+    fn begin(port: u16, path: &str, bearer: &str, body: &str) -> std::net::TcpStream {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            stream,
+            "PUT {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nExpect: 100-continue\r\n\
+             Content-Type: application/json\r\nAuthorization: Bearer {bearer}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            std::io::Read::read_exact(&mut stream, &mut byte).expect("100 Continue");
+            head.push(byte[0]);
+        }
+        assert!(
+            head.starts_with(b"HTTP/1.1 100"),
+            "{}",
+            String::from_utf8_lossy(&head)
+        );
+        stream
+    }
+
+    #[test]
+    fn a_write_that_forget_pairing_overtakes_is_refused() {
+        let pairing = "ab".repeat(32);
+        let workspace = serde_json::json!({ "items": [{
+            "id": "c1", "type": "chat", "title": "Budget", "provider": "claude",
+            "url": "https://claude.ai/chat/c1", "updated": 4, "note": "late"
+        }] })
+        .to_string();
+        let text = r#"{"itemId":"c1","messages":[{"role":"user","text":"late"}]}"#;
+        let off = r#"{"provider":"claude","on":false}"#;
+        let window = "ee".repeat(32);
+        for (path, body, derived, kept) in [
+            ("/workspace", workspace.as_str(), false, 204),
+            ("/workspace", workspace.as_str(), true, 204),
+            ("/message-text/chat", text, false, 200),
+            ("/message-text", off, false, 200),
+        ] {
+            for overtaken in [false, true] {
+                let db = paired_db(&pairing);
+                let state = || {
+                    let db = db.lock().unwrap();
+                    let row = message_text::status(&db)
+                        .unwrap()
+                        .into_iter()
+                        .find(|row| row.provider == "claude");
+                    (
+                        store::load_value(&db).unwrap()["items"].clone(),
+                        serde_json::json!(row),
+                    )
+                };
+                message_text::set_provider(&db.lock().unwrap(), "claude", true).unwrap();
+                let (port, rx) = serve(&db);
+                let before = state();
+                let bearer = if derived {
+                    launch(port).session(&pairing)
+                } else {
+                    pairing.clone()
+                };
+                let mut stream = begin(port, path, &bearer, body);
+                if overtaken {
+                    forget_pairing(&db);
+                }
+                stream.write_all(body.as_bytes()).unwrap();
+                let (status, _, answer) = read_http(stream);
+                if overtaken {
+                    assert_eq!(status, 401, "{path}: {answer}");
+                    assert_eq!(state(), before, "{path} committed after Forget pairing");
+                    assert!(rx.try_recv().is_err(), "{path} was announced");
+                } else {
+                    assert_eq!(status, kept, "{path}: {answer}");
+                    assert_ne!(state(), before, "{path} did not write at all");
+                }
+            }
+        }
+
+        // The window is not a paired client. Its save goes through.
+        let db = paired_db(&pairing);
+        let (port, _rx) = serve(&db);
+        let mut stream = begin(port, "/workspace", &window, &workspace);
+        forget_pairing(&db);
+        stream.write_all(workspace.as_bytes()).unwrap();
+        assert_eq!(read_http(stream).0, 204);
+    }
+
     #[test]
     fn each_launch_makes_its_own_window_token() {
-        let (one, two) = (new_token().unwrap(), new_token().unwrap());
+        let (one, two) = (Launch::new(1).unwrap(), Launch::new(1).unwrap());
+        assert_ne!(one.id, two.id);
+        assert_ne!(one.id, one.window_token, "the public id is not the token");
+        let (one, two) = (one.window_token, two.window_token);
         for token in [&one, &two] {
             assert_eq!(token.len(), 64);
             assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));

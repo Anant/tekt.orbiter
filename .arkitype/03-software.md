@@ -295,14 +295,17 @@ open_decisions:
       One loopback HTTP API on ports 41489–41493 calls the row-store read and write. The desktop
       uses it, and falls back to the direct connection when it is not there. The browser preview
       reads the same workspace when Orbiter is running and it was given the pairing token. Every
-      path but GET /health answers 401 without a bearer token. The window's is made at each launch
-      and comes from the workspace_access command. Other clients present the pairing token (#323).
+      path but GET /health and GET /proof answers 401 without a bearer token. The window's is made at
+      each launch and comes from the workspace_access command. The preview asks GET /proof?nonce= to
+      show it is Orbiter, then presents a key derived from the pairing token for that port and
+      launch. Other clients present the pairing token. The token is checked again under the lock that
+      each write commits under (#323).
     rules_out: >
       Widening the companion service, which stays write-only for a paired extension. Sending
       Access-Control-Allow-Origin to a public page, including Origin null. Choosing the store
       again on each save. Treating a pin, a note, or a folder as unchanged because the title,
       the project, and updated did not move. Giving the window the pairing token. Handing a token
-      to a page over HTTP. Trusting an Origin in place of a token.
+      to a page over HTTP. Sending the pairing token to a port because it answered /health. Trusting an Origin in place of a token.
     affects: [01, 03, 04]
     see: .manage/issue.0007.workspace-api.md, .manage/issue.0323.workspace-api-token.md
   - id: message-text
