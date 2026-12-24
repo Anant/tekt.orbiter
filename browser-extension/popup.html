@@ -25,7 +25,10 @@
 <div id="find-hint" role="status">Loading saved chats…</div>
 <button id="retry" hidden>Retry</button>
 <button id="sign-in" hidden>Sign in to provider</button>
-<button id="full">Open full search ↗</button>
+<div class="links">
+  <button id="full">Open full search ↗</button>
+  <button id="open-panel" hidden>Open in side panel</button>
+</div>
 <footer id="current" hidden>
   <div><input id="title" aria-label="Current tab title" maxlength="120"><small id="service"></small></div>
   <button id="save">Save current tab</button>
@@ -36,6 +39,7 @@
 <section id="options" hidden>
 <div id="status-text">Looking for Orbiter…</div>
 <div id="find-tools"></div>
+<label id="surface-choice" hidden>Toolbar icon opens <select id="toolbar-surface"><option value="panel">Side panel</option><option value="popup">Popup</option></select></label>
 <small id="queue" class="hint" hidden></small>
 <small id="renames" class="hint" hidden></small>
 <hr>

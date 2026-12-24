@@ -19,7 +19,7 @@ body {
 body > * { flex: none }
 header, .actions, footer, .split, button { display: flex; align-items: center; gap: 8px }
 header { font: 700 16px var(--font-heading,system-ui); margin-bottom: 3px }
-.mark, #cue, #full, .result:hover, .result.selected { color: var(--accent) }
+.mark, #cue, #full, #open-panel, .result:hover, .result.selected { color: var(--accent) }
 .dot.ok { background: #62da98; width: 7px; height: 7px; border-radius: 50% }
 button, input, textarea { font: inherit; color: inherit; border: none; background: transparent }
 button { cursor: pointer; padding: 6px 10px; border-radius: 7px; justify-content: center }
@@ -56,7 +56,8 @@ h2 { font-weight: 600; letter-spacing: .03em }
 .result.selected { outline: 1px solid var(--accent); outline-offset: -1px }
 .result::after { content: 'Open'; font-size: 11px; color: var(--dim) }
 body:has(.primed) .result.chat::after { content: 'Open + paste'; color: var(--accent) }
-#full, #retry, #sign-in { align-self: flex-start; padding: 3px 0; font-size: 12px }
+#full, #open-panel, #retry, #sign-in { align-self: flex-start; padding: 3px 0; font-size: 12px }
+.links { display: flex; gap: 18px }
 footer, #options { border-top: var(--edge); padding-top: 10px }
 footer div { flex: 1; min-width: 0 }
 #title, #diagnostics { width: 100%; padding: 0; text-overflow: ellipsis }

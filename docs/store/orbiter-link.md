@@ -10,8 +10,9 @@ repository submits a package. Upload waits on Rahul's go-ahead and on the publis
 
 | File | Who it is for | Manifest |
 | --- | --- | --- |
-| `Orbiter-Link-<version>.zip` and `.xpi` | Load unpacked, and Firefox Add-ons | Full manifest. Firefox id `orbit@anant.us`. `background.scripts` and `background.service_worker` both name `background.js`. |
-| `orbiter-link-chrome-v<version>.zip` | Chrome Web Store | Firefox id and `background.scripts` removed. Service worker kept. |
+| `Orbiter-Link-<version>.zip` | Load unpacked, in any browser | Full manifest. Firefox id `orbit@anant.us`. `background.scripts` and `background.service_worker` both name `background.js`. The docked panel is named twice, as `side_panel` and `sidebar_action`. |
+| `Orbiter-Link-<version>.xpi` | Firefox Add-ons | The same, without `side_panel` and the `sidePanel` permission, which Firefox warns about. |
+| `orbiter-link-chrome-v<version>.zip` | Chrome Web Store | Firefox id, `sidebar_action` and `background.scripts` removed. Service worker and `side_panel` kept. |
 | `orbiter-link-edge-v<version>.zip` | Edge Add-ons | Same bytes as the Chrome zip. There is no second extension tree. |
 
 `<version>` is `browser-extension/manifest.json` `version` (currently 0.3.5), so the Chrome file
@@ -37,11 +38,13 @@ Stripping happens when the zip is built.
 
 - Name is Orbiter Link.
 - Description is 1–132 characters (the Chrome Web Store limit on `description`).
-- Permissions are `activeTab`, `scripting`, and `storage`. No `<all_urls>`, no `*://*/*`.
+- Permissions are `activeTab`, `scripting`, `sidePanel`, and `storage`. No `<all_urls>`, no `*://*/*`.
 - Optional hosts are exactly loopback and the official provider origins listed below.
 - Firefox id is `orbit@anant.us`, `strict_min_version` is 140 or later, and
   `data_collection_permissions` is exactly the list under [Firefox Add-ons](#firefox-add-ons).
 - Icons are `icons/16.png`, `icons/32.png`, `icons/48.png`, and `icons/128.png`.
+- `side_panel` and `sidebar_action` both open `panel.html`, the popup is still named, and the
+  toolbar shortcut is there.
 - Manifest V3, no `update_url`.
 
 The extension sources are plain scripts. They are not minified or bundled, so a Firefox source
@@ -53,6 +56,7 @@ upload can be the Firefox zip.
 | --- | --- |
 | `activeTab` | **Save this chat** reads the open tab's title and URL when the person clicks the button. |
 | `scripting` | **Import existing chats** runs the provider's own list request in a tab on that site. |
+| `sidePanel` | The toolbar icon opens Orbiter Link docked beside the page. Chrome and Edge only. It gives no access to the page. |
 | `storage` | The pairing token, the companion port, and the rename queue stay in extension storage on this computer. |
 
 | Optional host | Why it is there |

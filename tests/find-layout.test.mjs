@@ -24,11 +24,11 @@ function find({ cls, prime, empty }) {
   return `<!doctype html><html><head><meta charset="utf-8"><style>${read('../src/ui/tokens.css')}${read('../src/styles.css').replace(/@import[^;]+;/, '')}${read('../src/voice-ui.css')}
 *{animation:none!important}</style></head><body><div class="${cls}">
   <main class="companion expanded">
-    <div class="robot-stage"><button class="robot-button"></button></div>
+    ${cls.includes(' rail') ? `<header class="rail-header"><span class="rail-glyph">${icon(24)}</span><strong>Orbiter</strong><button class="icon-button rail-hide">${icon(16)}</button></header>` : '<div class="robot-stage"><button class="robot-button"></button></div>'}
     <nav class="pill open" style="--row-height:0px"><button>Voice</button><button><span>New chat</span></button><button class="selected"><span>Find</span></button><button><span>Projects</span></button></nav>
     <section class="panel list-panel">
       <div class="panel-body">
-        <div class="find-row"><div class="search-box">${icon(18)}<textarea rows="1" placeholder="Search, then > and a prompt"></textarea><span class="result-count">593${wide(' of 1448')}</span><button class="icon-button">${icon(14)}</button></div><button class="icon-button">${icon(15)}</button></div>
+        <div class="find-row"><div class="search-box">${icon(18)}<textarea rows="1" placeholder="Search, then > and a prompt"></textarea><span class="result-count">593${wide(' of 1448')}</span><button class="icon-button">${icon(14)}</button></div>${cls.includes(' rail') ? '' : `<button class="icon-button">${icon(15)}</button>`}</div>
         ${prime ? `<p class="prime-hint">Enter types it into the first result, not sent.${wide(' Shift+Enter adds a line.')}</p>` : ''}
         <div class="find-bar"><div class="scope-switch"><button class="active">All</button><button>Chats</button><button>Projects</button><button>Bots</button></div><div class="find-tools"><div class="scope-switch sort-switch"><button class="active">${icon(13)}${wide('Recent')}</button><button>${icon(13)}${wide('A–Z')}</button></div><button class="find-add">${icon(13)}${wide('Save chat')}</button></div></div>
         <div class="results">${empty ? none : rows}</div>
@@ -56,6 +56,9 @@ const cases = [
   { name: 'resized to the floor', cls: resized(MIN), w: MIN.width, h: MIN.height, rows: 5 },
   { name: 'resized short', cls: resized({ width: DESIGN.width, height: MIN.height }), w: DESIGN.width, h: MIN.height, rows: 5 },
   { name: 'expanded', cls: 'app native', w: 510, h: 820, rows: 13 },
+  { name: 'rail', cls: 'app native rail', w: DESIGN.width, h: DESIGN.height, rail: true, rows: 9 },
+  { name: 'rail, no match', cls: 'app native rail', w: DESIGN.width, h: DESIGN.height, rail: true, empty: true },
+  { name: 'rail at the floor', cls: 'app native compact tiny rail', w: MIN.width, h: MIN.height, rail: true, rows: 6 },
 ];
 
 const measure = `
@@ -75,6 +78,8 @@ const report = [...document.querySelectorAll('iframe')].map(frame => {
   return {
     whole: rows.filter(row => box(row).top >= at.top - .5 && box(row).bottom <= at.bottom + .5).length,
     chrome: Math.round(panel.height - at.height), list: at.height, underFooter: at.bottom - footer.top,
+    // What the header, the tabs and the panel leave uncovered inside the window's one-pixel edge.
+    bare: Math.round((box(one('.companion')).height - [...one('.companion').children].reduce((sum, el) => sum + box(el).height, 0)) + (frame.clientWidth - 2 - panel.width)),
     bodyOverflow: body.scrollHeight - body.clientHeight, sideways: list.scrollWidth - list.clientWidth,
     listOverflow: list.scrollHeight - list.clientHeight, lastShown, outside,
     chips: one('.apps-section .filters').scrollWidth - one('.apps-section .filters').clientWidth,
@@ -101,13 +106,14 @@ test('Find opens on whole rows, with nothing clipped, at every window size', { s
   assert.ok(match, 'headless Chrome did not write the layout report');
   const report = JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
   report.forEach((row, i) => {
-    const { name, w, h, rows, empty } = cases[i];
+    const { name, w, h, rows, empty, rail } = cases[i];
     const label = `${name} (${w}x${h}), ${JSON.stringify(row)}:`;
     assert.deepEqual(row.outside, [], `${label} drew outside the panel`);
     assert.ok(row.underFooter <= 0.5, `${label} the list runs under the footer`);
     assert.ok(row.bodyOverflow <= 0, `${label} the panel body scrolls as well as the list`);
     assert.ok(row.sideways <= 0, `${label} the list scrolls sideways`);
     assert.ok(row.chips <= 0, `${label} the Apps chips do not fit`);
+    if (rail) assert.equal(row.bare, 0, `${label} part of the window is not drawn on`);
     if (empty) { assert.ok(row.listOverflow <= 0, `${label} the empty state does not fit`); return; }
     assert.ok(row.whole >= rows, `${label} expected ${rows} whole rows`);
     assert.ok(row.hit && row.lastShown, `${label} a row cannot be reached`);

@@ -11,6 +11,7 @@ import { registerHandoff } from './background/handoff.js';
 import { registerImport } from './background/import.js';
 import { registerMessages } from './background/messages.js';
 import { registerPrime } from './background/prime.js';
+import { registerSurface } from './background/surface.js';
 import { registerVoice } from './background/voice.js';
 
 registerBrowser();
@@ -19,4 +20,5 @@ registerCatchUp();
 registerPrime();
 registerHandoff();
 registerVoice();
+void registerSurface();
 registerMessages();

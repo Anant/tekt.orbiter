@@ -5,8 +5,27 @@ Window behaviour, views, and the extension popup. Sizes, colours and fonts come 
 
 ## Window
 
+By default the window is the panel: header, tabs, view. It is opaque, starts hidden, is summoned by
+the shortcut or the tray, and is held above other windows only while the microphone is open. Everything below about a robot
+stage, a pill, a collapsed state or an anchor applies only to the opt-in floating robot
+(`floatingRobot`), which shares the same opaque window.
+
 ```yaml
-states:
+default:
+  header: flat robot glyph, the name, Pair when no browser is paired, and hide
+  position: kept as left; pulled back whole into the work area when it no longer fits
+  summon: >
+    hidden, minimised or unfocused is raised; focused opens Find; focused on Find hides. An idle voice
+    drawer closes for Find. One Drive is using stays.
+  settings: >
+    beside Orbiter, which moves over if that alone makes room. Above it where the screen cannot hold
+    both. Never moved once it stands clear. Maximised, it keeps its size and Orbiter comes up over it.
+  voice: >
+    a live microphone brings the window up without focus, as its indicator. It goes away again when
+    voice ends with nothing to show; a chooser or a result voice opened is something to show. Held on
+    top while the microphone is open. Hiding or minimising the window stops the microphone, and on
+    Wayland, which cannot hold a window on top, so does leaving it.
+floating_robot_states:
   collapsed: robot stage, with the pill appearing on hover or keyboard focus (native only)
   expanded:  robot stage + pill + panel
 sizing:
@@ -22,8 +41,8 @@ sizing:
     with a smaller robot and pill. Chosen from the open size, remembered or fitted, in both states, so
     opening and closing never changes it. A grip drag of the open window chooses again when it ends.
   collapsed: >
-    only as wide as the pill with its labels (354, or 318 compact and tiny) — a closed window is
-    transparent but always on top and still takes the clicks under it. Height 270, 205 or 180, less
+    only as wide as the pill with its labels (354, or 318 compact and tiny) — a closed window
+    still takes the clicks under it. Height 270, 205 or 180, less
     the stage height given back when the robot is off, never under the window minimum.
   placement: >
     Anchored on the robot (src/placement.mjs), so opening and closing never moves it. The panel
@@ -32,19 +51,19 @@ sizing:
     robot slides toward the edge within it, so in a corner the panel opens diagonally away. Where
     neither side has room the panel is shortened (it scrolls, never below `minimum`) rather than
     moving the robot. Closing returns the window to exactly where it was opened from, unless it was
-    dragged while open; closed, only the robot must stay on screen, so the window's transparent
+    dragged while open; closed, only the robot must stay on screen, so the window's empty
     margin may overlap the Dock or an edge, and where the pill would land behind the Dock or taskbar
     it moves above the robot — re-checked after every drag of a closed robot. Chosen when the panel opens or closes, never in use.
   measured: >
     1280x680 work area: 330x430 open, 318x180 closed. 1536x824 (1080p at 125%): 330x460 and
     318x180. 1920x1040: 386x621 and 318x205. Large screens: 510x820 and 354x270. Unit-tested and
     rendered in Chromium; not yet seen in a native window at these sizes.
-dragging: from the robot or any empty part of the open panel; a click under 5px still toggles
+dragging: from the header, the robot or any empty part of the open panel; a click under 5px still toggles
 double_click: >
   on the robot, hides Orbit to the tray — only when a tray exists, so it can never strand the
   window. A single click on a collapsed robot waits 220ms to tell the two apart; an open one
   closes at once.
-chrome: no decorations, transparent, always on top, absent from the taskbar
+chrome: no decorations, opaque, an ordinary window in the stack, absent from the taskbar when there is a tray
 shortcuts:
   global: SITE PROFILE.window.shortcut toggles visibility, also in the tray menu
   move: >
@@ -60,7 +79,7 @@ shortcuts:
   in_window: >
     SITE PROFILE.window.search_shortcut focuses Find. Escape steps back one level:
     clear the search text, then hide the search (the panel closes and the pill stays),
-    then hide the pill. The same order applies while the caret is in the search field.
+    then hide the pill. Without the floating robot the second step hides the window. The same order applies while the caret is in the search field.
     A dialog, the row menu, or an open project closes before any of those. Hover or
     keyboard focus shows the pill again after it was hidden.
 tray_menu: [Show/Hide, Preferences, Pair a browser, Quit]
@@ -109,8 +128,8 @@ voice:
   kill_switch: Esc Esc stops listening and dictation. A single Esc still steps the window and
     still reaches other applications.
 pair_badge: >
-  While no browser is paired, and only after the service has answered, the robot carries a red
-  Pair bubble. It stays off the pill so the actions stay clickable. It opens Settings on Pairing.
+  While no browser is paired, and only after the service has answered, the header carries a red
+  Pair badge (the floating robot, a bubble). It stays off the pill so the actions stay clickable. It opens Settings on Pairing.
 settings_frame: >
   Opening Settings borrows a slightly larger frame (src/settings-frame.mjs) and restores the
   previous size on close. outerSize is not trusted where it still matches the last setSize
@@ -152,18 +171,18 @@ preferences:
   - id: appearance
     tab: More
     title: Appearance
-    controls: [3D robot]
+    controls: [Floating robot, 3D robot]
     note: "What Orbiter does, and the robot."
   - id: voice
     tab: More
     title: Voice
-    note: "L0 placeholder, at most 6 rows once filled. Enable voice, consent, microphone, push to talk, dictation, Guide. Everything off by default. Lane A2 fills the controls. #284 will place this between Pill & Robot and Opening Chats on the Preferences tab."
+    note: "L0 placeholder, at most 6 rows once filled. Enable voice, consent, microphone, push to talk, dictation, Guide. Everything off by default. Lane A2 fills the controls. #284 will place this between Window & Robot and Opening Chats on the Preferences tab."
     controls: []
   - id: behavior
     tab: More
     title: Behavior
-    controls: [Move the pill, Push to talk, Default browser, Provider browser, Type into an open chat, Microphone]
-    note: "The shortcuts, where the move shortcut puts the pill, the push-to-talk chord, and which browser opens web chats and links. System default, or a paired browser (its kind, shown with the rename) or an installed browser. No profile. Each provider can override that choice (Same as the default, System default, or a named browser). Precedence is the provider, then the global choice, then the system default. A choice that is unpaired, forgotten, or not installed opens in the system default, and the status says so. The microphone is off until the user allows it."
+    controls: [Move Orbiter, Push to talk, Default browser, Provider browser, Type into an open chat, Microphone]
+    note: "The shortcuts, where the move shortcut puts Orbiter, the push-to-talk chord, and which browser opens web chats and links. System default, or a paired browser (its kind, shown with the rename) or an installed browser. No profile. Each provider can override that choice (Same as the default, System default, or a named browser). Precedence is the provider, then the global choice, then the system default. A choice that is unpaired, forgotten, or not installed opens in the system default, and the status says so. The microphone is off until the user allows it."
   - id: advanced
     tab: More
     title: Advanced

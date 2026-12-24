@@ -16,6 +16,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   too, and the Grok catch-up after an update waits for that answer. You can turn import off in the
   popup's settings. The [privacy policy](docs/store/privacy-policy.md) says the same thing, the
   Firefox manifest declares the data it handles, and Orbiter Link now needs Firefox 140 or later.
+- **Orbiter is an ordinary, solid window** ([#366](https://github.com/Anant/tekt.orbiter/issues/366)).
+  Nothing shows through it, it is not held above other windows, and it starts hidden until the
+  shortcut or the tray calls it. Settings opens beside it, or above it on a small screen. The
+  shortcut now raises a window that is open behind others instead of hiding it. While the microphone
+  is open the window stays on top, so its indicator cannot be covered. The floating robot
+  and pill are off by default; turn them back on in Settings → Window & Robot → Floating robot.
 - **Find opens on results.** At the default widget size Find and Projects show five saved entries
   without a resize; they showed none. The heading is gone, the count is in the search box, scope,
   sort and Save chat share one bar, the tool filter is in the footer, and each entry is one line.
