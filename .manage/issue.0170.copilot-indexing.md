@@ -25,6 +25,7 @@ Rahul, Dec 12: Copilot is still not indexed. The import report on #171 never rea
 
 - Trusting any single reading of the Gemini frame length. The session above says UTF-8 bytes and a public client says UTF-16 units plus newlines. Each is wrong for the other's body.
 - Opening a tab on `copilot.microsoft.com`. It lands on copilot.com, which has its own tab.
+- Treating one Copilot roster as proof the other was read. The two sign-ins have separate cookies, so each is retried on its own.
 - Reading 411 as signed out for every provider. It is a Copilot redirect, not a general rule.
 - `enableLastMessage` and `GET /chat/conversation/{id}` (`direction=`, `x-streaming`). Those are the transcript.
 - Echoing `messages` or `lastMessage` back on the next page.

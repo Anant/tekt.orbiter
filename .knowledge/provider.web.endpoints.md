@@ -313,6 +313,12 @@ agents:
     separate sign-in and is always asked.
   link: https://{host}/agents/{id}
   stored_id: copilot-bot for the consumer hosts, copilot-m365-bot for the work host
+  refused: >
+    A 401 or 403 on one path does not stop the walk: the other path and the retired host are still
+    asked, and the refusal is reported only when none of them answers. A 429 stops it.
+  retry: >
+    Each sign-in the worker could not read is retried in a tab on its own site. The one it did read
+    is kept and gets no tab.
   missing: >
     A 404, or a page instead of JSON, is a host with no such list. It is not a sign-in failure.
 chats:

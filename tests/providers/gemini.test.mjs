@@ -1,7 +1,8 @@
+import { signedOutFromImport } from '../../browser-extension/background/link-state.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { asker as makeAsker, batchEnvelope, geminiPage, newContext, notesOf, isIncomplete, markIncomplete, projectSweep } from '../../browser-extension/providers.js';
-import { scanner, nothing, GEMINI_PROMPT, GEMINI_CHAT, GEMINI_GEM, geminiRoutes, geminiBody } from './_helpers.mjs';
+import { importOne, scanner, nothing, GEMINI_PROMPT, GEMINI_CHAT, GEMINI_GEM, geminiRoutes, geminiBody } from './_helpers.mjs';
 
 test('Gemini gems are bots, preset catalog is not requested, and the prompt is not stored', async () => {
   const ask = geminiRoutes({
@@ -428,4 +429,18 @@ test('a Gemini guest page is signed out, and a signed-in page without its token 
   assert.deepEqual(trace.map(row => row.held), ['a signed-out page', 'a signed-out page']);
   const moved = makeAsker(async () => ({ status: 200, text: '<html>"S06Grb":"1234567890"</html>' }), [], SIGN_IN);
   await assert.rejects(() => scanner('gemini-chats').scan(moved, nothing), /no session token \(SNlM0e\)/);
+});
+
+test('a signed-in Gemini tab with no token replaces the worker\'s sign-in prompt, and a guest tab does not', async () => {
+  const guest = { body: '<html>"cfb2h":"boq"</html>' };
+  const moved = await importOne('gemini', { worker: () => guest, inTab: () => ({ body: '<html>"S06Grb":"1234567890"</html>' }) });
+  for (const label of ['Gemini gems', 'Gemini chats']) {
+    const line = moved.state.problems.find(problem => problem.startsWith(label));
+    assert.match(line, /no session token \(SNlM0e\)/);
+    assert.doesNotMatch(line, /sign in/i);
+  }
+  assert.equal(signedOutFromImport(moved.state), null);
+
+  const out = await importOne('gemini', { worker: () => guest, inTab: () => guest });
+  assert.equal(signedOutFromImport(out.state)?.id, 'gemini');
 });

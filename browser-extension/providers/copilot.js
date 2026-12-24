@@ -240,10 +240,14 @@ async function copilotAgentPages(ask, start, onProgress, context) {
 
 /** The host has no such list. copilot.com is one page app, so a path it does not know may answer with that page. */
 function agentsAbsent(error) {
-  return shellAbsent(error) || /did not return JSON/.test(error?.message ?? '');
+  return error?.absent === true || shellAbsent(error) || /did not return JSON/.test(error?.message ?? '');
 }
 
-/** One sign-in's roster, from the first host and path that answers. Throws the failure worth reading. */
+/**
+ * One sign-in's roster, from the first host and path that answers. Throws the failure worth reading:
+ * a refusal, then anything else, then a missing list. A refusal is not the end of the walk, because
+ * one path can refuse while the next one still answers. Only a throttle is.
+ */
 async function copilotAgentSite(ask, hosts, onProgress, context) {
   let failure = null;
   for (const host of hosts) {
@@ -255,25 +259,25 @@ async function copilotAgentSite(ask, hosts, onProgress, context) {
       } catch (error) {
         if (slowed(error)) throw error;
         if (signedOut(error)) {
-          failure = signInError(`Open ${host}, sign in, and try again.`);
-          break;
-        }
-        // A missing list says less than a refusal another host already gave.
-        if (!failure || !agentsAbsent(error)) failure = error;
+          if (!failure?.signedOut) failure = signInError(`Open ${host}, sign in, and try again.`);
+        } else if (!failure || (!failure.signedOut && !agentsAbsent(error))) failure = error;
       }
     }
-    if (failure?.signedOut) break;
   }
   throw failure;
 }
 
+/**
+ * Both sign-ins in one list. `unread` names the ones that did not answer, on the list or on the
+ * thrown error, so a tab can retry those alone. `settleCopilotAgents` reports what is left.
+ */
 export async function copilotAgents(ask, onProgress, context = newContext()) {
   context.copilotAgents ??= new Set();
   // Stays set if this throws or stops early. Chats must not treat a partial roster as complete.
   context.copilotAgentsIncomplete = true;
   const only = typeof ask.host === 'string' ? ask.host : '';
   const found = [];
-  const failures = [];
+  const unread = [];
   let answered = false;
   let more = false;
   for (const site of COPILOT_AGENT_SITES) {
@@ -299,17 +303,14 @@ export async function copilotAgents(ask, onProgress, context = newContext()) {
         more = true;
         break;
       }
-      failures.push(error);
+      unread.push({ hosts: site, failure: error });
     }
   }
   if (!answered) {
-    const failure = failures.find(error => error.signedOut) ?? failures.find(error => !agentsAbsent(error));
-    throw failure ?? Error('no Copilot site answered with an agent list, so agents were not indexed.');
-  }
-  for (const failure of failures) {
-    if (agentsAbsent(failure)) continue;
-    if (failure.signedOut) annotate(found, `${failure.message} Those agents were not indexed.`);
-    else markIncomplete(annotate(found, `could not read every Copilot agent list (${failure.message}), so what it holds was not indexed`));
+    const failures = unread.map(site => site.failure);
+    const failure = failures.find(error => error.signedOut) ?? failures.find(error => !agentsAbsent(error))
+      ?? Object.assign(Error('no Copilot site answered with an agent list, so agents were not indexed.'), { absent: true });
+    throw Object.assign(failure, { unread });
   }
   if (more) {
     markIncomplete(annotate(
@@ -318,7 +319,29 @@ export async function copilotAgents(ask, onProgress, context = newContext()) {
     ));
   }
   context.copilotAgentsIncomplete = isIncomplete(found);
+  Object.defineProperty(found, 'unread', { value: unread });
   return found;
+}
+
+/**
+ * Runs once the worker and any tab retry are merged into `found`. `hosts` is what a tab read, and
+ * `failures` is what a tab was told instead, by host. A sign-in nobody read is named here.
+ */
+export function settleCopilotAgents(found, unread, { hosts, failures }, context) {
+  for (const site of unread) {
+    if (site.hosts.some(host => hosts.has(host))) continue;
+    const inTab = site.hosts.map(host => failures.get(host)).find(Boolean);
+    // The tab is the live session, so its answer replaces the worker's. A tab with no answer has none.
+    const failure = inTab && (inTab.signedOut || !inTab.noResponse) ? inTab : site.failure;
+    if (agentsAbsent(failure)) continue;
+    if (failure.signedOut) annotate(found, `${failure.message} Those agents were not indexed.`);
+    else {
+      if (slowed(failure)) markThrottled(found);
+      markIncomplete(annotate(found, `could not read every Copilot agent list (${failure.message}), so what it holds was not indexed`));
+    }
+  }
+  // Each tab read set this for its own site. A chat needs to know about all of them.
+  context.copilotAgentsIncomplete = isIncomplete(found);
 }
 
 const SHELL_SOURCES = [

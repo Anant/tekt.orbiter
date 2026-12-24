@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { SCAN_ORIGINS, asker as makeAsker, copilotChatUrl, copilotConversationId, isThrottled, newContext, notesOf, isIncomplete, projectSweep, scanOrigins, scannerOrigins } from '../../browser-extension/providers.js';
 import { buildImportReport, formatImportReport } from '../../browser-extension/background/import-report.js';
 import { signedOutFromImport } from '../../browser-extension/background/link-state.js';
-import { scanner, nothing, asker, COPILOT, COPILOT_AGENTS, COPILOT_GPTS } from './_helpers.mjs';
+import { scanner, nothing, asker, importOne, COPILOT, COPILOT_AGENTS, COPILOT_GPTS } from './_helpers.mjs';
 
 const HISTORY = JSON.parse(readFileSync(new URL('../fixtures/providers/copilot/history.json', import.meta.url), 'utf8'));
 const COPILOT_SHELL = 'https://copilot.com/resources/app-shell-action';
@@ -651,64 +651,7 @@ test('an agent cursor is redacted on every Copilot host', async () => {
   }
 });
 
-// orbit.js keeps the browser object it first saw, so every import below shares this one.
-const browser = { runtime: {} };
-
-/** The real import, over a browser whose worker is signed out and whose tabs answer from `inTab`. */
-async function importCopilot({ worker, inTab, landing = {}, granted = () => true }) {
-  const store = { token: 'paired', port: 41479 };
-  const opened = [], removed = [], saved = [], tabs = new Map();
-  const answer = value => new Response(typeof value.body === 'string' ? value.body : JSON.stringify(value.body ?? {}), { status: value.status ?? 200 });
-  const fetchFrom = provider => async (url, init = {}) => {
-    const href = String(url);
-    if (href.includes('/health')) return answer({ body: { orbit: true } });
-    if (href.includes('/apps')) return answer({ body: { apps: { claude: false, chatgpt: false, grok: false, gemini: false, copilot: true } } });
-    if (href.startsWith('http://127.0.0.1')) {
-      saved.push(...(JSON.parse(init.body ?? '{}').items ?? []));
-      return answer({ body: { added: 1, skipped: 0, linked: 0, renamed: 0, removed: 0 } });
-    }
-    return answer(provider(href));
-  };
-  const before = { chrome: globalThis.chrome, fetch: globalThis.fetch };
-  globalThis.chrome = Object.assign(browser, {
-    storage: { local: {
-      get: async keys => Object.fromEntries([keys ?? Object.keys(store)].flat().map(key => [key, store[key]])),
-      set: async data => { Object.assign(store, data); },
-      remove: async key => { delete store[key]; },
-    } },
-    permissions: { contains: async ({ origins }) => origins.every(granted) },
-    tabs: {
-      query: async () => [],
-      create: async ({ url }) => {
-        const id = opened.push(url);
-        tabs.set(id, landing[url] ?? url);
-        return { id };
-      },
-      get: async id => ({ id, status: 'complete', url: tabs.get(id) }),
-      remove: async id => { removed.push(id); },
-    },
-    scripting: {
-      executeScript: async ({ target, args, func }) => {
-        const host = new URL(tabs.get(target.tabId)).hostname;
-        if (host === 'login.microsoftonline.com') throw Error('Cannot access contents of the page. Extension manifest must request permission to access the respective host.');
-        const outer = globalThis.fetch;
-        globalThis.fetch = fetchFrom(href => (new URL(href).hostname === host ? inTab(href) : { status: 599 }));
-        try {
-          return [{ result: await func(...args) }];
-        } finally {
-          globalThis.fetch = outer;
-        }
-      },
-    },
-  });
-  globalThis.fetch = fetchFrom(worker);
-  try {
-    const { runImport } = await import('../../browser-extension/background/import.js');
-    return { state: await runImport(['copilot']), opened, removed, saved };
-  } finally {
-    Object.assign(globalThis, before);
-  }
-}
+const importCopilot = options => importOne('copilot', options);
 
 test('the import reads copilot.com in a tab when the worker is signed out, and drops the stale sign-in note', async () => {
   const run = await importCopilot({
@@ -756,4 +699,110 @@ test('a Copilot tab sent to the Microsoft login asks the person to sign in', asy
   assert.match(problems, /Copilot chats: Open copilot\.com, sign in/);
   assert.match(problems, /Copilot agents: Open copilot\.com, sign in/);
   assert.equal(signedOutFromImport(run.state)?.host, 'copilot.com');
+});
+
+const WORK_AGENTS = 'https://m365.cloud.microsoft/c/api/agents';
+const HOME_AGENTS = 'https://copilot.com/c/api/agents';
+const homeRoster = { body: { agents: [{ id: 'home', name: 'Home agent' }] } };
+const workRoster = { body: { agents: [{ id: 'office', name: 'Office agent' }] } };
+const agentRequests = run => run.state.trace.find(entry => entry.scanner === 'copilot-agents').requests;
+const problemsOf = (run, label) => run.state.problems.filter(line => line.startsWith(label)).join(' ');
+
+test('a Copilot sign-in the worker could not read is retried alone in a tab, and its chats are filed', async () => {
+  for (const [name, answered, missed] of [
+    ['work', HOME_AGENTS, WORK_AGENTS],
+    ['personal', WORK_AGENTS, HOME_AGENTS],
+  ]) {
+    const roster = { [HOME_AGENTS]: homeRoster, [WORK_AGENTS]: workRoster };
+    const run = await importCopilot({
+      worker: href => {
+        if (href.startsWith(answered)) return roster[answered];
+        if (href === COPILOT_SHELL) return { body: page([{ conversationId: 'c1', chatName: 'Home chat', agentId: 'home' }]) };
+        if (href === M365_HISTORY) return { body: page([{ conversationId: 'w1', chatName: 'Office chat', agentId: 'office' }]) };
+        return { status: href.startsWith(new URL(missed).origin) ? 403 : 404 };
+      },
+      inTab: href => (href.startsWith(missed) ? roster[missed] : { status: 404 }),
+    });
+    const byTitle = Object.fromEntries(run.saved.map(item => [item.title, item]));
+    assert.ok(byTitle['Home agent'] && byTitle['Office agent'], name);
+    assert.equal(byTitle['Home chat'].projectId, 'copilot-bot-home', name);
+    assert.equal(byTitle['Office chat'].projectId, 'copilot-m365-bot-office', name);
+    assert.deepEqual(run.opened.map(url => new URL(url).origin), [new URL(missed).origin], `${name}: only the missed site gets a tab`);
+    assert.equal(run.removed.length, 1);
+    assert.equal(problemsOf(run, 'Copilot'), '', name);
+  }
+});
+
+test('a Copilot sign-in no tab could read is still named, and the agents already read are kept', async () => {
+  const worker = href => (href.startsWith(HOME_AGENTS) ? homeRoster : { status: href.includes('m365') ? 403 : 404 });
+  const refused = await importCopilot({ worker, inTab: () => ({ status: 403 }) });
+  assert.deepEqual(refused.saved.map(item => item.title), ['Home agent']);
+  assert.match(problemsOf(refused, 'Copilot agents'), /Open m365\.cloud\.microsoft, sign in/);
+
+  // The tab is signed in, so what went wrong there is the news.
+  const broken = await importCopilot({ worker, inTab: () => ({ status: 500 }) });
+  assert.match(problemsOf(broken, 'Copilot agents'), /could not read every Copilot agent list .*500/);
+  assert.doesNotMatch(problemsOf(broken, 'Copilot agents'), /sign in/);
+  assert.match(problemsOf(broken, 'Copilot chats'), /agent list was incomplete|sign in/);
+
+  // A work tab that lands on the site the worker already read is not a second read of it.
+  const landed = await importCopilot({
+    worker, inTab: () => ({ status: 500 }), landing: { 'https://m365.cloud.microsoft/chat/': 'https://copilot.com/home' },
+  });
+  assert.ok(agentRequests(landed).some(row => /already tried/.test(row.held)));
+  assert.match(problemsOf(landed, 'Copilot agents'), /Open m365\.cloud\.microsoft, sign in/);
+});
+
+test('a tab that reads one Copilot sign-in does not hide the one it could not', async () => {
+  const run = await importCopilot({
+    worker: () => ({ status: 403 }),
+    inTab: href => (href.startsWith(HOME_AGENTS) ? homeRoster : { status: 403 }),
+  });
+  assert.ok(run.saved.some(item => item.title === 'Home agent'));
+  const problems = problemsOf(run, 'Copilot agents');
+  assert.match(problems, /Open m365\.cloud\.microsoft, sign in/);
+  assert.doesNotMatch(problems, /Open copilot\.com/);
+});
+
+test('a throttled Copilot agent read opens no tab, and one throttled in a tab stops the provider', async () => {
+  const worker = await importCopilot({
+    worker: href => (href.startsWith(HOME_AGENTS) ? homeRoster : { status: href.includes('m365') ? 429 : 404 }),
+    inTab: () => workRoster,
+  });
+  assert.deepEqual(worker.saved.map(item => item.title), ['Home agent']);
+  assert.deepEqual(worker.opened, []);
+  assert.match(problemsOf(worker, 'Copilot agents'), /asked to slow down/);
+
+  const tab = await importCopilot({
+    worker: href => (href.startsWith(HOME_AGENTS) ? homeRoster : { status: 403 }),
+    inTab: () => ({ status: 429 }),
+  });
+  assert.deepEqual(tab.saved.map(item => item.title), ['Home agent']);
+  assert.match(problemsOf(tab, 'Copilot agents'), /slow down/);
+  const chats = tab.state.trace.find(entry => entry.scanner === 'copilot-chats').requests;
+  assert.match(chats[0].held, /asked to slow down/, 'the chat list is not read after a throttle');
+});
+
+test('a refused Copilot agent path still tries the next path and the next host', async () => {
+  const custom = { body: { gpts: [{ id: 'gpt-one', name: 'Custom GPT' }] } };
+  for (const status of [401, 403]) {
+    const nextPath = asker({ [HOME_AGENTS]: { status }, 'https://copilot.com/c/api/customgpts': custom });
+    assert.deepEqual((await scanner('copilot-agents').scan(nextPath, nothing)).map(item => item.url), ['https://copilot.com/agents/gpt-one']);
+
+    const nextHost = asker({ 'https://copilot.com/c/api/': { status }, [COPILOT_GPTS]: custom });
+    assert.deepEqual((await scanner('copilot-agents').scan(nextHost, nothing)).map(item => item.url), ['https://copilot.microsoft.com/agents/gpt-one']);
+
+    // Nothing answered: the refusal is what gets reported, not the 404 or 500 that came after it.
+    const none = asker({ [HOME_AGENTS]: { status }, [COPILOT_AGENTS]: { status: 500 } });
+    await assert.rejects(() => scanner('copilot-agents').scan(none, nothing), error =>
+      error.signedOut === true && error.message === SIGN_IN);
+    assert.equal(none.seen.filter(url => /agents|customgpts/.test(url)).length, 6);
+  }
+
+  const slow = asker({
+    [HOME_AGENTS]: { status: 403 },
+    'https://copilot.com/c/api/customgpts': () => { throw Error('that service asked us to slow down. Try again in a minute.'); },
+  });
+  await assert.rejects(() => scanner('copilot-agents').scan(slow, nothing), /slow down/);
+  assert.equal(slow.seen.length, 2);
 });

@@ -61,16 +61,19 @@ function landedHost(url, places, asked) {
 }
 
 /**
- * The worker found nothing. Each Copilot host is retried in a tab on that host, because a page on
- * copilot.com is not signed in to Microsoft 365. Other scanners have one place. `hosts` is every
- * site a tab read, so what the worker said about one of them can be dropped.
+ * Each of `places` is retried in a tab on that host, because a page on copilot.com is not signed in
+ * to Microsoft 365. That is every place when the worker found nothing, and only the sign-ins it could
+ * not read when it found some. Other scanners have one place. `hosts` is every site a tab read, so
+ * what the worker said about one of them can be dropped. `failures` is what the others said, by host.
  */
-async function scanPlaces(scanner, onProgress, context, trace) {
+async function scanPlaces(scanner, places, onProgress, context, trace) {
   const found = [];
   let failure = null;
   const hosts = new Set();
-  const tried = new Set();
-  for (const place of scanner.places) {
+  const failures = new Map();
+  // A tab can land on a site the worker already read.
+  const tried = new Set(scanner.places.filter(place => !places.includes(place)).map(place => place.host));
+  for (const place of places) {
     // Any one grant runs the import, so this site may not be one of them. Its tab could not be read.
     if (!(await api.permissions.contains({ origins: [place.origin] }))) {
       trace.push({ status: 'skipped', url: 'in-page', held: `skipped: no permission for ${place.host}` });
@@ -90,7 +93,7 @@ async function scanPlaces(scanner, onProgress, context, trace) {
     tried.add(host);
     const saved = snapshotContext(context);
     // The worker may have cached a miss for an account only the tab can name.
-    context.copilotAccounts = {};
+    context.copilotAccounts = Object.fromEntries(Object.entries(context.copilotAccounts ?? {}).filter(([, id]) => id));
     let adopted = false;
     let pageSlow = null;
     const beforePage = trace.length;
@@ -114,6 +117,7 @@ async function scanPlaces(scanner, onProgress, context, trace) {
       if (trace.length === beforePage) {
         trace.push({ status: 0, url: 'in-page', held: `in-page error: ${error?.message || String(error)}` });
       }
+      failures.set(host, error);
       if (slowedMessage(error)) pageSlow = error;
       // The tab is the live session, so its "sign in" says more than whatever the worker ran into.
       else if (error?.signedOut) failure ??= error;
@@ -127,7 +131,7 @@ async function scanPlaces(scanner, onProgress, context, trace) {
     }
     if (pageSlow) break;
   }
-  return { found, failure, hosts };
+  return { found, failure, hosts, failures };
 }
 
 /** Reads one provider list, falling back to the in-page attempt when this page finds nothing. */
@@ -141,10 +145,22 @@ async function scan(scanner, onProgress, context) {
     failure = error;
   }
   // A 429 is the service asking to stop. Retrying it in the page, or walking the next list, spends the same limit.
-  if (!found.length && !slowedMessage(failure) && Array.isArray(scanner.places) && scanner.places.length > 1) {
-    const retried = await scanPlaces(scanner, onProgress, context, trace);
+  const slow = slowedMessage(failure) || isThrottled(found);
+  const unread = found.unread ?? failure?.unread ?? [];
+  const missed = new Set(unread.flatMap(site => site.hosts));
+  const places = slow ? [] : (scanner.places ?? []).filter(place => !found.length || missed.has(place.host));
+  let retried = { hosts: new Set(), failures: new Map() };
+  if (places.length) {
+    const read = found.length;
+    retried = await scanPlaces(scanner, places, count => onProgress(read + count), context, trace);
     const workerNotes = notesOf(found);
-    if (retried.hosts.size) {
+    if (read) {
+      const seen = new Set(found.map(item => item.id));
+      for (const item of retried.found) if (!seen.has(item.id)) found.push(item);
+      for (const note of notesOf(retried.found)) annotate(found, note);
+      if (isIncomplete(retried.found)) markIncomplete(found);
+      if (isThrottled(retried.found)) markThrottled(found);
+    } else if (retried.hosts.size) {
       found = retried.found;
       // "Open copilot.com, sign in" is wrong once a tab on copilot.com has read the list.
       const stale = note => [...retried.hosts].some(host => note.includes(host));
@@ -153,7 +169,7 @@ async function scan(scanner, onProgress, context) {
     if (retried.failure && slowedMessage(retried.failure)) failure = retried.failure;
     else if (retried.hosts.size) failure = null;
     else failure = retried.failure ?? failure;
-  } else if (!found.length && !slowedMessage(failure)) {
+  } else if (!found.length && !slow) {
     const tab = await providerTab(scanner);
     if (!tab) {
       trace.push({ status: 'skipped', url: 'in-page', held: 'skipped: no open tab' });
@@ -186,8 +202,8 @@ async function scan(scanner, onProgress, context) {
         }
         // A throttle from the tab is the result. Restoring the worker's context must not clear it.
         if (slowedMessage(error)) pageSlow = error;
-        // The tab is the live session, so its "sign in" says more than whatever the worker ran into.
-        else if (failure && error?.signedOut) failure = error;
+        // The tab is the live session, so whether it is signed in says more than whatever the worker ran into.
+        else if (failure && (error?.signedOut || error?.signedIn)) failure = error;
       } finally {
         if (!adopted) restoreContext(context, saved);
         if (pageSlow) {
@@ -199,6 +215,7 @@ async function scan(scanner, onProgress, context) {
     }
   }
   if (!found.length && failure) throw Object.assign(failure, { trace });
+  scanner.settle?.(found, unread, retried, context);
   return { found, trace };
 }
 

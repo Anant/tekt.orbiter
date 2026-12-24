@@ -7,7 +7,7 @@ import { claudeChats, claudeProjects } from './claude.js';
 import { chatgptChats, chatgptProjects } from './chatgpt.js';
 import { grokBots, grokChats, grokProjects } from './grok.js';
 import { geminiChats, geminiGems } from './gemini.js';
-import { copilotAgents, copilotChats } from './copilot.js';
+import { copilotAgents, copilotChats, settleCopilotAgents } from './copilot.js';
 
 export const SCAN_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://grok.com/*', 'wss://grok.com/*', 'https://gemini.google.com/*', 'https://copilot.microsoft.com/*', 'https://copilot.com/*', 'https://m365.cloud.microsoft/*'];
 
@@ -289,6 +289,7 @@ export const SCANNERS = [
     // failed or partial agent list must not delete agents this read did not see.
     label: 'Copilot agents',
     scan: copilotAgents,
+    settle: settleCopilotAgents,
   },
   {
     ...COPILOT,
