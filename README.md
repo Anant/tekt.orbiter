@@ -35,7 +35,7 @@ Your AI conversations are scattered across browser tabs, apps and terminals. Orb
 | 🔎 **Find anything you saved** | Save a conversation link once, then search it by title, note, tool or project. Press **Ctrl/Cmd + K** to search. |
 | 📁 **Projects that remember** | Keep a folder and its related chats together. Open the folder or launch your coding tool right there. |
 | 🛡 **Your subscription, stored locally** | A default install asks for no API key. Claude Code and Codex launch when they are signed in with your plan. Optional AI and Voice can use a local model, a signed-in CLI, or a key you enter, kept in the OS keychain. |
-| 🖥 **Everywhere you work** | Native app for Windows, macOS and Linux. Small, always on top, and out of the way. |
+| 🖥 **Everywhere you work** | Native app for Windows, macOS and Linux. Small, one shortcut away, and out of the way. |
 | 🔒 **Local and private** | Everything is stored on your computer. No account, no cloud, no tracking. |
 
 ## See it
@@ -137,9 +137,10 @@ The builds aren't code-signed yet, so your computer may warn you the first time:
 
 ### Everyday use
 
-- **Hover** the pill to see the labels, and **click** one to open its panel. Click it again, or click the robot, to tuck it away.
-- **Drag** the robot, or any empty spot on the open panel, to move Orbiter anywhere on screen. A quick click on the robot still opens and closes the panel.
-- **Ctrl + Shift + Space** (**Cmd + Shift + Space** on Mac) shows or hides Orbiter from anywhere. It is also in the tray / menu bar.
+- Orbiter starts hidden. **Ctrl + Shift + Space** (**Cmd + Shift + Space** on Mac) shows or hides it from anywhere. It is also in the tray / menu bar.
+- **Click** Voice, New chat, Find or Projects to switch view. **Esc** or the header's **×** puts Orbiter away.
+- **Drag** the header, or any empty spot on the panel, to move it anywhere on screen.
+- Prefer the floating robot and pill, as in the pictures above? Turn on **Settings → Window & Robot → Floating robot**.
 
 ## Claude Code and Codex
 
@@ -214,7 +215,7 @@ macOS signing and notarization switch on automatically once the repo has the `AP
 
 ## Roadmap
 
-- [x] Floating robot widget with the New chat / Find / Projects pill
+- [x] Desktop companion with the New chat / Find / Projects tabs, and an optional floating robot
 - [x] Native app for Windows, macOS and Linux, with installers on every tag
 - [x] Subscription check before launching Claude Code / Codex
 - [x] Save straight from Chrome, Edge and Firefox into the running app

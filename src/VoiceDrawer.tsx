@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { DriveLog } from './DriveLog';
+import RobotGlyph from './ui/robot-glyph';
 import { updateLog, type DriveEntry } from './live-events';
 import { LAUNCH_IDS, providers } from './providers.mjs';
 import { chromeHandoff, drawerRequest, routeCommand, saysOnlyAName } from './voice-routing.mjs';
@@ -104,6 +105,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
   }, [mode]);
   const entry = log.at(-1);
   const busy = running || !!entry && !['done','stopped'].includes(entry.phase);
+  const asks = entry?.phase === 'pending' ? entry : null;
   const { browser: app, provider } = request;
   const label = mode + ' Preview' + (app ? ' · ' + app : '');
   const status = entry && mode === 'Drive'
@@ -132,7 +134,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
   const halt = () => void invoke('voice_stop').catch(reason => setError(String(reason)));
   const panel = (partial: string, back: () => void, stop: () => void) => <section className="panel voice-panel" aria-label="Voice">
     <div className="panel-body">
-      <div className="voice-path"><b>In Orbiter</b> → <b className={mode === 'Drive' ? 'amber' : ''}>{label}</b></div>
+      <div className="voice-path"><RobotGlyph size={20}/><b>In Orbiter</b> → <b className={mode === 'Drive' ? 'amber' : ''}>{label}</b></div>
       <div className="scope-switch">{(['Guide','Drive'] as const).map(tab =>
         <button key={tab} disabled={busy} aria-pressed={tab === mode} className={tab === mode ? 'active' : ''} onClick={() => setMode(tab)}>{tab} Preview</button>)}</div>
       <p className="spoken" aria-live="polite">{partial || request.text || 'Tell Orbiter what you want to do.'}</p>
@@ -149,5 +151,5 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
     </div>
     <footer className="panel-footer"><button onClick={back}>← Back to Orbiter</button><button onClick={stop}>Stop</button></footer>
   </section>;
-  return { mode, show, close, clarify, panel, status, busy };
+  return { mode, show, close, clarify, panel, status, busy, asks };
 }

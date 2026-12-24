@@ -41,7 +41,7 @@ export function layoutOf(openWidth, workHeight, openHeight = DESIGN.height) {
 
 /**
  * Both window sizes for a work area. Closed, the window is only as wide as the pill: it is
- * transparent, but it is always on top and still takes the clicks meant for whatever is under
+ * mostly empty, but it still takes the clicks meant for whatever is under
  * it, so the open panel's width there was a dead strip across someone else's window. A zero work
  * area (no monitor) keeps the design size.
  *

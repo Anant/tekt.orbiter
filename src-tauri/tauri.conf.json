@@ -15,11 +15,14 @@
       {
         "label": "main",
         "title": "Orbiter",
-        "width": 510,
-        "height": 270,
+        "width": 620,
+        "height": 540,
         "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
+        "transparent": false,
+        "backgroundColor": "#10171c",
+        "alwaysOnTop": false,
+        "visible": false,
+        "focus": false,
         "resizable": true,
         "minWidth": 300,
         "minHeight": 180,
@@ -27,7 +30,7 @@
         "skipTaskbar": true,
         "acceptFirstMouse": true
       },
-      { "label": "settings", "title": "Orbiter Settings", "width": 780, "height": 560, "visible": false, "resizable": true, "focus": false }
+      { "label": "settings", "title": "Orbiter Settings", "width": 780, "height": 560, "visible": false, "resizable": true, "focus": false, "backgroundColor": "#10171c" }
     ],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420 http://127.0.0.1:41489 http://127.0.0.1:41490 http://127.0.0.1:41491 http://127.0.0.1:41492 http://127.0.0.1:41493 https://github.com https://api.github.com https://release-assets.githubusercontent.com; object-src 'none'; base-uri 'self'"

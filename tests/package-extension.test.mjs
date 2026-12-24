@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { auditSourceManifest, chromiumManifest, packageExtension } from '../scripts/package-extension.mjs';
+import { auditSourceManifest, chromiumManifest, firefoxManifest, packageExtension } from '../scripts/package-extension.mjs';
 import { readZip, writeZip } from '../scripts/zip-store.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
@@ -45,6 +45,26 @@ test('the source manifest stays Firefox-shaped and store-short', () => {
   assert.equal(chrome.background.scripts, undefined);
   assert.equal(chrome.background.service_worker, 'background.js');
   assert.equal(chrome.name, 'Orbiter Link');
+  assert.equal(chrome.sidebar_action, undefined);
+  assert.equal(chrome.side_panel.default_path, 'panel.html');
+  const firefox = firefoxManifest(sourceManifest);
+  assert.equal(firefox.side_panel, undefined);
+  assert.equal(firefox.permissions.includes('sidePanel'), false);
+  assert.equal(firefox.sidebar_action.default_panel, 'panel.html');
+});
+
+test('packaging refuses a manifest that lost the docked panel or the popup behind it', () => {
+  const without = change => {
+    const manifest = structuredClone(sourceManifest);
+    change(manifest);
+    return () => auditSourceManifest(manifest);
+  };
+  assert.throws(without(m => { delete m.side_panel; }), /side_panel/);
+  assert.throws(without(m => { delete m.sidebar_action; }), /sidebar_action/);
+  assert.throws(without(m => { delete m.sidebar_action.open_at_install; }), /open_at_install/);
+  assert.throws(without(m => { m.permissions = ['activeTab', 'scripting', 'storage']; }), /sidePanel/);
+  assert.throws(without(m => { delete m.action.default_popup; }), /default_popup/);
+  assert.throws(without(m => { delete m.commands; }), /_execute_action/);
 });
 
 test('a deflated zip round-trips names, text, and bytes', () => {
@@ -82,7 +102,11 @@ test('store zips drop Firefox keys and the Firefox zip keeps them', async () => 
   assert.match(built.firefoxZip, /Orbiter-Link-[\d.]+\.zip$/);
   assert.match(built.chromeZip, /orbiter-link-chrome-v[\d.]+\.zip$/);
   assert.match(built.edgeZip, /orbiter-link-edge-v[\d.]+\.zip$/);
-  assert.equal(readFileSync(built.firefoxXpi).equals(readFileSync(built.firefoxZip)), true);
+  // The .xpi is the zip with the Firefox manifest. Nothing else may differ.
+  const [zipped, addon] = [zipFiles(built.firefoxZip), zipFiles(built.firefoxXpi)];
+  assert.deepEqual([...addon.keys()], [...zipped.keys()]);
+  for (const [name, bytes] of addon) assert.equal(bytes.equals(zipped.get(name)), name !== 'manifest.json', name);
+  assert.deepEqual(JSON.parse(zipText(built.firefoxXpi, 'manifest.json')), firefoxManifest(sourceManifest));
   assert.equal(readFileSync(built.edgeZip).equals(readFileSync(built.chromeZip)), true);
 
   const license = readFileSync(new URL('../LICENSE', import.meta.url), 'utf8');
@@ -102,8 +126,9 @@ test('store zips drop Firefox keys and the Firefox zip keeps them', async () => 
       }
     }
     checkModule('background.js');
-    const popup = files.get('popup.html').toString();
-    assert.match(popup, /src="\.\/assets\/popup-.*\.js"/);
+    for (const page of ['popup.html', 'panel.html']) {
+      assert.match(files.get(page).toString(), /src="\.\/assets\/popup-.*\.js"/, page);
+    }
     for (const [name, bytes] of files) {
       if (name.endsWith('.html')) {
         assert.doesNotMatch(bytes.toString(), /https?:\/\/|<script\b(?![^>]*\bsrc=)|\son\w+=/i);
@@ -145,6 +170,8 @@ test('store zips drop Firefox keys and the Firefox zip keeps them', async () => 
     assert.equal(manifest.background.service_worker, 'background.js');
     assert.equal(manifest.background.type, 'module');
     assert.equal(manifest.name, 'Orbiter Link');
+    assert.equal(Object.hasOwn(manifest, 'sidebar_action'), false);
+    assert.equal(manifest.side_panel.default_path, 'panel.html');
   }
 });
 
