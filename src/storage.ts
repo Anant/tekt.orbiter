@@ -7,7 +7,7 @@ import { keptDefaultBrowser, keptProviderBrowsers } from './default-browser.mjs'
 import { keptConsent } from './voice-ui.mjs';
 import { keptReleaseChannel } from './updates.mjs';
 import { PORTS, canonical, isToken, newNonce, previewCaption, sessionKey, sourceCaption, stickBackend, tokenInHash, watchChanges } from './workspace.mjs';
-import { defaultVoiceSettings as defaultVoice, isKeyVendor, keptApps, sanitizeSttSettings, type ModelSettings, type Selection, type VoiceSettings } from './settings/voice-contract.ts';
+import { defaultVoiceSettings as defaultVoice, isKeyVendor, keptApps, sanitizeMicrophone, sanitizeSttSettings, type ModelSettings, type Selection, type VoiceSettings } from './settings/voice-contract.ts';
 export type Data = { items: Item[]; settings: Settings };
 const fresh = appSettings(undefined);
 const defaultModels = (): ModelSettings => ({ intent: null, guide: null });
@@ -27,6 +27,7 @@ function keptVoice(raw: unknown): VoiceSettings {
   next.dictation = value.dictation === true;
   next.guide = value.guide === true;
   next.guide_excluded = keptApps(value.guide_excluded);
+  next.microphone = sanitizeMicrophone(value.microphone);
   const consent = value.consent && typeof value.consent === 'object' ? value.consent as Record<string, unknown> : null;
   if (consent && Number.isInteger(consent.version) && (consent.version as number) > 0 && (consent.version as number) <= 0xffff_ffff && Number.isInteger(consent.at) && (consent.at as number) > 0) next.consent = { version: consent.version as number, at: consent.at as number };
   next.stt = sanitizeSttSettings(value.stt);

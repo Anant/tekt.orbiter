@@ -1,6 +1,7 @@
 import Dropdown from './Dropdown';
-import { useRef, useState, type ReactNode } from 'react';
-import { catalog, devices, engines, usePreview } from './voice-preview';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { microphoneChoices, pickMicrophone } from './microphones';
+import { catalog, engines, usePreview } from './voice-preview';
 import { routerSttModels, routerSttRecipient, type RouterSttModel, STT_OPENAI_RECIPIENT, type LocalSttModel, type SttEngine } from './voice-contract';
 import './voice-models.css';
 
@@ -67,6 +68,31 @@ function Recognition() {
   </div>;
 }
 
+/** Lists names only. Nothing here opens a microphone or makes the system ask for one. */
+function MicrophonePicker() {
+  const api = usePreview();
+  const { value, options, note } = microphoneChoices(api.microphones, api.voice.microphone);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const list = () => void api.listMicrophones().then(() => setError(''), reason => setError('Could not list microphones: ' + String(reason)));
+    list();
+    // One plugged in while Settings was behind another window.
+    window.addEventListener('focus', list);
+    return () => window.removeEventListener('focus', list);
+  }, [api]);
+  return <div className="setting vm-picker">
+    <label className="vm-line"><span><strong>Microphone input</strong><small>The microphone Orbiter listens to when you talk.</small></span>
+      <Dropdown aria-label="Microphone input" value={value} onChange={event => void api.save({
+        microphone: pickMicrophone(api.microphones, api.voice.microphone, event.target.value),
+      }).then(() => setError(''), reason => setError(String(reason)))}>
+        {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </Dropdown>
+    </label>
+    {note && <small role="status">{note}</small>}
+    {error && <small role="alert">{error}</small>}
+  </div>;
+}
+
 /** Stays editable while Guide is off, so the list can be right before the first look. */
 export function GuideExclusions() {
   const api = usePreview();
@@ -109,11 +135,7 @@ export default function VoiceSection({wizard=false,children}: {wizard?:boolean;c
     </Toggle>
     <Recognition />
     {children}
-    {!api.native && <label className="setting"><strong>Microphone</strong>
-      <Dropdown aria-label="Microphone" value={input.microphone} onChange={event => api.setInput({ microphone: event.target.value })}>
-        {devices.map(device => <option key={device}>{device}</option>)}
-      </Dropdown>
-    </label>}
+    {!wizard && <MicrophonePicker />}
     {!api.native && <Toggle label="Push to talk" checked={input.push} onClick={() => api.setInput({ push: !input.push })}>
       {input.shortcut}
     </Toggle>}

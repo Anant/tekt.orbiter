@@ -20,7 +20,7 @@ function KeyStep({vendor}: {vendor: keyof typeof keyPages}) {
     finally { setBusy(false); }
   }
   return <>
-    <p>Use your own key for {name}. Verification only reads the model list. It sends no prompts.</p>
+    <p>Orbiter works without a key. Add one only if you want to use {name}. Verification only reads the model list. It sends no prompts.</p>
     <button className="primary-button" onClick={()=>{
       if (api.native) void invoke('open_url',{url:keyPages[vendor]}).catch(()=>setStatus('Could not open the key page.'));
       else window.open(keyPages[vendor],'_blank','noopener,noreferrer');
@@ -46,6 +46,7 @@ export default function Wizard({step, go, pairing}: {step:number; go:(step:numbe
   return <div className="wizard">
     <progress value={step+1} max={4} aria-label="Setup progress"/>
     <h3>{wizardSteps[step]}</h3>
+    <p>Every step can be skipped, and changed later in Settings.</p>
     {step<2?<KeyStep key={step} vendor={step===0?'openrouter':'openai'}/>:step===2?<VoiceSection wizard/>:pairing}
     <footer>
       {step>0 && <button className="text-button" onClick={()=>go(step-1)}>Back</button>}
