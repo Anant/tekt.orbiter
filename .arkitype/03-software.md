@@ -298,7 +298,9 @@ The judgements are in `.knowledge/import.reconciliation.md`. The mechanism:
 ```yaml
 merge_chats:
   identity: same id, OR same type and same url
-  on_duplicate: skipped, nothing overwritten
+  on_duplicate: skipped, nothing the person set is overwritten
+  on_duplicate_newer: write updated, still reported as `skipped`; an entry with no time is not newer
+  on_duplicate_renamed: write title, report as `renamed`, unless titleEditedByUser
   on_duplicate_missing_link: write projectId, report as `linked`, touch nothing else
   link_validity: projectId must name a project already stored or arriving in the same batch
   link_never_moved: a link already in place is left alone

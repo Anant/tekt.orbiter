@@ -253,6 +253,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Import moves an active chat up, and shows its new name** ([#324](https://github.com/Anant/tekt.orbiter/issues/324)).
+  A chat you used since the last import kept its old place unless its title or project had changed.
+  Now it moves up by the provider's own time, and an older read never moves it back. A chat renamed
+  at the provider is found by its new name. Lists that give no time, such as Gemini gems, keep
+  their place; they are no longer dated to the moment of the import. Orbiter also no longer says
+  chats were filed under a project when they were only renamed or moved.
 - **Gemini and Copilot import again** ([#170](https://github.com/Anant/tekt.orbiter/issues/170)).
   One dash, accent or emoji in a chat title made the whole Gemini list unreadable. Copilot is read
   from copilot.com, where copilot.microsoft.com now redirects, and the retry in a tab reads the site
