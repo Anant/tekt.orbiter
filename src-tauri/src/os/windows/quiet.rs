@@ -109,6 +109,59 @@ mod tests {
         SHOW_WINDOW_CMD, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
     };
 
+    // ---- #377 PROBE, temporary ----
+    use std::sync::atomic::AtomicIsize;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Instant;
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, GetGUIThreadInfo, GetWindowThreadProcessId, SetWindowLongPtrW,
+        GUITHREADINFO, GWLP_WNDPROC, WINDOWPOS,
+    };
+    static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+    static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static OLD: AtomicIsize = AtomicIsize::new(0);
+    static SETTLE: AtomicBool = AtomicBool::new(false);
+
+    fn note(line: String) {
+        LOG.lock()
+            .unwrap()
+            .push(format!("{:>12.6?} {line}", BEGAN.elapsed()));
+    }
+
+    unsafe extern "system" fn seen(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        match message {
+            0x46 | 0x47 => {
+                let p = &*(l.0 as *const WINDOWPOS);
+                let which = if message == 0x46 {
+                    "CHANGING"
+                } else {
+                    "CHANGED"
+                };
+                let after = p.hwndInsertAfter.0 as isize;
+                note(format!(
+                    "editor {which} after={after:#x} flags={:#x}",
+                    p.flags.0
+                ));
+            }
+            0x06 => note(format!("editor ACTIVATE {:#x}", w.0)),
+            0x1c => note(format!("editor ACTIVATEAPP {}", w.0)),
+            _ => {}
+        }
+        let old = OLD.load(Ordering::SeqCst);
+        CallWindowProcW(std::mem::transmute(old), window, message, w, l)
+    }
+
+    fn editor_active(editor: HWND) -> bool {
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let thread = unsafe { GetWindowThreadProcessId(editor, None) };
+        unsafe { GetGUIThreadInfo(thread, &mut info) }.is_ok() && info.hwndActive == editor
+    }
+    // ---- end of the probe ----
+
     fn pump() {
         let mut message = MSG::default();
         while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
@@ -128,6 +181,10 @@ mod tests {
             let still = open.clone();
             let thread = std::thread::spawn(move || {
                 let window = Real::new(40, 40, 500, 300);
+                let old = unsafe {
+                    SetWindowLongPtrW(window.0, GWLP_WNDPROC, seen as *const () as isize)
+                };
+                OLD.store(old, Ordering::SeqCst);
                 let _ = unsafe { ShowWindow(window.0, SW_SHOW) };
                 tx.send(window.0 .0 as isize).unwrap();
                 while still.load(Ordering::SeqCst) {
@@ -149,7 +206,9 @@ mod tests {
                 unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
                 let _ = unsafe { SetForegroundWindow(self.0) };
                 pump();
-                if unsafe { GetForegroundWindow() } == self.0 {
+                if unsafe { GetForegroundWindow() } == self.0
+                    && (!SETTLE.load(Ordering::SeqCst) || editor_active(self.0))
+                {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -264,9 +323,25 @@ mod tests {
         }
     }
 
+    thread_local! {
+        static FELL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static LATE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static LISTENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
     /// What the voice shortcut does to Orbiter's window when listening starts, then when it ends.
     fn listen(orbiter: &Real, editor: &Editor, mut check: impl FnMut(&str)) {
         let window = orbiter.quiet();
+        LOG.lock().unwrap().clear();
+        note(format!(
+            "-- begins: active={} editor active={}",
+            unsafe { GetActiveWindow() } == orbiter.0,
+            editor_active(editor.0)
+        ));
+        LISTENS.with(|n| n.set(n.get() + 1));
+        if !editor_active(editor.0) {
+            LATE.with(|n| n.set(n.get() + 1));
+        }
         orbiter.send_behind(editor.0);
         window.show().unwrap();
         check("shown");
@@ -277,8 +352,28 @@ mod tests {
         window.set_topmost(true).unwrap();
         assert!(window.is_topmost());
         check("raised while held");
+        let state = |name: &str| {
+            note(format!(
+                "-- {name}: topmost={} above={} active={} editor active={}",
+                window.is_topmost(),
+                orbiter.is_above(editor.0),
+                unsafe { GetActiveWindow() } == orbiter.0,
+                editor_active(editor.0)
+            ))
+        };
+        state("letting go");
         window.set_topmost(false).unwrap();
-        assert!(!window.is_topmost() && orbiter.is_above(editor.0));
+        let above = orbiter.is_above(editor.0);
+        state("let go");
+        assert!(!window.is_topmost());
+        if !above || !orbiter.is_above(editor.0) {
+            pump();
+            FELL.with(|fell| fell.set(fell.get() + 1));
+            eprintln!("PROBE fell, settle={}", SETTLE.load(Ordering::SeqCst));
+            for line in LOG.lock().unwrap().iter() {
+                eprintln!("PROBE    {line}");
+            }
+        }
         check("let go");
     }
 
@@ -287,126 +382,24 @@ mod tests {
     #[test]
     fn listening_leaves_the_foreground_window_and_orbiters_place_alone() {
         // Temporary (#377): the failure came and went, so once proves nothing.
-        probe();
+        for settle in [false, true] {
+            SETTLE.store(settle, Ordering::SeqCst);
+            let (now, mut rounds) = (Instant::now(), 0);
+            while rounds < 150 && now.elapsed() < Duration::from_secs(75) {
+                once();
+                rounds += 1;
+            }
+            eprintln!(
+                "PROBE TOTAL settle={settle}: {rounds} rounds, {} listens, {} begun with the editor not active, {} fell, {:?}",
+                LISTENS.with(|n| n.replace(0)),
+                LATE.with(|n| n.replace(0)),
+                FELL.with(|n| n.replace(0)),
+                now.elapsed()
+            );
+        }
         panic!("PROBE done");
     }
 
-    // ---- #377 PROBE, temporary ----
-    thread_local! {
-        static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-        static OLD: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
-    }
-
-    unsafe extern "system" fn seen(
-        window: HWND,
-        message: u32,
-        w: windows::Win32::Foundation::WPARAM,
-        l: windows::Win32::Foundation::LPARAM,
-    ) -> windows::Win32::Foundation::LRESULT {
-        use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, WINDOWPOS};
-        let line = match message {
-            0x46 | 0x47 => {
-                let p = &*(l.0 as *const WINDOWPOS);
-                let after = p.hwndInsertAfter.0 as isize;
-                Some(format!(
-                    "{} after={} flags={:#x}",
-                    if message == 0x46 {
-                        "CHANGING"
-                    } else {
-                        "CHANGED"
-                    },
-                    match after {
-                        0 => "TOP".into(),
-                        1 => "BOTTOM".into(),
-                        -1 => "TOPMOST".into(),
-                        -2 => "NOTOPMOST".into(),
-                        _ if p.hwndInsertAfter == GetForegroundWindow() => "FRONT".into(),
-                        other => format!("{other:#x}"),
-                    },
-                    p.flags.0
-                ))
-            }
-            0x06 => Some(format!("ACTIVATE {:#x}", w.0)),
-            0x1c => Some(format!("ACTIVATEAPP {}", w.0)),
-            0x86 => Some(format!("NCACTIVATE {}", w.0)),
-            _ => None,
-        };
-        if let Some(line) = line {
-            LOG.with(|log| log.borrow_mut().push(line));
-        }
-        let old = OLD.with(|old| old.get());
-        CallWindowProcW(std::mem::transmute(old), window, message, w, l)
-    }
-
-    fn probe() {
-        use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
-        let editor = Editor::new();
-        let orbiter = Real::new(700, 120, 431, 377);
-        let old = unsafe { SetWindowLongPtrW(orbiter.0, GWLP_WNDPROC, seen as *const () as isize) };
-        OLD.with(|cell| cell.set(old));
-        editor.focus();
-        let window = orbiter.quiet();
-        let say = |line: &str| {
-            let line = format!(
-                "-- {line}: topmost={} above={} active={} front={}",
-                window.is_topmost(),
-                orbiter.is_above(editor.0),
-                unsafe { GetActiveWindow() } == orbiter.0,
-                unsafe { GetForegroundWindow() } == editor.0,
-            );
-            LOG.with(|log| log.borrow_mut().push(line));
-        };
-        let began = std::time::Instant::now();
-        for (pumped, zoomed) in [(false, true), (true, true), (false, false), (true, false)] {
-            let (mut rounds, mut fell, mut shown) = (0, 0, 0);
-            let until = began.elapsed() + Duration::from_secs(30);
-            while rounds < 300 && began.elapsed() < until {
-                rounds += 1;
-                orbiter.leave(&editor, zoomed, Some(SW_MINIMIZE), true);
-                LOG.with(|log| log.borrow_mut().clear());
-                orbiter.send_behind(editor.0);
-                say("behind");
-                window.show().unwrap();
-                say("shown");
-                for name in ["held", "raised", "raised again"] {
-                    if pumped {
-                        pump();
-                    }
-                    window.set_topmost(true).unwrap();
-                    say(name);
-                }
-                if pumped {
-                    pump();
-                }
-                window.set_topmost(false).unwrap();
-                say("let go");
-                let fallen = !orbiter.is_above(editor.0);
-                if fallen {
-                    fell += 1;
-                    window.set_topmost(false).unwrap();
-                    say("again");
-                    window.set_topmost(true).unwrap();
-                    window.set_topmost(false).unwrap();
-                    say("held and let go");
-                }
-                // The first good one too, to compare with.
-                if (fallen && fell <= 3) || (!fallen && shown == 0) {
-                    shown += usize::from(!fallen);
-                    eprintln!("PROBE pumped={pumped} zoomed={zoomed} round {rounds} fell={fallen}");
-                    LOG.with(|log| {
-                        for line in log.borrow().iter() {
-                            eprintln!("PROBE    {line}");
-                        }
-                    });
-                }
-                pump();
-            }
-            eprintln!("PROBE TOTAL pumped={pumped} zoomed={zoomed}: fell {fell} of {rounds}");
-        }
-    }
-    // ---- end of the probe ----
-
-    #[allow(dead_code)]
     fn once() {
         let editor = Editor::new();
         let orbiter = Real::new(700, 120, 431, 377);
