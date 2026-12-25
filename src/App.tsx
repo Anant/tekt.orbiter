@@ -1121,6 +1121,12 @@ export default function App() {
   };
   const exportData=async(format:'markdown'|'csv'|'json'='json')=>{
     if(native){
+      // The database lacks what did not save, and that is the backup the notice asked for.
+      if(persistFailed.current&&format==='json'){
+        try{const path=await invoke<string|null>('export_backup',{json:exportIndex(dataRef.current,'json').body});if(path)setNotice(`Backup saved to ${path}. It holds the changes that could not be saved.`);}
+        catch(e){setNotice(`Could not save the backup: ${e}`);}
+        return;
+      }
       try{const path=await invoke<string|null>('export_index',{format});if(path)setNotice(`Export saved to ${path}`);}
       catch(e){setNotice(`Could not save the export: ${e}`);}
       return;

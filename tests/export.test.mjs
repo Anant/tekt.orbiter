@@ -121,3 +121,25 @@ test('Settings offers Markdown, CSV and JSON export, and restore still asks in t
     assert.equal(schema.includes(table), true, table);
   }
 });
+
+test('an imported title is text in a spreadsheet and in a Markdown reader', () => {
+  for (const opens of ['=HYPERLINK("https://x.test")', '+1', '-1', '@SUM(A1)', '\tx']) {
+    assert.match(csvCell(opens), /^"?'/);
+  }
+  assert.equal(csvCell('Plan = now'), 'Plan = now');
+  assert.equal(csvCell(-5), '-5');
+  assert.equal(markdownText('<img src=x>'), '\\<img src=x\\>');
+  const linked = { items: [{ id: 'c1', type: 'chat', title: 'Wiki', provider: 'claude', url: 'https://claude.ai/chat/a_(b)', updated: 1 }] };
+  assert.ok(exportMarkdown(linked, 1).includes('(https://claude.ai/chat/a_%28b%29)'));
+});
+
+test('restore fills the chat with the backup\'s id when two share a link', () => {
+  const chat = id => ({ id, type: 'chat', title: id, provider: 'claude', url: 'https://claude.ai/chat/same', note: '', accountId: 'org-a' });
+  const merged = restoreItems([chat('first'), chat('second')], { items: [{ ...chat('second'), note: 'for the second' }] });
+  assert.deepEqual(merged.items.map(item => item.note), ['', 'for the second']);
+});
+
+test('a backup after a failed save is written from the window, not the database', () => {
+  const app = readSource('src/App.tsx');
+  assert.match(app, /persistFailed\.current&&format==='json'\)\{\s*try\{const path=await invoke<string\|null>\('export_backup',\{json:exportIndex\(dataRef\.current,'json'\)\.body\}\)/);
+});

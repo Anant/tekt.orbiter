@@ -7,13 +7,14 @@ const text = value => (typeof value === 'string' ? value : '');
 const accountOf = item => text(item?.accountId).trim();
 
 export function csvCell(value) {
-  const raw = value == null ? '' : String(value);
+  // A spreadsheet runs a cell that opens like a formula, and a title can come from a shared project.
+  const raw = typeof value === 'string' && /^[=+\-@\t\r]/.test(value) ? `'${value}` : value == null ? '' : String(value);
   if (/[",\r\n]/.test(raw)) return `"${raw.replace(/"/g, '""')}"`;
   return raw;
 }
 
 export function markdownText(value) {
-  return text(value).replace(/\\/g, '\\\\').replace(/([`*_{}[\]()#+\-.!|>])/g, '\\$1');
+  return text(value).replace(/\\/g, '\\\\').replace(/([`*_{}[\]()#+\-.!|<>])/g, '\\$1');
 }
 
 function tagsOf(item) {
@@ -109,7 +110,7 @@ export function exportMarkdown(data, exportedAt = Date.now()) {
       lines.push(`### ${kind === 'project' ? 'Projects' : 'Chats'}`, '');
       for (const item of group) {
         const title = markdownText(item.title) || item.id;
-        const link = text(item.url) ? `[${title}](${text(item.url).replace(/\)/g, '%29')})` : title;
+        const link = text(item.url) ? `[${title}](${text(item.url).replace(/\(/g, '%28').replace(/\)/g, '%29')})` : title;
         const bits = [link];
         if (item.pinned) bits.push('pinned');
         if (accountOf(item)) bits.push(`account \`${accountOf(item)}\``);
@@ -197,7 +198,9 @@ export function restoreItems(live, backup) {
   let added = 0;
   let filled = 0;
   const apply = item => {
-    const at = merged.findIndex(existing => sameIdentity(existing, item));
+    // The backup's own id first: two saved chats can share a link and an account.
+    const own = merged.findIndex(existing => existing.id === item.id);
+    const at = own >= 0 ? own : merged.findIndex(existing => sameIdentity(existing, item));
     if (at < 0) {
       if (merged.some(existing => existing.id === item.id)) return;
       merged.push(item);

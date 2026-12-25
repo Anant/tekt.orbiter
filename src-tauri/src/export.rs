@@ -196,7 +196,7 @@ pub fn export_csv(document: &Value) -> String {
                 } else {
                     "false"
                 }),
-                csv_cell(&updated.to_string()),
+                updated.to_string(),
                 csv_cell(&iso(updated)),
                 csv_cell(&text(&item["projectId"])),
                 csv_cell(&account_of(&item)),
