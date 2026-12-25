@@ -105,6 +105,11 @@ verification_status:
     - not observed for #367 (dock.rs and settings_window.rs only type-checked for the first two): Windows, macOS,
       screens with different scales, a Wayland desktop other than sway
     - not observed for #366: Windows, macOS, Wayland, a second monitor, a real microphone
+    - setup and the microphone (#341, 2026-12-25, same setup): one skip kept in orbit.sqlite and still there
+      after a restart with the webview's localStorage deleted; no question at launch, one at the first press of the
+      mic button; a saved microphone that does not exist captured from the default and said so. The picker with
+      devices, the chord while hidden, and every way out of setup only against a mocked bridge in Chrome
+    - not observed for #341: Windows, macOS and its permission prompt, a list of real microphones
   static_analysis_only:
     - the in-page scripting.executeScript fallback, which has never run in a browser here
     - the Firefox host-permission prompt

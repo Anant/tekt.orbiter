@@ -15,6 +15,8 @@ pub struct FakeAudioIn {
     frames: Vec<AudioFrame>,
     open_error: Option<AudioError>,
     live: Arc<AtomicUsize>,
+    opened: Arc<AtomicUsize>,
+    fell_back: bool,
 }
 
 impl FakeAudioIn {
@@ -30,6 +32,8 @@ impl FakeAudioIn {
             frames,
             open_error: None,
             live: Arc::new(AtomicUsize::new(0)),
+            opened: Arc::default(),
+            fell_back: false,
         }
     }
 
@@ -38,6 +42,8 @@ impl FakeAudioIn {
             frames: Vec::new(),
             open_error: Some(error),
             live: Arc::new(AtomicUsize::new(0)),
+            opened: Arc::default(),
+            fell_back: false,
         }
     }
 
@@ -45,10 +51,23 @@ impl FakeAudioIn {
     pub fn live_streams(&self) -> Arc<AtomicUsize> {
         self.live.clone()
     }
+
+    /// How many times the microphone was asked for, on `count` shared with other fakes.
+    pub fn counted(mut self, count: &Arc<AtomicUsize>) -> Self {
+        self.opened = Arc::clone(count);
+        self
+    }
+
+    /// The system default, standing in for a chosen microphone that is gone.
+    pub fn standing_in(mut self) -> Self {
+        self.fell_back = true;
+        self
+    }
 }
 
 impl AudioIn for FakeAudioIn {
     fn open(&mut self) -> Result<Box<dyn AudioStream>, AudioError> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
         if let Some(e) = &self.open_error {
             return Err(e.clone());
         }
@@ -57,6 +76,10 @@ impl AudioIn for FakeAudioIn {
             frames: self.frames.clone().into(),
             live: self.live.clone(),
         }))
+    }
+
+    fn fell_back(&self) -> bool {
+        self.fell_back
     }
 }
 

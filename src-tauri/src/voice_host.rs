@@ -81,6 +81,10 @@ pub struct VoiceHost {
     meter: Meter,
     epoch: Instant,
     last_error: Arc<Mutex<Option<String>>>,
+    /// The picked microphone's name. `None` is the system default.
+    microphone: Mutex<Option<String>>,
+    /// Said while a capture runs on another microphone than the picked one.
+    notice: Mutex<Option<String>>,
     /// The final text of the last finished capture, held in memory only for the ready flash.
     transcript: Arc<Mutex<Option<(SessionId, String)>>>,
     /// Shared with the worker that hears a spoken stop.
@@ -156,6 +160,8 @@ pub struct VoiceStatus {
     pub last_stop: Option<StopReason>,
     pub kill_switch: bool,
     pub error: Option<String>,
+    /// The picked microphone is gone and this capture uses the system default.
+    pub notice: Option<String>,
     /// The live session, or else the one that ended last.
     pub session: Option<u64>,
     /// Tap-to-lock or Toggle: listening continues after the key is let go.
@@ -203,6 +209,8 @@ impl VoiceHost {
             kill: Mutex::new(os::kill_switch()),
             kill_armed: Mutex::default(),
             last_error: Arc::new(Mutex::new(None)),
+            microphone: Mutex::new(None),
+            notice: Mutex::new(None),
             transcript: Arc::new(Mutex::new(None)),
             guide: Arc::default(),
             guide_excluded: Exclusions::default(),
@@ -223,6 +231,12 @@ impl VoiceHost {
 
     pub fn set_transcriber(&self, stt: Arc<dyn Transcriber>) {
         lock(&self.ptt).set_transcriber(stt);
+    }
+
+    /// The next capture opens `audio`, which is the picked microphone of this name.
+    fn set_microphone(&self, name: Option<String>, audio: Box<dyn AudioIn>) {
+        *lock(&self.microphone) = name;
+        lock(&self.ptt).set_audio(audio);
     }
 
     /// Apply the saved voice row. A fresh install, or voice turned off, closes the microphone
@@ -251,6 +265,11 @@ impl VoiceHost {
             root,
             crate::stt::upload_guard(&app.state::<crate::Database>(), voice),
         ));
+        let picked = voice.microphone.clone();
+        self.set_microphone(
+            picked.as_ref().map(|mic| mic.name.clone()),
+            crate::voice::chosen_audio(picked.map(|mic| mic.id)),
+        );
         if !voice.guide {
             self.stop_guide();
         }
@@ -424,6 +443,11 @@ impl VoiceHost {
         match step {
             Ok(Step::Listening(session)) => {
                 self.clear_error();
+                let fell_back = lock(&self.ptt).fell_back();
+                *lock(&self.notice) = lock(&self.microphone)
+                    .as_ref()
+                    .filter(|_| fell_back)
+                    .map(|name| format!("{name} is not connected. Using the system default."));
                 *lock(&self.transcript) = None;
                 if *lock(&self.dictation) {
                     if let Some(focus) = os::focus() {
@@ -576,14 +600,18 @@ impl VoiceHost {
     }
 
     pub fn status(&self) -> VoiceStatus {
-        status_of(
+        let mut status = status_of(
             &self.controller,
             self.consent(),
             lock(&self.kill_armed).armed,
             lock(&self.last_error).clone(),
             lock(&self.transcript).clone(),
             lock(&self.gesture).locked(),
-        )
+        );
+        if status.listening {
+            status.notice = lock(&self.notice).clone();
+        }
+        status
     }
 
     fn set_error(&self, message: &str) {
@@ -679,6 +707,7 @@ fn status_of(
         last_stop,
         kill_switch,
         error,
+        notice: None,
         session: session.map(|id| id.0),
         locked: locked && phase == Some(Phase::Listening),
         transcript,
@@ -687,10 +716,12 @@ fn status_of(
 }
 
 /// Paired callers may stop voice and read phase. Speech stays on this machine:
-/// the transcript, the failure text, and any stop reason that quoted what was said.
+/// the transcript, the failure text, and any stop reason that quoted what was said. So does the
+/// name of a microphone.
 pub fn without_speech(mut status: VoiceStatus) -> VoiceStatus {
     status.transcript = None;
     status.error = None;
+    status.notice = None;
     let scrub = |reason: StopReason| match reason {
         StopReason::Failed(_) => {
             StopReason::Failed("Voice could not finish that utterance.".into())
@@ -1564,6 +1595,43 @@ mod tests {
         host.stop(StopReason::Indicator);
         assert_eq!(host.controller.snapshot().active, None);
         assert_eq!(host.status().error, None);
+    }
+
+    #[test]
+    fn nothing_opens_the_microphone_before_the_first_press() {
+        let opened = Arc::default();
+        let audio = || Box::new(FakeAudioIn::tones(400, 160).counted(&opened));
+        let host = VoiceHost::with_devices(audio(), Arc::new(EchoStt));
+        // Launch, setup, a pick in Settings, and consent.
+        host.load_consent(None);
+        host.set_microphone(Some("USB microphone".into()), audio());
+        host.status();
+        assert!(host.ptt(true).is_err());
+        host.set_consent(MicConsent::Granted);
+        assert_eq!(opened.load(Ordering::SeqCst), 0);
+        host.ptt(true).unwrap();
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        host.stop(StopReason::Indicator);
+    }
+
+    #[test]
+    fn a_capture_on_another_microphone_than_the_picked_one_says_so() {
+        let present = || FakeAudioIn::tones(400, 160);
+        let listen = |audio| {
+            let host = VoiceHost::with_devices(Box::new(present()), Arc::new(EchoStt));
+            host.set_consent(MicConsent::Granted);
+            host.set_microphone(Some("USB microphone".into()), Box::new(audio));
+            let status = host.ptt(true).unwrap();
+            host.stop(StopReason::Indicator);
+            assert!(host.status().notice.is_none());
+            assert!(without_speech(status.clone()).notice.is_none());
+            status.notice
+        };
+        assert_eq!(listen(present()), None);
+        assert_eq!(
+            listen(present().standing_in()).unwrap(),
+            "USB microphone is not connected. Using the system default."
+        );
     }
 
     #[test]

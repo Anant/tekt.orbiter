@@ -126,10 +126,15 @@ resize_affordance: >
   The floating robot's window only. No decorations, and the window is resizable. Edges and corners draw a grip. The bottom-right
   corner is the clear one. A grip calls startResizeDragging. The footprint pass still owns
   open and close, and layoutOf stays on the footprint width.
+setup:
+  steps: [OpenRouter Key, OpenAI Key, Mic & Voice, Pair Browser]
+  optional: every one, and labelled so. Nothing waits on a key, a microphone or a browser.
+  dismissed_by: a skip, Continue, Finish, another Settings page, or closing Settings
+  after: Settings opens on AI & Voice. The Setup Wizard entry still opens it.
 voice:
   consent: >
-    First run asks before any microphone use. The mic is off by default. Allow and Not now are
-    both unfocused. Not now leaves the mic off. Screen capture is not mentioned as a request
+    Asked at the first press of the chord or the mic button, or when Voice is turned on in Settings.
+    Never at launch or by setup. The mic is off by default. Allow and Not now are both unfocused. Not now leaves the mic off. Screen capture is not mentioned as a request
     and is not prompted.
   indicator: while the microphone is open, a visible indicator says Listening. The overlay names
     Working or Inserting after the mic closes. Stop on the overlay cancels the session.
@@ -184,7 +189,7 @@ preferences:
   - id: voice
     tab: More
     title: Voice
-    note: "L0 placeholder, at most 6 rows once filled. Enable voice, consent, microphone, push to talk, dictation, Guide. Under Guide, the apps it never looks at. Everything off by default. Lane A2 fills the controls. #284 will place this between Window & Robot and Opening Chats on the Preferences tab."
+    note: "L0 placeholder, at most 6 rows once filled. Enable voice, consent, microphone, push to talk, dictation, Guide. Under Guide, the apps it never looks at. Everything off by default. Microphone input lists the system default first, and keeps a picked one that is not connected, marked so. Lane A2 fills the controls. #284 will place this between Window & Robot and Opening Chats on the Preferences tab."
     controls: []
   - id: behavior
     tab: More

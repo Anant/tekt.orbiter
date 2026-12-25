@@ -5,6 +5,7 @@ import Dropdown from './settings/Dropdown';
 import { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
 import { ago, connectedBrowserName, assistantFromReport, controlEnabled, copiedValue, countIndex, indexLine, lastSyncLine, otherClientGuidance, pairingLine, RESTORE_WARNING, restoreConfirm, resyncNotice, shownPairOrigin, writeClipboard } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, releaseChannel, releaseChannelLabel, updateChannel } from './updates.mjs';
@@ -92,10 +93,12 @@ export default function Preferences({
   const [reading, setReading] = useState(false);
   const [assistant, setAssistant] = useState('unchecked');
   const [repairing, setRepairing] = useState(false);
-  const [page,setPage] = useState(()=>typeof localStorage !== 'undefined' && localStorage.getItem('orbiter.wizard.done') ? 1 : 0);
+  const {setupDismissed,dismissSetup} = usePreview();
+  // Until a page is picked, the one shown follows what is saved, which can arrive after this mounts.
+  const [picked,setPage] = useState<number|null>(null);
+  const page = picked ?? (setupDismissed?1:0);
   const [step,setStep] = useState(0);
   const [zoom,setZoom] = useState(()=>typeof localStorage === 'undefined'?100:scale());
-  usePreview();
   const browser = page===3 || (page===0 && step===3);
   useEffect(()=>{
     const change=()=>setZoom(scale());
@@ -401,16 +404,29 @@ export default function Preferences({
       </ul>
     </>;
   };
+  // Any way past setup answers it: a skip, a finish, another page, or closing Settings.
+  const dismiss = useRef(()=>{});
+  dismiss.current = () => {
+    if(!setupDismissed) void dismissSetup().catch(error=>onNotice(`Could not save that setup is done: ${String(error)}`));
+  };
+  useEffect(()=>{
+    if(!native||page!==0) return;
+    const hidden=listen('settings-hidden',()=>dismiss.current());
+    return ()=>void hidden.then(stop=>stop());
+  },[native,page]);
+  function open(next:number) {
+    if(page===0 && next!==0) dismiss.current();
+    setPage(next);
+  }
   function go(next:number) {
-    if(next<4) {setStep(next);return;}
-    localStorage.setItem('orbiter.wizard.done','true');
-    setPage(1);
-    setStep(0);
+    if(next>step) dismiss.current();
+    setPage(next<4?0:1);
+    setStep(next%4);
   }
   return <div className="preferences">
     <nav aria-label="Settings">
       {pages.map(({name},i)=><button key={name} type="button" aria-current={i===page?'page':undefined}
-        onClick={()=>setPage(i)}>{name}{i===0 && <small>{step+1} of 4</small>}</button>)}
+        onClick={()=>open(i)}>{name}{i===0 && (page===0||!setupDismissed) && <small>{step+1} of 4</small>}</button>)}
     </nav>
     <main key={page} tabIndex={0} aria-label={pages[page].name}>
       <h2>{page===0?'Welcome to Orbiter':pages[page].name}</h2>

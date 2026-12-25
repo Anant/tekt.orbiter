@@ -269,6 +269,11 @@ pub enum AudioError {
 /// Opens the microphone. Each call to `open` is one listening session.
 pub trait AudioIn: Send {
     fn open(&mut self) -> Result<Box<dyn AudioStream>, AudioError>;
+
+    /// Whether the last `open` found the chosen microphone gone and used the system default.
+    fn fell_back(&self) -> bool {
+        false
+    }
 }
 
 /// A live microphone. Dropping it releases the device; nothing else is required to stop

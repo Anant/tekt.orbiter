@@ -14,6 +14,7 @@ export const VOICE_COMMANDS = [
   'stt_model_download',
   'stt_model_cancel',
   'stt_model_remove',
+  'microphones',
 ] as const;
 
 export type VoiceCommand = (typeof VOICE_COMMANDS)[number];
@@ -42,6 +43,9 @@ export type SttSettings = {
   confirmed_recipient: string | null;
 };
 
+/** The input that was picked. The name is kept so it can be named while it is unplugged. */
+export type Microphone = { id: string; name: string };
+
 export type VoiceSettings = {
   enabled: boolean;
   consent: ConsentRecord | null;
@@ -49,6 +53,8 @@ export type VoiceSettings = {
   guide: boolean;
   /** Apps the user never lets Guide look at, on top of the built-in list. */
   guide_excluded: string[];
+  /** `null` is the system default. */
+  microphone: Microphone | null;
   stt: SttSettings;
 };
 
@@ -99,6 +105,7 @@ export const defaultVoiceSettings = (): VoiceSettings => ({
   dictation: false,
   guide: false,
   guide_excluded: [],
+  microphone: null,
   stt: defaultSttSettings(),
 });
 
@@ -133,6 +140,12 @@ export function sanitizeConsent(raw: unknown): ConsentRecord | null {
   if (!Number.isInteger(version) || (version as number) <= 0 || (version as number) > 0xffff_ffff) return null;
   if (!Number.isInteger(at) || (at as number) <= 0) return null;
   return { version: version as number, at: at as number };
+}
+
+export function sanitizeMicrophone(raw: unknown): Microphone | null {
+  const obj = asRecord(raw);
+  const id = keptText(obj?.id, 512);
+  return id ? { id, name: keptText(obj?.name, 512) ?? id } : null;
 }
 
 export function sanitizeEngine(raw: unknown): SttEngine {
@@ -173,6 +186,7 @@ export function sanitizeVoiceSettings(raw: unknown): VoiceSettings {
     dictation: obj?.dictation === true,
     guide: obj?.guide === true,
     guide_excluded: keptApps(obj?.guide_excluded),
+    microphone: sanitizeMicrophone(obj?.microphone),
     stt: sanitizeSttSettings(obj?.stt),
   };
 }
@@ -269,6 +283,11 @@ export function sanitizeModelSettings(raw: unknown): ModelSettings {
   };
 }
 
+/** What the browser preview lists. It never asks the browser for a device. */
+const SIMULATED_MICROPHONES: readonly Microphone[] = [
+  { id: 'built-in', name: 'Built-in microphone' }, { id: 'usb', name: 'USB microphone' },
+];
+
 export type VoiceContractMock = {
   voice: VoiceSettings;
   models: ModelSettings;
@@ -298,6 +317,8 @@ export function createVoiceContractMock(initial?: { voice?: unknown; models?: un
         return state.voice;
       case 'model_list':
         return { intent: state.models.intent, guide: state.models.guide, keys: [] };
+      case 'microphones':
+        return SIMULATED_MICROPHONES;
       case 'model_verify_key':
       case 'model_test':
       case 'disclosure_lines':

@@ -22,6 +22,13 @@ export function keptConsent(value) {
   return CONSENT_UNSET;
 }
 
+/** Voice was used and refused because nobody has said yes or no yet. This, and not launch, is
+ *  when to ask. The text is `consent::refuse_reason`'s.
+ *  @param {{ consent?: unknown, error?: string | null }} status */
+export function firstPress(status) {
+  return keptConsent(status?.consent) === CONSENT_UNSET && String(status?.error ?? '').startsWith('Orbiter needs your consent');
+}
+
 /** @param {unknown} settings */
 export function microphoneOn(settings) {
   return keptConsent(settings && typeof settings === 'object' ? settings.microphoneConsent : undefined) === CONSENT_GRANTED;
@@ -235,7 +242,7 @@ function sessionOf(status) {
 }
 
 export function freshVoice() {
-  return { phase: 'idle', session: null, ended: -1, locked: false, until: null, since: 0, error: null, transcript: '' };
+  return { phase: 'idle', session: null, ended: -1, locked: false, until: null, since: 0, error: null, transcript: '', notice: '' };
 }
 
 const LIVE = new Set(['arming', 'listening', 'transcribing']);
@@ -273,8 +280,9 @@ export function reduceVoice(state, event) {
         if (session != null && session <= s.ended) return s;
         const next = phase === 'listening' ? 'listening' : 'transcribing';
         const locked = next === 'listening' && status.locked === true;
-        if (s.phase === next && s.session === session && s.locked === locked) return s;
-        return to(next, { session, locked, until: null, error: null, transcript: '' });
+        const notice = next === 'listening' ? status.notice || '' : '';
+        if (s.phase === next && s.session === session && s.locked === locked && s.notice === notice) return s;
+        return to(next, { session, locked, notice, until: null, error: null, transcript: '' });
       }
       const kind = stopKind(status.last_stop);
       const unseen = session != null && session > s.ended;
@@ -304,7 +312,7 @@ export function voiceView(state, { native = true, consent = CONSENT_GRANTED, hin
   const locked = phase === 'listening' && !!state?.locked;
   let line = '';
   if (phase === 'arming') line = 'Opening the microphone…';
-  else if (phase === 'listening') line = state?.transcript || (locked ? 'Listening · tap or press Enter to send' : 'Listening · release to send');
+  else if (phase === 'listening') line = state?.transcript || state?.notice || (locked ? 'Listening · tap or press Enter to send' : 'Listening · release to send');
   else if (phase === 'transcribing') line = 'Transcribing…';
   else if (phase === 'ready') line = state?.transcript ? `✓ ${state.transcript}` : '✓ Got it.';
   else if (phase === 'error') line = plainError(state?.error);

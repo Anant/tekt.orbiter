@@ -77,6 +77,10 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Pick your microphone** ([#341](https://github.com/Anant/tekt.orbiter/issues/341)).
+  Settings → AI & Voice → Microphone input lists the microphones on this computer. System default is
+  the choice until you pick one. If the one you picked is unplugged, Orbiter uses the system default,
+  says so, and goes back to yours when it returns.
 - **Guide Preview runs on Windows** ([#337](https://github.com/Anant/tekt.orbiter/issues/337)).
   Turn on Guide mode in Settings, then ask in the Guide panel. It needs no microphone: a typed
   question works with voice off. Guide names the window behind Orbiter
@@ -226,6 +230,13 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Setup needs no key, microphone or account, and stays away once you leave it**
+  ([#341](https://github.com/Anant/tekt.orbiter/issues/341)). Every step says it is optional. Skip it,
+  finish it, open another page or close Settings, and Settings opens on its normal pages from then on.
+  It used to come back at step 1 of 4. Setup Wizard in the Settings list still opens it.
+- **Orbiter asks for the microphone the first time you use voice**, not when it first starts
+  ([#341](https://github.com/Anant/tekt.orbiter/issues/341)). On a Mac, the system's own question now
+  says what the microphone is for.
 - **Gemini and Copilot import again** ([#170](https://github.com/Anant/tekt.orbiter/issues/170)).
   One dash, accent or emoji in a chat title made the whole Gemini list unreadable. Copilot is read
   from copilot.com, where copilot.microsoft.com now redirects, and the retry in a tab reads the site

@@ -13,6 +13,7 @@ import {
   DEFAULT_TALK_HINT,
   ERROR_HOLD_MS,
   freshEscapeState,
+  firstPress,
   freshVoice,
   keptConsent,
   levelOf,
@@ -39,6 +40,7 @@ type VoiceStatus = {
   listening: boolean;
   phase: string | null;
   error: string | null;
+  notice?: string | null;
   session?: number | null;
   locked?: boolean;
   transcript?: string | null;
@@ -83,6 +85,12 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
   };
   const failed = (error: unknown) => dispatch({ type: 'status', status: { consent: keptRef.current, phase: null, error: String(error) }, at: now(), settled: true });
 
+  // The chord works while the window is hidden, and the question cannot be answered there.
+  const askForMicrophone = () => {
+    setAskAgain(true);
+    void invoke('reveal_pill').catch(failed);
+  };
+
   useEffect(() => {
     if (!native) return;
     const updateSettings = () => {
@@ -92,7 +100,10 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
     updateSettings();
     const unsubscribe = preview.subscribe(updateSettings);
     void invoke<VoiceStatus>('voice_status').then(next => status(next)).catch(() => {});
-    const statuses = listen<VoiceStatus>('voice-status', event => status(event.payload));
+    const statuses = listen<VoiceStatus>('voice-status', event => {
+      status(event.payload);
+      if (firstPress(event.payload)) askForMicrophone();
+    });
     const transcripts = listen<Transcript>('voice:partial-transcript', ({ payload }) => {
       const live = stateRef.current;
       if (live.phase === 'listening' || live.phase === 'transcribing') {
@@ -266,7 +277,7 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
 
   const voiceLine = <span className={`voice-line${line && view.phase !== 'idle' || previewNote ? ' shown' : ''}`} role="status" aria-live="polite" title={view.title}>{line || view.hint}</span>;
 
-  const consentDialog = (kept === 'unset' || askAgain) ? <section className="voice-consent" role="dialog" aria-modal="false" aria-labelledby="voice-consent-title">
+  const consentDialog = askAgain ? <section className="voice-consent" role="dialog" aria-modal="false" aria-labelledby="voice-consent-title">
     <h2 id="voice-consent-title">{CONSENT_TITLE}</h2>
     <p>{CONSENT_BODY}</p>
     <div className="voice-consent-actions">

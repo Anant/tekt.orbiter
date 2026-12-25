@@ -67,7 +67,7 @@ test('Settings shows six persistent destinations and a four-step wizard', async 
   assert.doesNotMatch(panel,/setup-strip|role="tablist"/);
   for(const label of ['Setup Wizard','AI & Voice','Providers & Sync','Browser & MCP','Window & Robot','Updates']) assert.ok(panel.includes(label));
   const {wizardSteps,keyPages}=await import('../src/first-run.mjs');
-  assert.deepEqual(wizardSteps,['OpenRouter Key','OpenAI Key (optional)','Mic & Voice','Pair Browser']);
+  assert.deepEqual(wizardSteps,['OpenRouter Key (optional)','OpenAI Key (optional)','Mic & Voice (optional)','Pair Browser (optional)']);
   assert.deepEqual(Object.values(keyPages),['https://openrouter.ai/keys','https://platform.openai.com/api-keys']);
   const wizard=readFileSync(new URL('../src/settings/Wizard.tsx',import.meta.url),'utf8');
   assert.match(wizard,/model_verify_key/);
@@ -166,6 +166,28 @@ test('voice hydration uses a single cached settings snapshot',()=>{
   const hydration=source.slice(source.indexOf('async function hydrate'),source.indexOf('hydrated = true'));
   assert.equal(hydration.match(/invoke</g).length,1);
   assert.ok(hydration.includes("'settings_snapshot'"));
+});
+
+test('every setup step says it is optional and offers a skip that no key, microphone or browser holds up', async t => {
+  const { createServer } = await import('vite');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const server = await createServer({
+    configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true }, esbuild: { jsx: 'automatic' },
+  });
+  t.after(() => server.close());
+  const { default: Wizard } = await server.ssrLoadModule('/src/settings/Wizard.tsx');
+  for (const step of [0, 1, 2, 3]) {
+    const html = renderToStaticMarkup(createElement(Wizard, { step, go() {}, pairing: 'Pair here' }));
+    assert.match(html, /<h3>[^<]+\(optional\)<\/h3><p>Every step can be skipped/);
+    const footer = html.slice(html.indexOf('<footer>'));
+    assert.match(footer, step === 3 ? /Skip for now.*Finish/ : /Skip for now.*Continue/);
+    assert.doesNotMatch(footer, /disabled/);
+    assert.equal(/Orbiter works without a key/.test(html), step < 2);
+    // Choosing a microphone lists the devices, which setup has no need to do.
+    assert.doesNotMatch(html, /Microphone input/);
+  }
 });
 
 test('UI scale handles Ctrl+ and Ctrl- and stays within the three supported levels', async t => {
