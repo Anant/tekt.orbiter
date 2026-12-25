@@ -335,8 +335,8 @@ mod tests {
     use std::io::Write as _;
     use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetActiveWindow, SetFocus};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowPlacement, SetWindowLongW, SetWindowPlacement, SHOW_WINDOW_CMD, SWP_SHOWWINDOW,
-        SW_SHOWNA, WINDOWPLACEMENT, WS_EX_NOACTIVATE,
+        GetWindowPlacement, LockSetForegroundWindow, SetWindowLongW, SetWindowPlacement, LSFW_LOCK,
+        LSFW_UNLOCK, SHOW_WINDOW_CMD, SWP_SHOWWINDOW, SW_SHOWNA, WINDOWPLACEMENT, WS_EX_NOACTIVATE,
     };
     fn say(line: String) {
         let _ = writeln!(std::io::stderr(), "PROBE {line}");
@@ -436,57 +436,77 @@ mod tests {
             std::process::exit(1);
         });
         let editor = Editor::new();
-        for (how, hide) in [
-            ("SHOWNOACTIVATE", true),
-            ("SHOWNOACTIVATE", false),
-            ("NOACTIVATE style", true),
-            ("disabled", true),
-            ("hidden first", true),
-            ("placement", true),
-            ("SetActiveWindow(none)", true),
-            ("SetFocus(none)", true),
-            ("another active", true),
-            ("given back", true),
+        // Active in its own thread, minimised, and the editor in front.
+        let stuck = |w: &Real| unsafe {
+            GetActiveWindow() == w.0 && GetForegroundWindow() == editor.0 && IsIconic(w.0).as_bool()
+        };
+        for how in [
+            "SHOWNOACTIVATE",
+            "NOACTIVATE style",
+            "disabled",
+            "hidden first",
+            "placement",
+            "SetActiveWindow(none)",
+            "SetFocus(none)",
+            "another active",
+            "given back",
+            "locked",
+            "asked again",
         ] {
-            for turn in 0..4 {
-                let tag = format!("E {how} hide={hide} #{turn}");
-                let step = |name: &str, w: &Real| {
-                    if turn == 0 || name.starts_with('=') {
-                        state(&format!("{tag} | {name}"), w, &editor);
+            for max in [false, true] {
+                for turn in 0..3 {
+                    let tag = format!("F {how} max={max} #{turn}");
+                    let mut tries = 0;
+                    let w = loop {
+                        tries += 1;
+                        let w = Real::new(700, 120, 431, 377);
+                        editor.focus();
+                        w.quiet().show().unwrap();
+                        if max {
+                            let _ = unsafe { ShowWindow(w.0, SW_MAXIMIZE) };
+                        } else {
+                            let _ = unsafe { SetActiveWindow(w.0) };
+                        }
+                        editor.focus();
+                        let _ = unsafe { ShowWindow(w.0, SW_MINIMIZE) };
+                        editor.focus();
+                        if stuck(&w) {
+                            break Some(w);
+                        }
+                        if tries == 25 {
+                            break None;
+                        }
+                    };
+                    let Some(w) = w else {
+                        say(format!("{tag}: never stuck"));
+                        continue;
+                    };
+                    match how {
+                        "given back" => {
+                            act("SHOWNOACTIVATE", &w);
+                            state(&format!("{tag} ({tries}) | taken"), &w, &editor);
+                            let _ = unsafe { SetForegroundWindow(editor.0) };
+                        }
+                        "locked" => unsafe {
+                            let locked = LockSetForegroundWindow(LSFW_LOCK).is_ok();
+                            act("SHOWNOACTIVATE", &w);
+                            let _ = LockSetForegroundWindow(LSFW_UNLOCK);
+                            say(format!("{tag}: locked={locked}"));
+                        },
+                        "asked again" => {
+                            // The front window's thread is told again who is in front.
+                            let own = unsafe { SetForegroundWindow(w.0) }.as_bool();
+                            editor.focus();
+                            state(&format!("{tag} ({tries}) own={own} | asked"), &w, &editor);
+                            act("SHOWNOACTIVATE", &w);
+                        }
+                        _ => act(how, &w),
                     }
-                };
-                let w = Real::new(700, 120, 431, 377);
-                editor.focus();
-                step("new", &w);
-                if !hide {
-                    w.quiet().show().unwrap();
+                    state(&format!("{tag} ({tries}) | shown"), &w, &editor);
+                    pump();
+                    pump();
+                    state(&format!("{tag} ({tries}) | later"), &w, &editor);
                 }
-                let _ = unsafe { ShowWindow(w.0, SW_MAXIMIZE) };
-                step("maximised", &w);
-                if hide {
-                    w.quiet().hide();
-                    step("hidden", &w);
-                }
-                editor.focus();
-                editor.focus();
-                step("away", &w);
-                w.quiet().show().unwrap();
-                step("up", &w);
-                let _ = unsafe { ShowWindow(w.0, SW_MINIMIZE) };
-                step("minimised", &w);
-                editor.focus();
-                step("= before", &w);
-                if how == "given back" {
-                    let front = unsafe { GetForegroundWindow() };
-                    act("SHOWNOACTIVATE", &w);
-                    let _ = unsafe { SetForegroundWindow(front) };
-                } else {
-                    act(how, &w);
-                }
-                step("= shown ", &w);
-                pump();
-                pump();
-                step("= later ", &w);
             }
         }
         say("done".into());
