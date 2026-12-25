@@ -9,7 +9,7 @@ rediscovering the constraint by breaking something.
 Read this before starting any task, so every change serves Orbiter's core mission. The principles
 below are the rules Orbiter is not allowed to break on the way there.
 
-Orbiter is a **Freefall / DeskDive-grade local AI OS operator and universal AI workspace**.
+Orbiter is an **open source commercial grade local AI OS operator and universal AI workspace explorer**.
 
 1. **Operate the real OS and browser from natural voice or text.** The user says or types a goal
    in their own words — open any app and do a task in it, or find or continue a chat — and Orbiter
