@@ -5,6 +5,9 @@
 .vm .vm-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .vm details .vm-line, .vm .vm-line + .vm-line, .vm p { margin-top: 12px; }
 .vm .vm-vendor + .vm-vendor { border-top: 1px solid var(--line); margin-top: 14px; }
+.vm .vm-under { padding: 12px 0 12px 14px; }
+.vm .vm-under strong { font-weight: 500; }
+.vm .vm-under small { display: block; margin-top: 5px; color: var(--muted); font-size: 10px; }
 .vm select, .vm input[type=text], .vm input[type=password] {
   min-width: 0; max-width: 60%; color: #d7e6e3; background: #10171c;
   border: 1px solid #ffffff24; border-radius: 7px; padding: 7px; font-size: 11px;

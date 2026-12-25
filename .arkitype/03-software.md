@@ -102,11 +102,29 @@ commands:
       `apply_guide_plan` renders non-acting point/draw/explain lines via `GuideOverlay` (#236)
       while refusing every acting command at the client boundary (`bad_command: guide mode never
       acts`) with no input-posting trait imported. Phase 1A stays free of screen-capture prompts.
+      `voice_host::guide` connects it (#337); see `guide_look`.
       Phase 1B Drive (#227) starts only through an explicit Drive::begin with a native window
       prompt and a live takeover monitor. Drive::run_turn rechecks planner gates, asks once per
       action and compares live target identity and parameters before each tagged event. The
       Windows adapter requires a pinned foreground window and live application parameters.
       Consent, approvals and input state stay in memory and end with the session.
+  guide_look:
+    args: { request }
+    returns: "{ id, app, disclosure }"
+    behaviour: >
+      Windows only. Names the front app window that is not Orbiter's and who would receive its
+      picture. Takes no picture and sends nothing. Refuses unless Guide mode is on, its model is a
+      confirmed recipient, and the app is not excluded. Microphone consent is not asked for: it is
+      another permission (principle 8).
+  guide_start:
+    args: { id }
+    returns: "{ id, text[], cues[], notes[], escape }"
+    behaviour: >
+      One approval, one picture, one model call. Refuses a used or replaced id, a changed model and
+      a window that moved. Reads the excluded apps again, and once more after the picture is taken.
+      A Stop during the capture closes it without waiting for a frame. The pointer stays up after the reply. No position is returned.
+  guide_show: { args: { id, cue }, behaviour: move the pointer to another step of that answer; no picture and no model call }
+  guide_hide: { behaviour: take the pointer down and stop a running Guide turn; a voice or Drive session goes on }
   model_cancel:     { args: { call_id }, returns: bool, behaviour: cancel an in-flight model call; the request is aborted or the CLI child killed }
   model_key_set:    { args: { vendor, key }, behaviour: "store the user's own key in the OS keychain only; never returned" }
   model_key_present: { args: { vendor }, returns: bool }
@@ -123,7 +141,7 @@ commands:
   stt_model_remove: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Remove a downloaded local model." }
   voice_status:     { returns: "consent, listening, phase, kill_switch, snapshot", purpose: "what the voice session is doing" }
   voice_stop:       { behaviour: "cancels every worker of the live session and returns at once. Does not wait on STT, search or a model." }
-  set_microphone_consent: { args: { granted }, behaviour: "records the user's microphone consent. The mic stays closed until granted. Turning it off stops any live session." }
+  set_microphone_consent: { args: { granted }, behaviour: "records the user's microphone consent. The mic stays closed until granted. Turning it off stops any live session except Guide's, which does not listen." }
   voice_ptt:        { args: { pressed }, behaviour: "push-to-talk. Refused until microphone consent is granted. A missing adapter is a named error." }
 
 # Phase 1A local STT for #216: sherpa-onnx behind cargo feature stt-local.
@@ -138,7 +156,9 @@ commands:
 
 voice_settings_contract:
   defaults: "enabled false, engine none, intent none, guide none. Zero model calls on a fresh install."
-  voice: "{ enabled, consent: { version, at } | null, dictation, guide, stt: { engine: none|local|openai, local_model, language, confirmed_recipient } }"
+  voice: "{ enabled, consent: { version, at } | null, dictation, guide, guide_excluded: string[], stt: { engine: none|local|openai, local_model, language, confirmed_recipient } }"
+  consent: "for the microphone only. Refusing it leaves guide and guide_excluded as they are."
+  guide_excluded: "added to the built-in list. An entry that names no app is refused. A save without the field keeps the stored list; a stored list that cannot be read turns guide off."
   models: "{ intent: Selection | null, guide: Selection | null } using model_clients::Selection as-is"
   keys: "OS keychain service orbiter.model-key. *_API_KEY environment variables are never read."
   fallback: "none. A missing engine, provider, or key stops and says so."
@@ -176,6 +196,7 @@ events_emitted:
   source-browsers-changed: Link stored a source browser for at least one indexed item
   voice-status:  the voice session started, stopped or changed phase
   voice-command: speech for the window's own panels (Guide, Drive), or addressed to Orbiter
+  guide:pointer: "the Guide pointer came down; carries the answer's id and why"
   voice-find:    show matches; carries query, provider, scope, the prompt apart from the query, and
                  ids when a bot's alias chose the rows, since no index holds an alias
   voice-open:    open one saved link; carries a prompt when one was spoken, which is never sent

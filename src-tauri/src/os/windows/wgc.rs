@@ -15,7 +15,7 @@
 //! sessions are per frame, and Private-mode compositing is not used.
 
 use std::ffi::c_void;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use windows::core::{Interface, BOOL, PWSTR};
 use windows::Graphics::Capture::{
@@ -58,13 +58,15 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, MONITORINFOF_PRIMARY,
+    EnumChildWindows, EnumWindows, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE,
+    MONITORINFOF_PRIMARY,
 };
 
 use super::capture::{self as decide, RawWindow};
-use crate::os::capture::{AppIdentity, CaptureSource};
-use crate::os::{CaptureError, CaptureFrame, CaptureTarget};
+use crate::os::capture::{first_frame, AppIdentity, CaptureSource};
+use crate::os::{CaptureError, CaptureFrame, CaptureTarget, PermittedCapture};
+use crate::session::CancelToken;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
@@ -200,6 +202,10 @@ fn raw_window(h: HWND) -> RawWindow {
             iconic: IsIconic(h).as_bool(),
             bounds: [r.left, r.top, r.right, r.bottom],
             child_pids: child_pids(h),
+            app_window: decide::is_app_window(
+                GetWindowTextLengthW(h) > 0,
+                GetWindowLongW(h, GWL_EXSTYLE) as u32,
+            ),
         }
     }
 }
@@ -211,6 +217,15 @@ fn raw_windows() -> Result<Vec<RawWindow>, CaptureError> {
         |e| CaptureError::ExclusionUnknown(format!("EnumWindows failed: {}", e.message())),
     )?;
     Ok(hwnds.into_iter().map(raw_window).collect())
+}
+
+/// Reads window positions and process names only. No capture API is touched and no title is read.
+pub fn front_window() -> Result<Option<PermittedCapture>, CaptureError> {
+    Ok(decide::front_window(
+        &raw_windows()?,
+        std::process::id(),
+        &image_name,
+    ))
 }
 
 unsafe extern "system" fn collect_monitor(
@@ -412,8 +427,12 @@ impl D3d {
 }
 
 /// Opens a session on `item`, waits for the first frame with pixels, reads it back and closes the
-/// session. `Ok(None)` when no frame came before the deadline.
-fn one_frame(d3d: &D3d, item: &GraphicsCaptureItem) -> Result<Option<CaptureFrame>, CaptureError> {
+/// session. `Ok(None)` when no frame came before the deadline. A stop closes it at once.
+fn one_frame(
+    d3d: &D3d,
+    item: &GraphicsCaptureItem,
+    cancel: &CancelToken,
+) -> Result<Option<CaptureFrame>, CaptureError> {
     let adapter = d3d.adapter.as_deref();
     let size = item.Size().map_err(win_err("item size", adapter))?;
     if size.Width <= 0 || size.Height <= 0 {
@@ -428,8 +447,7 @@ fn one_frame(d3d: &D3d, item: &GraphicsCaptureItem) -> Result<Option<CaptureFram
     let _ = session.SetIsCursorCaptureEnabled(false);
     let result = (|| {
         session.StartCapture().map_err(win_err("start", adapter))?;
-        let deadline = Instant::now() + FIRST_FRAME_WAIT;
-        loop {
+        first_frame(FIRST_FRAME_WAIT, cancel, || {
             if let Ok(f) = pool.TryGetNextFrame() {
                 let content = f.ContentSize().map_err(win_err("content size", adapter))?;
                 // A minimized or mid-resize window sends an empty frame: wait for a real one.
@@ -446,11 +464,8 @@ fn one_frame(d3d: &D3d, item: &GraphicsCaptureItem) -> Result<Option<CaptureFram
                 }
                 let _ = f.Close();
             }
-            if Instant::now() >= deadline {
-                return Ok(None);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+            Ok(None)
+        })
     })();
     let _ = session.Close();
     let _ = pool.Close();
@@ -502,7 +517,11 @@ impl CaptureSource for WgcSource {
         }
     }
 
-    fn grab(&mut self, target: &CaptureTarget) -> Result<CaptureFrame, CaptureError> {
+    fn grab(
+        &mut self,
+        target: &CaptureTarget,
+        cancel: &CancelToken,
+    ) -> Result<CaptureFrame, CaptureError> {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let interop = Self::interop()?;
         let (item, on, window) = match *target {
@@ -527,7 +546,7 @@ impl CaptureSource for WgcSource {
             }
         };
         let d3d = D3d::on(on)?;
-        match one_frame(&d3d, &item)? {
+        match one_frame(&d3d, &item, cancel)? {
             Some(frame) => Ok(frame),
             None => {
                 // SAFETY: any window handle.
