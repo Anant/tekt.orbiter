@@ -261,6 +261,10 @@
 }
 .native.compact .companion .pill { width: min(300px,100%); }
 .native .companion.collapsed:not(.pill-hidden) .pill { opacity: 1; pointer-events: auto; }
+/* The voice row grows the pill over a closed robot instead of growing the window (#377). */
+.native .companion.collapsed:not(.above) .pill { margin-top: calc(-1 * var(--row-height)); }
+.native .companion.collapsed.above .pill { margin-bottom: calc(4px - var(--row-height)); }
+.native.tiny .companion.collapsed.above .pill { margin-bottom: calc(3px - var(--row-height)); }
 .app .companion nav.pill button {
   min-width: 0;
   padding: 0 2px;

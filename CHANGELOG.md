@@ -18,6 +18,16 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   The `pnpm dev` preview needs the pairing token to show the real workspace; see the README. It makes
   Orbiter prove itself first and never sends that token.
 
+### Fixed
+
+- **The voice shortcut leaves your windows alone** ([#377](https://github.com/Anant/tekt.orbiter/issues/377)).
+  On Windows it no longer takes the keyboard from the app you are dictating into, and Orbiter keeps
+  the place and size you gave it, open, snapped or maximised. Dictation started from Orbiter goes to
+  the window you used before it. If you switch away before the words are ready they are copied, and
+  the message says how to paste them; that replaces what was on the clipboard. Dictation errors are
+  now plain sentences. The floating robot no longer grows while it listens: the voice row covers
+  part of the robot instead.
+
 ### Changed
 
 - **Import asks first** ([#325](https://github.com/Anant/tekt.orbiter/issues/325)).

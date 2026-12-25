@@ -217,6 +217,9 @@ export function plainError(raw) {
   return ERROR_LINE;
 }
 
+/** A refusal written out stays long enough to read: only it says that the words were copied. */
+const errorHold = raw => plainError(raw) === raw ? Math.max(ERROR_HOLD_MS, 60 * raw.length) : ERROR_HOLD_MS;
+
 /** The stop reason as the window sees it: "finished", or { failed: "..." }. */
 function stopKind(reason) {
   if (reason == null) return null;
@@ -280,11 +283,11 @@ export function reduceVoice(state, event) {
       const unseen = session != null && session > s.ended;
       if (LIVE.has(s.phase) && unseen && (s.session == null || s.session === session)) {
         const ended = session;
-        if (status.error || kind === 'failed') return to('error', { session, ended, until: at + ERROR_HOLD_MS, error: status.error || 'failed', locked: false });
+        if (status.error || kind === 'failed') return to('error', { session, ended, until: at + errorHold(status.error), error: status.error || 'failed', locked: false });
         if (kind === 'finished') return to('ready', { session, ended, until: at + READY_HOLD_MS, transcript: status.transcript || '', locked: false });
         return to('stopped', { session, ended, until: at + STOPPED_HOLD_MS, locked: false });
       }
-      if (status.error && !HELD.has(s.phase)) return to('error', { until: at + ERROR_HOLD_MS, error: status.error, locked: false });
+      if (status.error && !HELD.has(s.phase)) return to('error', { until: at + errorHold(status.error), error: status.error, locked: false });
       if (s.phase === 'arming' && event.settled) return to('idle', { until: null });
       return s;
     }
