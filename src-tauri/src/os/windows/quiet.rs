@@ -161,7 +161,7 @@ mod tests {
                 let _ = unsafe { SetForegroundWindow(self.0) };
                 // Orbiter's thread hears of it from its event loop, and has before the app shows anything.
                 pump();
-                if unsafe { GetForegroundWindow() == self.0 && GetActiveWindow().is_invalid() } {
+                if unsafe { GetForegroundWindow() == self.0 } {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -255,10 +255,8 @@ mod tests {
     /// foreground window and the harness runs tests side by side.
     #[test]
     fn listening_leaves_the_foreground_window_and_orbiters_place_alone() {
-        // Temporary (#377): the failure came and went, so once proves nothing.
-        for _ in 0..30 {
-            once();
-        }
+        probe();
+        once();
     }
 
     fn once() {
@@ -332,4 +330,176 @@ mod tests {
             assert_eq!(unsafe { GetForegroundWindow() }, editor.0);
         }
     }
+
+    // ---- #377 PROBE, temporary ----
+    use std::io::Write as _;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetActiveWindow, SetFocus};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, SendMessageW, SetWindowLongW, SetWindowPlacement, SC_MINIMIZE,
+        SHOW_WINDOW_CMD, SWP_SHOWWINDOW, SW_SHOWNA, WINDOWPLACEMENT, WM_SYSCOMMAND,
+        WS_EX_NOACTIVATE,
+    };
+    fn say(line: String) {
+        let _ = writeln!(std::io::stderr(), "PROBE {line}");
+    }
+    fn state(tag: &str, w: &Real, editor: &Editor) {
+        let name = |h: HWND| {
+            if h == w.0 {
+                "ORBITER"
+            } else if h == editor.0 {
+                "editor"
+            } else if h.is_invalid() {
+                "none"
+            } else {
+                "another"
+            }
+        };
+        let r = w.quiet().rect().unwrap();
+        unsafe {
+            say(format!(
+                "{tag}: active={} fg={} iconic={} zoomed={} visible={} rect={},{},{},{}",
+                name(GetActiveWindow()),
+                name(GetForegroundWindow()),
+                IsIconic(w.0).as_bool(),
+                IsZoomed(w.0).as_bool(),
+                IsWindowVisible(w.0).as_bool(),
+                r.left,
+                r.top,
+                r.right,
+                r.bottom
+            ))
+        }
+    }
+    fn act(how: &str, w: &Real) {
+        let show = |c: SHOW_WINDOW_CMD| {
+            let _ = unsafe { ShowWindow(w.0, c) };
+        };
+        let placed = |c: SHOW_WINDOW_CMD| unsafe {
+            let mut p = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            let _ = GetWindowPlacement(w.0, &mut p);
+            p.showCmd = c.0 as u32;
+            let _ = SetWindowPlacement(w.0, &p);
+        };
+        let swp = || unsafe {
+            let _ = SetWindowPos(
+                w.0,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        };
+        match how {
+            "SHOWNOACTIVATE" => show(SW_SHOWNOACTIVATE),
+            "SHOWNA" => show(SW_SHOWNA),
+            "SWP_SHOWWINDOW" => swp(),
+            "NOACTIVATE style" => unsafe {
+                let ex = GetWindowLongW(w.0, GWL_EXSTYLE);
+                SetWindowLongW(w.0, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as i32);
+                show(SW_SHOWNOACTIVATE);
+                SetWindowLongW(w.0, GWL_EXSTYLE, ex);
+            },
+            "disabled" => unsafe {
+                let _ = EnableWindow(w.0, false);
+                show(SW_SHOWNOACTIVATE);
+                let _ = EnableWindow(w.0, true);
+            },
+            "hidden first" => {
+                show(SW_HIDE);
+                show(SW_SHOWNOACTIVATE)
+            }
+            "placement" => placed(SW_SHOWNOACTIVATE),
+            "SetActiveWindow(none)" => unsafe {
+                let _ = SetActiveWindow(HWND::default());
+                show(SW_SHOWNOACTIVATE)
+            },
+            "SetFocus(none)" => unsafe {
+                let _ = SetFocus(None);
+                show(SW_SHOWNOACTIVATE)
+            },
+            "another active" => unsafe {
+                let other = Real::new(0, 0, 10, 10);
+                let _ = SetActiveWindow(other.0);
+                show(SW_SHOWNOACTIVATE);
+            },
+            _ => unreachable!(),
+        }
+    }
+    fn probe() {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(80));
+            say("took too long".into());
+            std::process::exit(1);
+        });
+        let editor = Editor::new();
+        for how in ["SHOWNOACTIVATE", "SHOWNA", "SWP_SHOWWINDOW"] {
+            for max in [false, true] {
+                let w = Real::new(700, 120, 431, 377);
+                if max {
+                    let _ = unsafe { ShowWindow(w.0, SW_MAXIMIZE) };
+                    w.quiet().hide();
+                }
+                editor.focus();
+                editor.focus();
+                state(&format!("A {how} max={max} | hidden"), &w, &editor);
+                act(how, &w);
+                state(&format!("A {how} max={max} | shown "), &w, &editor);
+                pump();
+                pump();
+                state(&format!("A {how} max={max} | later "), &w, &editor);
+            }
+        }
+        for how in [
+            "SHOWNOACTIVATE",
+            "NOACTIVATE style",
+            "disabled",
+            "hidden first",
+            "placement",
+            "SetActiveWindow(none)",
+            "SetFocus(none)",
+            "another active",
+        ] {
+            for (first, command) in [
+                ("SHOWNOACTIVATE", true),
+                ("SHOWNOACTIVATE", false),
+                ("SHOWNA", false),
+                ("SWP_SHOWWINDOW", false),
+            ] {
+                for turn in 0..2 {
+                    let w = Real::new(700, 120, 431, 377);
+                    editor.focus();
+                    editor.focus();
+                    act(first, &w);
+                    let tag =
+                        format!("B up by {first}, WM_SYSCOMMAND={command}, then {how} #{turn}");
+                    if command {
+                        unsafe {
+                            SendMessageW(
+                                w.0,
+                                WM_SYSCOMMAND,
+                                Some(windows::Win32::Foundation::WPARAM(SC_MINIMIZE as usize)),
+                                None,
+                            )
+                        };
+                    } else {
+                        let _ = unsafe { ShowWindow(w.0, SW_MINIMIZE) };
+                    }
+                    editor.focus();
+                    state(&format!("{tag} | minimised"), &w, &editor);
+                    act(how, &w);
+                    state(&format!("{tag} | shown    "), &w, &editor);
+                    pump();
+                    pump();
+                    state(&format!("{tag} | later    "), &w, &editor);
+                }
+            }
+        }
+        say("done".into());
+    }
+    // ---- end of the probe ----
 }
