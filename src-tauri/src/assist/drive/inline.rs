@@ -112,6 +112,18 @@ impl Inline {
     }
 }
 
+/// Which steps ask and which only count down, as `Drive::step` decides it.
+fn how(request: &PlanRequest) -> String {
+    match &request.leading {
+        None => "Each step asks you first. Pointer moves and scrolling run after a countdown.".into(),
+        Some(leading) => format!(
+            "Drive asks before it opens {:?}. In that app, routine clicks, keys and typing then run by themselves after a {}-second countdown, and Cancel stops Drive. Drive still asks before anything that may send, delete, pay, install, close or sign in or out, anything Orbiter cannot identify, and anything outside that app.",
+            leading.app,
+            COUNTDOWN.as_secs()
+        ),
+    }
+}
+
 impl sealed::Window for Inline {}
 impl Window for Inline {
     fn progress(&mut self, step: usize, total: usize) {
@@ -127,10 +139,23 @@ impl Window for Inline {
     ) {
         let mut risk = None;
         let description = match prompt {
-            Prompt::Consent(req) => format!("Allow Drive for this session? Each step asks you first. Pointer moves and scrolling run after a countdown.\n{}\nRequest: {:?}", req.disclosure, req.request),
+            Prompt::Consent(req) => format!(
+                "Allow Drive for this session? {}\n{}\nRequest: {:?}",
+                how(req),
+                req.disclosure,
+                req.request
+            ),
             Prompt::Action { line, target } => {
                 risk = target.effect.risk();
-                format!("{:?} · {:?} · window {:?}\nElement: {:?}\nParameters: {:?}\nCommand: {:?}", target.effect, target.app, target.window, target.element, target.parameters, line)
+                format!(
+                    "{:?} · {:?} · window {:?}\nElement: {:?}\nParameters: {:?}\nCommand: {:?}",
+                    target.effect,
+                    target.app,
+                    target.window,
+                    target.element,
+                    target.parameters,
+                    line
+                )
             }
         };
         let entry = Entry {
@@ -339,6 +364,77 @@ pub(crate) mod tests {
         window.planning(&session);
         controls.respond(window.id, "cancel").unwrap();
         assert!(session.token.is_cancelled());
+    }
+
+    #[test]
+    fn cancel_during_the_countdown_stops_before_the_step_in_the_named_app() {
+        use super::super::tests::fixture;
+        struct Clicks;
+        impl crate::assist::PlannerModel for Clicks {
+            fn complete(
+                &self,
+                _: &str,
+                _: &CancelToken,
+            ) -> Result<String, crate::assist::PlanError> {
+                Ok(r#"{"lines":["click 10 20"]}"#.into())
+            }
+        }
+        for decision in ["cancel", "now"] {
+            let (mut request, desktop) = fixture(Effect::Other);
+            request.leading = Some(crate::assist::Leading {
+                app: "Paint".into(),
+                task: "draw".into(),
+            });
+            let controls = Controls::default();
+            let answers = controls.clone();
+            let counted = std::cell::Cell::new(0);
+            let mut window = Inline::new(controls, true, move |entry| {
+                if entry.phase == "pending" {
+                    let answer = match entry.countdown_ms {
+                        None => "approve",
+                        Some(ms) => {
+                            assert_eq!(ms, 3_000);
+                            answers.respond(entry.id, "visible").unwrap();
+                            counted.set(counted.get() + 1);
+                            if counted.get() == 2 {
+                                "cancel"
+                            } else {
+                                decision
+                            }
+                        }
+                    };
+                    answers.respond(entry.id, answer).unwrap();
+                }
+                true
+            });
+            let mut drive =
+                Drive::begin(Controller::default(), request, desktop, &mut window).unwrap();
+            let result = drive.run_turn(&Clicks, &mut window);
+            assert_eq!(result, Err(Stop::Interrupted));
+            let clicks = usize::from(decision == "now");
+            assert_eq!(drive.desktop.posted.len(), clicks * 3, "{decision}");
+            assert_eq!(drive.ran.len(), 1 + clicks);
+        }
+    }
+
+    #[test]
+    fn the_consent_says_which_steps_will_not_ask() {
+        let mut request = PlanRequest::new("open Paint and draw");
+        assert!(how(&request).starts_with("Each step asks you first."));
+        request.leading = Some(crate::assist::Leading {
+            app: "Paint".into(),
+            task: "draw".into(),
+        });
+        let text = how(&request);
+        assert!(!text.contains("Each step asks"));
+        for part in [
+            "\"Paint\"",
+            "3-second countdown",
+            "Cancel stops",
+            "send, delete, pay",
+        ] {
+            assert!(text.contains(part), "{part}");
+        }
     }
 
     #[test]
