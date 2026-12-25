@@ -13,6 +13,7 @@ use crate::session::{
     StopReason,
 };
 use crate::voice::consent::{refuse_reason, MicConsent};
+use crate::voice::deadline::transcribe_timeout;
 use crate::voice::intent::{self, Command, MemoryIndex, Scope};
 use crate::voice::memory::SavedIndex;
 use crate::voice::{Aim, Meter, PushToTalk, Step, SttError, Transcriber, VoiceError};
@@ -32,8 +33,6 @@ pub const LOCK_SILENCE: Duration = Duration::from_millis(2_500);
 pub const LOCK_MAX: Duration = Duration::from_secs(120);
 /// Below this the room counts as quiet: the bottom of the -50..-10 dBFS range the glow maps.
 pub const QUIET_DBFS: f32 = -50.0;
-/// Transcribing that has not answered by now is stopped and reported, not left spinning.
-pub const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Where the host reports to: the window, or a test.
 pub trait Link: Send + Sync {
@@ -454,7 +453,8 @@ impl VoiceHost {
                 let _ = std::thread::Builder::new()
                     .name("orbit-stt-wait".into())
                     .spawn(move || {
-                        match utterance.take(TRANSCRIBE_TIMEOUT) {
+                        let limit = transcribe_timeout(utterance.recorded);
+                        match utterance.take(limit) {
                             Ok(Some(text)) if text.trim().is_empty() => {
                                 if controller.is_live(&utterance.session) {
                                     controller.end(&utterance.session, StopReason::Spoken);
@@ -503,7 +503,7 @@ impl VoiceHost {
                                 );
                                 *lock(&errors) = Some(format!(
                                     "transcribing took longer than {} s",
-                                    TRANSCRIBE_TIMEOUT.as_secs()
+                                    limit.as_secs()
                                 ));
                             }
                             // A stop is not an error; it already painted itself.
@@ -1636,7 +1636,6 @@ mod tests {
         ));
         assert!(lock_ends(Duration::from_secs(3), LOCK_SILENCE));
         assert!(lock_ends(LOCK_MAX, Duration::ZERO));
-        assert_eq!(TRANSCRIBE_TIMEOUT, Duration::from_secs(8));
         assert_eq!(LEVEL_PERIOD.as_millis(), 33);
     }
 

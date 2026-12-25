@@ -30,6 +30,11 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Changed
 
+- **Local speech keeps up with you** ([#334](https://github.com/Anant/tekt.orbiter/issues/334)).
+  Orbiter hears where you start and pause, shows the first words about 0.45 s after you begin, and
+  finishes each part of a long recording as you go. It used to read the last 8 seconds over and
+  over. The time allowed for transcribing now grows with the recording; it was 8 seconds for all of
+  them, so a long one was given up on.
 - **Import asks first** ([#325](https://github.com/Anant/tekt.orbiter/issues/325)).
   Before the first import, Orbiter Link says what it reads, what it keeps and where it goes, and
   reads nothing until you choose Agree and import. A browser that was already paired is asked once

@@ -7,6 +7,7 @@
 use super::HostedStt;
 use crate::model_clients::{self, Http, HttpReply, KeyStore, KeyVendor, MultipartPart};
 use crate::session::CancelToken;
+use crate::voice::deadline::{recorded, transcribe_timeout};
 use crate::voice::{SttError, Transcriber};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -25,6 +26,8 @@ const MAX_SECONDS: u64 = crate::voice_host::LOCK_MAX.as_secs();
 const MAX_SAMPLES: usize = SAMPLE_RATE as usize * MAX_SECONDS as usize;
 pub(super) const MAX_REPLY_BYTES: usize = 256 * 1024;
 const HEADER_BYTES: usize = 44;
+/// What every other model request is given, and all that Settings' test call ever needs.
+const LEAST_LIMIT: Duration = Duration::from_millis(model_clients::MAX_TIMEOUT_MS + 1_000);
 
 /// Hosted OpenAI speech recognition. `language` is an optional ISO-639-1 hint.
 /// `confirmed_recipient` must be [`RECIPIENT_ID`] or nothing is sent.
@@ -112,12 +115,15 @@ impl Transcriber for OpenAiStt {
             return Err(SttError::Cancelled);
         }
         let parts = transcription_parts(wav, language.as_deref());
+        // The session stops waiting after the same time and cancels the request. A shorter limit
+        // here would give up on a long recording while the session was still waiting for it.
+        let limit = transcribe_timeout(recorded(samples.len())).max(LEAST_LIMIT);
         let headers = vec![("authorization", format!("Bearer {key}"))];
         let reply = {
             let http = self.http.clone();
             post_cancellable(
                 self.guard.clone(),
-                async move { http.post_multipart(ENDPOINT, headers, parts).await },
+                async move { http.post_multipart(ENDPOINT, headers, parts, limit).await },
                 cancel,
             )
         }
@@ -448,12 +454,18 @@ mod tests {
         url: String,
         headers: Vec<(&'static str, String)>,
         parts: Vec<MultipartPart>,
+        limit: Duration,
     }
 
     #[derive(Clone)]
     enum Script {
-        Json { status: u16, body: Vec<u8> },
+        Json {
+            status: u16,
+            body: Vec<u8>,
+        },
         Fail(String),
+        /// An upload and reply that take this long, without the test waiting for them.
+        Takes(Duration),
         Hang,
     }
 
@@ -507,11 +519,13 @@ mod tests {
             url: &'a str,
             headers: Vec<(&'static str, String)>,
             parts: Vec<MultipartPart>,
+            limit: Duration,
         ) -> model_clients::BoxFuture<'a, Result<HttpReply, String>> {
             self.sent.lock().expect("sent").push(Sent {
                 url: url.to_string(),
                 headers,
                 parts,
+                limit,
             });
             let script = self.script.lock().expect("script").clone();
             let started = self.hang_started.clone();
@@ -520,6 +534,11 @@ mod tests {
                 match script {
                     Script::Json { status, body } => Ok(HttpReply { status, body }),
                     Script::Fail(message) => Err(message),
+                    Script::Takes(time) if time > limit => Err("operation timed out".into()),
+                    Script::Takes(_) => Ok(HttpReply {
+                        status: 200,
+                        body: br#"{"text":"all of it"}"#.to_vec(),
+                    }),
                     Script::Hang => {
                         {
                             let (flag, wake) = &*started;
@@ -871,6 +890,42 @@ mod tests {
         }
         assert_eq!(http.sent().len(), 1);
         assert_eq!(http.json_posts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_long_recording_may_upload_for_longer_than_other_requests() {
+        let upload = |seconds: usize, takes: u64| {
+            let http = MockHttp::new(Script::Takes(Duration::from_secs(takes)));
+            let stt = ready(
+                http.clone(),
+                MockKeys::new(Ok(Some(SECRET.into()))),
+                None,
+                true,
+            );
+            let samples = vec![0i16; SAMPLE_RATE as usize * seconds];
+            let text = stt.transcribe(&samples, &CancelToken::new());
+            (text, http.sent()[0].limit)
+        };
+        assert_eq!(
+            upload(60, 25),
+            (Ok("all of it".into()), Duration::from_secs(68))
+        );
+        // Still bounded: past what the session waits for, it is given up on.
+        assert!(matches!(upload(60, 69).0, Err(SttError::Engine(_))));
+        assert!(matches!(upload(2, 25).0, Err(SttError::Engine(_))));
+    }
+
+    #[test]
+    fn the_test_call_keeps_the_short_limit() {
+        let http = MockHttp::new(Script::Takes(Duration::from_secs(25)));
+        let stt = ready(
+            http.clone(),
+            MockKeys::new(Ok(Some(SECRET.into()))),
+            None,
+            true,
+        );
+        assert!(stt.test_call().is_err());
+        assert_eq!(http.sent()[0].limit, Duration::from_secs(21));
     }
 
     #[test]

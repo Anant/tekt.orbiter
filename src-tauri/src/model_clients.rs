@@ -1018,11 +1018,13 @@ pub trait Http: Send + Sync {
         body: serde_json::Value,
     ) -> BoxFuture<'a, Result<HttpReply, String>>;
 
+    /// `limit` covers the upload and the reply. Only the caller knows how much it is sending.
     fn post_multipart<'a>(
         &'a self,
         _url: &'a str,
         _headers: Vec<(&'static str, String)>,
         _parts: Vec<MultipartPart>,
+        _limit: Duration,
     ) -> BoxFuture<'a, Result<HttpReply, String>> {
         Box::pin(async { Err("unsupported".into()) })
     }
@@ -2144,6 +2146,7 @@ impl Http for ReqwestHttp {
         url: &'a str,
         headers: Vec<(&'static str, String)>,
         parts: Vec<MultipartPart>,
+        limit: Duration,
     ) -> BoxFuture<'a, Result<HttpReply, String>> {
         Box::pin(async move {
             if rustls::crypto::CryptoProvider::get_default().is_none() {
@@ -2152,7 +2155,7 @@ impl Http for ReqwestHttp {
             }
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_millis(MAX_TIMEOUT_MS + 1_000))
+                .timeout(limit)
                 .user_agent(format!("Orbiter/{}", env!("CARGO_PKG_VERSION")))
                 .build()
                 .map_err(|e| e.to_string())?;
@@ -2552,6 +2555,40 @@ mod tests {
     }
 
     // --- no silent fallback --------------------------------------------------------------------
+
+    /// The caller's limit is the one that applies, in both directions.
+    #[tokio::test]
+    async fn a_multipart_post_waits_as_long_as_its_caller_says() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                std::thread::spawn(move || {
+                    let _ = stream.read(&mut [0; 4096]);
+                    std::thread::sleep(Duration::from_millis(500));
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                    );
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    let _ = stream.read_to_end(&mut Vec::new());
+                });
+            }
+        });
+        let part = || {
+            vec![MultipartPart {
+                name: "file".into(),
+                filename: Some("audio.wav".into()),
+                mime: Some("audio/wav".into()),
+                bytes: vec![0; 64],
+            }]
+        };
+        let post = |limit| ReqwestHttp.post_multipart(&url, vec![], part(), limit);
+        assert!(post(Duration::from_millis(100)).await.is_err());
+        let reply = post(Duration::from_secs(20)).await.unwrap();
+        assert_eq!((reply.status, reply.body), (200, b"ok".to_vec()));
+    }
 
     #[tokio::test]
     async fn cli_on_api_billing_stops_and_never_reads_a_key() {
