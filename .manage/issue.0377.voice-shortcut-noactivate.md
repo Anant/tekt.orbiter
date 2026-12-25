@@ -28,6 +28,12 @@ The GitHub issue is the report. This file is the reading used while fixing it.
 - **Hidden windows.** tao is not told about a window shown with a raw `ShowWindow`. Its next flag
   change hid that window again, and its own `hide` would then do nothing.
 
+- **On top, but not.** Once the window was no longer activated, `HWND_TOPMOST` stopped working. Windows
+  places a window that is behind the one in use just behind it instead, and `SetWindowPos` still
+  reports success. The Windows CI runner showed it: `WM_WINDOWPOSCHANGING` arrives with the
+  foreground window in place of `HWND_TOPMOST`, for any class or style, however often it is asked.
+  After `HWND_NOTOPMOST`, which raises without activating, `HWND_TOPMOST` holds. Wine does not do this.
+
 ## What
 
 - `os/windows/quiet.rs` shows, raises, holds and hides by handle. The main and Settings windows go
@@ -50,6 +56,8 @@ The GitHub issue is the report. This file is the reading used while fixing it.
   when that was. There was no clipboard code to build on. The message says that it was copied.
 - **Copying from a password field, or after a stop.** One is a refusal, the other a cancel.
 - **Growing the robot's window for the voice row.** It is a move and a resize on every press.
+
+- **Trusting `SetWindowPos`.** It says yes and does something else. `set_topmost` reads the style back.
 
 ## Done when
 
