@@ -1,6 +1,6 @@
 // chatgpt.com: projects, custom GPTs and chats.
 
-import { accountKey, annotate, describe, isIncomplete, isThrottleError, markIncomplete, markThrottled, newContext, pages, pause, projectReference, rememberLinks, rowsOf, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
+import { accountKey, annotate, describe, isIncomplete, isThrottleError, markIncomplete, markThrottled, newContext, pages, pause, projectReference, rememberLinks, rethrowCancel, rowsOf, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
 
 /** ChatGPT's own list endpoints are signed with the token its web app holds for the session. */
 async function chatgptSession(ask) {
@@ -92,6 +92,7 @@ export async function chatgptChats(ask, onProgress, context = newContext()) {
       const again = await walkChatgptProjectChats(ask, rawProject, headers, mapRow, found, seen, onProgress);
       projectMore = projectMore || again;
     } catch (failure) {
+      rethrowCancel(failure);
       if (isThrottleError(failure)) {
         markThrottled(markIncomplete(annotate(found, failure.message)));
         return found;
@@ -255,6 +256,7 @@ export async function chatgptProjects(ask, onProgress, context = newContext()) {
       // for when this one named nothing, not a second copy of the same sidebar.
       if (found.length) break;
     } catch (failure) {
+      rethrowCancel(failure);
       if (throttledList(found, failure)) return found;
       refusal ??= failure;
     }
@@ -274,6 +276,7 @@ export async function chatgptProjects(ask, onProgress, context = newContext()) {
       botFailure = null;
       break;
     } catch (failure) {
+      rethrowCancel(failure);
       if (throttledList(found, failure)) return found;
       botFailure = failure;
     }

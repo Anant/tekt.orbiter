@@ -132,8 +132,11 @@ export async function sendChats(port, token, items, sweep) {
  * batch, and tells Orbiter it may drop its other entries of that kind — which is the only way a
  * project deleted or archived upstream stops showing in Orbiter. Orbiter refuses a sweep that would
  * take too much, and says so in `refused`.
+ *
+ * `check` throws once the import is cancelled. It runs before every request, so nothing is posted or
+ * swept after that. `onBatch` has already reported the batches that were saved.
  */
-export async function sendInBatches(port, token, items, size, onBatch, sweep) {
+export async function sendInBatches(port, token, items, size, onBatch, sweep, check) {
   let added = 0;
   let skipped = 0;
   // Entries Orbiter already had, which this pass filed under a project for the first time.
@@ -141,6 +144,7 @@ export async function sendInBatches(port, token, items, size, onBatch, sweep) {
   // Entries whose title the provider has changed since they were saved.
   let renamed = 0;
   for (let at = 0; at < items.length; at += size) {
+    await check?.();
     const result = await sendChats(port, token, items.slice(at, at + size));
     added += result.added ?? 0;
     skipped += result.skipped ?? 0;
@@ -149,6 +153,8 @@ export async function sendInBatches(port, token, items, size, onBatch, sweep) {
     onBatch?.({ added, skipped, linked, renamed, sent: Math.min(at + size, items.length) });
   }
   if (!sweep) return { added, skipped, linked, renamed, removed: 0, refused: null };
+  // Outside the try, which reports a failed sweep as a refusal.
+  await check?.();
   try {
     const accountIds = [...new Set(items.map(item => item?.accountId).filter(id => typeof id === 'string' && id))];
     const swept = await sendChats(port, token, [], {
