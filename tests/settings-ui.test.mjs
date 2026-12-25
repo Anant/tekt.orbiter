@@ -37,12 +37,12 @@ test('Preferences toggles keep a 33px track that cannot shrink beside a long lab
 
 test('custom dropdowns use the dark theme and expose keyboard navigation', () => {
   const css = readSource(new URL('../src/first-run.css', import.meta.url));
-  const dropdown = readFileSync(new URL('../src/settings/Dropdown.tsx',import.meta.url),'utf8');
+  const dropdown = readSource(new URL('../src/settings/Dropdown.tsx',import.meta.url));
   for (const color of ['#1a2022','#232b2d','#7ee8c9']) assert.ok(css.includes(color));
   for (const role of ['combobox','listbox','option']) assert.ok(dropdown.includes('role="'+role+'"'));
   for (const key of ['ArrowDown','ArrowUp','Enter','Escape','End','Home']) assert.ok(dropdown.includes(key));
   for (const file of ['Preferences','settings/ModelsSection','settings/VoiceSection']) {
-    assert.doesNotMatch(readFileSync(new URL('../src/'+file+'.tsx',import.meta.url),'utf8'), /<select[ >]/);
+    assert.doesNotMatch(readSource(new URL('../src/'+file+'.tsx',import.meta.url)), /<select[ >]/);
   }
 });
 
@@ -70,7 +70,7 @@ test('Settings shows six persistent destinations and a four-step wizard', async 
   const {wizardSteps,keyPages}=await import('../src/first-run.mjs');
   assert.deepEqual(wizardSteps,['OpenRouter Key','OpenAI Key (optional)','Mic & Voice','Pair Browser']);
   assert.deepEqual(Object.values(keyPages),['https://openrouter.ai/keys','https://platform.openai.com/api-keys']);
-  const wizard=readFileSync(new URL('../src/settings/Wizard.tsx',import.meta.url),'utf8');
+  const wizard=readSource(new URL('../src/settings/Wizard.tsx',import.meta.url));
   assert.match(wizard,/model_verify_key/);
   assert.doesNotMatch(wizard,/model_test|localStorage/);
   const voice = panel.slice(panel.indexOf("if (id === 'voice')"), panel.indexOf("if (id === 'behavior')"));
@@ -163,7 +163,7 @@ test('workspace keeps separate Responses and DeepSeek key recipients', async () 
 });
 
 test('voice hydration uses a single cached settings snapshot',()=>{
-  const source=readFileSync(new URL('../src/settings/voice-preview.ts',import.meta.url),'utf8');
+  const source=readSource(new URL('../src/settings/voice-preview.ts',import.meta.url));
   const hydration=source.slice(source.indexOf('async function hydrate'),source.indexOf('hydrated = true'));
   assert.equal(hydration.match(/invoke</g).length,1);
   assert.ok(hydration.includes("'settings_snapshot'"));

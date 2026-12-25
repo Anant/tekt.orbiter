@@ -315,12 +315,24 @@ fn serve(
     Ok(())
 }
 
+fn pairing_window() -> Duration {
+    // The E2E harness opens pairing at launch and then starts Chrome. Sixty seconds is
+    // the user-facing window; the harness is allowed a longer one so a slow runner
+    // does not close pairing before Link asks.
+    if std::env::var("ORBITER_E2E_PAIR").ok().as_deref() == Some("1") {
+        Duration::from_secs(300)
+    } else {
+        PAIRING_WINDOW
+    }
+}
+
 pub fn open_pairing(service: &Service) -> u64 {
+    let window = pairing_window();
     *service
         .pair_until
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + PAIRING_WINDOW);
-    PAIRING_WINDOW.as_secs()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + window);
+    window.as_secs()
 }
 
 pub fn close_pairing(service: &Service) {
