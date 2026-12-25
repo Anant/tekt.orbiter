@@ -1,22 +1,24 @@
-//! Win32 window enumeration and focus. Titles are read only to skip empty tool windows; matching
-//! uses the process image name.
+//! Win32 window enumeration and focus. Matching uses the process image name, or for a packaged app the
+//! name the shell shows for it. Titles are read to skip empty tool windows, and for an app inside
+//! `ApplicationFrameHost.exe` that nothing else names (`packaged`).
 
 #![cfg(target_os = "windows")]
 
+use super::{packaged, shell};
+use crate::os::launcher::spoken_name;
 use crate::os::switcher::{
     display_name_for_app_id, CatalogSwitcher, SwitchBackend, SwitchError, WindowInfo, WINDOW_CAP,
 };
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
-use windows::core::BOOL;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, MAX_PATH};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    SetForegroundWindow, ShowWindow, SW_RESTORE,
+    EnumWindows, GetWindowTextW, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
+    SW_RESTORE,
 };
 
 pub type WindowsWindowSwitcher = CatalogSwitcher<WindowsSwitchBackend>;
@@ -29,12 +31,19 @@ pub struct WindowsSwitchBackend;
 
 impl SwitchBackend for WindowsSwitchBackend {
     fn windows(&self) -> Result<Vec<WindowInfo>, SwitchError> {
-        let mut found: Vec<WindowInfo> = Vec::new();
+        let mut handles: Vec<HWND> = Vec::new();
         unsafe {
-            EnumWindows(Some(enum_proc), LPARAM(&mut found as *mut _ as isize))
-                .map_err(|e| SwitchError::Backend(format!("EnumWindows failed: {e}")))?;
+            EnumWindows(
+                Some(shell::collect),
+                LPARAM(&mut handles as *mut Vec<HWND> as isize),
+            )
         }
-        Ok(found)
+        .map_err(|e| SwitchError::Backend(format!("EnumWindows failed: {e}")))?;
+        Ok(handles
+            .into_iter()
+            .filter_map(window_info)
+            .take(WINDOW_CAP)
+            .collect())
     }
 
     fn focus_window(&self, window: &WindowInfo) -> Result<(), SwitchError> {
@@ -53,31 +62,41 @@ impl SwitchBackend for WindowsSwitchBackend {
     }
 }
 
-unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let found = &mut *(lparam.0 as *mut Vec<WindowInfo>);
-    if found.len() >= WINDOW_CAP {
-        return BOOL(0);
-    }
-    if !IsWindowVisible(hwnd).as_bool() {
-        return BOOL(1);
-    }
+fn window_info(hwnd: HWND) -> Option<WindowInfo> {
     let mut title = [0u16; 8];
-    if GetWindowTextW(hwnd, &mut title) == 0 {
-        return BOOL(1);
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool()
+        || unsafe { GetWindowTextW(hwnd, &mut title) } == 0
+    {
+        return None;
     }
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    if pid == 0 {
-        return BOOL(1);
+    let win = shell::win(hwnd);
+    if win.pid == 0 {
+        return None;
     }
-    let app_id = process_image_name(pid).unwrap_or_else(|_| "unknown".into());
-    found.push(WindowInfo {
-        id: hwnd.0 as u64,
-        app_name: display_name_for_app_id(&app_id),
+    let image = process_image_name(win.pid).unwrap_or_else(|_| "unknown".into());
+    if !packaged::is_app(&shell::class(hwnd), &image, shell::cloaked(hwnd)) {
+        return None;
+    }
+    let (app_id, app_name) = if packaged::is_frame_host(&image) {
+        // `None` until the app in a new frame can be told: it is not listed under the host's name.
+        let app = shell::app_in(&shell::frame(win, &|pid| process_image_name(pid).ok()))?;
+        (app.app_id, app.app_name)
+    } else {
+        let name = shell::process_app_id(win.pid)
+            .and_then(|id| shell::shown_name(&id))
+            .map(|name| spoken_name(&name))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| display_name_for_app_id(&image));
+        (image, name)
+    };
+    Some(WindowInfo {
+        id: win.window,
         app_id,
-        pid,
-    });
-    BOOL(1)
+        app_name,
+        // The frame's own process, not the app's: it is the one that stays with this window, and the
+        // tree reader answers with the same one.
+        pid: win.pid,
+    })
 }
 
 fn process_image_name(pid: u32) -> Result<String, SwitchError> {

@@ -3,6 +3,7 @@
 //! `os/<platform>/`; this file names no OS crate.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -122,30 +123,56 @@ pub fn sanitize_query(query: &str) -> Result<String, LaunchError> {
     if trimmed.chars().any(|c| c.is_control()) {
         return Err(LaunchError::UnsafeQuery);
     }
-    if trimmed.contains("..")
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed
-            .chars()
-            .any(|c| matches!(c, ';' | '|' | '&' | '$' | '`' | '<' | '>' | '\n' | '\r'))
-    {
+    if trimmed.contains("..") || trimmed.contains(REFUSED) {
         return Err(LaunchError::UnsafeQuery);
     }
     Ok(trimmed.to_string())
 }
 
+const REFUSED: [char; 9] = ['/', '\\', ';', '|', '&', '$', '`', '<', '>'];
+
+/// An installed app's own name in a form `sanitize_query` accepts: once an app is started, its
+/// window is found by asking for this name. `Films & TV` is also what nobody says out loud.
+pub fn spoken_name(shown: &str) -> String {
+    let words: String = shown
+        .replace('&', " and ")
+        .replace("..", " ")
+        .chars()
+        .map(|c| {
+            if c.is_control() || REFUSED.contains(&c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut name = String::new();
+    for word in words.split_whitespace() {
+        if name.chars().count() + 1 + word.chars().count() > MAX_QUERY_LEN {
+            break;
+        }
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        name.push_str(word);
+    }
+    name
+}
+
 /// `+` and `#` stay: they are the whole difference between Notepad and Notepad++. Speech and Linux
-/// window classes spell the first one out.
+/// window classes spell the first one out. Letters of every script stay: Windows shows an app's name
+/// in the user's language, and dropping them would leave most of the Start menu with no name at all.
 pub fn normalize_name(raw: &str) -> String {
     raw.chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || SUFFIXES.contains(&c) {
-                c.to_ascii_lowercase()
+            if c.is_alphanumeric() || SUFFIXES.contains(&c) {
+                c
             } else {
                 ' '
             }
         })
         .collect::<String>()
+        .to_lowercase()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -543,6 +570,48 @@ impl AppLauncher for FakeAppLauncher {
     }
 }
 
+/// Collects installed apps from several places that list the same ones. The first entry with a name
+/// keeps it: two entries with one name would make every request for that app a tie.
+#[derive(Default)]
+pub struct Catalog {
+    apps: Vec<InstalledApp>,
+    ids: HashSet<String>,
+    names: HashSet<String>,
+    targets: HashSet<String>,
+}
+
+impl Catalog {
+    pub fn is_full(&self) -> bool {
+        self.apps.len() >= CATALOG_CAP
+    }
+
+    pub fn add(&mut self, id: &str, name: &str, target: impl Into<String>) {
+        let (name, target) = (spoken_name(name), target.into());
+        let key = canonical_query(&name);
+        if self.is_full()
+            || key.is_empty()
+            || self.ids.contains(id)
+            || self.names.contains(&key)
+            || self.targets.contains(&target)
+        {
+            return;
+        }
+        self.ids.insert(id.into());
+        self.names.insert(key);
+        self.targets.insert(target.clone());
+        self.apps.push(InstalledApp {
+            info: app_info(id, name),
+            target,
+        });
+    }
+
+    pub fn finish(mut self) -> Vec<InstalledApp> {
+        self.apps
+            .sort_by(|a, b| (&a.info.name, &a.info.id).cmp(&(&b.info.name, &b.info.id)));
+        self.apps
+    }
+}
+
 pub struct CatalogLauncher<B> {
     backend: B,
 }
@@ -740,6 +809,53 @@ mod tests {
         assert!(parse_desktop_entry(hidden).is_none());
         let nodisplay = "[Desktop Entry]\nType=Application\nName=X\nExec=x\nNoDisplay=true\n";
         assert!(parse_desktop_entry(nodisplay).is_none());
+    }
+
+    #[test]
+    fn a_name_listed_twice_is_one_app() {
+        let mut catalog = Catalog::default();
+        catalog.add("paint-box", "Paint Box", "/start/Paint Box.lnk");
+        catalog.add("paintbox", "PAINT BOX", "/program/paintbox.exe");
+        catalog.add("paint-box", "Other", "/other");
+        catalog.add("copy", "Copy", "/start/Paint Box.lnk");
+        catalog.add("paint-box++", "Paint Box++", "/program/plus.exe");
+        let apps = catalog.finish();
+        assert_eq!(apps.len(), 2, "{apps:?}");
+        let found = |query| &resolve_installed(query, &apps).unwrap().target;
+        assert_eq!(found("paint box"), "/start/Paint Box.lnk");
+        assert_eq!(found("paint box++"), "/program/plus.exe");
+    }
+
+    #[test]
+    fn an_installed_apps_name_can_always_be_asked_for() {
+        let long = "word ".repeat(60);
+        for (shown, spoken) in [
+            ("Films & TV", "Films and TV"),
+            ("R&D", "R and D"),
+            ("Input/Output <beta>", "Input Output beta"),
+            ("Wait... what", "Wait . what"),
+            ("  Two   spaces ", "Two spaces"),
+        ] {
+            assert_eq!(spoken_name(shown), spoken);
+        }
+        for shown in ["Films & TV", "a....b", "C:\\x;y|z$`", "tab\there", &long] {
+            let name = spoken_name(shown);
+            assert_eq!(sanitize_query(&name), Ok(name.clone()), "{shown}");
+        }
+        assert_eq!(spoken_name(" & "), "and");
+        assert_eq!(spoken_name("\n"), "");
+    }
+
+    #[test]
+    fn a_name_in_any_script_is_found() {
+        let apps = [
+            app_info("a", "Калькулятор"),
+            app_info("b", "電卓"),
+            app_info("c", "Météo"),
+        ];
+        for (query, id) in [("калькулятор", "a"), ("電卓", "b"), ("météo", "c")] {
+            assert_eq!(resolve_app(query, &apps).unwrap().id, id, "{query}");
+        }
     }
 
     #[test]

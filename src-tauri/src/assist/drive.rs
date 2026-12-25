@@ -63,6 +63,7 @@ pub enum Prompt<'a> {
 
 pub mod inline;
 pub mod safety;
+pub mod sight;
 pub mod stage;
 
 mod sealed {
