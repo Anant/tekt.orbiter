@@ -25,7 +25,7 @@ pub mod os;
 pub mod partial;
 pub mod route;
 
-pub use dictation::insert_dictation;
+pub use dictation::{insert_dictation, Aim};
 #[allow(unused_imports)]
 pub use dictation::{Dictation, DictationStep};
 #[allow(unused_imports)]

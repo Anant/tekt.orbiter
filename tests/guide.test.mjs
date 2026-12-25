@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { guideQuestion, routeCommand } from '../src/voice-routing.mjs';
 
 // A Windows checkout can have CRLF line ends.
-const source = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const source = path => readSource(new URL('../' + path, import.meta.url));
 
 /** SSR in a child process, so vite's server cannot keep this one open. */
 function rendered() {

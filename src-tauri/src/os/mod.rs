@@ -176,6 +176,14 @@ pub fn text_input() -> Option<Box<dyn TextInput>> {
         .or_else(macos::text_input)
 }
 
+/// The clipboard, where Orbiter can tell that a copy arrived. Wayland drops one from a window
+/// without focus and says nothing, so there it is `None`.
+pub fn clipboard() -> Option<Box<dyn Clipboard>> {
+    windows::clipboard()
+        .or_else(|| linux::clipboard(linux::Session::current()))
+        .or_else(macos::clipboard)
+}
+
 /// The kill switch for this build. A platform whose adapter cannot arm still returns a switch
 /// that refuses, and stop then comes from the indicator.
 pub fn kill_switch() -> Box<dyn KillSwitch> {
@@ -421,6 +429,17 @@ pub enum FocusError {
 
 pub trait Focus: Send {
     fn current(&self) -> Result<FocusTarget, FocusError>;
+
+    /// The last window in front that was not Orbiter's, while it is still on screen. Names the
+    /// window only: what has the caret inside it is not known until it is in front again.
+    fn previous(&self) -> Option<FocusTarget> {
+        None
+    }
+
+    /// Puts a window `previous` named back in front, and says what has the caret there.
+    fn hand_back(&self, _window: &FocusTarget) -> Result<FocusTarget, FocusError> {
+        Err(FocusError::NoTarget)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -490,6 +509,14 @@ pub trait TextInput: Send {
         text: &InsertText,
         cancel: &dyn CancelFlag,
     ) -> Result<(), InsertError>;
+}
+
+/// Where dictated text goes when the field it was meant for is gone. Write only: Orbiter never
+/// reads what the user copied.
+pub trait Clipboard: Send {
+    fn copy(&mut self, text: &str) -> Result<(), String>;
+    /// How the user pastes here, as the message names it.
+    fn paste_keys(&self) -> &'static str;
 }
 
 // ---------------------------------------------------------------------------------------------

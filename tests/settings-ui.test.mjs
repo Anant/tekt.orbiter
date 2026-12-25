@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { emptyData, sanitizeData } from '../src/storage.ts';
 
@@ -19,23 +20,23 @@ test('updateChannel is kept only when it is Stable or Dev', () => {
 });
 
 test('Preferences toggles keep a 33px track that cannot shrink beside a long label', () => {
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const css = readSource(new URL('../src/styles.css', import.meta.url));
   assert.match(css, /\.toggle\{[^}]*width:33px;[^}]*min-width:33px;[^}]*flex-shrink:0/);
   assert.match(css, /\.toggle span\{[^}]*width:13px;[^}]*flex-shrink:0/);
   assert.match(css, /\.preferences \.setting\{[^}]*gap:var\(--space-3\)/);
   assert.match(css, /\.preferences \.setting>span:first-child\{[^}]*min-width:0/);
   assert.match(css, /\.app-controls\{[^}]*flex-shrink:0/);
 
-  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  const panel = readSource(new URL('../src/Preferences.tsx', import.meta.url));
   const switches = panel.match(/role="switch"[^>]*className=\{`toggle \$\{/g) || [];
-  assert.equal(switches.length, 6);
-  for (const label of ['Floating robot', '3D robot', 'Push to talk', 'Type into an open chat', 'Microphone']) {
+  assert.equal(switches.length, 7);
+  for (const label of ['Edge handle', 'Floating robot', '3D robot', 'Push to talk', 'Type into an open chat', 'Microphone']) {
     assert.match(panel, new RegExp(`aria-label="${label}"[^>]*className=\\{\`toggle`));
   }
 });
 
 test('custom dropdowns use the dark theme and expose keyboard navigation', () => {
-  const css = readFileSync(new URL('../src/first-run.css', import.meta.url), 'utf8');
+  const css = readSource(new URL('../src/first-run.css', import.meta.url));
   const dropdown = readFileSync(new URL('../src/settings/Dropdown.tsx',import.meta.url),'utf8');
   for (const color of ['#1a2022','#232b2d','#7ee8c9']) assert.ok(css.includes(color));
   for (const role of ['combobox','listbox','option']) assert.ok(dropdown.includes('role="'+role+'"'));
@@ -46,7 +47,7 @@ test('custom dropdowns use the dark theme and expose keyboard navigation', () =>
 });
 
 test('footer Settings link has at least a 32x24 hit target and toasts sit above the footer', () => {
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const css = readSource(new URL('../src/styles.css', import.meta.url));
   const buttonRule = css.match(/\.panel-footer button\{[^}]*min-width:(\d+)px;[^}]*min-height:(\d+)px/);
   assert.ok(buttonRule, 'expected explicit min-width and min-height on .panel-footer button');
   assert.ok(Number(buttonRule[1]) >= 32, `min-width ${buttonRule[1]} < 32`);
@@ -55,14 +56,14 @@ test('footer Settings link has at least a 32x24 hit target and toasts sit above 
   assert.match(css, /\.toast-stack\{[^}]*pointer-events:none/);
   assert.match(css, /\.toast-stack \.toast\{[^}]*pointer-events:auto/);
 
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   const toastsAt = app.indexOf('<div className="panel-toasts">');
   const footerAt = app.indexOf('<footer className={`panel-footer');
   assert.ok(toastsAt > 0 && footerAt > toastsAt, 'panel toasts must render above the panel footer');
 });
 
 test('Settings shows six persistent destinations and a four-step wizard', async () => {
-  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  const panel = readSource(new URL('../src/Preferences.tsx', import.meta.url));
   assert.match(panel, /<nav aria-label="Settings"/);
   assert.doesNotMatch(panel,/setup-strip|role="tablist"/);
   for(const label of ['Setup Wizard','AI & Voice','Providers & Sync','Browser & MCP','Window & Robot','Updates']) assert.ok(panel.includes(label));
@@ -94,7 +95,7 @@ function matchesDragSkip(selector, node) {
 }
 
 test('mousedown on a disclosure summary does not start a window drag', () => {
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   const found = app.match(/className=\{`panel\$[^\n]*? onMouseDown=\{e=>\{if\(native&&e\.button===0&&!\(e\.target as Element\)\.closest\('([^']+)'\)\)startDrag\(\)/);
   assert.ok(found, 'panel drag guard');
   const selector = found[1];
@@ -108,7 +109,7 @@ test('mousedown on a disclosure summary does not start a window drag', () => {
   assert.equal(matchesDragSkip(selector, { tag: 'div', classes: ['result-row'] }), true);
   assert.equal(matchesDragSkip(selector, { tag: 'span', parent: { tag: 'div', classes: ['result-row'] } }), true);
 
-  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  const panel = readSource(new URL('../src/Preferences.tsx', import.meta.url));
 });
 
 test('workspace preserves OpenRouter speech confirmation only for its exact model', () => {

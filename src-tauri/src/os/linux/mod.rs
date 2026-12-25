@@ -20,8 +20,17 @@ pub fn assist_capture(exclusions: super::capture::Exclusions) -> super::capture:
     super::capture::AssistCapture::new(Box::new(|| x11::open(Session::current())), exclusions)
 }
 
+/// The class of the app in front, and whether it is full screen. X11 only.
+#[cfg(target_os = "linux")]
+pub fn front_app() -> Option<(String, bool)> {
+    (Session::current() == Session::X11)
+        .then(focus::x11_focus::front)
+        .flatten()
+}
+
 pub mod a11y_tree;
 pub mod audio;
+pub mod clipboard;
 pub mod focus;
 pub mod hotkey;
 pub mod keys;
@@ -30,7 +39,9 @@ pub mod launcher;
 pub mod switcher;
 pub mod text_input;
 
-use super::{AudioIn, Capabilities, CapabilityStatus as S, Focus, Hotkey, KillSwitch, TextInput};
+use super::{
+    AudioIn, Capabilities, CapabilityStatus as S, Clipboard, Focus, Hotkey, KillSwitch, TextInput,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
@@ -93,6 +104,12 @@ pub fn focus(session: Session) -> Option<Box<dyn Focus>> {
 pub fn text_input(session: Session) -> Option<Box<dyn TextInput>> {
     cfg!(target_os = "linux")
         .then(|| Box::new(text_input::LinuxTextInput::new(session)) as Box<dyn TextInput>)
+}
+
+/// X11 only. A Wayland compositor drops a copy from a window without focus and does not say so.
+pub fn clipboard(session: Session) -> Option<Box<dyn Clipboard>> {
+    (cfg!(target_os = "linux") && session == Session::X11)
+        .then(|| Box::new(clipboard::LinuxClipboard) as Box<dyn Clipboard>)
 }
 
 pub fn kill_switch(session: Session) -> Option<Box<dyn KillSwitch>> {

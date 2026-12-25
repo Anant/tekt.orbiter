@@ -54,6 +54,7 @@ SITE PROFILE:
     robot:   { default: true,  effect: "3D robot, only while floatingRobot is on; off loads a flat mark and never fetches Three.js" }
     floatingRobot: { default: false, effect: "opt-in legacy robot and pill. Off, the window is the docked rail" }
     dockSide: { default: right, effect: "left or right screen edge the rail stands against" }
+    edgeSliver: { default: true, effect: "the handle left at the screen edge when the rail collapses. Orbiter Link has its own key of the same name, off by default" }
     compact: { default: false, effect: "derived from window width, not user-set" }
 
   service:
@@ -65,6 +66,7 @@ SITE PROFILE:
 
   window:
     rail: { width: 400, height: the work area }   # the default window; the rest is the floating robot's
+    sliver: { rest: 4 x 48, windows_rest: 8 x 48, hover: 24 x 48 }   # points; the same in the browser, always 4 at rest there
     design: { width: 510, height: 820, collapsed: 270 }
     footprint: 0.12           # share of the monitor work area the open widget may occupy
     minimum: { width: 330, height: 430 }

@@ -4,7 +4,9 @@
 //! This module sees the OS only through `crate::os` traits.
 
 use super::{SttError, Transcriber, VoiceError};
-use crate::os::{AudioError, AudioIn, Edge, Focus, FocusError, InsertError, InsertText, TextInput};
+use crate::os::{
+    AudioError, AudioIn, Edge, Focus, FocusError, FocusTarget, InsertError, InsertText, TextInput,
+};
 use crate::session::{
     CancelToken, Controller, FocusCheck, Outcome, Phase, Session, SessionKind, StopReason, Worker,
 };
@@ -82,19 +84,12 @@ impl Dictation {
             .controller
             .begin(SessionKind::Dictation)
             .map_err(|_| VoiceError::Busy)?;
-        let target = match self.focus.current() {
-            Ok(t) => t,
-            Err(e) => {
-                self.controller
-                    .end(&session, StopReason::Failed(format!("focus: {e:?}")));
-                return Err(VoiceError::Insert(match e {
-                    FocusError::NoTarget | FocusError::Unknowable | FocusError::Backend(_) => {
-                        InsertError::FocusMoved
-                    }
-                }));
-            }
+        let Some(aim) = Aim::take(self.focus.as_ref()) else {
+            self.controller
+                .end(&session, StopReason::Failed("nothing to type into".into()));
+            return Err(VoiceError::Focus(FocusCheck::Unbound));
         };
-        if let Err(check) = self.controller.bind_focus(&session, target) {
+        if let Err(check) = aim.bind(&self.controller, &session) {
             self.controller.end(
                 &session,
                 StopReason::Failed(format!("bind focus: {check:?}")),
@@ -217,6 +212,71 @@ impl Dictation {
     }
 }
 
+/// What a press found to type into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Aim {
+    Field(FocusTarget),
+    /// Orbiter was in front, so this is the window that was in front before it.
+    Window(FocusTarget),
+}
+
+impl Aim {
+    /// Read before the microphone opens, because Orbiter then shows and raises its own window.
+    /// Never Orbiter's own: `None` when there is no other window to type into.
+    pub fn take(focus: &dyn Focus) -> Option<Self> {
+        match outside(focus) {
+            Ok(field) => Some(Self::Field(field)),
+            Err(FocusError::NoTarget) => focus
+                .previous()
+                .filter(|w| !is_orbiter(w))
+                .map(Self::Window),
+            Err(_) => None,
+        }
+    }
+
+    pub fn bind(self, controller: &Controller, session: &Session) -> Result<(), FocusCheck> {
+        match self {
+            Self::Field(field) => controller.bind_focus(session, field),
+            Self::Window(window) => controller.bind_window(session, window),
+        }
+    }
+}
+
+fn is_orbiter(target: &FocusTarget) -> bool {
+    target.pid == std::process::id()
+}
+
+/// What has focus outside Orbiter. Not every adapter knows its own process.
+fn outside(focus: &dyn Focus) -> Result<FocusTarget, FocusError> {
+    match focus.current() {
+        Ok(target) if is_orbiter(&target) => Err(FocusError::NoTarget),
+        other => other,
+    }
+}
+
+/// A session bound to a window gets its field here, once the words are ready. Not at the press: the
+/// button or key in Orbiter that is still held would lose its release. A user who has gone back to
+/// that window meanwhile is left where they are, and one who went elsewhere has moved focus.
+fn return_to_window(
+    controller: &Controller,
+    session: &Session,
+    focus: &dyn Focus,
+) -> Result<(), VoiceError> {
+    let Some(window) = controller.bound_window(session) else {
+        return Ok(());
+    };
+    let field = match outside(focus) {
+        Err(FocusError::NoTarget) => focus.hand_back(&window),
+        other => other,
+    };
+    match field {
+        Ok(field) if (field.window, field.pid) == (window.window, window.pid) => controller
+            .bind_focus(session, field)
+            .map_err(VoiceError::Focus),
+        _ => Err(VoiceError::Focus(FocusCheck::Moved)),
+    }
+}
+
 /// Inserts dictated text into the window the session was bound to, after checking focus has not
 /// moved. Line breaks are refused, not translated: dictation never submits.
 pub fn insert_dictation(
@@ -227,11 +287,15 @@ pub fn insert_dictation(
     text: &str,
 ) -> Result<(), VoiceError> {
     let text = InsertText::new(text).map_err(VoiceError::Insert)?;
-    let now = focus.current().map_err(|e| match e {
-        FocusError::NoTarget | FocusError::Unknowable | FocusError::Backend(_) => {
-            VoiceError::Insert(InsertError::FocusMoved)
+    return_to_window(controller, session, focus)?;
+    let now = match outside(focus) {
+        Ok(now) => now,
+        Err(_) if !controller.is_live(session) => return Err(VoiceError::Focus(FocusCheck::Stale)),
+        Err(_) if !controller.is_bound(session) => {
+            return Err(VoiceError::Focus(FocusCheck::Unbound))
         }
-    })?;
+        Err(_) => return Err(VoiceError::Insert(InsertError::FocusMoved)),
+    };
     let target = controller
         .revalidate_focus(session, &now)
         .map_err(VoiceError::Focus)?;
@@ -403,5 +467,78 @@ mod tests {
             Err(VoiceError::Focus(FocusCheck::Stale))
         );
         assert!(input.inserted().is_empty());
+    }
+
+    fn orbiter() -> FocusTarget {
+        FocusTarget {
+            app_id: "orbit".into(),
+            pid: std::process::id(),
+            window: 99,
+            control: 1,
+            element: 1,
+        }
+    }
+
+    #[test]
+    fn orbiter_is_never_what_a_press_binds_to() {
+        let focus = FakeFocus::default();
+        // Windows names no target while Orbiter is in front; the others name Orbiter.
+        for in_front in [None, Some(orbiter())] {
+            focus.set(in_front);
+            focus.set_previous(None);
+            assert_eq!(Aim::take(&focus), None);
+            focus.set_previous(Some(orbiter()));
+            assert_eq!(Aim::take(&focus), None);
+            focus.set_previous(Some(editor()));
+            match Aim::take(&focus) {
+                Some(Aim::Window(window)) => assert_eq!((window.pid, window.window), (1, 10)),
+                other => panic!("expected the window used before Orbiter, got {other:?}"),
+            }
+        }
+        focus.set(Some(editor()));
+        assert_eq!(Aim::take(&focus), Some(Aim::Field(editor())));
+    }
+
+    #[test]
+    fn dictation_started_in_orbiter_goes_to_the_window_used_before_it() {
+        for in_front in [None, Some(orbiter())] {
+            let focus = FakeFocus::default();
+            let input = FakeTextInput::watching(focus.clone());
+            focus.set(in_front);
+            focus.set_previous(Some(editor()));
+            let mut d = ready(focus.clone(), input.clone(), "hello");
+            d.on_hotkey(Edge::Pressed).unwrap();
+            assert_ne!(
+                focus.current().ok(),
+                Some(editor()),
+                "the keyboard left Orbiter before the words were ready"
+            );
+            d.on_hotkey(Edge::Released).unwrap();
+            assert_eq!(input.inserted(), vec![(editor(), "hello".to_string())]);
+            assert!(!input.pressed_enter());
+        }
+    }
+
+    #[test]
+    fn a_window_that_closed_or_a_third_app_is_not_typed_into() {
+        let third = FocusTarget {
+            pid: 3,
+            window: 30,
+            ..editor()
+        };
+        for (now, previous) in [(None, None), (Some(third), Some(editor()))] {
+            let focus = FakeFocus::default();
+            let input = FakeTextInput::watching(focus.clone());
+            focus.set_previous(Some(editor()));
+            let mut d = ready(focus.clone(), input.clone(), "hello");
+            d.on_hotkey(Edge::Pressed).unwrap();
+            focus.set(now);
+            focus.set_previous(previous);
+            assert_eq!(
+                d.on_hotkey(Edge::Released).err(),
+                Some(VoiceError::Focus(FocusCheck::Moved))
+            );
+            assert!(input.inserted().is_empty());
+        }
     }
 }

@@ -2,7 +2,7 @@
 // import of everything already in your history. Works unchanged in Chrome, Edge and Firefox.
 // panel.html, the docked rail, loads this file too: `rail` is null in the popup.
 import { api, ORBIT_ORIGINS, findOrbit, linkUrl, readApps, searchChats, sendChats, stored } from './orbit.js';
-import { DISCLOSURE, PRIVACY_POLICY_URL, agreeToImport, importAgreed, turnImportOff } from './background/disclosure.js';
+import { DISCLOSURE, PRIVACY_POLICY_URL, agreeToImport, agreedTo, importAgreed, turnImportOff } from './background/disclosure.js';
 import { visibleImportLines, formatImportReport } from './background/import-report.js';
 import { importIsLive, staleImportState } from './background/import-lock.js';
 import { linkSurfaceState, signedOutProvider } from './background/link-state.js';
@@ -12,7 +12,8 @@ import { splitFindPrompt, withoutHandoff } from './prime.js';
 import { drainSaves, holdSave } from './queue.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
-import { PANEL_REFRESH_MS, createRail, draftKey, fieldForTab, isDraftKey, watchBrowser } from './panel.js';
+import { PANEL_REFRESH_MS, createRail, draftKey, fieldForTab, isDraftKey, tellSliver, watchBrowser } from './panel.js';
+import { wireSliver } from './sliver-settings.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -601,6 +602,8 @@ function showOptions(open) {
 
 el('settings').addEventListener('click', () => showOptions(el('options').hidden));
 
+void wireSliver(el, api, text => { message.textContent = text; });
+
 const surfaceChoice = el('toolbar-surface');
 const openPanelButton = el('open-panel');
 if (panelKind()) {
@@ -909,6 +912,7 @@ if (rail) {
   el('draft-use').addEventListener('click', () => useDraft(offered));
   el('draft-keep').addEventListener('click', () => offerDraft(''));
   void takeDraft();
+  void tellSliver(api);
   watchBrowser(api, {
     tab: () => {
       void readTab();

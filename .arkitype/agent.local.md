@@ -104,6 +104,12 @@ verification_status:
       screen and place, three restarts of it, and the rail resized, moved and tiled by headless sway
     - not observed for #367 (dock.rs and settings_window.rs only type-checked for the first two): Windows, macOS,
       screens with different scales, a Wayland desktop other than sway
+    - edge handle and reserved space (#368, 2026-12-25, same setup): X11 strut taken and released on both edges,
+      by collapse, hide, SIGTERM and SIGKILL; hover, drag, menu, click, restart, focus kept; two faked screens;
+      headless sway with layer shell. The built extension in Chromium against the real app: side panel from a
+      content-script click, fallback window, full screen, one handle at a time
+    - not observed for #368 (type-checked for the first two): Windows, so no AppBar call has ever run, macOS,
+      Firefox, Edge, KDE, GNOME on Wayland, screens with different scales
     - not observed for #366: Windows, macOS, Wayland, a second monitor, a real microphone
     - setup and the microphone (#341, 2026-12-25, same setup): one skip kept in orbit.sqlite and still there
       after a restart with the webview's localStorage deleted; no question at launch, one at the first press of the

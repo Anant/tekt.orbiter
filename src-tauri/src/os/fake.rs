@@ -181,17 +181,64 @@ impl Hotkey for FakeHotkey {
 
 /// Focus that the test moves by hand.
 #[derive(Clone, Default)]
-pub struct FakeFocus(Arc<Mutex<Option<FocusTarget>>>);
+pub struct FakeFocus(
+    Arc<Mutex<Option<FocusTarget>>>,
+    Arc<Mutex<Option<FocusTarget>>>,
+);
 
 impl FakeFocus {
     pub fn set(&self, target: Option<FocusTarget>) {
         *self.0.lock().unwrap() = target;
+    }
+
+    /// The field that has the caret in the window used before Orbiter, or `None` once it closed.
+    pub fn set_previous(&self, field: Option<FocusTarget>) {
+        *self.1.lock().unwrap() = field;
     }
 }
 
 impl Focus for FakeFocus {
     fn current(&self) -> Result<FocusTarget, FocusError> {
         self.0.lock().unwrap().clone().ok_or(FocusError::NoTarget)
+    }
+
+    fn previous(&self) -> Option<FocusTarget> {
+        let field = self.1.lock().unwrap().clone()?;
+        Some(FocusTarget {
+            control: 0,
+            element: 0,
+            ..field
+        })
+    }
+
+    fn hand_back(&self, window: &FocusTarget) -> Result<FocusTarget, FocusError> {
+        let field = self.1.lock().unwrap().clone();
+        let field = field
+            .filter(|f| f.window == window.window)
+            .ok_or(FocusError::NoTarget)?;
+        self.set(Some(field.clone()));
+        Ok(field)
+    }
+}
+
+/// Remembers the last copy, or refuses every one.
+#[derive(Clone, Default)]
+pub struct FakeClipboard {
+    pub text: Arc<Mutex<Option<String>>>,
+    pub broken: bool,
+}
+
+impl Clipboard for FakeClipboard {
+    fn copy(&mut self, text: &str) -> Result<(), String> {
+        if self.broken {
+            return Err("another app is holding the clipboard".into());
+        }
+        *self.text.lock().unwrap() = Some(text.into());
+        Ok(())
+    }
+
+    fn paste_keys(&self) -> &'static str {
+        "Ctrl+V"
     }
 }
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { EXTENSION_INSTALL_HINT, RELEASES_PAGE, fallbackDownloads, pickExtensionDownloads, releaseApiUrl, resolveExtensionDownloads } from '../src/extension-downloads.mjs';
 import { groups } from '../src/preference-groups.mjs';
@@ -80,7 +80,7 @@ test('before a lookup answers, both links already open the releases page', () =>
 });
 
 test('the pairing section shows both downloads and the install hint', () => {
-  const source = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  const source = readSource(new URL('../src/Preferences.tsx', import.meta.url));
   assert.match(source, /resolveExtensionDownloads\(channel\)/);
   assert.match(source, /Chrome \/ Edge \(\.zip\)/);
   assert.match(source, /onOpen\(downloads\.firefox\.url\)/);
@@ -90,6 +90,6 @@ test('the pairing section shows both downloads and the install hint', () => {
 });
 
 test('the webview may read the GitHub releases API', () => {
-  const conf = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+  const conf = JSON.parse(readSource(new URL('../src-tauri/tauri.conf.json', import.meta.url)));
   assert.match(conf.app.security.csp, /connect-src[^;]*https:\/\/api\.github\.com/);
 });

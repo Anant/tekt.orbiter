@@ -8,7 +8,7 @@ struct Frames {
     sizes: Mutex<Sizes>,
 }
 
-fn screen(m: &tauri::Monitor) -> String {
+pub fn screen(m: &tauri::Monitor) -> String {
     format!(
         "{:?}@{},{}:{}",
         m.name(),
@@ -165,6 +165,12 @@ impl Rect {
         )
     }
 
+    /// The whole of it, bars and all, in its own pixels.
+    pub fn screen(monitor: &tauri::Monitor) -> Self {
+        let (at, size) = (monitor.position(), monitor.size());
+        Self::new(at.x, at.y, size.width, size.height)
+    }
+
     pub fn overlaps(&self, other: &Self) -> bool {
         self.x < other.x + other.width
             && other.x < self.x + self.width
@@ -208,11 +214,19 @@ pub fn on_screen(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     })
 }
 
+/// Whether Settings is where this is, in pixels of a screen with this scale.
+pub fn under(app: &AppHandle, rect: Rect, scale: f64) -> bool {
+    on_screen(app)
+        .and_then(|settings| Rect::of(&settings).ok())
+        .is_some_and(|settings| settings.overlaps(&shared(rect, scale, POINTS)))
+}
+
 /// Settings opened first stands in the middle of the screen, where Orbiter then comes up as well.
 /// It steps aside, since it is the one kept on top; left alone when the two are already clear, and
 /// when it is maximised, which is the user's choice of size. Says whether Settings may be raised:
-/// not when that would hide Orbiter.
-pub fn make_room(app: &AppHandle) -> bool {
+/// not when that would hide Orbiter. With `place` off both stay where they are: the microphone
+/// coming on is no reason to move either (#377).
+pub fn make_room(app: &AppHandle, place: bool) -> bool {
     let (Some(settings), Some(main)) = (on_screen(app), app.get_webview_window("main")) else {
         return false;
     };
@@ -221,7 +235,7 @@ pub fn make_room(app: &AppHandle) -> bool {
         let step = || -> tauri::Result<bool> {
             let rail = shared(at.rect, at.scale, POINTS);
             let mut theirs = Rect::of(&settings)?;
-            if !settings.is_maximized()? {
+            if place && !settings.is_maximized()? {
                 let area = shared(at.area, at.scale, POINTS);
                 if let Some(to) = aside(area, rail, theirs, unit(at.scale, POINTS)) {
                     (theirs.x, theirs.y) = to;
@@ -240,7 +254,7 @@ pub fn make_room(app: &AppHandle) -> bool {
         let Some(monitor) = main.current_monitor()?.filter(|_| ours.overlaps(&theirs)) else {
             return Ok(true);
         };
-        if !settings.is_maximized()? {
+        if place && !settings.is_maximized()? {
             // Judged by where they are sent: GTK reports the old places until it has moved them.
             (ours, theirs.x, theirs.y) = beside(&main, &monitor, (theirs.width, theirs.height))?;
             move_to(&settings, (theirs.x, theirs.y))?;
