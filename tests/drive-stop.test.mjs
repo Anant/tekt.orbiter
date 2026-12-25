@@ -80,6 +80,23 @@ function drive(report) {
         seen[from] = { stopped: stops() - before, again: !!button('Start Drive') };
       }
 
+      // Spoken: Rust starts Drive itself, so nothing here presses the button or calls drive_start.
+      const started = calls.filter(c => c === 'drive_start').length;
+      const spoken = seen.spoken = {};
+      emit('drive:asked', 'open Blender and add a cube');
+      await until('the spoken request', () => text('.spoken') === 'open Blender and add a cube');
+      spoken.stop = !!await until('a Drive to stop', () => button('Stop Drive'));
+      emit('drive:ended', { ok: false, message: 'Choose a Guide & Drive model in Settings first.' });
+      spoken.refused = await until('why it did not run', () => text('[role=alert]'));
+      spoken.again = drawer().querySelector('#drive-request').value;
+      emit('drive:asked', 'switch to Slack');
+      await until('the next request', () => text('.spoken') === 'switch to Slack' && button('Stop Drive'));
+      spoken.cleared = !text('[role=alert]');
+      emit('drive:ended', { ok: true, message: 'Drive finished.' });
+      spoken.report = await until('the report', () => text('.drive-report[role=status]'));
+      spoken.button = !!button('Start Drive');
+      spoken.called = calls.filter(c => c === 'drive_start').length - started;
+
       button('Stop', drawer().querySelector('.panel-footer')).click();
       await until('an idle Stop to close the drawer', () => !drawer());
       await say('drive open Notepad and type milk');
@@ -198,6 +215,15 @@ test('Stop keeps the drawer until Drive says what ran, "open Chrome" is Drive\'s
     row: { stopped: 1, again: true },
     escape: { stopped: 1, again: true },
     back: { stopped: true },
+    spoken: {
+      stop: true,
+      refused: 'Choose a Guide & Drive model in Settings first.',
+      again: 'open Blender and add a cube',
+      cleared: true,
+      report: 'Drive finished.',
+      button: true,
+      called: 0,
+    },
     guide: {
       question: 'how do I save',
       approval: 'Let Guide look at Notepad?One picture goes to Example for: how do I saveCancelTake one picture',

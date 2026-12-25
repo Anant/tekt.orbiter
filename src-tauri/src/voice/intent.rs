@@ -22,13 +22,14 @@ use std::sync::Arc;
 /// How many hits a voice search shows. Matches the popup's open path.
 pub const HIT_LIMIT: usize = 30;
 /// A winner is only clear when every match was looked at, so `open` does not stop at `HIT_LIMIT`.
-const EVERY_HIT: usize = i64::MAX as usize;
+pub(super) const EVERY_HIT: usize = i64::MAX as usize;
 
 pub const NO_SAVED_CHATS: &str = "No saved chats yet. Import some?";
 pub const SCREEN_CONTROL_OFF: &str = "Screen control is off. Open Drive to use it.";
 /// For speech no verb claims, such as "calculate 5x5 in calculator". Never silent: a tick with
 /// nothing behind it reads as done.
-pub const NOT_A_COMMAND: &str = "Orbiter can't do that. Say find, open, ask or new chat.";
+pub const NOT_A_COMMAND: &str =
+    "Orbiter did not catch a command. Say open and an app or a saved chat, or describe the task in Drive.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -288,14 +289,14 @@ fn is_separator(c: char) -> bool {
 }
 
 /// Speech recognition ends a phrase with one of these. Left on, it hides "in ChatGPT".
-fn tidy(text: &str) -> &str {
+pub(super) fn tidy(text: &str) -> &str {
     text.trim_end_matches(|c: char| {
         c.is_whitespace() || matches!(c, '.' | '?' | '!' | ',' | ';' | ':' | '…')
     })
     .trim_start()
 }
 
-fn collapse(text: &str) -> String {
+pub(super) fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -309,12 +310,12 @@ fn plain(text: &str) -> String {
 }
 
 /// One word without the punctuation around it. "Claude's" and ".projects" keep theirs.
-fn bare(word: &str) -> String {
+pub(super) fn bare(word: &str) -> String {
     tidy(word).to_lowercase()
 }
 
 /// A title or a spoken name, ignoring case, punctuation and a leading article.
-fn name_key(text: &str) -> String {
+pub(super) fn name_key(text: &str) -> String {
     let plain = plain(text);
     ["the ", "my ", "a "]
         .iter()
@@ -333,7 +334,7 @@ fn canonical_provider(spoken: &str) -> Option<&'static str> {
 
 /// `word` at the start of `text`, on a word boundary, and what follows it. A period belonging
 /// to the next word survives, so "open .inbox" and "open . inbox" keep their dot.
-fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+pub(super) fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
     let head = text.get(..word.len())?;
     let rest = &text[word.len()..];
     let boundary = |c: char| is_separator(c) && !matches!(c, '\'' | '-' | '_' | '/');
@@ -353,7 +354,7 @@ fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
     Some(rest)
 }
 
-fn strip_phrase<'a>(text: &'a str, phrase: &str) -> Option<&'a str> {
+pub(super) fn strip_phrase<'a>(text: &'a str, phrase: &str) -> Option<&'a str> {
     phrase
         .split(' ')
         .try_fold(text, |rest, word| strip_word(rest, word))
@@ -368,8 +369,9 @@ pub struct Address<'a> {
     pub certain: bool,
 }
 
-/// Strips the optional prefix. Being addressed keeps a command in the workspace: unmatched text
-/// is a search, never a guess at an app or a model call.
+/// Strips the optional prefix. Being addressed keeps a command in the workspace: `parse` makes
+/// unmatched text a search. Only the host may ask the model the user chose about it, when nothing
+/// saved matches, and only an app this computer has can come of that (`os_intent`).
 pub fn address(text: &str) -> Option<Address<'_>> {
     let text = text.trim();
     let hey = strip_word(text, "hey");

@@ -52,6 +52,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
   const [report, setReport] = useState('');
   const guide = useGuide();
   const command = useRef<(text: string) => void>(() => {});
+  const asked = useRef<(request: string) => void>(() => {});
   const show = (next: Mode, text = '') => {
     setClarify(false);
     setLog([]);
@@ -88,8 +89,15 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
       show(route.kind === 'guide' ? 'Guide' : 'Drive', text);
     }
   };
+  // Rust started Drive on what was said, so the panel shows it as if Start Drive had been pressed.
+  asked.current = request => { show('Drive', request); setRunning(true); };
   useEffect(() => {
     if (!isTauri()) return;
+    const asks = listen<string>('drive:asked', e => asked.current(e.payload));
+    const ends = listen<{ok: boolean; message: string}>('drive:ended', ({payload}) => {
+      (payload.ok ? setReport : setError)(payload.message);
+      setRunning(false);
+    });
     const commands = listen<string>('voice-command', e => command.current(e.payload));
     const actions = listen<DriveEntry>('drive:action', ({payload}) => {
       setLog(previous => updateLog(previous, payload));
@@ -99,6 +107,8 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
       }
     });
     return () => {
+      void asks.then(remove => remove());
+      void ends.then(remove => remove());
       void commands.then(remove => remove());
       void actions.then(remove => remove());
     };

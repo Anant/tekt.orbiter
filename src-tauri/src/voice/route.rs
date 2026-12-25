@@ -7,24 +7,42 @@
 //! A failed path returns; it is never retried on another billing source. Invalid model output
 //! is refused and the utterance is searched locally.
 //!
-//! No desktop-shell type and no platform. Opening a saved link is the caller's job. Phase 1A
-//! does not capture the screen.
+//! The model may also say that the words ask for an application: open it, switch to it, or do a task
+//! in it. That is acted on only when this computer has the application and nothing saved has its
+//! exact name (`os_intent`). Drive then asks its own model and its own approvals.
+//!
+//! No desktop-shell type and no platform. Opening a saved link or an application is the caller's
+//! job. Phase 1A does not capture the screen.
 
 // The UI caller arrives with the rest of W7-1.x; until then the tests are the caller.
 #![allow(dead_code)]
 
 use crate::model_clients::{
     self, Billing, Edges, IntentRequest, LocalApi, ModelError, ModelPath, Recipient, Selection,
+    TextRequest,
 };
 use crate::session::CancelToken;
 use crate::voice::intent::{self, Command, Hit, Host, Scope};
+use crate::voice::os_intent::{self, AppResolver, OsIntent, Saved, SavedLookup};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Phase 1A intents the model may return. Anything else is refused.
-pub const PHASE1A_INTENTS: &[&str] = &["search", "open", "focus"];
+/// Intents the model may return. Anything else is refused.
+pub const MODEL_INTENTS: &[&str] = &[
+    "search",
+    "open",
+    "focus",
+    "launch_app",
+    "drive_app",
+    "switch_app",
+];
+
+/// One line, no quotes and no `%`: a CLI gets it on the command line. The words the user said go
+/// apart from it.
+const INTENT_PROMPT: &str = "You classify one voice command for a desktop assistant. You have no tools and must not ask for any. Reply with only a JSON object with the keys intent, query, app, task and confidence. intent is exactly one of the allowed intents listed by the user, or none. search looks for saved chats, open and focus go to one saved chat, and for these query is the search text or the name of the chat. launch_app opens a desktop application, switch_app goes to one that is already open, and drive_app does something inside one, and for these app is the name of the application as the user said it. task is what to do inside the application, for drive_app only. Never name an application that the user did not name. Use an empty string for a key that does not apply. confidence is a number from 0 to 1.";
+const INTENT_MAX_TOKENS: u32 = 256;
 
 /// Local-model routing budget from #234: added latency under 1 s at p95.
 pub const LOCAL_P95_BUDGET: Duration = Duration::from_secs(1);
@@ -34,6 +52,9 @@ pub enum ModelIntent {
     Search,
     Open,
     Focus,
+    LaunchApp,
+    DriveApp,
+    SwitchApp,
 }
 
 impl ModelIntent {
@@ -42,6 +63,9 @@ impl ModelIntent {
             "search" => Some(Self::Search),
             "open" => Some(Self::Open),
             "focus" => Some(Self::Focus),
+            "launch_app" => Some(Self::LaunchApp),
+            "drive_app" => Some(Self::DriveApp),
+            "switch_app" => Some(Self::SwitchApp),
             _ => None,
         }
     }
@@ -88,9 +112,12 @@ pub enum Routed {
         spoken: String,
         message: String,
     },
-    /// Everything only the grammar can produce: a prompt, a new chat, Guide, Drive, or a refusal.
-    /// The model is never offered these, so it cannot start a chat or reach the screen.
+    /// Everything only the grammar can produce: a prompt, a new chat, Guide, Drive's panel, or a
+    /// refusal. The model is never offered these, so it cannot start a chat.
     Command(intent::Outcome),
+    /// The model heard a request for an application this computer has. Drive carries it out, with
+    /// its own model, risk rules and Stop. Nothing on the screen is touched here.
+    Os(OsIntent),
     /// Grammar could not resolve it, and AI routing is off. No model was called.
     Unresolved {
         utterance: String,
@@ -155,10 +182,12 @@ pub trait IntentClassifier: Send + Sync {
     fn classify(&self, utterance: &str, cancel: &CancelToken) -> Result<Classified, ClassifyError>;
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Classified {
     pub intent: String,
     pub query: String,
+    pub app: String,
+    pub task: String,
     pub confidence: f64,
 }
 
@@ -187,7 +216,7 @@ impl IntentClassifier for ClientsClassifier<'_> {
         cancel.check().map_err(|_| ClassifyError::Cancelled)?;
         let request = IntentRequest {
             utterance: utterance.to_string(),
-            intents: PHASE1A_INTENTS.iter().map(|s| (*s).to_string()).collect(),
+            intents: MODEL_INTENTS.iter().map(|s| (*s).to_string()).collect(),
             timeout_ms: self.timeout_ms,
         };
         let model_token = model_clients::CancelToken::default();
@@ -198,11 +227,7 @@ impl IntentClassifier for ClientsClassifier<'_> {
             return Err(ClassifyError::Cancelled);
         }
         match result {
-            Ok(out) => Ok(Classified {
-                intent: out.intent,
-                query: out.query,
-                confidence: out.confidence,
-            }),
+            Ok(classified) => Ok(classified),
             Err(ModelError::Cancelled) => Err(ClassifyError::Cancelled),
             Err(ModelError::RecipientNotConfirmed(r)) => {
                 Err(ClassifyError::RecipientNotConfirmed(*r))
@@ -220,14 +245,50 @@ fn block_on_route(
     selection: &Selection,
     request: &IntentRequest,
     cancel: &model_clients::CancelToken,
-) -> Result<model_clients::IntentResponse, ModelError> {
+) -> Result<Classified, ModelError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| ModelError::Unavailable(format!("Could not start the model runtime: {e}")))?;
-    runtime.block_on(model_clients::route_intent(
-        edges, selection, request, cancel,
-    ))
+    request.validate()?;
+    let call = TextRequest {
+        system: INTENT_PROMPT.into(),
+        timeout_ms: request.timeout_ms,
+        max_tokens: Some(INTENT_MAX_TOKENS),
+        ..TextRequest::plan(request.user_message())
+    };
+    let reply = runtime.block_on(model_clients::complete_text(
+        edges, selection, &call, cancel,
+    ))?;
+    read_reply(&reply.text, request, &reply.recipient)
+}
+
+/// `parse_intent` keeps only an allowed intent. The application and the task are read beside it.
+fn read_reply(
+    text: &str,
+    request: &IntentRequest,
+    recipient: &str,
+) -> Result<Classified, ModelError> {
+    #[derive(Default, serde::Deserialize)]
+    struct Target {
+        #[serde(default)]
+        app: Option<String>,
+        #[serde(default)]
+        task: Option<String>,
+    }
+    let parsed = model_clients::parse_intent(text, request, recipient)?;
+    let target: Target = text
+        .find('{')
+        .zip(text.rfind('}'))
+        .and_then(|(start, end)| serde_json::from_str(&text[start..=end]).ok())
+        .unwrap_or_default();
+    Ok(Classified {
+        intent: parsed.intent,
+        query: parsed.query,
+        app: target.app.unwrap_or_default().trim().to_string(),
+        task: target.task.unwrap_or_default().trim().to_string(),
+        confidence: parsed.confidence,
+    })
 }
 
 /// Forwards a session stop onto the model client's token so Esc-Esc does not wait on inference.
@@ -314,40 +375,39 @@ fn from_outcome(outcome: intent::Outcome, via: Via) -> Routed {
     }
 }
 
-/// Runs what the model named through the grammar's own rules, so a model gets no looser idea
-/// of a clear winner than a spoken "open" does.
-fn execute_model(intent: ModelIntent, query: String, host: &Host, via: Via) -> Routed {
-    let command = match intent {
-        ModelIntent::Search => Command::Find {
-            query: query.clone(),
-            provider: None,
-            scope: Scope::All,
-            strict: false,
-        },
-        ModelIntent::Open | ModelIntent::Focus => Command::Open {
-            target: query.clone(),
-            provider: None,
-            scope: Scope::All,
-            strict: false,
-        },
+/// Runs a search the model named, or the words themselves, through the grammar's own rules.
+fn find_saved(query: String, host: &Host, via: Via) -> Routed {
+    let command = Command::Find {
+        query: query.clone(),
+        provider: None,
+        scope: Scope::All,
+        strict: false,
     };
-    match from_outcome(intent::execute(command, &query, host), via) {
-        Routed::Open { hit, via } if intent == ModelIntent::Focus => Routed::Focus { hit, via },
+    from_outcome(intent::execute(command, &query, host), via)
+}
+
+/// Opens or focuses what the model named. A model gets no looser idea of a clear winner than a
+/// spoken "open" does.
+fn open_saved(query: String, focus: bool, host: &Host) -> Routed {
+    let command = Command::Open {
+        target: query.clone(),
+        provider: None,
+        scope: Scope::All,
+        strict: false,
+    };
+    match from_outcome(intent::execute(command, &query, host), Via::Model) {
+        Routed::Open { hit, via } if focus => Routed::Focus { hit, via },
         // Focus needs no link: the tab may already be open.
-        Routed::MissingUrl { hit, .. } if intent == ModelIntent::Focus => {
-            Routed::Focus { hit, via }
-        }
+        Routed::MissingUrl { hit, .. } if focus => Routed::Focus {
+            hit,
+            via: Via::Model,
+        },
         routed => routed,
     }
 }
 
 fn search_fallback(utterance: &str, host: &Host) -> Routed {
-    execute_model(
-        ModelIntent::Search,
-        utterance.to_string(),
-        host,
-        Via::SearchFallback,
-    )
+    find_saved(utterance.to_string(), host, Via::SearchFallback)
 }
 
 fn recipient_gate(selection: &Selection) -> Result<Recipient, Routed> {
@@ -391,25 +451,44 @@ fn bind_dispatch(approved: &Recipient, classifier: &dyn IntentClassifier) -> Res
     }
 }
 
+pub fn is_confirmed(selection: &Selection) -> bool {
+    recipient_gate(selection).is_ok()
+}
+
 /// Route one utterance. Grammar first. A model call happens only when AI routing is on, the
 /// recipient is confirmed, the classifier is bound to that same recipient, and the grammar left
-/// the utterance unresolved.
+/// the utterance unresolved, or read a screen verb in words that end in an application: "type a
+/// list in <app>". For the second kind, anything but an application keeps the grammar's answer.
 pub fn route(
     utterance: &str,
     settings: &RoutingSettings,
     host: &Host,
+    apps: &dyn AppResolver,
     classifier: Option<&dyn IntentClassifier>,
     cancel: &CancelToken,
 ) -> Routed {
     if cancel.is_cancelled() {
         return Routed::Cancelled;
     }
-    match intent::resolve(utterance, host) {
+    let command = intent::parse(utterance);
+    let about_an_app = command == Command::Screen
+        && settings.ai_intent
+        && settings.selection.as_ref().is_some_and(is_confirmed)
+        && os_intent::ends_in_an_app(utterance, apps);
+    match intent::execute(command, utterance, host) {
         intent::Outcome::Unresolved { utterance } => {
             if !settings.ai_intent {
                 return Routed::Unresolved { utterance };
             }
-            route_unresolved(&utterance, settings, host, classifier, cancel)
+            route_unresolved(&utterance, settings, host, apps, classifier, cancel)
+        }
+        other if about_an_app => {
+            match route_unresolved(utterance, settings, host, apps, classifier, cancel) {
+                asked @ (Routed::Os(_) | Routed::Cancelled | Routed::ModelUnavailable { .. }) => {
+                    asked
+                }
+                _ => from_outcome(other, Via::Grammar),
+            }
         }
         other => from_outcome(other, Via::Grammar),
     }
@@ -419,6 +498,7 @@ fn route_unresolved(
     utterance: &str,
     settings: &RoutingSettings,
     host: &Host,
+    apps: &dyn AppResolver,
     classifier: Option<&dyn IntentClassifier>,
     cancel: &CancelToken,
 ) -> Routed {
@@ -451,27 +531,56 @@ fn route_unresolved(
         },
         Err(ClassifyError::Unavailable(message)) => Routed::ModelUnavailable { message },
         Err(ClassifyError::BadOutput(_)) => search_fallback(utterance, host),
-        Ok(classified) => apply_classified(utterance, classified, host),
+        Ok(classified) => apply_classified(utterance, classified, host, apps),
     }
 }
 
-fn apply_classified(utterance: &str, classified: Classified, host: &Host) -> Routed {
-    if classified.intent == model_clients::NO_INTENT {
-        return search_fallback(utterance, host);
-    }
+fn apply_classified(
+    utterance: &str,
+    classified: Classified,
+    host: &Host,
+    apps: &dyn AppResolver,
+) -> Routed {
+    // Also covers `NO_INTENT`.
     let Some(intent) = ModelIntent::parse(&classified.intent) else {
         return search_fallback(utterance, host);
     };
-    let query = classified.query.trim();
-    let query = if query.is_empty() {
-        utterance.to_string()
-    } else {
-        query.to_string()
+    let query = match classified.query.trim() {
+        "" => utterance.to_string(),
+        query => query.to_string(),
     };
-    if query.is_empty() {
-        return search_fallback(utterance, host);
+    match intent {
+        ModelIntent::Search => find_saved(query, host, Via::Model),
+        ModelIntent::Open => open_saved(query, false, host),
+        ModelIntent::Focus => open_saved(query, true, host),
+        ModelIntent::LaunchApp | ModelIntent::DriveApp | ModelIntent::SwitchApp => {
+            match os_request(intent, &classified, host, apps) {
+                Some(asked) => Routed::Os(asked),
+                None => search_fallback(utterance, host),
+            }
+        }
     }
-    execute_model(intent, query, host, Via::Model)
+}
+
+/// What the model made of the words, held to the local rule's checks: the application is here, and
+/// nothing saved has its exact name. A task the model left out is not made up.
+fn os_request(
+    intent: ModelIntent,
+    classified: &Classified,
+    host: &Host,
+    apps: &dyn AppResolver,
+) -> Option<OsIntent> {
+    let app = classified.app.trim().to_string();
+    let task = classified.task.trim().to_string();
+    if app.is_empty() || !apps.resolves(&app) || Saved(host.memory.clone()).exact_saved(&app) {
+        return None;
+    }
+    match intent {
+        ModelIntent::LaunchApp => Some(OsIntent::Launch { app }),
+        ModelIntent::SwitchApp => Some(OsIntent::Switch { app }),
+        ModelIntent::DriveApp if !task.is_empty() => Some(OsIntent::Drive { app, task }),
+        _ => None,
+    }
 }
 
 /// Times `n` local-model routes and returns the p95 duration. Used by the latency note.
@@ -479,6 +588,7 @@ pub fn measure_local_p95(
     n: usize,
     settings: &RoutingSettings,
     host: &Host,
+    apps: &dyn AppResolver,
     classifier: &dyn IntentClassifier,
 ) -> Duration {
     let mut samples: Vec<Duration> = (0..n.max(1))
@@ -488,6 +598,7 @@ pub fn measure_local_p95(
                 "please bring up the robot camera",
                 settings,
                 host,
+                apps,
                 Some(classifier),
                 &CancelToken::new(),
             );
@@ -510,10 +621,23 @@ mod tests {
     use crate::store;
     use crate::voice::intent::fake::{host, item, FakeIndex};
     use crate::voice::memory::SavedIndex;
+    use crate::voice::os_intent::fake::Names;
     use rusqlite::Connection;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
+
+    const APPS: Names = Names(&["Notepad", "Blender", "Robot camera"]);
+
+    fn route(
+        utterance: &str,
+        settings: &RoutingSettings,
+        host: &Host,
+        classifier: Option<&dyn IntentClassifier>,
+        cancel: &CancelToken,
+    ) -> Routed {
+        super::route(utterance, settings, host, &APPS, classifier, cancel)
+    }
 
     fn sample() -> Host {
         let link = |id: &str| format!("https://claude.ai/chat/{id}");
@@ -554,6 +678,7 @@ mod tests {
                     intent: "search".into(),
                     query: "late".into(),
                     confidence: 1.0,
+                    ..Classified::default()
                 })),
                 hang: true,
                 recipient_id: Some(disclose(&confirmed_local()).unwrap().id),
@@ -571,6 +696,16 @@ mod tests {
                 intent: intent.into(),
                 query: query.into(),
                 confidence: 0.9,
+                ..Classified::default()
+            }))
+        }
+        fn app(intent: &str, app: &str, task: &str) -> Self {
+            Self::new(Ok(Classified {
+                intent: intent.into(),
+                app: app.into(),
+                task: task.into(),
+                confidence: 0.9,
+                ..Classified::default()
             }))
         }
     }
@@ -761,6 +896,161 @@ mod tests {
             assert!(matches!(routed, Routed::Command(_)), "{routed:?}");
         }
         assert_eq!(model.calls(), 0);
+    }
+
+    #[test]
+    fn a_model_can_name_an_app_this_computer_has() {
+        let settings = opted_in_local();
+        for (said, model, asked) in [
+            (
+                "use Notepad to write a shopping list",
+                CountingClassifier::app("drive_app", "Notepad", "write a shopping list"),
+                OsIntent::Drive {
+                    app: "Notepad".into(),
+                    task: "write a shopping list".into(),
+                },
+            ),
+            (
+                "can you add a cube with Blender",
+                CountingClassifier::app("drive_app", " blender ", "add a cube"),
+                OsIntent::Drive {
+                    app: "blender".into(),
+                    task: "add a cube".into(),
+                },
+            ),
+            (
+                "bring up Blender for me",
+                CountingClassifier::app("launch_app", "Blender", ""),
+                OsIntent::Launch {
+                    app: "Blender".into(),
+                },
+            ),
+            (
+                "go back to Notepad",
+                CountingClassifier::app("switch_app", "Notepad", ""),
+                OsIntent::Switch {
+                    app: "Notepad".into(),
+                },
+            ),
+        ] {
+            let routed = route(said, &settings, &sample(), Some(&model), &cancel());
+            assert_eq!(routed, Routed::Os(asked), "{said}");
+            assert_eq!(model.calls(), 1);
+        }
+    }
+
+    #[test]
+    fn an_app_that_is_not_here_or_is_a_saved_name_is_searched_for_instead() {
+        for (intent, app, task) in [
+            ("drive_app", "Photoshop", "crop this"),
+            ("launch_app", "", ""),
+            ("switch_app", "powershell -c whoami", ""),
+            // No task to do.
+            ("drive_app", "Notepad", " "),
+            // Two saved chats have this exact title, and an app does too.
+            ("launch_app", "Robot camera", ""),
+        ] {
+            let model = CountingClassifier::app(intent, app, task);
+            let routed = route(
+                "please do that thing",
+                &opted_in_local(),
+                &sample(),
+                Some(&model),
+                &cancel(),
+            );
+            assert!(
+                matches!(
+                    &routed,
+                    Routed::ZeroHits { query, via: Via::SearchFallback, .. } if query == "please do that thing"
+                ),
+                "{intent} {app:?}: {routed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_screen_verb_reaches_the_model_only_when_the_words_end_in_an_app() {
+        let said = "type a shopping list in Notepad";
+        let refused = |routed: &Routed| {
+            matches!(
+                routed,
+                Routed::Command(intent::Outcome::ScreenControlOff { .. })
+            )
+        };
+        let model = CountingClassifier::app("drive_app", "Notepad", "type a shopping list");
+        let mut unconfirmed = opted_in_local();
+        unconfirmed.selection.as_mut().unwrap().confirmed_recipient = None;
+        for settings in [RoutingSettings::off(), unconfirmed] {
+            let routed = route(said, &settings, &sample(), Some(&model), &cancel());
+            assert!(refused(&routed), "{routed:?}");
+        }
+        let elsewhere = "type a shopping list in the box";
+        let routed = route(
+            elsewhere,
+            &opted_in_local(),
+            &sample(),
+            Some(&model),
+            &cancel(),
+        );
+        assert!(refused(&routed), "{routed:?}");
+        assert_eq!(model.calls(), 0);
+
+        let routed = route(said, &opted_in_local(), &sample(), Some(&model), &cancel());
+        assert!(matches!(routed, Routed::Os(_)), "{routed:?}");
+        // Anything but an app keeps the grammar's refusal. It is not turned into a search.
+        for unusable in [
+            CountingClassifier::ok("search", "shopping"),
+            CountingClassifier::ok("none", ""),
+            CountingClassifier::app("drive_app", "Photoshop", "type"),
+            CountingClassifier::new(Err(ClassifyError::BadOutput("not JSON".into()))),
+        ] {
+            let routed = route(
+                said,
+                &opted_in_local(),
+                &sample(),
+                Some(&unusable),
+                &cancel(),
+            );
+            assert!(refused(&routed), "{routed:?}");
+        }
+    }
+
+    #[test]
+    fn the_model_is_told_the_app_intents_and_its_reply_carries_an_app_and_a_task() {
+        for quoted in ['"', '%', '\n'] {
+            assert!(!INTENT_PROMPT.contains(quoted), "{quoted:?}");
+        }
+        for intent in MODEL_INTENTS {
+            assert!(ModelIntent::parse(intent).is_some(), "{intent}");
+            assert!(INTENT_PROMPT.contains(intent), "{intent}");
+        }
+        let fake = CountingEdges::ready(ollama_reply(
+            r#"{"intent":"drive_app","query":"","app":"Blender","task":"add a cube","confidence":0.8}"#,
+        ));
+        let classifier = ClientsClassifier {
+            edges: fake.edges(),
+            selection: confirmed_local(),
+            timeout_ms: Some(2_000),
+        };
+        let routed = route(
+            "add a cube with Blender",
+            &opted_in_local(),
+            &sample(),
+            Some(&classifier),
+            &cancel(),
+        );
+        assert_eq!(
+            routed,
+            Routed::Os(OsIntent::Drive {
+                app: "Blender".into(),
+                task: "add a cube".into()
+            })
+        );
+        let sent = fake.posted.lock().unwrap()[0].2.to_string();
+        assert!(sent.contains("add a cube with Blender"));
+        assert!(sent.contains("launch_app, drive_app, switch_app"));
+        // Which apps are installed stays on this computer.
+        assert!(!sent.contains("Notepad"), "{sent}");
     }
 
     #[test]
@@ -1330,7 +1620,7 @@ mod tests {
             selection: confirmed_local(),
             timeout_ms: Some(2_000),
         };
-        let p95 = measure_local_p95(21, &opted_in_local(), &sample(), &classifier);
+        let p95 = measure_local_p95(21, &opted_in_local(), &sample(), &APPS, &classifier);
         eprintln!(
             "local-model routing p95 (in-process fake, this machine): {} ms; budget {} ms",
             p95.as_millis(),
