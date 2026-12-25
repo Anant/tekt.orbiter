@@ -1,6 +1,6 @@
 // grok.com: projects, the bot roster and chats.
 
-import { annotate, describe, isThrottleError, markIncomplete, markThrottled, newContext, pause, retryWithBackoff, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
+import { annotate, describe, isThrottleError, markIncomplete, markThrottled, newContext, pause, rethrowCancel, retryWithBackoff, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
 
 /**
  * grok.com pages with `pageToken` / `nextPageToken`. Cookies only: the same-origin session, no
@@ -70,6 +70,7 @@ async function grokAsk(ask, url) {
   try {
     return await ask(url);
   } catch (failure) {
+    rethrowCancel(failure);
     if (grokSlowed(failure)) throw failure;
     const id = grokRequestId();
     if (!id) throw failure;
@@ -180,6 +181,7 @@ export async function grokProjects(ask, onProgress, context = newContext()) {
   try {
     own = await grokWorkspaceList(ask, false, onProgress);
   } catch (failure) {
+    rethrowCancel(failure);
     ownFailure = failure;
   }
   // A throttle stops the walk. Any other failure of one list still reads the other.
@@ -187,6 +189,7 @@ export async function grokProjects(ask, onProgress, context = newContext()) {
     try {
       shared = await grokWorkspaceList(ask, true, count => onProgress(own.found.length + count));
     } catch (failure) {
+      rethrowCancel(failure);
       sharedFailure = failure;
     }
   }
@@ -248,6 +251,7 @@ async function grokAccountId(ask, context) {
   try {
     userId = grokSessionUserId(await grokAsk(ask, GROK_USER_URL));
   } catch (failure) {
+    rethrowCancel(failure);
     if (grokSlowed(failure)) throw failure;
   }
   if (context) context.grokAccountId = userId;
@@ -287,6 +291,7 @@ export async function grokBots(ask, onProgress, context = newContext()) {
   try {
     userId = await grokAccountId(ask, context);
   } catch (failure) {
+    rethrowCancel(failure);
     // A throttle stops the walk. Any other miss still tries the socket the page used to open.
     if (grokSlowed(failure)) throw failure;
   }
@@ -294,6 +299,7 @@ export async function grokBots(ask, onProgress, context = newContext()) {
   try {
     rows = await grokRosterRows(ask, userId ? grokBotSocketUrl(userId) : GROK_BOT_URL);
   } catch (failure) {
+    rethrowCancel(failure);
     if (grokSlowed(failure) || !userId) throw failure;
     // The uid the account row named was refused. The bare socket is the older path.
     rows = await grokRosterRows(ask, GROK_BOT_URL);
@@ -420,6 +426,7 @@ export async function grokChats(ask, onProgress, context = newContext()) {
       );
       projectMore = projectMore || again;
     } catch (failure) {
+      rethrowCancel(failure);
       // One project refusing must not drop the chats the main list already read.
       // A throttle stops the walk instead of asking for every remaining workspace.
       projectFailure = failure;
@@ -443,6 +450,7 @@ export async function grokChats(ask, onProgress, context = newContext()) {
       const again = await grokChatPages(ask, '', botProjectFor, onProgress, found, seen, botId);
       botMore = botMore || again;
     } catch (failure) {
+      rethrowCancel(failure);
       botFailure = failure;
       if (grokSlowed(failure)) break;
       // If the endpoint rejects botAgentId with 400, stop after recording the first 400 body.

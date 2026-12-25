@@ -7,9 +7,10 @@
 // session exactly as the site makes them. Whichever attempt finds something wins, every request is
 // recorded, and one provider failing never costs another one's history.
 import { api, findOrbit, readApps, sendInBatches, stored } from '../orbit.js';
+import { NOT_AGREED, TURNED_OFF, importAgreed, watchAgreement } from './disclosure.js';
 import { buildImportReport } from './import-report.js';
 import { IMPORT_HEARTBEAT_MS, createImportWriter, staleImportState } from './import-lock.js';
-import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, annotate, asker, coverImport, isIncomplete, isThrottled, isThrottleError, markIncomplete, markThrottled, newContext, notesOf, projectSweep, restoreContext, scannerOrigins, scannersFor, snapshotContext, upgradeImportStamp } from '../providers.js';
+import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, annotate, asker, coverImport, isIncomplete, isThrottled, isThrottleError, markIncomplete, markThrottled, newContext, notesOf, projectSweep, restoreContext, rethrowCancel, scannerOrigins, scannersFor, snapshotContext, upgradeImportStamp } from '../providers.js';
 import { onMessage } from './messages.js';
 import { direct, inPage, providerTab } from './page.js';
 
@@ -66,7 +67,7 @@ function landedHost(url, places, asked) {
  * not read when it found some. Other scanners have one place. `hosts` is every site a tab read, so
  * what the worker said about one of them can be dropped. `failures` is what the others said, by host.
  */
-async function scanPlaces(scanner, places, onProgress, context, trace) {
+async function scanPlaces(scanner, places, onProgress, context, trace, check) {
   const found = [];
   let failure = null;
   const hosts = new Set();
@@ -79,6 +80,7 @@ async function scanPlaces(scanner, places, onProgress, context, trace) {
       trace.push({ status: 'skipped', url: 'in-page', held: `skipped: no permission for ${place.host}` });
       continue;
     }
+    await check();
     const tab = await providerTab({ origin: place.origin, home: place.home });
     if (!tab) {
       trace.push({ status: 'skipped', url: 'in-page', held: `skipped: no open tab for ${place.host}` });
@@ -98,7 +100,7 @@ async function scanPlaces(scanner, places, onProgress, context, trace) {
     let pageSlow = null;
     const beforePage = trace.length;
     try {
-      const pageAsk = asker(inPage(tab.id), trace, `Open ${host}, sign in, and try again.`);
+      const pageAsk = asker(inPage(tab.id), trace, `Open ${host}, sign in, and try again.`, check);
       pageAsk.host = host;
       const pageFound = await scanner.scan(pageAsk, onProgress, context);
       const seen = new Set(found.map(item => item?.id).filter(Boolean));
@@ -114,6 +116,7 @@ async function scanPlaces(scanner, places, onProgress, context, trace) {
       hosts.add(host);
       failure = null;
     } catch (error) {
+      rethrowCancel(error);
       if (trace.length === beforePage) {
         trace.push({ status: 0, url: 'in-page', held: `in-page error: ${error?.message || String(error)}` });
       }
@@ -135,13 +138,22 @@ async function scanPlaces(scanner, places, onProgress, context, trace) {
 }
 
 /** Reads one provider list, falling back to the in-page attempt when this page finds nothing. */
-async function scan(scanner, onProgress, context) {
+async function scan(scanner, onProgress, context, check) {
   const trace = [];
+  try {
+    return { found: await readList(scanner, onProgress, context, trace, check), trace };
+  } catch (failure) {
+    throw Object.assign(failure, { trace });
+  }
+}
+
+async function readList(scanner, onProgress, context, trace, check) {
   let found = [];
   let failure = null;
   try {
-    found = await scanner.scan(asker(direct, trace, scanner.signIn), onProgress, context);
+    found = await scanner.scan(asker(direct, trace, scanner.signIn, check), onProgress, context);
   } catch (error) {
+    rethrowCancel(error);
     failure = error;
   }
   // A 429 is the service asking to stop. Retrying it in the page, or walking the next list, spends the same limit.
@@ -152,7 +164,7 @@ async function scan(scanner, onProgress, context) {
   let retried = { hosts: new Set(), failures: new Map() };
   if (places.length) {
     const read = found.length;
-    retried = await scanPlaces(scanner, places, count => onProgress(read + count), context, trace);
+    retried = await scanPlaces(scanner, places, count => onProgress(read + count), context, trace, check);
     const workerNotes = notesOf(found);
     if (read) {
       const seen = new Set(found.map(item => item.id));
@@ -170,6 +182,7 @@ async function scan(scanner, onProgress, context) {
     else if (retried.hosts.size) failure = null;
     else failure = retried.failure ?? failure;
   } else if (!found.length && !slow) {
+    await check();
     const tab = await providerTab(scanner);
     if (!tab) {
       trace.push({ status: 'skipped', url: 'in-page', held: 'skipped: no open tab' });
@@ -185,7 +198,7 @@ async function scan(scanner, onProgress, context) {
       let pageSlow = null;
       const beforePage = trace.length;
       try {
-        const pageFound = await scanner.scan(asker(inPage(tab.id), trace, scanner.signIn), onProgress, context);
+        const pageFound = await scanner.scan(asker(inPage(tab.id), trace, scanner.signIn, check), onProgress, context);
         // The page is the signed-in session. An empty list from it is an answer, including when
         // the worker failed first (the bot socket needs wss, which an older grant may not have)
         // or when the tab discovered hidden Grok bots that aren't saved as bot rows themselves.
@@ -197,6 +210,7 @@ async function scan(scanner, onProgress, context) {
           adopted = true;
         }
       } catch (error) {
+        rethrowCancel(error);
         if (trace.length === beforePage) {
           trace.push({ status: 0, url: 'in-page', held: `in-page error: ${error?.message || String(error)}` });
         }
@@ -214,9 +228,9 @@ async function scan(scanner, onProgress, context) {
       }
     }
   }
-  if (!found.length && failure) throw Object.assign(failure, { trace });
+  if (!found.length && failure) throw failure;
   scanner.settle?.(found, unread, retried, context);
-  return { found, trace };
+  return found;
 }
 
 /**
@@ -241,8 +255,8 @@ function scanNotes(...lists) {
   return notes;
 }
 
-async function readScanner(scanner, onProgress, context) {
-  const first = await scan(scanner, onProgress, context);
+async function readScanner(scanner, onProgress, context, check) {
+  const first = await scan(scanner, onProgress, context, check);
   if (!scanner.confirm || isThrottled(first.found)) {
     // A 429 on the first read is the service asking to stop. The confirmation read would spend it again,
     // and a second list that came back clean would hide the throttle.
@@ -255,12 +269,14 @@ async function readScanner(scanner, onProgress, context) {
   }
   let second;
   try {
-    second = await scan(scanner, onProgress, context);
+    second = await scan(scanner, onProgress, context, check);
   } catch (failure) {
+    const trace = [...first.trace, ...(failure.trace ?? [])];
+    rethrowCancel(Object.assign(failure, { trace }));
     return {
       found: first.found,
       notes: scanNotes(first.found),
-      trace: [...first.trace, ...(failure.trace ?? [])],
+      trace,
       sweep: null,
       reason: `a second read failed (${failure.message}), so nothing was removed.`,
     };
@@ -291,7 +307,13 @@ export async function runImport(providers, options = {}) {
   if (running) return { running: true, skipped: true };
   running = true;
   startHeartbeat();
+  const agreement = watchAgreement();
+  let cancelled = false;
   try {
+    if (!(await agreement.agreed())) {
+      if (options.quiet) return { running: false, error: NOT_AGREED, skipped: true };
+      throw Error(NOT_AGREED);
+    }
     const port = await findOrbit();
     const { token } = await stored('token');
     if (!port || !token) {
@@ -351,6 +373,7 @@ export async function runImport(providers, options = {}) {
         const name = NEW_CHATS.find(provider => provider.id === scanner.provider)?.name ?? scanner.label;
         return `skipped: ${name} asked to slow down`;
       }
+      if (cancelled) return 'skipped: import was turned off';
       return 'skipped: this list was not read.';
     };
     const reportedTrace = () => coverImport(SCANNERS, trace, skipReason);
@@ -415,8 +438,10 @@ export async function runImport(providers, options = {}) {
       const progress = extra =>
         report({ running: true, provider: scanner.label, added, skipped, linked, renamed, removed, ...extra });
       await progress({ found: 0 });
+      // What Orbiter has saved from this list so far. It still counts when a later batch fails.
+      let saved = null;
       try {
-        const result = await readScanner(scanner, count => void progress({ found: count }), context);
+        const result = await readScanner(scanner, count => void progress({ found: count }), context, agreement.check);
         trace.push({ scanner: scanner.id, requests: result.trace });
         counts.push({ label: scanner.label, found: result.found.length });
         if (result.reason) problems.push(`${scanner.label}: ${result.reason}`);
@@ -440,7 +465,8 @@ export async function runImport(providers, options = {}) {
           token,
           result.found,
           BATCH,
-          batch =>
+          batch => {
+            saved = batch;
             void progress({
               found: result.found.length,
               sent: batch.sent,
@@ -448,9 +474,12 @@ export async function runImport(providers, options = {}) {
               skipped: skipped + batch.skipped,
               linked: linked + batch.linked,
               renamed: renamed + batch.renamed,
-            }),
+            });
+          },
           result.sweep,
+          agreement.check,
         );
+        saved = null;
         added += sent.added;
         skipped += sent.skipped;
         linked += sent.linked;
@@ -467,16 +496,25 @@ export async function runImport(providers, options = {}) {
         });
         if (context.rateLimited || isThrottled(result.found)) noteThrottle(scanner);
       } catch (failure) {
+        cancelled = failure.cancelled === true;
+        added += saved?.added ?? 0;
+        skipped += saved?.skipped ?? 0;
+        linked += saved?.linked ?? 0;
+        renamed += saved?.renamed ?? 0;
         if (scanner.provider === 'grok') grokRan.set(scanner.id, { failed: true, incomplete: true });
         trace.push({ scanner: scanner.id, requests: failure.trace ?? [] });
         problems.push(`${scanner.label}: ${failure.message}`);
         const noChats = /(?:has|have) no claude\.ai chats/.test(String(failure.message ?? ''));
         record(scanner, null, {
-          failed: noChats ? 0 : 1,
+          added: saved?.added,
+          filed: saved?.linked,
+          skipped: saved?.skipped,
+          failed: noChats || cancelled ? 0 : 1,
           reason: failure.message,
           throttle: slowedMessage(failure),
           accounts: failure.accounts,
         });
+        if (cancelled) break;
         // A 429 or any other thrown error stays on this provider. Later providers still run.
         if (context.rateLimited || slowedMessage(failure)) noteThrottle(scanner);
       }
@@ -493,15 +531,18 @@ export async function runImport(providers, options = {}) {
     }
     return await rememberImport(seal({
       running: false, added, skipped, linked, renamed, removed, counts, problems, trace: reportedTrace(), grok,
+      ...(cancelled ? { error: TURNED_OFF } : {}),
     }));
   } catch (failure) {
     return await rememberImport({ running: false, error: failure.message });
   } finally {
     stopHeartbeat();
+    agreement.close();
     running = false;
     if (pendingFullImport) {
       pendingFullImport = false;
-      void runImport();
+      // One asked for before import was turned off would only replace this report with a refusal.
+      if (!cancelled || await importAgreed()) void runImport();
     }
   }
 }

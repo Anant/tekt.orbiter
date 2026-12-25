@@ -38,8 +38,8 @@ it ahead of the roadmap on 2026-12-22, for voice recall.
 - **Encryption.** The roadmap says to *require* encryption before message text, and the issue says
   not to block on it. Those conflict. This lands with the text in plain SQLite and says so in
   Settings. Turning a provider on is the only way to be exposed to it.
-- **One token opens everything.** The message-text routes need the pairing token, ahead of N4
-  (#323) asking for it on the whole workspace API. A copied MCP connection holds that same token.
+- **One token opens everything.** The message-text routes need the pairing token, which since N4
+  (#323) also opens the workspace. A copied MCP connection holds that same token.
   The MCP tools never return text, but an agent that can also make its own HTTP requests could
   call `/recall` with it, or turn a provider on. A token of its own for message text would close
   that.

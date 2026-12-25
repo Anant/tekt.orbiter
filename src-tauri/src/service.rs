@@ -2020,19 +2020,25 @@ fn authorized(service: &Service, authorization: Option<&str>) -> bool {
     token_matches(expected.as_bytes(), presented.as_bytes())
 }
 
-pub(crate) fn stored_token_matches(
-    db: &Connection,
-    authorization: Option<&str>,
-) -> Result<bool, String> {
-    let Some(presented) = presented_bearer(authorization) else {
+/// A missing header, or an empty expected token, matches nothing.
+pub(crate) fn bearer_matches(expected: &str, authorization: Option<&str>) -> bool {
+    !expected.is_empty()
+        && presented_bearer(authorization)
+            .is_some_and(|presented| token_matches(expected.as_bytes(), presented.as_bytes()))
+}
+
+fn stored_token_matches(db: &Connection, authorization: Option<&str>) -> Result<bool, String> {
+    if presented_bearer(authorization).is_none() {
         return Ok(false);
-    };
-    let expected: String = db
-        .query_row("SELECT token FROM service WHERE id = 1", [], |row| {
-            row.get(0)
-        })
-        .map_err(|error| format!("Could not read the pairing token: {error}"))?;
-    Ok(token_matches(expected.as_bytes(), presented.as_bytes()))
+    }
+    Ok(bearer_matches(&stored_token(db)?, authorization))
+}
+
+pub(crate) fn stored_token(db: &Connection) -> Result<String, String> {
+    db.query_row("SELECT token FROM service WHERE id = 1", [], |row| {
+        row.get(0)
+    })
+    .map_err(|error| format!("Could not read the pairing token: {error}"))
 }
 
 fn link_note(error: crate::link_browser::ReportError) -> crate::source_browser::NoteError {

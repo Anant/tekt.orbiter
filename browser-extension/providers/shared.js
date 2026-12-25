@@ -89,6 +89,18 @@ export function isThrottleError(failure) {
   return message.includes('asked us to slow down') || message.includes('asked to slow down');
 }
 
+export function cancelError(message) {
+  return Object.assign(Error(message), { cancelled: true });
+}
+
+/**
+ * First in every catch that carries on after a failed request. A person turning import off is not
+ * a failure to work around with a retry, another path or the next project.
+ */
+export function rethrowCancel(failure) {
+  if (failure?.cancelled === true) throw failure;
+}
+
 /**
  * One Claude organization refused while another was read to the end. The finished pages are not
  * "stopped early". A sweep still must not run: the refused organization may hold chats of its own.
@@ -168,6 +180,7 @@ export async function retryWithBackoff(fn, { delays = [400, 1200], shouldRetry =
     try {
       return await fn(attempt);
     } catch (failure) {
+      rethrowCancel(failure);
       lastError = failure;
       if (attempt >= waits.length || !shouldRetry(failure, attempt)) throw failure;
       const delay = waits[attempt];
@@ -312,10 +325,12 @@ function reportedUrl(url) {
  * status — into the `ask` a scanner uses. A third argument is a POST body. Gemini's page is HTML
  * and its list is a batchexecute frame, so those are parsed here before the report is written:
  * the report keeps field names, and the session token never reaches it. It records every request,
- * and turns a status into a sentence that says what to do about it.
+ * and turns a status into a sentence that says what to do about it. `check` throws once the import
+ * is cancelled. Every provider request comes through here, so none goes out after that.
  */
-export function asker(transport, trace, signIn) {
+export function asker(transport, trace, signIn, check) {
   const ask = async (url, headers, body) => {
+    await check?.();
     let response;
     try {
       response = await transport(url, headers, body);
@@ -352,7 +367,13 @@ export function asker(transport, trace, signIn) {
     return data;
   };
   // The Claude retry sets the active organization, then reads again through this same ask.
-  if (typeof transport?.activateOrg === 'function') ask.activateOrg = transport.activateOrg;
+  if (typeof transport?.activateOrg === 'function') {
+    ask.activateOrg = async uuid => {
+      await check?.();
+      return transport.activateOrg(uuid);
+    };
+  }
+  // Not checked: a cancelled import still has to put the person's own organization back.
   if (typeof transport?.finishOrg === 'function') ask.finishOrg = transport.finishOrg;
   return ask;
 }

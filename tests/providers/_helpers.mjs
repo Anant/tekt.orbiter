@@ -133,7 +133,9 @@ export async function importOne(provider, { worker, inTab, landing = {}, granted
   });
   globalThis.fetch = fetchFrom(worker);
   try {
+    const { agreeToImport } = await import('../../browser-extension/background/disclosure.js');
     const { runImport } = await import('../../browser-extension/background/import.js');
+    await agreeToImport();
     return { state: await runImport([provider]), opened, removed, saved };
   } finally {
     Object.assign(globalThis, before);
