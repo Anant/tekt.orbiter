@@ -21,9 +21,12 @@ test('the main window is opaque, hidden at launch and never held above other win
   // Raising is on top and straight back to whatever it was. A lone `true` would leave the window over
   // everything; only an open microphone holds it there (`held_on_top`, tested in main.rs).
   const rust = ['main', 'voice_host', 'settings_window'].map(name => read(`../src-tauri/src/${name}.rs`)).join('\n');
-  const calls = [...rust.matchAll(/set_always_on_top\((\w+)\)/g)].map(match => match[1]);
+  const calls = [...rust.matchAll(/keep_on_top\(&?window, (\w+)\)/g)].map(match => match[1]);
   assert.deepEqual(calls, ['on', 'true', 'held']);
-  assert.match(rust, /set_always_on_top\(true\);\s*let _ = window\.set_always_on_top\(held\);/);
+  assert.match(rust, /keep_on_top\(window, true\);\s*let _ = keep_on_top\(window, held\);/);
+  // Tauri's own takes the keyboard on Windows, so it is reached only where it does not (#377).
+  assert.equal(rust.match(/set_always_on_top\(/g).length, 1);
+  assert.match(rust, /#\[cfg\(windows\)\]\s*return quiet\(window\)\?\.set_topmost\(on\);\s*#\[cfg\(not\(windows\)\)\]\s*window\.set_always_on_top\(on\)/);
   assert.doesNotMatch(read('../src/App.tsx'), /setAlwaysOnTop/);
 });
 
