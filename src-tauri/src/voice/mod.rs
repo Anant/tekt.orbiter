@@ -29,7 +29,7 @@ pub use dictation::{insert_dictation, Aim};
 #[allow(unused_imports)]
 pub use dictation::{Dictation, DictationStep};
 #[allow(unused_imports)]
-pub use os::{default_audio, Audio};
+pub use os::{chosen_audio, default_audio, Audio};
 
 use crate::os::{AudioError, AudioIn, Edge, InsertError};
 use crate::ptt::TalkMode;
@@ -225,6 +225,15 @@ impl PushToTalk {
     /// The next capture uses this engine. A recording already open keeps the engine it started with.
     pub fn set_transcriber(&mut self, stt: Arc<dyn Transcriber>) {
         self.stt = stt;
+    }
+
+    /// The next capture opens this input. One already open keeps the stream it has.
+    pub fn set_audio(&mut self, audio: Box<dyn AudioIn>) {
+        self.audio = audio;
+    }
+
+    pub fn fell_back(&self) -> bool {
+        self.audio.fell_back()
     }
 
     pub fn on_hotkey(&mut self, edge: Edge) -> Result<Step, VoiceError> {

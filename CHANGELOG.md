@@ -29,6 +29,7 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **The Voice bar shows what you are saying.** Local speech appears in that bar as it is recognised, in full, with Stop still on the row. The words used to be cut short, dropped if they arrived before the session was named, or left only in the Guide drawer. Hosted speech still finishes after you stop, and the bar keeps Listening and Transcribing in view until then.
 - **The voice shortcut leaves your windows alone** ([#377](https://github.com/Anant/tekt.orbiter/issues/377)).
   On Windows it no longer takes the keyboard from the app you are dictating into, and Orbiter keeps
   the place and size you gave it, open, snapped or maximised. Dictation started from Orbiter goes to
@@ -113,6 +114,10 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   so and uses the system default. "Ask my Apollo project to summarise risks" opens the project and,
   with "Type into an open chat" on, fills the composer and stops: you press send. Two similar titles
   are both listed and neither opens.
+- **Pick your microphone** ([#341](https://github.com/Anant/tekt.orbiter/issues/341)).
+  Settings → AI & Voice → Microphone input lists the microphones on this computer. System default is
+  the choice until you pick one. If the one you picked is unplugged, Orbiter uses the system default,
+  says so, and goes back to yours when it returns.
 - **Guide Preview runs on Windows** ([#337](https://github.com/Anant/tekt.orbiter/issues/337)).
   Turn on Guide mode in Settings, then ask in the Guide panel. It needs no microphone: a typed
   question works with voice off. Guide names the window behind Orbiter
@@ -262,6 +267,13 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Setup needs no key, microphone or account, and stays away once you leave it**
+  ([#341](https://github.com/Anant/tekt.orbiter/issues/341)). Every step says it is optional. Skip it,
+  finish it, open another page or close Settings, and Settings opens on its normal pages from then on.
+  It used to come back at step 1 of 4. Setup Wizard in the Settings list still opens it.
+- **Orbiter asks for the microphone the first time you use voice**, not when it first starts
+  ([#341](https://github.com/Anant/tekt.orbiter/issues/341)). On a Mac, the system's own question now
+  says what the microphone is for.
 - **Import moves an active chat up, and shows its new name** ([#324](https://github.com/Anant/tekt.orbiter/issues/324)).
   A chat you used since the last import kept its old place unless its title or project had changed.
   Now it moves up by the provider's own time, and an older read never moves it back. A chat renamed

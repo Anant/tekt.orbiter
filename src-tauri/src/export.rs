@@ -49,6 +49,14 @@ fn items_of(document: &Value) -> Vec<Value> {
 }
 
 fn csv_cell(value: &str) -> String {
+    // A spreadsheet runs a cell that opens like a formula, and a title can come from a shared project.
+    let guarded;
+    let value = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        guarded = format!("'{value}");
+        guarded.as_str()
+    } else {
+        value
+    };
     if value.contains(['"', ',', '\r', '\n']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
@@ -76,6 +84,7 @@ fn markdown_text(value: &str) -> String {
                 | '.'
                 | '!'
                 | '|'
+                | '<'
                 | '>'
         ) {
             out.push('\\');
@@ -285,7 +294,7 @@ pub fn export_markdown(document: &Value, exported_at: i64) -> String {
                 let link = if url.is_empty() {
                     title
                 } else {
-                    format!("[{title}]({})", url.replace(')', "%29"))
+                    format!("[{title}]({})", url.replace('(', "%28").replace(')', "%29"))
                 };
                 let mut bits = vec![link];
                 if item["pinned"].as_bool().unwrap_or(false) {
@@ -583,7 +592,14 @@ pub fn restore(conn: &Connection, raw: &str) -> Result<RestoreReport, String> {
                  filled: &mut usize,
                  item: Value|
      -> Result<(), String> {
-        if let Some(stored) = live.iter().find(|row| same_identity(row, &item)).cloned() {
+        // The backup's own id first: two saved chats can share a link and an account.
+        let id = text(&item["id"]);
+        let stored = live
+            .iter()
+            .find(|row| !id.is_empty() && text(&row["id"]) == id)
+            .or_else(|| live.iter().find(|row| same_identity(row, &item)))
+            .cloned();
+        if let Some(stored) = stored {
             if item["type"] == "project" {
                 remap.insert(text(&item["id"]), text(&stored["id"]));
             }
@@ -722,6 +738,27 @@ mod tests {
         assert!(markdown.contains("account `org-a`"));
         assert!(markdown.contains("pinned"));
         assert!(!markdown.contains('\r'));
+    }
+
+    #[test]
+    fn an_imported_title_is_text_in_a_spreadsheet_and_in_a_markdown_reader() {
+        for opens in [
+            "=HYPERLINK(\"https://x.test\")",
+            "+1",
+            "-1",
+            "@SUM(A1)",
+            "\tx",
+        ] {
+            assert!(csv_cell(opens).trim_start_matches('"').starts_with('\''));
+        }
+        assert_eq!(csv_cell("Plan = now"), "Plan = now");
+        assert_eq!(csv_cell("=a,b"), "\"'=a,b\"");
+        assert_eq!(markdown_text("<img src=x>"), "\\<img src=x\\>");
+        let document = json!({ "items": [{
+            "id": "c1", "type": "chat", "title": "Wiki", "provider": "claude",
+            "url": "https://claude.ai/chat/a_(b)", "updated": 1, "tags": [],
+        }], "settings": {} });
+        assert!(export_markdown(&document, 1).contains("(https://claude.ai/chat/a_%28b%29)"));
     }
 
     #[test]
@@ -878,6 +915,41 @@ mod tests {
         assert_eq!(loaded["items"][0]["pinned"], true);
         assert_eq!(loaded["items"][0]["tags"][0], "finance");
         assert_eq!(loaded["items"][0]["accountId"], "org-a");
+    }
+
+    #[test]
+    fn restore_fills_the_chat_with_the_backups_id_when_two_share_a_link() {
+        let (_dir, conn) = db();
+        let link = "https://claude.ai/chat/same";
+        store::save_window(
+            &conn,
+            &json!({ "items": [chat("first", "org-a", link), chat("second", "org-a", link)] }),
+            &[],
+        )
+        .unwrap();
+        let backup = json!({
+            "items": [{
+                "id": "second",
+                "type": "chat",
+                "title": "Title second",
+                "provider": "claude",
+                "url": link,
+                "note": "for the second",
+                "updated": 50,
+                "tags": [],
+                "accountId": "org-a"
+            }]
+        });
+        assert_eq!(restore(&conn, &backup.to_string()).unwrap().filled, 1);
+        let loaded = store::load_value(&conn).unwrap();
+        let note = |id: &str| {
+            let items = loaded["items"].as_array().unwrap();
+            items.iter().find(|item| item["id"] == id).unwrap()["note"].clone()
+        };
+        assert_eq!(
+            (note("first"), note("second")),
+            (json!(""), json!("for the second"))
+        );
     }
 
     #[test]
