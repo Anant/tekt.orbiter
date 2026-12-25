@@ -109,8 +109,8 @@ mod tests {
     use std::time::Duration;
     use windows::core::w;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-        VK_MENU,
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP, VK_MENU,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, GetForegroundWindow, GetWindow, IsZoomed,
@@ -150,18 +150,26 @@ mod tests {
         fn focus(&self) {
             for _ in 0..100 {
                 // Windows gives the foreground only to a process that has just had input.
-                let alt = |flags| INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VK_MENU,
-                            dwFlags: flags,
-                            ..Default::default()
+                if ALT.load(Ordering::SeqCst) {
+                    let alt = |flags| INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VK_MENU,
+                                dwFlags: flags,
+                                ..Default::default()
+                            },
                         },
-                    },
-                };
-                let tap = [alt(KEYBD_EVENT_FLAGS(0)), alt(KEYEVENTF_KEYUP)];
-                unsafe { SendInput(&tap, std::mem::size_of::<INPUT>() as i32) };
+                    };
+                    let tap = [alt(KEYBD_EVENT_FLAGS(0)), alt(KEYEVENTF_KEYUP)];
+                    unsafe { SendInput(&tap, std::mem::size_of::<INPUT>() as i32) };
+                } else {
+                    let still = INPUT {
+                        r#type: INPUT_MOUSE,
+                        ..Default::default()
+                    };
+                    unsafe { SendInput(&[still], std::mem::size_of::<INPUT>() as i32) };
+                }
                 let _ = unsafe { SetForegroundWindow(self.0) };
                 if unsafe { GetForegroundWindow() } == self.0 {
                     return;
@@ -172,9 +180,12 @@ mod tests {
         }
     }
 
+    static ALT: AtomicBool = AtomicBool::new(true);
+
     impl Drop for Editor {
         fn drop(&mut self) {
             self.1.store(false, Ordering::SeqCst);
+            let _ = unsafe { PostMessageW(Some(self.0), WM_CANCELMODE, WPARAM(0), LPARAM(0)) };
             // Closing the window in front talks to the windows of this thread, so a plain join never
             // returns, and a failed check would hang the job instead of failing it.
             while self.2.as_ref().is_some_and(|thread| !thread.is_finished()) {
@@ -258,6 +269,11 @@ mod tests {
     #[test]
     fn listening_leaves_the_foreground_window_and_orbiters_place_alone() {
         probe();
+        ALT.store(false, Ordering::SeqCst);
+        scenario();
+    }
+
+    fn scenario() {
         let editor = Editor::new();
         let orbiter = Real::new(700, 120, 431, 377);
         let place = || orbiter.quiet().rect().unwrap();
@@ -303,19 +319,24 @@ mod tests {
         orbiter.quiet().set_topmost(false).unwrap();
 
         orbiter.quiet().hide();
+        state("hidden   ", &orbiter, &editor);
         let _ = unsafe { ShowWindow(orbiter.0, SW_MINIMIZE) };
+        state("no focus ", &orbiter, &editor);
         editor.focus();
+        state("minimised", &orbiter, &editor);
         orbiter.quiet().show().unwrap();
-        state("the test itself", &orbiter, &editor);
+        state("shown    ", &orbiter, &editor);
         assert!(!unsafe { IsIconic(orbiter.0).as_bool() });
         assert_eq!(unsafe { GetForegroundWindow() }, editor.0);
     }
 
     // ---- #377 PROBE, temporary: what restoring a minimised window does to the foreground ----
     use std::io::Write as _;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetWindowPlacement, GetWindowTextW, GetWindowThreadProcessId,
-        WINDOWPLACEMENT,
+        GetClassNameW, GetGUIThreadInfo, GetWindowPlacement, GetWindowTextW,
+        GetWindowThreadProcessId, PostMessageW, GUITHREADINFO, GUI_INMENUMODE, WINDOWPLACEMENT,
+        WM_CANCELMODE,
     };
     fn say(line: String) {
         let _ = writeln!(std::io::stderr(), "PROBE {line}");
@@ -353,8 +374,14 @@ mod tests {
         unsafe {
             let _ = GetWindowPlacement(w.0, &mut p);
             let r = w.quiet().rect().unwrap();
+            let mut g = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            let _ = GetGUIThreadInfo(GetWindowThreadProcessId(editor.0, None), &mut g);
+            let menu = g.flags.contains(GUI_INMENUMODE);
             say(format!(
-                "{tag}: fg={} above={} iconic={} zoomed={} rect={},{},{},{} placement show={} flags={:x}",
+                "{tag}: editor in menu={menu} fg={} above={} iconic={} zoomed={} rect={},{},{},{} placement show={} flags={:x}",
                 name(GetForegroundWindow(), w.0, editor.0),
                 w.is_above(editor.0),
                 IsIconic(w.0).as_bool(),
@@ -363,50 +390,18 @@ mod tests {
             ))
         }
     }
-    /// The step that failed, step by step, with each part of it left out in turn.
     fn probe() {
         std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_secs(100));
+            std::thread::sleep(Duration::from_secs(80));
             say("took too long".into());
             std::process::exit(1);
         });
-        for turn in 0..3 {
-            for (held, hidden, pumped) in [
-                (true, true, false),
-                (true, true, true),
-                (true, false, false),
-                (false, true, false),
-                (false, false, false),
-            ] {
-                let editor = Editor::new();
-                editor.focus();
-                let w = Real::new(700, 120, 431, 377);
-                w.quiet().show().unwrap();
-                let tag = format!("[{turn}] held={held} hidden={hidden} pumped={pumped}");
-                if held {
-                    w.quiet().set_topmost(true).unwrap();
-                    w.quiet().set_topmost(false).unwrap();
-                }
-                if hidden {
-                    w.quiet().hide();
-                }
-                state(&format!("{tag} | before   "), &w, &editor);
-                let _ = unsafe { ShowWindow(w.0, SW_MINIMIZE) };
-                state(&format!("{tag} | minimised"), &w, &editor);
-                editor.focus();
-                state(&format!("{tag} | focused  "), &w, &editor);
-                if pumped {
-                    for _ in 0..20 {
-                        pump();
-                    }
-                    state(&format!("{tag} | settled  "), &w, &editor);
-                }
-                w.quiet().show().unwrap();
-                state(&format!("{tag} | shown    "), &w, &editor);
-                for _ in 0..20 {
-                    pump();
-                }
-                state(&format!("{tag} | later    "), &w, &editor);
+        for alt in [true, false] {
+            ALT.store(alt, Ordering::SeqCst);
+            for turn in 0..5 {
+                say(format!("---- alt={alt} turn {turn}"));
+                let passed = std::panic::catch_unwind(scenario).is_ok();
+                say(format!("---- alt={alt} turn {turn} passed={passed}"));
             }
         }
     }
