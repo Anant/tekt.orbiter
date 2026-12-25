@@ -161,7 +161,7 @@ const rowMarkup = (phase, text) => `<div class="voice-row"><b>In Orbiter</b>${ph
 test('318×205 consent and pill controls fit at rest and while capturing', {skip:!chrome}, () => {
   const dir=mkdtempSync(join(tmpdir(),'voice-layout-'));
   const file=join(dir,'layout.html');
-  const css=['voice-ui','styles'].map(name=>readFileSync(new URL('../src/'+name+'.css',import.meta.url),'utf8')).join('\n');
+  const css=['voice-ui','styles'].map(name=>readFileSync(new URL('../src/'+name+'.css',import.meta.url),'utf8').replace(/\r\n/g, '\n')).join('\n');
   const fixture=`<!doctype html><meta charset="utf-8"><style>${css}</style>
     <div class="app native compact"><main class="companion collapsed above">
     <nav class="pill" style="--row-height:0px">${['Voice','New chat','Find','Projects'].map(name=>'<button><svg height="17"></svg><span>'+name+'</span></button>').join('')}</nav></main>
@@ -200,7 +200,7 @@ test('318×205 consent and pill controls fit at rest and while capturing', {skip
 test('voice-row sound bars show while listening and transcribing, and stay hidden when idle', {skip:!chrome}, () => {
   const dir=mkdtempSync(join(tmpdir(),'voice-bars-'));
   const file=join(dir,'bars.html');
-  const css=['voice-ui','styles'].map(name=>readFileSync(new URL('../src/'+name+'.css',import.meta.url),'utf8')).join('\n');
+  const css=['voice-ui','styles'].map(name=>readFileSync(new URL('../src/'+name+'.css',import.meta.url),'utf8').replace(/\r\n/g, '\n')).join('\n');
   const pill = (phase, row) => `<main class="companion collapsed"${phase?` data-voice="${phase}"`:''}><nav class="pill" style="--row-height:${row?52:0}px">${['Voice','New chat','Find','Projects'].map(name=>'<button><svg height="17"></svg><span>'+name+'</span></button>').join('')}${row||''}</nav></main>`;
   const fixture=`<!doctype html><meta charset="utf-8"><style>${css}</style>
     <div class="app native compact" id="idle">${pill('', '')}</div>

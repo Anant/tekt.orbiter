@@ -32,6 +32,8 @@ pub mod capture;
 mod clipboard;
 #[cfg(target_os = "windows")]
 pub mod drive;
+#[cfg(all(test, target_os = "windows"))]
+mod e2e;
 #[cfg(target_os = "windows")]
 pub mod foreground;
 mod hotkey;

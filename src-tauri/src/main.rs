@@ -1443,6 +1443,17 @@ fn desktop() {
                 }
             };
             app.manage(service);
+            // Ordinary launches leave pairing closed until Preferences asks. The E2E harness
+            // cannot click that control, so this flag is the only other way in.
+            if std::env::var("ORBITER_E2E_PAIR").ok().as_deref() == Some("1") {
+                if let Some(service) = app
+                    .state::<Option<Arc<service::Service>>>()
+                    .inner()
+                    .as_ref()
+                {
+                    service::open_pairing(service);
+                }
+            }
 
             // A separate listener from the companion service. A failure here must not stop the
             // window; the desktop falls back to the direct connection.

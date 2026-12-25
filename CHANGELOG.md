@@ -8,6 +8,15 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ## [Unreleased]
 
+### Added
+
+- **End-to-end harness for Windows and Orbiter Link.** `pnpm test:e2e:chrome` loads the
+  built extension in a real Chrome, pairs through `/pair`, checks `/proof`, and searches
+  a chat it saved. On Windows, `ORBITER_E2E_OS=1` launches Notepad and Calculator, reads
+  the live UI Automation tree, captures a WGC frame, types through Drive, and closes the
+  windows. Ordinary CI stays on a deterministic check that opens no app. The E2E workflow
+  is separate from CI Gate. See [docs/e2e.md](docs/e2e.md).
+
 ### Security
 
 - **The workspace API needs a token** ([#323](https://github.com/Anant/tekt.orbiter/issues/323)).
