@@ -32,8 +32,9 @@ default:
     a live microphone brings the window up without focus, as its indicator. It goes away again when
     voice ends with nothing to show; a chooser or a result voice opened is something to show. Held on
     top while the microphone is open. On Windows it is shown, held and let go without ever being
-    activated (os/windows/quiet.rs). Voice never moves or resizes Orbiter or Settings, whatever gets
-    the focus meanwhile; on a closed robot the pill lies over the robot instead of growing the window.
+    activated (os/windows/quiet.rs). A hidden rail docks on the screen in use as it comes up, as for any
+    show. Voice moves or resizes nothing that is already up, Orbiter or Settings, whatever gets the
+    focus meanwhile; on a closed robot the pill lies over the robot instead of growing the window.
     Hiding or minimising the window stops the microphone, and on
     Wayland, which cannot hold a window on top, so does leaving it.
 floating_robot_states:

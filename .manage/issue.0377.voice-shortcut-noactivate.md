@@ -34,6 +34,11 @@ The GitHub issue is the report. This file is the reading used while fixing it.
   foreground window in place of `HWND_TOPMOST`, for any class or style, however often it is asked.
   After `HWND_NOTOPMOST`, which raises without activating, `HWND_TOPMOST` holds. Wine does not do this.
 
+Docking (#367) landed while this was open, and its two sizing causes went with it: only the floating
+robot is still sized by the webview. It brought two ways back in, closed here. A maximised rail was
+docked through Tauri's `unmaximize`, which activates, and a docked Orbiter moved Settings aside
+whoever raised it.
+
 ## What
 
 - `os/windows/quiet.rs` shows, raises, holds and hides by handle. The main and Settings windows go
@@ -41,6 +46,8 @@ The GitHub issue is the report. This file is the reading used while fixing it.
 - The window ignores a focus while the microphone is open, unless voice is what brought it up.
 - The target is read before the microphone opens. `os/windows/foreground.rs` remembers the last
   window in front that was not Orbiter's; the keyboard goes back there when the words are ready.
+- Voice shows the window on the main thread, where the rail is docked. From its own thread the show
+  could overlap the docking and put back the place the window was just moved from.
 - A lost target puts the words on the clipboard (`os::clipboard`, all platforms but Wayland).
 
 ## Ruled out
@@ -68,12 +75,13 @@ The GitHub issue is the report. This file is the reading used while fixing it.
 
 CI has no microphone, no real shortcut and no second app with a caret.
 
-1. Resize Orbiter by its grip, and place it. Focus Notepad. Hold the voice shortcut, speak, release.
-   The text lands in Notepad, its title bar never greys, and Orbiter has not moved or changed size.
-2. The same with Orbiter snapped to half the screen, hanging partly off an edge, and hidden.
+1. Dock Orbiter, open Settings beside it, focus Notepad. Hold the voice shortcut, speak, release. The
+   text lands in Notepad, its title bar never greys, Orbiter stays in front while it listens, and
+   neither window has moved or changed size.
+2. The same with Orbiter behind a maximised Notepad, hidden, and minimised.
 3. Click into Orbiter, then dictate with the shortcut and with the mic button: the text goes to the
    window used before it. Repeat after closing that window: the message says there was no other app.
 4. While it transcribes, click another app. The message says it was copied, and Ctrl+V pastes it. It is
    not in the Win+V history.
 5. Focus a password field and dictate: nothing is typed or copied.
-6. The floating robot: dictate with it closed, then double-click it to hide it.
+6. The floating robot, resized by its grip and hanging partly off an edge: dictate with it closed, then double-click it to hide it.
