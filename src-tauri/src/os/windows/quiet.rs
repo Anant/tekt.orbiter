@@ -436,84 +436,57 @@ mod tests {
             std::process::exit(1);
         });
         let editor = Editor::new();
-        // In front, as after a summon, then away.
-        let used = |max: bool| {
-            let w = Real::new(700, 120, 431, 377);
-            let _ = unsafe { ShowWindow(w.0, if max { SW_MAXIMIZE } else { SW_SHOW }) };
-            for _ in 0..20 {
-                let _ = unsafe { SetForegroundWindow(w.0) };
-                pump();
-                if unsafe { GetForegroundWindow() } == w.0 {
-                    break;
-                }
-            }
-            w
-        };
-        for clear in [
-            "nothing",
-            "SetActiveWindow(none)",
-            "SetFocus(none)",
-            "another active",
+        for (how, hide) in [
+            ("SHOWNOACTIVATE", true),
+            ("SHOWNOACTIVATE", false),
+            ("NOACTIVATE style", true),
+            ("disabled", true),
+            ("hidden first", true),
+            ("placement", true),
+            ("SetActiveWindow(none)", true),
+            ("SetFocus(none)", true),
+            ("another active", true),
+            ("given back", true),
         ] {
-            for before in [false, true] {
-                let w = used(false);
-                state(&format!("C {clear} before={before} | used  "), &w, &editor);
-                let apply = || unsafe {
-                    match clear {
-                        "SetActiveWindow(none)" => {
-                            let _ = SetActiveWindow(HWND::default());
-                        }
-                        "SetFocus(none)" => {
-                            let _ = SetFocus(None);
-                        }
-                        "another active" => {
-                            let other = Real::new(0, 0, 10, 10);
-                            let _ = SetActiveWindow(other.0);
-                        }
-                        _ => {}
+            for turn in 0..4 {
+                let tag = format!("E {how} hide={hide} #{turn}");
+                let step = |name: &str, w: &Real| {
+                    if turn == 0 || name.starts_with('=') {
+                        state(&format!("{tag} | {name}"), w, &editor);
                     }
                 };
-                if before {
-                    apply();
-                }
-                w.quiet().hide();
-                state(&format!("C {clear} before={before} | hidden"), &w, &editor);
-                if !before {
-                    apply();
-                }
-                pump();
+                let w = Real::new(700, 120, 431, 377);
                 editor.focus();
-                pump();
-                state(&format!("C {clear} before={before} | later "), &w, &editor);
-            }
-        }
-        for how in [
-            "SHOWNOACTIVATE",
-            "NOACTIVATE style",
-            "disabled",
-            "hidden first",
-            "placement",
-            "SetActiveWindow(none)",
-            "SetFocus(none)",
-            "another active",
-        ] {
-            for max in [false, true] {
-                for turn in 0..3 {
-                    let w = used(max);
-                    w.quiet().hide();
-                    pump();
-                    editor.focus();
+                step("new", &w);
+                if !hide {
                     w.quiet().show().unwrap();
-                    if max {
-                        let _ = unsafe { ShowWindow(w.0, SW_MAXIMIZE) };
-                    }
-                    let _ = unsafe { ShowWindow(w.0, SW_MINIMIZE) };
-                    editor.focus();
-                    let tag = format!("D {how} max={max} #{turn}");
-                    state(&format!("{tag} | minimised"), &w, &editor);
-                    act(how, &w);
-                    state(&format!("{tag} | shown    "), &w, &editor);
                 }
+                let _ = unsafe { ShowWindow(w.0, SW_MAXIMIZE) };
+                step("maximised", &w);
+                if hide {
+                    w.quiet().hide();
+                    step("hidden", &w);
+                }
+                editor.focus();
+                editor.focus();
+                step("away", &w);
+                w.quiet().show().unwrap();
+                step("up", &w);
+                let _ = unsafe { ShowWindow(w.0, SW_MINIMIZE) };
+                step("minimised", &w);
+                editor.focus();
+                step("= before", &w);
+                if how == "given back" {
+                    let front = unsafe { GetForegroundWindow() };
+                    act("SHOWNOACTIVATE", &w);
+                    let _ = unsafe { SetForegroundWindow(front) };
+                } else {
+                    act(how, &w);
+                }
+                step("= shown ", &w);
+                pump();
+                pump();
+                step("= later ", &w);
             }
         }
         say("done".into());
