@@ -74,6 +74,15 @@ impl Transcriber for SherpaStt {
         true
     }
 
+    fn prepare(&self, cancel: &CancelToken) -> Result<(), SttError> {
+        cancel.check().map_err(|_| SttError::Cancelled)?;
+        let mut slot = self.recognizer()?;
+        if slot.is_none() {
+            *slot = Some(load_recognizer(&self.dir)?);
+        }
+        Ok(())
+    }
+
     fn transcribe(&self, samples: &[i16], cancel: &CancelToken) -> Result<String, SttError> {
         // Stop wins before any load or decode. A cancelled token never starts work.
         cancel.check().map_err(|_| SttError::Cancelled)?;
@@ -97,11 +106,9 @@ impl Transcriber for SherpaStt {
         let floats = pcm_i16_to_f32(samples);
         cancel.check().map_err(|_| SttError::Cancelled)?;
 
-        let mut slot = self.recognizer()?;
-        if slot.is_none() {
-            *slot = Some(load_recognizer(&self.dir)?);
-            cancel.check().map_err(|_| SttError::Cancelled)?;
-        }
+        self.prepare(cancel)?;
+        cancel.check().map_err(|_| SttError::Cancelled)?;
+        let slot = self.recognizer()?;
         let Some(recognizer) = slot.as_ref() else {
             return Err(SttError::Engine("speech recognizer was not loaded".into()));
         };

@@ -250,6 +250,18 @@
 .voice-panel .drive-log .voice-consent-actions button { border: 1px solid #ffffff24; font-size: 12px; }
 .voice-panel .drive-log .voice-consent-actions button:last-child { background: var(--cyan); border-color: var(--cyan); color: #18312b; font-weight: 700; }
 .voice-panel .drive-stop { width: 100%; margin-top: 10px; color: #2a1712; font-weight: 700; }
+.guide { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.guide small { display: block; color: #8d9da6; }
+.guide-approve { margin-top: 8px; padding: 12px; border: 1px solid #ffffff24; border-radius: 9px; background: #10171c; }
+.guide-actions { display: flex; gap: 8px; margin: 10px 0 6px; }
+/* Both choices stay in view however long the disclosure is. */
+.guide-approve .guide-actions { position: sticky; bottom: 0; margin: 10px 0 0; padding-top: 6px; background: inherit; }
+.guide-actions button { flex: 1; width: auto; }
+.guide-answer ol { margin: 8px 0; padding-left: 20px; }
+.guide-answer li button { width: 100%; padding: 6px 8px; border-radius: 8px; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.guide-answer li button:disabled { cursor: default; }
+.guide-answer li button[aria-current] { background: #9be6d518; color: #9be6d5; font-weight: 600; }
+.guide-note { color: #fcd18a; }
 @keyframes drive-time { to { transform: scaleX(0); } }
 
 /* Keep all four tracks independent of the transcript and microphone state. */

@@ -5,6 +5,7 @@
 //! to another: an invalid selection becomes `None`, not a substitute.
 
 use crate::model_clients::{self, KeyVendor, ModelPath, Selection};
+use crate::os::capture::normalize_app_id;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,6 +18,7 @@ pub const VOICE_SETTINGS_KEY: &str = "voice";
 pub const MODEL_SETTINGS_KEY: &str = "models";
 /// Hosted STT recipient the user must confirm before a test or a live OpenAI call.
 pub const STT_OPENAI_RECIPIENT: &str = "stt:openai:api.openai.com";
+const MAX_GUIDE_EXCLUDED: usize = 100;
 const LOCAL_MODELS: &[&str] = &["moonshine-tiny-en", "parakeet-tdt-0.6b"];
 const SECRET_FIELDS: &[&str] = &[
     "api_key",
@@ -95,6 +97,9 @@ pub struct VoiceSettings {
     pub consent: Option<ConsentRecord>,
     pub dictation: bool,
     pub guide: bool,
+    /// Apps the user never lets Guide look at. The built-in list applies whatever is here.
+    #[serde(default)]
+    pub guide_excluded: Vec<String>,
     pub stt: SttSettings,
 }
 
@@ -105,6 +110,7 @@ impl Default for VoiceSettings {
             consent: None,
             dictation: false,
             guide: false,
+            guide_excluded: Vec::new(),
             stt: SttSettings::default(),
         }
     }
@@ -200,13 +206,44 @@ pub fn sanitize_stt(raw: Option<&Value>) -> SttSettings {
     stt
 }
 
+/// Every entry has to name an app. A rule that matches nothing would look like protection.
+fn guide_excluded(raw: Option<&Value>) -> Result<Vec<String>, String> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let entries = raw
+        .as_array()
+        .ok_or("The apps Guide never looks at are not a list.")?;
+    if entries.len() > MAX_GUIDE_EXCLUDED {
+        return Err(format!(
+            "Guide can keep up to {MAX_GUIDE_EXCLUDED} apps it never looks at."
+        ));
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for entry in entries {
+        let name = kept_text(Some(entry), 260)
+            .filter(|name| !normalize_app_id(name).is_empty())
+            .ok_or("Write the app's name, such as outlook.exe.")?;
+        if !kept
+            .iter()
+            .any(|known| normalize_app_id(known) == normalize_app_id(&name))
+        {
+            kept.push(name);
+        }
+    }
+    Ok(kept)
+}
+
 pub fn sanitize_voice(raw: Option<&Value>) -> VoiceSettings {
     let obj = as_object(raw);
+    let excluded = guide_excluded(obj.and_then(|o| o.get("guide_excluded")));
     VoiceSettings {
         enabled: flag(obj.and_then(|o| o.get("enabled"))),
         consent: sanitize_consent(obj.and_then(|o| o.get("consent"))),
         dictation: flag(obj.and_then(|o| o.get("dictation"))),
-        guide: flag(obj.and_then(|o| o.get("guide"))),
+        // A list that cannot be read turns Guide off. It does not become an empty list.
+        guide: excluded.is_ok() && flag(obj.and_then(|o| o.get("guide"))),
+        guide_excluded: excluded.unwrap_or_default(),
         stt: sanitize_stt(obj.and_then(|o| o.get("stt"))),
     }
 }
@@ -244,8 +281,10 @@ pub fn consent_is_current(consent: &Option<ConsentRecord>) -> bool {
         .is_some_and(|c| c.version == CONSENT_VERSION && c.at > 0)
 }
 
+/// What opens the microphone. Guide is not here: it has its own switch, and it asks before every
+/// picture (principle 8).
 fn features_need_consent(voice: &VoiceSettings) -> bool {
-    voice.enabled || voice.dictation || voice.guide || voice.stt.engine != SttEngine::None
+    voice.enabled || voice.dictation || voice.stt.engine != SttEngine::None
 }
 
 /// Guide is vision only. A signed-in CLI cannot take a screen, and we do not substitute
@@ -354,6 +393,11 @@ pub fn save_voice(conn: &Connection, raw: &Value) -> Result<VoiceSettings, Strin
     let current = load_voice(conn)?;
     let mut next = sanitize_voice(Some(raw));
     next.consent = current.consent.clone();
+    // A window that does not send the list has not seen it, and must not empty it.
+    next.guide_excluded = match raw.get("guide_excluded") {
+        Some(list) => guide_excluded(Some(list))?,
+        None => current.guide_excluded.clone(),
+    };
     if features_need_consent(&next) && !consent_is_current(&next.consent) {
         return Err("Voice needs your consent before it can be turned on.".into());
     }
@@ -399,7 +443,7 @@ pub fn save_models(conn: &Connection, raw: &Value) -> Result<ModelSettings, Stri
 }
 
 /// The microphone switch. Allowing records consent and turns voice on, still with no
-/// speech engine until the user picks one. Refusing clears consent and every voice feature.
+/// speech engine until the user picks one. Refusing clears consent and every feature that listens.
 pub fn persist_microphone_choice(conn: &Connection, granted: bool) -> Result<(), String> {
     if !granted {
         set_consent(conn, false, now_ms())?;
@@ -428,7 +472,6 @@ pub fn set_consent(conn: &Connection, granted: bool, at: u64) -> Result<VoiceSet
         voice.consent = None;
         voice.enabled = false;
         voice.dictation = false;
-        voice.guide = false;
         voice.stt.engine = SttEngine::None;
         voice.stt.confirmed_recipient = None;
     }
@@ -655,6 +698,50 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("consent"), "{err}");
         assert_eq!(load_voice(&conn).unwrap(), VoiceSettings::default());
+    }
+
+    /// Principle 8: the microphone's consent is not Guide's.
+    #[test]
+    fn guide_turns_on_and_stays_on_without_the_microphone() {
+        let conn = memory();
+        assert!(save_voice(&conn, &json!({ "guide": true })).unwrap().guide);
+        let err = save_voice(&conn, &json!({ "guide": true, "dictation": true })).unwrap_err();
+        assert!(err.contains("consent"), "{err}");
+        for granted in [false, true, false] {
+            assert!(set_consent(&conn, granted, 1).unwrap().guide);
+            persist_microphone_choice(&conn, granted).unwrap();
+            assert!(load_voice(&conn).unwrap().guide);
+        }
+        assert!(!save_voice(&conn, &json!({ "guide": false })).unwrap().guide);
+    }
+
+    #[test]
+    fn the_apps_guide_never_looks_at_are_kept_checked_and_never_lost() {
+        let conn = memory();
+        let apps = json!([" outlook.exe ", r"C:\Office\OUTLOOK.EXE", "Bank"]);
+        let saved = save_voice(&conn, &json!({ "guide": true, "guide_excluded": apps })).unwrap();
+        assert_eq!(saved.guide_excluded, ["outlook.exe", "Bank"]);
+        // A window that does not send the list, and a revoked microphone, both leave it alone.
+        save_voice(&conn, &json!({ "guide": true })).unwrap();
+        set_consent(&conn, false, 1).unwrap();
+        assert_eq!(
+            load_voice(&conn).unwrap().guide_excluded,
+            ["outlook.exe", "Bank"]
+        );
+        for bad in [
+            json!("outlook.exe"),
+            json!([" "]),
+            json!(["C:\\"]),
+            json!([7]),
+            json!(vec!["x"; MAX_GUIDE_EXCLUDED + 1]),
+        ] {
+            assert!(save_voice(&conn, &json!({ "guide_excluded": bad })).is_err());
+            // Stored by something else, it turns Guide off rather than excluding nothing.
+            assert!(!sanitize_voice(Some(&json!({ "guide": true, "guide_excluded": bad }))).guide);
+        }
+        assert_eq!(load_voice(&conn).unwrap().guide_excluded.len(), 2);
+        save_voice(&conn, &json!({ "guide_excluded": [] })).unwrap();
+        assert!(load_voice(&conn).unwrap().guide_excluded.is_empty());
     }
 
     #[test]

@@ -28,6 +28,36 @@ Measured on this Linux x64 VM (rustc 1.100.1). Not a CI installer, and not Windo
 
 `voice_host` still installs the unconfigured transcriber. Wiring `SherpaStt` into a live session is the integration lane, not this one. Stop during `sherpa-onnx` 2.0.4 offline decode cannot abort the native call; the token is checked before and after, and a late result is discarded.
 
+## Streaming measurements (#334, 2026-12-24)
+
+Four-core Linux x64 VM, sherpa-onnx 2.0.4, CPU. 24 synthesized commands (two Piper voices, light
+noise, known onset). Latency runs from the first sample of speech to text on screen, in real time or
+on a virtual clock that adds measured decode time. Not a microphone, not a laptop, not many speakers.
+
+| Engine | First text, median | p95 | Word error rate | Licence |
+| --- | --- | --- | --- | --- |
+| NeMo FastConformer 80 ms transducer, int8, 98 MB | 701 ms | 914 ms | 0.26 | NGC terms on its own page; only the `multi` sibling says CC-BY-4.0 |
+| NeMo FastConformer 80 ms CTC, int8, 95 MB | 664 ms | 904 ms | 0.26 | same |
+| X-ASR 160 ms zipformer, int8, 128 MB | 792 ms | 1,226 ms | 0.17 | not checked |
+| Kroko zipformer, 57 MB | 807 ms | 968 ms | 0.17 | CC-BY-SA |
+| Nemotron 0.6b 80 ms, int8, 442 MB | 1,563 ms | over 2 s | 0.10 | not checked; cannot keep up on this CPU |
+| **Moonshine tiny on the open utterance (shipped)** | **435 ms** | **504 ms** | **0.16** | MIT, already installed |
+
+The shipped row is the Rust code in `voice/partial.rs`; 19 of 24 were under 500 ms. Three runs
+gave medians of 435 to 442 ms and a p95 of 504 to 546 ms. The streaming
+models' wait is mostly look-ahead and late emission, not compute, so a faster CPU does not close it.
+Zipformer 20M (Apache-2.0) took 1.1 to 2.0 s on two LibriSpeech clips.
+
+- Starting a streaming model at the detected onset, instead of feeding it everything, raised word
+  errors from 0.26 to 0.35 or more and saved nothing.
+- A first look after 300 ms of audio showed text at 299 ms, but about a third of it was wrong
+  ("Together", "Sorry"). 400 ms, with 60 ms of new audio between readings, is the setting kept.
+- Moonshine tiny on long audio in one piece: 26.5 s took 2.6 s, 53 s took 27 s, 134 s took 120 s and
+  returned one phrase in a loop. Cut at pauses, 120 s took 4.0 s and read correctly.
+
+Repeat with `ORBIT_STT_MODEL_DIR` and `ORBIT_STT_SPEECH_DIR` set, and
+`cargo test --bin orbit real_model -- --nocapture --test-threads=1`.
+
 **Earlier spike (superseded): choose whisper-rs with CPU-only whisper.cpp and tiny.en for the first English trial in
 [#216](https://github.com/Anant/tekt.orbiter/issues/216).** Push-to-talk supplies a complete
 utterance on release. A single model file, an existing greedy decoder and an abort callback

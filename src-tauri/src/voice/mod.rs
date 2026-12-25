@@ -15,8 +15,11 @@
 
 pub mod consent;
 pub mod cpal_audio;
+pub mod deadline;
 mod dictation;
+pub mod endpoint;
 pub mod intent;
+pub mod live;
 pub mod memory;
 pub mod os;
 pub mod partial;
@@ -42,6 +45,10 @@ use std::time::Duration;
 pub trait Transcriber: Send + Sync {
     fn local_preview(&self) -> bool {
         false
+    }
+    /// Loads whatever the first call would otherwise wait for.
+    fn prepare(&self, _: &CancelToken) -> Result<(), SttError> {
+        Ok(())
     }
     fn transcribe(&self, samples: &[i16], cancel: &CancelToken) -> Result<String, SttError>;
 }
@@ -135,6 +142,8 @@ impl Meter {
 pub struct Utterance {
     controller: Controller,
     pub session: Session,
+    /// How long the user spoke. The wait for a transcript scales with it.
+    pub recorded: Duration,
     stt: Worker<Result<String, SttError>>,
 }
 
@@ -253,7 +262,7 @@ impl PushToTalk {
         let end = end_of_utterance.clone();
         let meter = self.meter.clone();
         meter.set(SILENCE_DBFS);
-        let (mut chunks, preview) = self
+        let (frames, preview) = self
             .preview_sink
             .clone()
             .filter(|_| {
@@ -284,8 +293,8 @@ impl PushToTalk {
                             meter.set(frame_dbfs(&frame.samples));
                             samples.extend_from_slice(&frame.samples);
                             if !ending {
-                                if let Some(chunks) = &mut chunks {
-                                    chunks.offer(&samples);
+                                if let Some(frames) = &frames {
+                                    frames.offer(&frame.samples);
                                 }
                             }
                         }
@@ -347,18 +356,20 @@ impl PushToTalk {
         };
         self.controller.set_phase(&rec.session, Phase::Working);
         let stt = rec.stt;
+        let recorded = deadline::recorded(samples.len());
         let worker = self
             .controller
             .spawn(&rec.session, move |cancel: &CancelToken| {
                 match rec.preview {
                     Some(preview) => preview.finish(stt.as_ref(), &samples, cancel),
-                    None => stt.transcribe(&samples, cancel),
+                    None => partial::transcribe(stt.as_ref(), &samples, cancel),
                 }
             })
             .map_err(|_| VoiceError::Stopped)?;
         Ok(Step::Transcribing(Utterance {
             controller: self.controller.clone(),
             session: rec.session,
+            recorded,
             stt: worker,
         }))
     }

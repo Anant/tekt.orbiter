@@ -20,6 +20,11 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Changed
 
+- **Local speech keeps up with you** ([#334](https://github.com/Anant/tekt.orbiter/issues/334)).
+  Orbiter hears where you start and pause, shows the first words about 0.45 s after you begin, and
+  finishes each part of a long recording as you go. It used to read the last 8 seconds over and
+  over. The time allowed for transcribing now grows with the recording; it was 8 seconds for all of
+  them, so a long one was given up on.
 - **Orbiter docks to the side of the screen** ([#367](https://github.com/Anant/tekt.orbiter/issues/367)).
   The window is a 400-pixel rail, the full height of the screen beside the taskbar, with the same
   header and tabs as the Orbiter Link side panel. It opens on the right. The button in its header,
@@ -72,6 +77,14 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Guide Preview runs on Windows** ([#337](https://github.com/Anant/tekt.orbiter/issues/337)).
+  Turn on Guide mode in Settings, then ask in the Guide panel. It needs no microphone: a typed
+  question works with voice off. Guide names the window behind Orbiter
+  and who would receive its picture, and takes one picture only after you approve. It answers in
+  words and points at each step in turn. It cannot click, type or open anything. The pointer comes
+  down on Stop, on a spoken "stop", on Esc twice, when that window moves or leaves the front, and
+  after two minutes. Settings has a list of apps Guide never looks at. Password managers are always
+  on it.
 - **Drive Preview runs** ([#338](https://github.com/Anant/tekt.orbiter/issues/338)).
   Type or say what to do and press Start Drive. On Windows it reads the app's controls, proposes
   one step, waits for your approval, runs it, and looks again. On Linux (X11) and macOS it opens

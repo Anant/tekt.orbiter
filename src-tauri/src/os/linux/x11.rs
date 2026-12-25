@@ -5,6 +5,7 @@ use crate::os::{
     capture::{AppIdentity, CaptureSource},
     CaptureError as Error, CaptureFrame, CaptureTarget,
 };
+use crate::session::CancelToken;
 use std::{
     net::Shutdown,
     os::{fd::AsFd, unix::net::UnixStream},
@@ -277,7 +278,8 @@ impl CaptureSource for X11 {
         Ok(owners)
     }
 
-    fn grab(&mut self, target: &CaptureTarget) -> Result<CaptureFrame, Error> {
+    /// X11 answers with the pixels at once, so there is no wait to cancel.
+    fn grab(&mut self, target: &CaptureTarget, _: &CancelToken) -> Result<CaptureFrame, Error> {
         let _deadline = self.deadline()?;
         let c = &self.conn;
         match target {
@@ -333,7 +335,7 @@ mod tests {
     fn assist_is_lazy_and_restricted_sessions_fail_closed() {
         let mut cap = crate::os::platform::assist_capture(Default::default());
         assert_eq!(
-            cap.capture(&CaptureTarget::Display(0)),
+            cap.capture(&CaptureTarget::Display(0), &CancelToken::new()),
             Err(Error::AssistOff)
         );
         for s in [Session::Unknown, Session::Wayland] {
@@ -389,12 +391,18 @@ mod tests {
         let mut gate = crate::os::platform::assist_capture(exclusions.clone());
         gate.enable_assist().unwrap();
         for target in [CaptureTarget::Window(w.into()), CaptureTarget::Display(0)] {
-            assert_eq!(gate.capture(&target), Err(Error::NotPermitted));
+            assert_eq!(
+                gate.capture(&target, &CancelToken::new()),
+                Err(Error::NotPermitted)
+            );
             gate.permit(target.clone());
             exclusions.set(["fixture"]);
-            assert!(matches!(gate.capture(&target), Err(Error::Excluded(_))));
+            assert!(matches!(
+                gate.capture(&target, &CancelToken::new()),
+                Err(Error::Excluded(_))
+            ));
             exclusions.set(["other"]);
-            let frame = gate.capture(&target).unwrap();
+            let frame = gate.capture(&target, &CancelToken::new()).unwrap();
             if matches!(target, CaptureTarget::Window(_)) {
                 assert_eq!((frame.width, frame.height), (60, 40));
             }
@@ -426,10 +434,13 @@ mod tests {
         other.conn.map_window(child).unwrap().check().unwrap();
         let target = CaptureTarget::Window(w.into());
         assert!(matches!(
-            gate.capture(&target),
+            gate.capture(&target, &CancelToken::new()),
             Err(Error::ExclusionUnknown(_))
         ));
         gate.disable_assist();
-        assert_eq!(gate.capture(&target), Err(Error::AssistOff));
+        assert_eq!(
+            gate.capture(&target, &CancelToken::new()),
+            Err(Error::AssistOff)
+        );
     }
 }

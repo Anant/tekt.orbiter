@@ -2,12 +2,15 @@
 //! the window calls. `voice/` itself names no Tauri type.
 
 pub mod drive;
+pub mod guide;
+use crate::os::capture::Exclusions;
 use crate::os::{self, AudioIn, Edge, KillSwitch, KillTrip};
 use crate::ptt::{Gesture, GestureStep, TalkMode};
 use crate::session::{
     CancelToken, Controller, Phase, Session, SessionId, SessionKind, Snapshot, StopReason,
 };
 use crate::voice::consent::{refuse_reason, MicConsent};
+use crate::voice::deadline::transcribe_timeout;
 use crate::voice::intent::{self, Command, MemoryIndex, Scope};
 use crate::voice::memory::SavedIndex;
 use crate::voice::{Meter, PushToTalk, Step, SttError, Transcriber, VoiceError};
@@ -27,8 +30,6 @@ pub const LOCK_SILENCE: Duration = Duration::from_millis(2_500);
 pub const LOCK_MAX: Duration = Duration::from_secs(120);
 /// Below this the room counts as quiet: the bottom of the -50..-10 dBFS range the glow maps.
 pub const QUIET_DBFS: f32 = -50.0;
-/// Transcribing that has not answered by now is stopped and reported, not left spinning.
-pub const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Where the host reports to: the window, or a test.
 pub trait Link: Send + Sync {
@@ -82,31 +83,35 @@ pub struct VoiceHost {
     last_error: Arc<Mutex<Option<String>>>,
     /// The final text of the last finished capture, held in memory only for the ready flash.
     transcript: Arc<Mutex<Option<(SessionId, String)>>>,
+    /// Shared with the worker that hears a spoken stop.
+    guide: Arc<guide::Desk>,
+    /// What Guide never looks at. A capture in progress reads it too, so an app added now counts now.
+    guide_excluded: Exclusions,
     /// Serializes store reads with applying them, so a slower refresh cannot restore an older row.
     refresh: Mutex<()>,
 }
 
 /// Who needs the Esc-Esc hook. It observes keys everywhere, so it is on while voice is, or while a
-/// Drive approval the user started is open, and at no other time (principle 8).
+/// Drive approval or a Guide turn the user started is open, and at no other time (principle 8).
 #[derive(Default)]
 struct KillHolds {
     armed: bool,
     voice: bool,
-    drives: usize,
+    turns: usize,
 }
 
-/// Keeps the hook for one Drive session.
-pub struct DriveEscape {
+/// Keeps the hook for one Drive session, or for one Guide turn and its pointer.
+pub struct EscapeHold {
     app: AppHandle,
     /// False where the platform cannot observe keys outside Orbiter's own window.
     pub armed: bool,
 }
 
-impl DriveEscape {
+impl EscapeHold {
     pub fn hold(app: &AppHandle) -> Self {
         let armed = app
             .state::<VoiceHost>()
-            .hold_kill_switch(|holds| holds.drives += 1, trip(app.clone()));
+            .hold_kill_switch(|holds| holds.turns += 1, trip(app.clone()));
         Self {
             app: app.clone(),
             armed,
@@ -114,11 +119,11 @@ impl DriveEscape {
     }
 }
 
-impl Drop for DriveEscape {
+impl Drop for EscapeHold {
     fn drop(&mut self) {
         self.app
             .state::<VoiceHost>()
-            .release_kill_switch(|holds| holds.drives = holds.drives.saturating_sub(1));
+            .release_kill_switch(|holds| holds.turns = holds.turns.saturating_sub(1));
     }
 }
 
@@ -199,6 +204,8 @@ impl VoiceHost {
             kill_armed: Mutex::default(),
             last_error: Arc::new(Mutex::new(None)),
             transcript: Arc::new(Mutex::new(None)),
+            guide: Arc::default(),
+            guide_excluded: Exclusions::default(),
             refresh: Mutex::new(()),
         }
     }
@@ -244,13 +251,16 @@ impl VoiceHost {
             root,
             crate::stt::upload_guard(&app.state::<crate::Database>(), voice),
         ));
+        if !voice.guide {
+            self.stop_guide();
+        }
         if ready {
             if self.consent() != MicConsent::Granted {
                 self.set_consent(MicConsent::Granted);
             }
             self.arm_kill_switch(app.clone());
         } else {
-            self.stop(StopReason::Indicator);
+            self.stop_listening();
             // An explicit refusal stays denied. Turning it back into Unset reopens the prompt.
             if self.consent() == MicConsent::Granted {
                 self.set_consent(MicConsent::Unset);
@@ -273,7 +283,7 @@ impl VoiceHost {
     pub fn set_consent(&self, consent: MicConsent) {
         *self.consent.lock().unwrap_or_else(|e| e.into_inner()) = consent;
         if !consent.allows_mic() {
-            self.stop(StopReason::Indicator);
+            self.stop_listening();
             self.disarm_kill_switch();
         }
     }
@@ -315,7 +325,7 @@ impl VoiceHost {
         let wanted = {
             let mut holds = lock(&self.kill_armed);
             release(&mut holds);
-            holds.voice || holds.drives > 0
+            holds.voice || holds.turns > 0
         };
         if !wanted {
             kill.disarm();
@@ -327,7 +337,29 @@ impl VoiceHost {
     pub fn stop(&self, reason: StopReason) -> Option<crate::session::SessionId> {
         self.clear_error();
         lock(&self.gesture).reset();
+        // The pointer outlives its turn, so the session alone does not reach it.
+        self.guide.clear();
         self.controller.stop(reason)
+    }
+
+    /// The microphone was turned off. Guide does not use it, so its turn and its pointer go on.
+    fn stop_listening(&self) {
+        self.clear_error();
+        lock(&self.gesture).reset();
+        if !matches!(
+            self.controller.snapshot().active,
+            Some((_, SessionKind::Guide, _))
+        ) {
+            self.controller.stop(StopReason::Indicator);
+        }
+    }
+
+    /// Takes Guide's pointer down and stops its turn. A voice or Drive session goes on.
+    fn stop_guide(&self) {
+        self.guide.clear();
+        if let Some((_, SessionKind::Guide, _)) = self.controller.snapshot().active {
+            self.controller.stop(StopReason::Indicator);
+        }
     }
 
     /// One edge of the chord or the mic button, timed by the host's clock.
@@ -407,6 +439,7 @@ impl VoiceHost {
                 self.clear_error();
                 let status = self.status();
                 let controller = self.controller.clone();
+                let guide = self.guide.clone();
                 let errors = self.last_error.clone();
                 let transcript = self.transcript.clone();
                 let link = link.clone();
@@ -415,15 +448,18 @@ impl VoiceHost {
                 let _ = std::thread::Builder::new()
                     .name("orbit-stt-wait".into())
                     .spawn(move || {
-                        match utterance.take(TRANSCRIBE_TIMEOUT) {
+                        let limit = transcribe_timeout(utterance.recorded);
+                        match utterance.take(limit) {
                             Ok(Some(text)) if text.trim().is_empty() => {
                                 if controller.is_live(&utterance.session) {
                                     controller.end(&utterance.session, StopReason::Spoken);
                                 }
                             }
+                            // `end` refuses an utterance that is no longer the live one. The pointer
+                            // belongs to no session, so it has to be told.
                             Ok(Some(text)) if spoken_stop(&text) => {
-                                if controller.is_live(&utterance.session) {
-                                    controller.end(&utterance.session, StopReason::Spoken);
+                                if controller.end(&utterance.session, StopReason::Spoken) {
+                                    guide.clear();
                                 }
                             }
                             Ok(Some(text)) => {
@@ -462,7 +498,7 @@ impl VoiceHost {
                                 );
                                 *lock(&errors) = Some(format!(
                                     "transcribing took longer than {} s",
-                                    TRANSCRIBE_TIMEOUT.as_secs()
+                                    limit.as_secs()
                                 ));
                             }
                             // A stop is not an error; it already painted itself.
@@ -739,10 +775,11 @@ pub fn refresh_from_store(app: &AppHandle) {
     // Hold this across the read and the apply. Releasing after the read lets a later
     // disable land first, then this older enabled snapshot turns the microphone back on.
     let _refresh = lock(&host.refresh);
-    let voice =
-        db.0.lock()
-            .ok()
-            .and_then(|conn| crate::voice_settings::load_voice(&conn).ok());
+    let voice = db.0.lock().ok().and_then(|conn| {
+        let voice = crate::voice_settings::load_voice(&conn).ok()?;
+        guide::exclude(&host, &voice);
+        Some(voice)
+    });
     let Some(voice) = voice else {
         return;
     };
@@ -1508,7 +1545,6 @@ mod tests {
         ));
         assert!(lock_ends(Duration::from_secs(3), LOCK_SILENCE));
         assert!(lock_ends(LOCK_MAX, Duration::ZERO));
-        assert_eq!(TRANSCRIBE_TIMEOUT, Duration::from_secs(8));
         assert_eq!(LEVEL_PERIOD.as_millis(), 33);
     }
 
@@ -1621,6 +1657,49 @@ mod tests {
         }
     }
 
+    struct SaysStop;
+    impl Transcriber for SaysStop {
+        fn transcribe(&self, _: &[i16], _: &CancelToken) -> Result<String, SttError> {
+            Ok("Stop.".into())
+        }
+    }
+
+    #[test]
+    fn a_spoken_stop_takes_the_guide_pointer_down() {
+        let host = granted(Arc::new(SaysStop));
+        let recorder = Arc::new(Recorder::default());
+        let link: Arc<dyn Link> = recorder.clone();
+        let (pointer, _asked) = host.guide.raise(1);
+        host.edge_at(Edge::Pressed, 0, &link).unwrap();
+        assert!(!pointer.is_cancelled());
+        host.edge_at(Edge::Released, 400, &link).unwrap();
+        let done = wait_for(&recorder, |s| s.phase.is_none());
+        assert_eq!(done.last_stop, Some(StopReason::Spoken));
+        assert!(pointer.is_cancelled());
+    }
+
+    /// The transcript arrives after its utterance was replaced.
+    struct StopsLate(Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Transcriber for StopsLate {
+        fn transcribe(&self, _: &[i16], _: &CancelToken) -> Result<String, SttError> {
+            let _ = self.0.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            Ok("stop".into())
+        }
+    }
+
+    #[test]
+    fn a_stop_heard_from_a_finished_utterance_leaves_a_newer_pointer_up() {
+        let (release, held) = std::sync::mpsc::channel();
+        let host = granted(Arc::new(StopsLate(Mutex::new(held))));
+        let link: Arc<dyn Link> = Arc::new(Silent);
+        host.edge_at(Edge::Pressed, 0, &link).unwrap();
+        host.edge_at(Edge::Released, 400, &link).unwrap();
+        host.stop(StopReason::Indicator);
+        let (pointer, _asked) = host.guide.raise(2);
+        release.send(()).unwrap();
+        assert!(pointer.wait(Duration::from_millis(300)).is_ok());
+    }
+
     #[test]
     fn silence_is_not_an_error_toast() {
         let host = granted(Arc::new(QuietStt));
@@ -1698,19 +1777,19 @@ mod tests {
             .controller
             .begin(crate::session::SessionKind::Drive)
             .unwrap();
-        assert!(host.hold_kill_switch(|holds| holds.drives += 1, trip()));
+        assert!(host.hold_kill_switch(|holds| holds.turns += 1, trip()));
         double_escape(0);
         assert!(session.token.is_cancelled());
 
         // Voice turned on during the approval keeps the hook when Drive ends, and Drive keeps it
         // when voice is turned off.
         host.hold_kill_switch(|holds| holds.voice = true, trip());
-        host.release_kill_switch(|holds| holds.drives -= 1);
+        host.release_kill_switch(|holds| holds.turns -= 1);
         assert!(host.status().kill_switch);
-        host.hold_kill_switch(|holds| holds.drives += 1, trip());
+        host.hold_kill_switch(|holds| holds.turns += 1, trip());
         host.disarm_kill_switch();
         assert!(host.status().kill_switch);
-        host.release_kill_switch(|holds| holds.drives -= 1);
+        host.release_kill_switch(|holds| holds.turns -= 1);
         assert!(!host.status().kill_switch);
         let session = host
             .controller
