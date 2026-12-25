@@ -55,7 +55,7 @@ upload can be the Firefox zip.
 | Permission | Why it is there |
 | --- | --- |
 | `activeTab` | **Save this chat** reads the open tab's title and URL when the person clicks the button. |
-| `scripting` | **Import existing chats** runs the provider's own list request in a tab on that site. |
+| `scripting` | **Import existing chats** runs the provider's own list request in a tab on that site. **Edge handle on chat sites**, off by default, draws a small button at the side of the pages of sites already allowed. It does not read the page. |
 | `sidePanel` | The toolbar icon opens Orbiter Link docked beside the page. Chrome and Edge only. It gives no access to the page. |
 | `storage` | The pairing token, the companion port, and the rename queue stay in extension storage on this computer. |
 

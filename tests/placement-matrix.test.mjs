@@ -5,10 +5,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { anchorOf, place, placePill, placeTarget, restorePhysical, restorePosition, PILL_PLACES } from '../src/placement.mjs';
 import { WINDOW_MIN, footprint } from '../src/footprint.mjs';
 
-const tauri = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+const tauri = JSON.parse(readSource(new URL('../src-tauri/tauri.conf.json', import.meta.url)));
 const mainWindow = tauri.app.windows.find(item => item.label === 'main');
 const PAD = 8;
 const TASKBAR = 40;

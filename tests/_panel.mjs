@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 
 // Runs popup.js on panel.html or popup.html with a stand-in browser and desktop. The module keeps
 // its state for the life of the process, so each test file loads one page.
@@ -44,7 +44,7 @@ function area(name, data, onChanged) {
 
 /** `desktop(url, options)` answers every loopback request. `extra` adds to the browser API. */
 export async function loadPage(page, { store, session = {}, desktop, tab = {}, extra = {} }) {
-  const html = readFileSync(new URL(`../browser-extension/${page}`, import.meta.url), 'utf8');
+  const html = readSource(new URL(`../browser-extension/${page}`, import.meta.url));
   const els = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
   els.options.hidden = true;
   const onActivated = event(), onUpdated = event(), onChanged = event();
@@ -63,7 +63,7 @@ export async function loadPage(page, { store, session = {}, desktop, tab = {}, e
     permissions: { contains: async () => true },
     tabs: { query: async () => [world.tab], create() {}, getCurrent: async () => undefined, onActivated, onUpdated },
     windows: { getCurrent: async () => ({ id: 1 }) },
-    runtime: { sendMessage: async data => { world.sent.push(data); return {}; } },
+    runtime: { onMessage: event(), sendMessage: async data => { world.sent.push(data); return {}; } },
     ...extra,
   };
   world.key = (key, more) => document.listeners.keydown({ key, target: els.find, preventDefault() {}, ...more });

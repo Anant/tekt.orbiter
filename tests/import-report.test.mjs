@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { NEW_CHATS, NOT_INDEXED, SCANNERS, isIncomplete, notesOf } from '../browser-extension/providers.js';
 import { UNSUPPORTED, buildImportReport, claudeAccount, formatImportReport, visibleImportLines } from '../browser-extension/background/import-report.js';
 import { scanner, nothing, asker, CHAT_ORG, API_ORG } from './providers/_helpers.mjs';
@@ -469,9 +469,9 @@ test('the popup shows the rows, and an older import keeps the previous paragraph
 });
 
 test('the popup renders this report and does not grow the provider barrel', () => {
-  const popup = readFileSync(new URL('../browser-extension/popup.js', import.meta.url), 'utf8');
-  const importer = readFileSync(new URL('../browser-extension/background/import.js', import.meta.url), 'utf8');
-  const barrel = readFileSync(new URL('../browser-extension/providers.js', import.meta.url), 'utf8');
+  const popup = readSource(new URL('../browser-extension/popup.js', import.meta.url));
+  const importer = readSource(new URL('../browser-extension/background/import.js', import.meta.url));
+  const barrel = readSource(new URL('../browser-extension/providers.js', import.meta.url));
   assert.match(popup, /visibleImportLines/);
   assert.match(importer, /buildImportReport/);
   assert.doesNotMatch(barrel, /import-report/);

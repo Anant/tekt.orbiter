@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { COMPOSERS, PROMPT_LIMIT, decidePrime, primeComposer, splitFindPrompt } from '../browser-extension/prime.js';
 import { placePrime } from '../browser-extension/background/prime.js';
 
@@ -287,7 +287,7 @@ test('Claude new chats are prefilled in a background tab and not typed twice', a
 });
 
 test('the page function runs without compiling source, and ChatGPT gets no q', async () => {
-  const worker = readFileSync(new URL('../browser-extension/background/prime.js', import.meta.url), 'utf8');
+  const worker = readSource(new URL('../browser-extension/background/prime.js', import.meta.url));
   assert.equal(/new Function\s*\(/.test(worker), false);
   const previous = globalThis.document;
   globalThis.document = { querySelectorAll: () => [] };

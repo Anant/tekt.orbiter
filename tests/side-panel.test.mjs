@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { applySurface, openPanel, panelKind, registerSurface } from '../browser-extension/background/surface.js';
 import { trustedPopup } from '../browser-extension/background/voice.js';
 import { fieldForTab, tabForKey } from '../browser-extension/panel.js';
 import * as rail from '../browser-extension/rail.js';
 
-const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+const read = path => readSource(new URL(path, import.meta.url));
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
 function event() {
