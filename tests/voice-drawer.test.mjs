@@ -52,10 +52,10 @@ test('an instruction no verb claims is told apart from a search', () => {
 
 test('open, ask and new chat go to Rust, which has the index', () => {
   for (const text of ['open my GTM chat', 'open project Apollo', 'open dot projects in ChatGPT.', 'hey orbit, open .inbox',
-    'open Notepad', 'ask Roadmap Helper to plan', 'new chat in Claude']) {
+    'open Notepad', 'ask Roadmap Helper to plan', 'new chat in Claude',
+    'open my GTM chat in Chrome', 'open my GTM chat in Firefox', 'open project Apollo using Edge']) {
     assert.deepEqual(routeCommand(text), {kind:'run'}, text);
   }
-  assert.equal(routeCommand('open my GTM chat in Chrome').kind, 'drive');
 });
 
 test('only escalate on explicit request or repeated ambiguity', () => {
