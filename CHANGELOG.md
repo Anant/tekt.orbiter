@@ -20,6 +20,7 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **The Voice bar shows what you are saying.** Local speech appears in that bar as it is recognised, in full, with Stop still on the row. The words used to be cut short, dropped if they arrived before the session was named, or left only in the Guide drawer. Hosted speech still finishes after you stop, and the bar keeps Listening and Transcribing in view until then.
 - **The voice shortcut leaves your windows alone** ([#377](https://github.com/Anant/tekt.orbiter/issues/377)).
   On Windows it no longer takes the keyboard from the app you are dictating into, and Orbiter keeps
   the place and size you gave it, open, snapped or maximised. Dictation started from Orbiter goes to

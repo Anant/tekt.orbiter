@@ -32,6 +32,7 @@ import BrowserMark from './browser-mark';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, watchWorkspace, type Data } from './storage';
 import Preferences from './Preferences';
 import { consentOf, useVoice, VoiceBars, VoiceRig } from './VoiceChrome';
+import { voiceBarLine } from './live-events';
 import { watchVoiceWorkspace } from './settings/voice-preview';
 import { APP_CHECK_MS, APP_VERSION, UPDATE_INTERVAL_MS, UpdateFeedError, UpdateTimeoutError, explicitUpdateFailure, extensionOffer, fetchUpdateManifest, isMissingUpdaterPlatform, isUpdateTimeout, releaseChannel, timeoutMessage, updateEndpoint, updateFailure, withTimeout } from './updates.mjs';
 import type { DockSide, Item } from './types';
@@ -262,7 +263,8 @@ export default function App() {
     showFound(found.query,provider,found.scope);
   },message=>{setExpanded(true);setNotice(message);});
   const capturing=['arming','listening','transcribing'].includes(voice.view.phase);
-  const rowHeight=drawer.mode?32:capturing||drawer.clarify?52:0;
+  // Live words stay in this row even when Guide is open; 32 px was only the drawer label.
+  const rowHeight=capturing||drawer.clarify?52:drawer.mode?32:0;
   const extraHeight=drawerHeight(floating,!!drawer.mode);
   const capturingRef=useRef(false);
   capturingRef.current=capturing;
@@ -737,7 +739,7 @@ export default function App() {
   // Principle 8: the microphone is never live without its indicator on screen, and the chord works
   // while the window is hidden. A window that came up only for that goes away with it, unless there
   // is now something in it to read.
-  const live=['arming','listening'].includes(voice.view.phase);
+  const live=['arming','listening','transcribing'].includes(voice.view.phase);
   const voiceIdle=voice.view.phase==='idle';
   const nothingToShow=!drawer.mode&&!drawer.clarify&&!notice;
   useEffect(()=>{
@@ -1207,7 +1209,7 @@ export default function App() {
         {RAIL_TABS.filter(tab=>tab.id!=='voice').map(({id,label})=>{const Icon=TAB_ICONS[id],here=!drawer.mode&&view===id&&expanded;return <button key={id} aria-label={label} aria-current={here?'page':undefined} className={`rail-tab${here?' selected':''}`} onClick={()=>{if(drawer.mode){leaveDrawer();navigate(id as View);}else if(floating&&view===id&&expanded&&!project)setExpanded(false);else navigate(id as View);}}><Icon size={17}/><span>{label}</span></button>;})}{rowHeight ? <div className="voice-row" onMouseDown={e=>e.preventDefault()}>
           {!drawer.mode&&<b>In Orbiter</b>}
           <VoiceBars phase={voice.view.phase}/>
-          <div role="status" ref={element=>{if(element)element.scrollTop=element.scrollHeight;}}>{drawer.mode?drawer.status:voice.previewLine||(drawer.clarify?'Which chat, project or bot?':voice.view.line||'Listening…')}</div>
+          <div role="status" aria-live="polite" ref={element=>{if(element)element.scrollTop=element.scrollHeight;}}>{voiceBarLine({phase:voice.view.phase,liveText:voice.liveText,drawerMode:!!drawer.mode,drawerStatus:drawer.status,clarify:drawer.clarify,line:voice.view.line})}</div>
           {!drawer.mode&&<button aria-label="Expand Voice" onClick={()=>drawer.show('Guide')}>↗</button>}
           <button onClick={voice.stop}>Stop</button>
         </div>:voice.view.asksConsent?null:voice.voiceLine}
