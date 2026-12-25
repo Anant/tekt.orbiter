@@ -4,6 +4,45 @@ The rules Orbiter is not allowed to break. Each one has a reason; an agent or a 
 Orbiter should be able to read the reason and decide whether the rule still applies, rather than
 rediscovering the constraint by breaking something.
 
+## True North — the mission every change serves
+
+Read this before starting any task, so every change serves Orbiter's core mission. The principles
+below are the rules Orbiter is not allowed to break on the way there.
+
+Orbiter is an **open source commercial grade local AI OS operator and universal AI workspace explorer**.
+
+1. **User sovereignty first.** Everything starts and stays local under the user's control — their
+   own machine, their own index, their own subscriptions, models, keys, and storage. No mandatory
+   cloud, no vendor lock-in, no hidden API bill (principles 1 and 3).
+2. **Index and explore all of your AI chats.** Continuously index chats, projects, and bots across
+   every AI provider you use — across accounts and browsers — so you can search, filter, organise,
+   export, and jump straight back into any conversation from one unified local explorer (principles
+   2, 4 and 7).
+3. **Operate the real OS and browser from natural voice or text.** Say or type a goal in plain
+   words — open any app and do a task in it, or find and continue a chat — and Orbiter dynamically
+   discovers installed desktop and Store apps, observes the screen and accessibility tree, and
+   carries the request through end to end.
+4. **Zero hardcoded app names.** Production logic never special-cases an individual app. Discovery
+   is generic: Windows `AppsFolder`, Start Menu, App Paths, UI Automation, Windows Graphics Capture,
+   and the equivalent on each platform. An app named in a test or example is an example, not a
+   special case to code for.
+5. **Live feedback, low friction, high safety.** Show recognised speech live as the user speaks,
+   before it commits, without keeping transient audio or transcripts (principle 2). Low-risk
+   actions inside an app the user explicitly asked Orbiter to open run automatically with a visible
+   Cancel/Stop bar rather than asking for approval on every click; Approve is reserved for
+   destructive or sensitive actions (sending messages, deleting, purchasing, password fields, and
+   excluded apps; principles 5 and 8). Stop always wins (principle 9).
+6. **Never steal focus or fight the user's layout.** Voice and overlay windows stay non-activating
+   on Windows (`SWP_NOACTIVATE` / `SW_SHOWNOACTIVATE`) and preserve the bounds the user docked or
+   placed.
+7. **Prove it works.** Every pull request passes Linux and Windows CI (with `\r\n` normalised in
+   tests), uses current 2026 model IDs only, and moves Orbiter closer to sovereign indexing,
+   exploration, and real end-to-end OS operation.
+
+*Why:* a change can satisfy every principle below and still miss the point — leaving the user
+unable to explore all their chats locally or operate their OS from a spoken request. The mission
+says what the work is for; the principles say what it may not break getting there.
+
 ## 1. The user's subscription, never an API bill
 
 Orbiter makes **zero model calls by default**. A fresh install never calls a model, never asks for
@@ -116,9 +155,11 @@ the user chose. See [accounts.sync.md](accounts.sync.md) (#229).
 ## 5. Orbiter does not act without being asked
 
 Acting requires a user request. Orbiter may open a page, and may fill in a composer, because the
-user asked it to. **Sensitive actions require a separate confirmation** — anything that spends
-quota or money, sends something to a third party for the first time, deletes, or changes
-something outside Orbiter.
+user asked it to. **Destructive or sensitive actions require a separate confirmation** — anything that spends
+quota or money, sends a message to a third party, deletes data, installs software, touches
+password fields or excluded apps, or acts outside the app the user asked to operate. Low-risk
+actions inside an app the user explicitly asked Orbiter to open run automatically with a visible
+Cancel/Stop bar rather than prompting for approval on every click.
 
 **Orbiter never automatically submits a provider's chat composer.** Dictation and insertion are not
 submission: text Orbiter types or pastes stays in the composer until the user sends it themselves.
@@ -131,6 +172,9 @@ most likely to move, so automating it is both the riskiest and the most fragile 
 run, maybe if it primes it and stays put that could be useful".
 *Decided:* 2026-12-20, #205. Renamed from "does not act as the user without being asked"; adds
 separate confirmation for sensitive actions and the never-auto-submit rule for dictation.
+*Decided:* 2026-12-25, Rahul. Low-risk clicks and keystrokes inside an app the user explicitly asked
+Orbiter to open auto-run with a Cancel/Stop bar instead of per-click approval; Approve stays on
+destructive or sensitive actions.
 *Rules out:* pressing Enter or the send control after dictation or insertion; an "auto-send"
 preference; a voice command that submits; autonomous cross-service dispatch.
 
