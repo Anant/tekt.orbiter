@@ -33,6 +33,7 @@ If this text changes what is read, kept or sent, Orbiter Link asks you again.
 | What you type to search your saved chats | You search | The Orbiter app on this computer |
 | A prompt or dictated text you ask Orbiter to place in a chat | You choose to place it | The message box of the chat page you chose. Orbiter Link never sends the message. The site may keep what is typed on its page under its own terms |
 | The name of your browser | Each request to the Orbiter app | The Orbiter app on this computer, so a chat can open in the browser it came from |
+| The browser's number for a tab, and whether the edge handle shows in it. Not the address, title or content | You turn on **Edge handle on chat sites** | The Orbiter app on this computer, so only one handle shows. It is not saved |
 | Your signed-in session on a chat site | Import | Only back to that same site. Orbiter Link does not store it or pass it to the Orbiter app |
 
 A few details of import:
@@ -52,7 +53,8 @@ Orbiter Link keeps these in the browser's own extension storage on this computer
 - the most recent chats list, so the popup opens at once;
 - the last import report, which can name your Claude organizations. It is copied only when you
   click **Copy import report**;
-- your answer to the disclosure, the name of your browser, and small display settings.
+- your answer to the disclosure, the name of your browser, and small display settings. If you
+  move or hide the edge handle on a site, that includes the site's address and where the handle is.
 
 They stay until they are replaced or you remove the extension, which deletes them.
 

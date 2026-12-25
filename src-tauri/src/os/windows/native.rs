@@ -3,6 +3,7 @@
 
 #![cfg(target_os = "windows")]
 
+use super::foreground;
 use super::identity::element_identity;
 use super::insert::{FieldKind, InsertHost, PACE};
 use crate::os::{CancelFlag, Focus, FocusError, FocusTarget, InsertError, InsertText, TextInput};
@@ -10,6 +11,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::thread;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HWND, MAX_PATH};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, SAFEARRAY,
@@ -27,11 +29,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId,
-    GUITHREADINFO, GWL_STYLE,
+    SetForegroundWindow, GUITHREADINFO, GWL_STYLE,
 };
 
 const ES_PASSWORD: i32 = 0x0020;
 const EM_GETPASSWORDCHAR: u32 = 0x00D2;
+
+/// How long a window handed the keyboard back has to show which field has the caret.
+const HAND_BACK: Duration = Duration::from_millis(600);
+const HAND_BACK_POLL: Duration = Duration::from_millis(40);
 
 pub struct WindowsFocus;
 
@@ -43,6 +49,43 @@ impl Focus for WindowsFocus {
             InsertError::Refused(s) => FocusError::Backend(s),
             other => FocusError::Backend(format!("{other:?}")),
         })
+    }
+
+    fn previous(&self) -> Option<FocusTarget> {
+        let (hwnd, pid) = foreground::last()?;
+        Some(FocusTarget {
+            app_id: process_image_name(pid).ok()?,
+            pid,
+            window: hwnd.0 as u64,
+            control: 0,
+            element: 0,
+        })
+    }
+
+    fn hand_back(&self, window: &FocusTarget) -> Result<FocusTarget, FocusError> {
+        // The handle may have been given to another window since.
+        let (hwnd, _) = foreground::last()
+            .filter(|(hwnd, pid)| (hwnd.0 as u64, *pid) == (window.window, window.pid))
+            .ok_or(FocusError::NoTarget)?;
+        // Windows allows this from the process that is in front, which is the only time it is asked.
+        if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
+            return Err(FocusError::Backend(
+                "SetForegroundWindow was refused".into(),
+            ));
+        }
+        // An app puts its caret back after its window is in front, and a browser a moment later
+        // still, so the field counts once it reads the same twice.
+        let until = Instant::now() + HAND_BACK;
+        let mut seen = None;
+        while Instant::now() < until {
+            thread::sleep(HAND_BACK_POLL);
+            let now = current_target().ok().filter(|t| t.window == window.window);
+            if now.is_some() && now == seen {
+                return now.ok_or(FocusError::NoTarget);
+            }
+            seen = now;
+        }
+        Err(FocusError::NoTarget)
     }
 }
 
@@ -91,6 +134,13 @@ impl InsertHost for Win32Host {
     fn pace(&mut self) {
         thread::sleep(PACE);
     }
+}
+
+/// The executable in front, whoever's it is. Asks nothing of the app itself, unlike `current_target`.
+pub(super) fn front_app() -> Option<String> {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    (pid != 0).then(|| process_image_name(pid).ok()).flatten()
 }
 
 fn current_target() -> Result<FocusTarget, InsertError> {

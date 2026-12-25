@@ -104,3 +104,15 @@ export function watchBrowser(browser, { tab, stored }) {
   });
   browser.storage.onChanged.addListener((changes, area) => stored(changes, area));
 }
+
+/** The edge handle has nothing to open while the panel is, so it leaves this window's pages (#368).
+ *  The panel answers for itself because nobody else can: Chrome lists it with a window id of -1. */
+export async function tellSliver(browser) {
+  // The same page is the options page, in a tab. That one is not the panel.
+  const [tab, here] = await Promise.all([browser.tabs.getCurrent(), browser.windows.getCurrent()]);
+  if (tab) return;
+  browser.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message?.type === 'panel-here' && message.windowId === here.id) respond(true);
+  });
+  void browser.runtime.sendMessage({ type: 'sliver-panel', windowId: here.id });
+}

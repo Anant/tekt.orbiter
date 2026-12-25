@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { RAIL_TABS, RAIL_WIDTH } from '../browser-extension/rail.js';
 import { controlEnabled } from '../src/preference-groups.mjs';
 import { emptyData, sanitizeData } from '../src/storage.ts';
 import { chrome, inApp } from './_app.mjs';
 
-const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+const read = path => readSource(new URL(path, import.meta.url));
 const conf = JSON.parse(read('../src-tauri/tauri.conf.json')).app.windows;
 
 test('the dock side is kept across a save, and anything else means the right edge', () => {

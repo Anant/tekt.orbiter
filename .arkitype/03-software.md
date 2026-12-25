@@ -7,13 +7,15 @@ rules. Product-specific values come from the `SITE PROFILE` in `00`.
 
 ```yaml
 commands:
-  capabilities:     { returns: "{ os, docks, shortcut, shortcut_label, move_shortcut, move_shortcut_label }", purpose: what this platform supports }
+  capabilities:     { returns: "{ os, docks, layered, shortcut, shortcut_label, move_shortcut, move_shortcut_label }", purpose: what this platform supports }
   screen_pointer:   { returns: "{ x, y, points } or null", purpose: "the cursor, in points on macOS and physical pixels on Windows. Null on Linux; the window then asks Tao, and ignores Wayland's false (0, 0)." }
   focused_point:    { returns: "{ x, y, points } or null", purpose: "center of the focused window, physical pixels, Windows only. Elsewhere null — the pointer is the active screen." }
   set_dock:         { args: { side, floating }, behaviour: "src-tauri/src/dock.rs stands the rail against that edge. The webview owns the setting and calls this when it changes; at launch Rust reads the saved one itself. With floating true the rail stands down." }
   dock_drag:        { behaviour: "called as a drag of the rail starts. Rust watches for the release and docks the rail on the screen under the pointer at that moment. Not called for the floating robot, or on Wayland." }
   reveal_pill:      { behaviour: "show and raise the window. Does not open Find. Windows and Linux ask for no keyboard focus; macOS may take it. An open Settings window stays above. The webview is not granted show or unminimize." }
-  hide_window:      { behaviour: "put the window away, as the tray does. Stops a live microphone, since the window is its indicator." }
+  hide_window:      { args: { away }, behaviour: "put the window away. `collapse` leaves the edge handle, `hide` leaves nothing, `back` leaves the handle as it was. All three stop a live microphone, since the window is its indicator, and give back the reserved screen space." }
+  set_sliver:       { args: { on }, behaviour: "the edge handle setting. The webview owns it and calls this when it changes; at launch Rust reads the saved one itself." }
+  sliver_look, sliver_hover, sliver_press, sliver_open, sliver_menu, sliver_nudge, sliver_drop: "sent by sliver.html only. src-tauri/src/sliver.rs places the window; the page draws it and reports the pointer. nudge and drop are for Wayland, where Rust cannot see the pointer."
   load_data:        { returns: workspace JSON, purpose: read the whole workspace }
   save_data:
     args: { json: string, removed: "string[]" }
@@ -197,6 +199,8 @@ events_emitted:
   open-launcher: shortcut or tray asked for the finder
   dock-side:     the rail was dragged to the other edge; the window saves the side
   dock-notice:   a sentence to show, when the move shortcut could not move the rail
+  sliver-off:    Always hide was chosen on the edge handle; the window saves the setting
+  sliver-look:   to the handle only. Which side it is on
   move-pill:     floating robot only. The move shortcut asked the window to place the pill; the window saves the new position the same way a drag does
   chats-added:   items the service added or re-linked, so the window merges rather than re-reads
   source-browsers-changed: Link stored a source browser for at least one indexed item
@@ -245,6 +249,13 @@ routes:
       Link also sends `browser` (`{ "name" }`) on this route and on /apps, /search,
       and /renames, so a browser that paired before the report existed is named
       on its next call. `/health` does not carry it.
+  POST /handle:
+    auth: token + extension-or-headless caller
+    body: "{ tab: number, up: bool }"
+    note: >
+      A tab has Orbiter Link's edge handle in sight, or no longer does. Held in memory for 45 seconds and
+      said again every 20. The desktop's handle stands down while that browser is in front. It carries no
+      address.
   POST /primes/claim:
     auth: token + extension-or-headless caller, loopback Host
     body: "{ id }"
@@ -267,6 +278,19 @@ accepts: items of type chat and project only
 refuses: pinning, local folders, and anything else the window alone may set
 ```
 
+## Reserved screen space
+
+```yaml
+file: src-tauri/src/reserve.rs, src-tauri/src/layer.rs
+held: while the docked rail is on screen. Never for the edge handle or the floating robot
+windows: SHAppBarMessage, ABM_NEW to ABM_REMOVE
+x11: _NET_WM_STRUT_PARTIAL, not on an edge with another screen beyond it
+wayland: zwlr_layer_shell_v1 through gtk-layer-shell, looked for at run time. Without it the compositor places a plain window
+macos: none
+released: on collapse, hide, minimise, floating, close, and once more as the app exits. X11 and Wayland drop it with the process
+measuring: everything that places Orbiter uses reserve::free_area, which gives our own strip back
+```
+
 ## Merge rules
 
 The judgements are in `.knowledge/import.reconciliation.md`. The mechanism:
@@ -274,7 +298,9 @@ The judgements are in `.knowledge/import.reconciliation.md`. The mechanism:
 ```yaml
 merge_chats:
   identity: same id, OR same type and same url
-  on_duplicate: skipped, nothing overwritten
+  on_duplicate: skipped, nothing the person set is overwritten
+  on_duplicate_newer: write updated, still reported as `skipped`; an entry with no time is not newer
+  on_duplicate_renamed: write title, report as `renamed`, unless titleEditedByUser
   on_duplicate_missing_link: write projectId, report as `linked`, touch nothing else
   link_validity: projectId must name a project already stored or arriving in the same batch
   link_never_moved: a link already in place is left alone

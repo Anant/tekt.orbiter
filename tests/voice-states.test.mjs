@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { blendHex, chestLamp, LAMP_OPEN, LAMP_REST, ROBOT_CYAN, voiceLamp, voiceTint } from '../src/glance.mjs';
 import {
@@ -31,7 +31,7 @@ import {
   voiceView,
 } from '../src/voice-ui.mjs';
 
-const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+const read = (path) => readSource(new URL(path, import.meta.url));
 const listening = (session, extra = {}) => ({ consent: 'granted', phase: 'listening', listening: true, session, error: null, ...extra });
 const working = (session) => ({ consent: 'granted', phase: 'working', session, error: null });
 const ended = (session, last_stop, extra = {}) => ({ consent: 'granted', phase: null, session, last_stop, error: null, ...extra });
@@ -126,6 +126,8 @@ test('errors hold red for 2.4 s with a plain sentence and keep the reason in the
   ]);
   assert.equal(s.phase, 'error');
   assert.equal(s.until, 20 + ERROR_HOLD_MS);
+  const copied = 'Focus moved, so the dictation was copied. Paste it with Ctrl+V.';
+  assert.ok(run([{ type: 'status', status: ended(3, 'focus_moved', { error: copied }), at: 0, settled: true }]).until >= 3500);
   const view = voiceView(s);
   assert.equal(view.color, '#F87171');
   assert.equal(view.line, 'The microphone did not open. Check that one is connected.');
@@ -146,7 +148,7 @@ test('a refusal written as a sentence is shown, and an adapter failure is not', 
   for (const line of ["'yahoo' is not a known service.", "'Audio busy consent' has no saved link.",
     'Say find and then what to look for.', 'Voice is turned off. Turn it on in Preferences to use the microphone.',
     'AI intent routing is on, but the model client is not available.', 'Orbiter could not open its index: disk I/O error',
-    'Dictation could not type that here: FocusMoved.']) {
+    'Focus moved, so the dictation was copied. Paste it with Ctrl+V.']) {
     assert.equal(plainError(line), line);
     assert.equal(voiceView({ phase: 'error', error: line }).title, line);
   }

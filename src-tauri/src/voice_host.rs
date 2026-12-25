@@ -4,16 +4,19 @@
 pub mod drive;
 pub mod guide;
 use crate::os::capture::Exclusions;
-use crate::os::{self, AudioIn, Edge, KillSwitch, KillTrip};
+use crate::os::{
+    self, AudioIn, Clipboard, Edge, Focus, InsertError, KillSwitch, KillTrip, TextInput,
+};
 use crate::ptt::{Gesture, GestureStep, TalkMode};
 use crate::session::{
-    CancelToken, Controller, Phase, Session, SessionId, SessionKind, Snapshot, StopReason,
+    CancelToken, Controller, FocusCheck, Phase, Session, SessionId, SessionKind, Snapshot,
+    StopReason,
 };
 use crate::voice::consent::{refuse_reason, MicConsent};
 use crate::voice::deadline::transcribe_timeout;
 use crate::voice::intent::{self, Command, MemoryIndex, Scope};
 use crate::voice::memory::SavedIndex;
-use crate::voice::{Meter, PushToTalk, Step, SttError, Transcriber, VoiceError};
+use crate::voice::{Aim, Meter, PushToTalk, Step, SttError, Transcriber, VoiceError};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -420,17 +423,19 @@ impl VoiceHost {
             GestureStep::Send => os::Edge::Released,
             GestureStep::Lock | GestureStep::Ignore => return Ok(self.status()),
         };
+        // Before the microphone opens: from then on Orbiter shows and raises its own window. With
+        // nothing to type into it still listens, since the words may be a command for Orbiter.
+        let aim = (edge == Edge::Pressed && *lock(&self.dictation))
+            .then(os::focus)
+            .flatten()
+            .and_then(|focus| Aim::take(focus.as_ref()));
         let step = lock(&self.ptt).on_hotkey(edge);
         match step {
             Ok(Step::Listening(session)) => {
                 self.clear_error();
                 *lock(&self.transcript) = None;
-                if *lock(&self.dictation) {
-                    if let Some(focus) = os::focus() {
-                        if let Ok(target) = focus.current() {
-                            let _ = self.controller.bind_focus(&session, target);
-                        }
-                    }
+                if let Some(aim) = aim {
+                    let _ = aim.bind(&self.controller, &session);
                 }
                 self.watch_level(session.id, link.clone());
                 Ok(self.status())
@@ -614,11 +619,49 @@ fn error_line(error: &VoiceError) -> String {
         VoiceError::Audio(why) => format!("microphone: {why:?}"),
         VoiceError::Busy => BUSY_REFUSAL.into(),
         VoiceError::Spawn(why) => format!("capture worker: {why}"),
-        VoiceError::Insert(why) => format!("Dictation could not type that here: {why:?}."),
-        VoiceError::Focus(why) => format!("Dictation could not type that here: {why:?}."),
+        VoiceError::Insert(why) => insert_line(why),
+        VoiceError::Focus(why) => focus_line(why),
         other => format!("{other:?}"),
     }
 }
+
+fn insert_line(why: &InsertError) -> String {
+    match why {
+        InsertError::WouldSubmit => {
+            "The dictation had a line break in it, which can press Enter, so it was not typed."
+                .into()
+        }
+        InsertError::ControlCharacter => {
+            "The dictation had a character in it that is not text, so it was not typed.".into()
+        }
+        InsertError::Excluded(app) => focus_line(&FocusCheck::Excluded(app.clone())),
+        InsertError::FocusMoved => focus_line(&FocusCheck::Moved),
+        InsertError::Refused(why) => format!("The dictation was not typed: {why}."),
+        InsertError::PermissionDenied => {
+            "Orbiter is not allowed to type into other apps, so the dictation was not typed.".into()
+        }
+        InsertError::Unsupported => {
+            "Orbiter cannot type into other apps on this system, so the dictation was not typed."
+                .into()
+        }
+        InsertError::Backend(why) => format!("The dictation could not be typed: {why}."),
+        InsertError::Cancelled => "Dictation was stopped.".into(),
+    }
+}
+
+fn focus_line(why: &FocusCheck) -> String {
+    match why {
+        FocusCheck::Moved => format!("{FOCUS_MOVED}, so the dictation was not typed."),
+        FocusCheck::Unbound => format!("{NO_TARGET}, so it was not typed."),
+        FocusCheck::Excluded(app) => {
+            format!("Orbiter is set to stay out of {app}, so the dictation was not typed.")
+        }
+        FocusCheck::Stale => "Dictation was stopped.".into(),
+    }
+}
+
+const FOCUS_MOVED: &str = "Focus moved";
+const NO_TARGET: &str = "There was no other app to type the dictation into";
 
 /// A press while another utterance still holds the controller. Cleared when that
 /// utterance's transcript arrives. A capture-worker failure does not use this string.
@@ -1034,12 +1077,60 @@ fn insert_transcript(controller: &Controller, session: &Session, text: &str) -> 
         "Text insertion is not available on this system, so the dictated text was not typed."
             .to_string()
     })?;
-    match crate::voice::insert_dictation(controller, session, focus.as_ref(), input.as_mut(), text)
-    {
-        Ok(()) => Ok(()),
-        Err(VoiceError::Stopped) => Err(STOPPED_DELIVERY.into()),
-        Err(error) => Err(error_line(&error)),
+    type_or_copy(
+        controller,
+        session,
+        focus.as_ref(),
+        input.as_mut(),
+        os::clipboard(),
+        text,
+    )
+}
+
+/// Types the dictation into its target. A target that is gone does not cost the user the words:
+/// they go to the clipboard, and the message says so. A field Orbiter refuses to type into, such as
+/// a password, gets neither, and a stop drops everything.
+fn type_or_copy(
+    controller: &Controller,
+    session: &Session,
+    focus: &dyn Focus,
+    input: &mut dyn TextInput,
+    clipboard: Option<Box<dyn Clipboard>>,
+    text: &str,
+) -> Result<(), String> {
+    let error = match crate::voice::insert_dictation(controller, session, focus, input, text) {
+        Ok(()) => return Ok(()),
+        Err(VoiceError::Stopped | VoiceError::Focus(FocusCheck::Stale)) => {
+            return Err(STOPPED_DELIVERY.into())
+        }
+        Err(error) => error,
+    };
+    // Focus moving also ends the session. Any other end is a stop that got in first.
+    if let Some((id, reason)) = controller.snapshot().last_stop {
+        if id == session.id && reason != StopReason::FocusMoved {
+            return Err(STOPPED_DELIVERY.into());
+        }
     }
+    let lost = match &error {
+        VoiceError::Focus(FocusCheck::Moved) | VoiceError::Insert(InsertError::FocusMoved) => {
+            FOCUS_MOVED
+        }
+        VoiceError::Focus(FocusCheck::Unbound) => NO_TARGET,
+        _ => return Err(error_line(&error)),
+    };
+    let it = if lost == NO_TARGET {
+        "it"
+    } else {
+        "the dictation"
+    };
+    let copied = match clipboard {
+        Some(mut clipboard) => clipboard.copy(text).map(|()| clipboard.paste_keys()),
+        None => Err("Orbiter cannot copy on this system".into()),
+    };
+    Err(match copied {
+        Ok(keys) => format!("{lost}, so {it} was copied. Paste it with {keys}."),
+        Err(why) => format!("{lost}, and {it} could not be copied: {why}."),
+    })
 }
 
 fn classify_unresolved(
@@ -1158,8 +1249,15 @@ fn publish_routed(app: &AppHandle, routed: crate::voice::route::Routed) -> Resul
     }
 }
 
+/// On the main thread, where the rail is docked, so that the show and the docking cannot overlap.
 fn reveal_for_voice(app: &AppHandle) {
-    if let Err(error) = crate::show_quietly(app) {
+    let handle = app.clone();
+    let shown = app.run_on_main_thread(move || {
+        if let Err(error) = crate::show_quietly(&handle) {
+            eprintln!("Voice could not show the window: {error}");
+        }
+    });
+    if let Err(error) = shown {
         eprintln!("Voice could not show the window: {error}");
     }
 }
@@ -1277,8 +1375,8 @@ pub fn voice_send(host: tauri::State<VoiceHost>, app: AppHandle) -> Result<Voice
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::os::fake::{FakeAudioIn, FakeKillSwitch};
-    use crate::os::{Edge, KillSwitch, ObservedKey};
+    use crate::os::fake::{FakeAudioIn, FakeClipboard, FakeFocus, FakeKillSwitch, FakeTextInput};
+    use crate::os::{Edge, FocusTarget, KillSwitch, ObservedKey};
     use crate::session::{Phase, Session, SessionKind};
     use std::sync::mpsc;
     use std::time::Instant;
@@ -1877,5 +1975,146 @@ mod tests {
         );
         let json = serde_json::to_string(&paired).unwrap();
         assert!(!json.contains("private diagnosis"), "{json}");
+    }
+
+    fn field(pid: u32, window: u64) -> FocusTarget {
+        FocusTarget {
+            app_id: "editor".into(),
+            pid,
+            window,
+            control: 1,
+            element: 1,
+        }
+    }
+
+    /// A dictation bound at the press as the host binds it, then delivered once `then` has
+    /// happened. Says what the user is told, what was typed and what is on the clipboard.
+    fn dictated(
+        focus: &FakeFocus,
+        broken: bool,
+        then: impl FnOnce(&Controller, &Session, &FakeTextInput),
+    ) -> (Result<(), String>, usize, Option<String>) {
+        let controller = Controller::default();
+        let session = controller.begin(SessionKind::Dictation).unwrap();
+        if let Some(aim) = Aim::take(focus) {
+            aim.bind(&controller, &session).unwrap();
+        }
+        let mut input = FakeTextInput::watching(focus.clone());
+        let clipboard = FakeClipboard {
+            broken,
+            ..FakeClipboard::default()
+        };
+        *clipboard.text.lock().unwrap() = Some("what the user had copied".into());
+        then(&controller, &session, &input);
+        let told = type_or_copy(
+            &controller,
+            &session,
+            focus,
+            &mut input,
+            Some(Box::new(clipboard.clone())),
+            "the dictated line",
+        );
+        assert!(!input.pressed_enter());
+        let copied = clipboard.text.lock().unwrap().clone();
+        (told, input.inserted().len(), copied)
+    }
+
+    const COPIED: &str = "Focus moved, so the dictation was copied. Paste it with Ctrl+V.";
+
+    #[test]
+    fn focus_taken_during_a_capture_leaves_the_dictation_on_the_clipboard() {
+        let said = Some("the dictated line".to_string());
+        // Orbiter as Windows reports it, Orbiter as the others do, another app, another window.
+        for taken in [
+            None,
+            Some(field(std::process::id(), 99)),
+            Some(field(8, 80)),
+            Some(field(7, 71)),
+        ] {
+            let focus = FakeFocus::default();
+            focus.set(Some(field(7, 70)));
+            let told = dictated(&focus, false, |_, _, _| focus.set(taken));
+            assert_eq!(told, (Err(COPIED.into()), 0, said.clone()));
+        }
+        let focus = FakeFocus::default();
+        focus.set(Some(field(7, 70)));
+        assert_eq!(
+            dictated(&focus, true, |_, _, _| focus.set(None)).0,
+            Err("Focus moved, and the dictation could not be copied: another app is holding the clipboard.".into())
+        );
+    }
+
+    #[test]
+    fn dictation_with_no_other_app_says_so_and_is_copied() {
+        let focus = FakeFocus::default();
+        for in_front in [None, Some(field(std::process::id(), 99))] {
+            focus.set(in_front);
+            let (told, typed, copied) = dictated(&focus, false, |_, _, _| {});
+            assert_eq!(
+                told.unwrap_err(),
+                "There was no other app to type the dictation into, so it was copied. Paste it with Ctrl+V."
+            );
+            assert_eq!((typed, copied.as_deref()), (0, Some("the dictated line")));
+        }
+    }
+
+    #[test]
+    fn the_clipboard_is_left_alone_when_typing_works_is_refused_or_is_stopped() {
+        let kept = Some("what the user had copied".to_string());
+        let focus = FakeFocus::default();
+        focus.set(Some(field(7, 70)));
+        assert_eq!(
+            dictated(&focus, false, |_, _, _| {}),
+            (Ok(()), 1, kept.clone())
+        );
+        let (told, typed, copied) = dictated(&focus, false, |_, _, input| input.set_password(true));
+        assert_eq!(
+            told.unwrap_err(),
+            "The dictation was not typed: the focused field is a password or secure field."
+        );
+        assert_eq!((typed, copied), (0, kept.clone()));
+        let stopped = dictated(&focus, false, |controller, _, _| {
+            controller.stop(StopReason::KillSwitch);
+            focus.set(None);
+        });
+        assert_eq!(stopped, (Err(STOPPED_DELIVERY.into()), 0, kept));
+    }
+
+    #[test]
+    fn nothing_the_user_reads_about_dictation_is_a_debug_name() {
+        let whys = [
+            VoiceError::Insert(InsertError::WouldSubmit),
+            VoiceError::Insert(InsertError::ControlCharacter),
+            VoiceError::Insert(InsertError::Excluded("code.exe".into())),
+            VoiceError::Insert(InsertError::FocusMoved),
+            VoiceError::Insert(InsertError::Refused("the window is elevated".into())),
+            VoiceError::Insert(InsertError::PermissionDenied),
+            VoiceError::Insert(InsertError::Unsupported),
+            VoiceError::Insert(InsertError::Backend("X11 connect failed".into())),
+            VoiceError::Insert(InsertError::Cancelled),
+            VoiceError::Focus(FocusCheck::Stale),
+            VoiceError::Focus(FocusCheck::Unbound),
+            VoiceError::Focus(FocusCheck::Excluded("code.exe".into())),
+            VoiceError::Focus(FocusCheck::Moved),
+        ];
+        for why in whys {
+            let line = error_line(&why);
+            // The window shows a line as written only when it opens like a sentence (`plainError`).
+            assert!(line.starts_with(char::is_uppercase) && line.ends_with('.'));
+            for name in [
+                "FocusMoved",
+                "WouldSubmit",
+                "ControlCharacter",
+                "PermissionDenied",
+                "Unbound",
+                "Stale",
+                "Refused(",
+                "Backend(",
+                "Excluded(",
+                "\"",
+            ] {
+                assert!(!line.contains(name), "{line}");
+            }
+        }
     }
 }

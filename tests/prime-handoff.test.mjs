@@ -2,7 +2,7 @@
 // same thing again in Orbiter Link (#354).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { COMPOSERS, decidePrime, handoffId, landedOn, primeComposer, splitFindPrompt, withoutHandoff } from '../browser-extension/prime.js';
 import { HANDED_OFF, HANDOFF_WAIT_MS, NOT_CLAIMED, NO_ANSWER, handOffPrime } from '../src/prime-handoff.mjs';
 
@@ -147,7 +147,7 @@ test('silence from Orbiter Link is reported, and an answer is not talked over', 
     await log.timers[0].fn();
     assert.deepEqual(log.notices.slice(1), expected ? [expected] : []);
   }
-  const rust = readFileSync(new URL('../src-tauri/src/handoff.rs', import.meta.url), 'utf8');
+  const rust = readSource(new URL('../src-tauri/src/handoff.rs', import.meta.url));
   const ttl = Number(rust.match(/const TTL: Duration = Duration::from_secs\((\d+)\)/)[1]) * 1000;
   assert.ok(HANDOFF_WAIT_MS < ttl);
   assert.match(rust, /MARK: &str = "orbiter-prime"/);
@@ -250,7 +250,7 @@ test('the id does not follow a chat saved from that tab', () => {
   assert.equal(handoffId('not a link'), '');
   assert.equal(withoutHandoff(MARKED), CHAT);
   assert.equal(withoutHandoff(`${CHAT}#part`), `${CHAT}#part`);
-  assert.match(readFileSync(new URL('../browser-extension/popup.js', import.meta.url), 'utf8'), /url: withoutHandoff\(url\.href\)/);
+  assert.match(readSource(new URL('../browser-extension/popup.js', import.meta.url)), /url: withoutHandoff\(url\.href\)/);
 });
 
 test('Orbiter Link claims and reports with the pairing token, and asks nothing when unpaired', async () => {
@@ -279,12 +279,12 @@ test('Orbiter Link claims and reports with the pairing token, and asks nothing w
 });
 
 test('the desktop routes the Find result, the new-chat launch and a spoken open through the handoff', () => {
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   assert.equal(app.match(/decision\.mode==='handoff'/g).length, 3);
   assert.match(app, /if\(asked\.prompt&&results\[0\]\)void openItem\(results\[0\], asked\.prompt\)/);
   assert.match(app, /onOpen=\{item=>void openItem\(item, asked\.prompt\)\}/);
   assert.match(app, /listen<\{report\?:string\}>\('prime-result'/);
-  const worker = readFileSync(new URL('../browser-extension/background.js', import.meta.url), 'utf8');
+  const worker = readSource(new URL('../browser-extension/background.js', import.meta.url));
   assert.match(worker, /registerHandoff\(\);/);
   registerHandoff();
   assert.equal(listeners.length, 1);

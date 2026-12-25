@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { chosenRows, findRequest, retyped, spokenFind } from '../src/voice-find.mjs';
 import { parseCommand } from '../src/voice-routing.mjs';
 import { searchItems } from '../src/providers.mjs';
-
-const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 const row = (id, type, title, tags) => ({ id, type, title, provider: 'chatgpt', url: '', note: '', pinned: false, updated: 1, ...(tags && { tags }) });
 const items = [
@@ -62,7 +60,7 @@ test('a spoken prompt keeps a leading minus sign', () => {
 });
 
 test('App hands every part of a spoken search over apart', () => {
-  const app = appSource;
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   assert.ok(app.includes("payload.scope||'all',payload.prompt,payload.ids,payload.browser||'')"), 'voice-find drops the scope, the prompt, the ids or the browser');
   const show = app.slice(app.indexOf('const showFound='), app.indexOf('const drawer=useVoiceDrawer'));
   assert.ok(show.includes('setScope(target)'), 'a spoken search leaves the previous scope tab selected');
@@ -71,7 +69,7 @@ test('App hands every part of a spoken search over apart', () => {
 });
 
 test('a spoken prompt is handed to Orbiter Link like a typed one, and it is the spoken one', () => {
-  const app = appSource;
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   const voice = app.slice(app.indexOf('onVoice.current={'), app.indexOf('const showAdd='));
   assert.ok(voice.includes("decision.mode==='handoff'?handOff(decision.url,provider,prompt,go,say)"), 'voice-open drops the prompt when typing into a chat is on');
   const launch = app.slice(app.indexOf('const launchPrimed='), app.indexOf('onVoice.current={'));

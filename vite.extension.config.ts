@@ -6,7 +6,7 @@ const root = resolve('browser-extension');
 const outDir = resolve('build-extension');
 const workerFiles = [
   'manifest.json', 'icons', 'background.js', 'background',
-  'providers', 'providers.js', 'orbit.js', 'prime.js',
+  'providers', 'providers.js', 'orbit.js', 'prime.js', 'sliver.js',
 ];
 // Bundle popup.html, search.html and any future extension pages with shared UI assets.
 const pages = readdirSync(root).filter(name => name.endsWith('.html'));

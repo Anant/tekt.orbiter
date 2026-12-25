@@ -18,6 +18,16 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   The `pnpm dev` preview needs the pairing token to show the real workspace; see the README. It makes
   Orbiter prove itself first and never sends that token.
 
+### Fixed
+
+- **The voice shortcut leaves your windows alone** ([#377](https://github.com/Anant/tekt.orbiter/issues/377)).
+  On Windows it no longer takes the keyboard from the app you are dictating into, and Orbiter keeps
+  the place and size you gave it, open, snapped or maximised. Dictation started from Orbiter goes to
+  the window you used before it. If you switch away before the words are ready they are copied, and
+  the message says how to paste them; that replaces what was on the clipboard. Dictation errors are
+  now plain sentences. The floating robot no longer grows while it listens: the voice row covers
+  part of the robot instead.
+
 ### Changed
 
 - **Local speech keeps up with you** ([#334](https://github.com/Anant/tekt.orbiter/issues/334)).
@@ -31,6 +41,17 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   dragging it across, or Settings → Window & Robot → Docked side moves it to the left, and it stays
   there after a restart. The move shortcut brings it to the screen you are using. The floating robot is
   still off by default and still goes where you put it. On Wayland the desktop places the window.
+- **Orbiter collapses to a thin handle at the edge** ([#368](https://github.com/Anant/tekt.orbiter/issues/368)).
+  Esc, the shortcut or the new button in the header leaves a sliver on the side of the screen. Click it to
+  open Orbiter, drag it up or down, or right-click to change side or hide it. It takes no space, and it
+  goes away for full-screen windows. × still hides Orbiter completely. Turn it off in Settings → Window & Robot
+  → Edge handle.
+- **Other windows make room for the open rail** ([#368](https://github.com/Anant/tekt.orbiter/issues/368)).
+  On Windows, X11 and Wayland desktops with layer shell, a maximised window stops beside Orbiter. The
+  space is given back when Orbiter collapses, hides or quits. On macOS the rail still lies on top.
+- **Orbiter Link can show the same handle on chat sites** ([#368](https://github.com/Anant/tekt.orbiter/issues/368)).
+  It is off until you turn it on in the extension's settings, and it opens the side panel. While it shows
+  in the browser you are using, the desktop's handle steps aside.
 - **The floating robot comes back exactly where you left it**, after a restart and after a spell as the
   docked rail. It used to drift up and to the left at each launch on Linux.
 - **Import asks first** ([#325](https://github.com/Anant/tekt.orbiter/issues/325)).
@@ -232,6 +253,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Import moves an active chat up, and shows its new name** ([#324](https://github.com/Anant/tekt.orbiter/issues/324)).
+  A chat you used since the last import kept its old place unless its title or project had changed.
+  Now it moves up by the provider's own time, and an older read never moves it back. A chat renamed
+  at the provider is found by its new name. Lists that give no time, such as Gemini gems, keep
+  their place; they are no longer dated to the moment of the import. Orbiter also no longer says
+  chats were filed under a project when they were only renamed or moved.
 - **Gemini and Copilot import again** ([#170](https://github.com/Anant/tekt.orbiter/issues/170)).
   One dash, accent or emoji in a chat title made the whole Gemini list unreadable. Copilot is read
   from copilot.com, where copilot.microsoft.com now redirects, and the retry in a tab reads the site
