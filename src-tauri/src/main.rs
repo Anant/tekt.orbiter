@@ -6,6 +6,7 @@ mod claude_desktop;
 mod clients;
 mod disclosure;
 mod dock;
+mod export;
 mod front;
 mod handoff;
 mod index;
@@ -833,6 +834,54 @@ async fn export_backup(
     Ok(Some(handle.path().to_string_lossy().into_owned()))
 }
 
+fn export_filter(format: &str) -> (&'static str, &'static [&'static str]) {
+    match format {
+        "csv" => ("CSV", &["csv"]),
+        "markdown" | "md" => ("Markdown", &["md"]),
+        _ => ("Orbiter backup", &["json"]),
+    }
+}
+
+#[tauri::command]
+async fn export_index(
+    window: tauri::WebviewWindow,
+    format: String,
+    db: State<'_, Database>,
+) -> Result<Option<String>, String> {
+    let document = {
+        let db = db.0.lock().map_err(|e| e.to_string())?;
+        store::load_value(&db)?
+    };
+    let exported_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis() as i64)
+        .unwrap_or(0);
+    let (name, body) = export::export_index(&document, &format, exported_at)?;
+    let (filter_name, extensions) = export_filter(&format);
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_parent(&dialog_parent(&window))
+        .set_file_name(&name)
+        .add_filter(filter_name, extensions);
+    let Some(handle) = dialog.save_file().await else {
+        return Ok(None);
+    };
+    std::fs::write(handle.path(), body).map_err(|e| e.to_string())?;
+    Ok(Some(handle.path().to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn restore_index(json: String, db: State<'_, Database>) -> Result<serde_json::Value, String> {
+    let db = db.0.lock().map_err(|e| e.to_string())?;
+    let report = export::restore(&db, &json)?;
+    Ok(serde_json::json!({
+        "added": report.added,
+        "filled": report.filled,
+        "kept": report.kept,
+        "notice": export::restore_notice(&report),
+        "document": store::load_value(&db)?,
+    }))
+}
+
 /// Settings asks the main webview to export, so the caller is not always the window in use.
 fn dialog_parent(window: &tauri::WebviewWindow) -> tauri::WebviewWindow {
     window
@@ -1542,7 +1591,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![dock::set_dock, dock::dock_drag, sliver::set_sliver, sliver::sliver_look, sliver::sliver_hover, sliver::sliver_press, sliver::sliver_open, sliver::sliver_menu, sliver::sliver_nudge, sliver::sliver_drop, settings_window::show_settings, settings_snapshot::settings_snapshot, capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_access, index_status, search_index, message_text_status, message_text_set, recall, start_pairing, stop_pairing, prime_handoff, prime_withdraw, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, hide_window, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::drive::drive_browser, voice_host::drive::drive_start, voice_host::guide::guide_look, voice_host::guide::guide_start, voice_host::guide::guide_show, voice_host::guide::guide_hide, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send, voice_host::voice_run, voice_host::set_drive_open])
+        .invoke_handler(tauri::generate_handler![dock::set_dock, dock::dock_drag, sliver::set_sliver, sliver::sliver_look, sliver::sliver_hover, sliver::sliver_press, sliver::sliver_open, sliver::sliver_menu, sliver::sliver_nudge, sliver::sliver_drop, settings_window::show_settings, settings_snapshot::settings_snapshot, capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, export_index, restore_index, client_status, launch_code, service_info, workspace_access, index_status, search_index, message_text_status, message_text_set, recall, start_pairing, stop_pairing, prime_handoff, prime_withdraw, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, hide_window, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::drive::drive_browser, voice_host::drive::drive_start, voice_host::guide::guide_look, voice_host::guide::guide_start, voice_host::guide::guide_show, voice_host::guide::guide_hide, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send, voice_host::voice_run, voice_host::set_drive_open])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {

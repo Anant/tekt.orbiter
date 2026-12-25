@@ -32,7 +32,7 @@ test('settings order, keyboard navigation and saved destinations', () => {
   assert.deepEqual(providers.controls.map(control => control.label), ['Claude', 'ChatGPT', 'Grok', 'Gemini', 'Copilot']);
   assert.deepEqual(groups.find(group => group.id === 'pairing').controls.map(control => control.label), ['Install Orbiter Link', 'Pair a browser', 'Forget pairing']);
   assert.deepEqual(groups.find(group => group.id === 'connection').controls.map(control => control.label), ['Check and repair', 'Copy connection JSON', 'Copy MCP URL']);
-  assert.deepEqual(groups.find(group => group.id === 'sync').controls.map(control => control.label), ['Re-sync now', 'Backup', 'Restore']);
+  assert.deepEqual(groups.find(group => group.id === 'sync').controls.map(control => control.label), ['Re-sync now', 'Export Markdown', 'Export CSV', 'Export JSON', 'Restore']);
   assert.deepEqual(groups.find(group => group.id === 'advanced').controls.map(control => control.label), ['Release channel', 'Check now']);
   assert.deepEqual(groups.find(group => group.id === 'behavior').controls.map(control => control.label), ['Default browser', 'Provider browser', 'Type into an open chat']);
   assert.deepEqual(groups.find(group => group.id === 'appearance').controls.map(control => control.label), ['Docked side', 'Floating robot', '3D robot', 'Move Orbiter']);
@@ -356,7 +356,7 @@ test('Restore asks in the panel and never calls window.confirm', () => {
   assert.deepEqual(restoreConfirm(true, 'cancel'), { armed: false, open: false });
   assert.deepEqual(restoreConfirm(false, 'confirm'), { armed: false, open: false });
   assert.deepEqual(restoreConfirm(false, 'cancel'), { armed: false, open: false });
-  assert.match(RESTORE_WARNING, /replaces local data/);
+  assert.match(RESTORE_WARNING, /does not mention stay/);
 
   let armed = false;
   let opened = 0;

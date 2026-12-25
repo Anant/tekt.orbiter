@@ -24,6 +24,7 @@ import { allSearchOpen } from './summon-state.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
 import { menuActions, menuBox, menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mjs';
 import { countIndex, itemsAfterResync, writeClipboard } from './preference-groups.mjs';
+import { exportIndex, parseBackup, restoreItems, restoreNotice } from './export.mjs';
 import { firstRunCue } from './first-run.mjs';
 import './first-run.css';
 import { defaultBrowserOptions, keptDefaultBrowser, launchStatus, openFailure, openingBrowser, withProviderBrowser } from './default-browser.mjs';
@@ -1107,27 +1108,39 @@ export default function App() {
     try{const result=await invoke<{status:string;message:string}>('launch_code',{provider,folder});setNotice(result.message);if(result.status!=='launched')setFallback(web);}
     catch(e){setNotice(String(e));setFallback(web);}finally{setBusy(false);}
   };
-  const exportData=async()=>{
-    const json=JSON.stringify(dataRef.current,null,2);
+  const exportData=async(format:'markdown'|'csv'|'json'='json')=>{
     if(native){
-      try{const path=await invoke<string|null>('export_backup',{json});if(path)setNotice(`Backup saved to ${path}`);}
-      catch(e){setNotice(`Could not save the backup: ${e}`);}
+      try{const path=await invoke<string|null>('export_index',{format});if(path)setNotice(`Export saved to ${path}`);}
+      catch(e){setNotice(`Could not save the export: ${e}`);}
       return;
     }
-    const url=URL.createObjectURL(new Blob([json],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='orbiter-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    try{
+      const file=exportIndex(dataRef.current,format);
+      const url=URL.createObjectURL(new Blob([file.body],{type:file.mime}));const a=document.createElement('a');a.href=url;a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(e){setNotice(e instanceof Error?e.message:'Could not export.');}
   };
-  // The download name is orbiter-backup.json. Import reads the JSON, not the file name, so an older orbit-backup.json still loads.
+  // The download name is orbiter-backup.json. Restore reads the JSON, not the file name, so an older orbit-backup.json still loads.
   const importData=async(file:File)=>{
     try{
       if(!ready)throw Error('Saved data has not loaded yet.');
-      const raw=JSON.parse(await file.text());if(!Array.isArray(raw.items))throw Error('Choose an Orbiter backup.');
-      const imported=sanitizeData(raw);if(raw.items.length&&imported.items.length===0)throw Error('No valid chat or project entries were found.');
+      const raw=await file.text();
+      parseBackup(raw);
+      if(native){
+        const report=await invoke<{notice:string;document:unknown}>('restore_index',{json:raw});
+        const loaded=sanitizeData(report.document);
+        setData(current=>({...current,items:loaded.items}));
+        setNotice(report.notice);
+        return;
+      }
+      const backup=parseBackup(raw);
+      const imported=sanitizeData(backup);if(backup.items.length&&imported.items.length===0)throw Error('No valid chat or project entries were found.');
+      let report={added:0,filled:0};
       setData(current=>{
-        const merged=[...current.items];
-        for(const item of imported.items){if(!merged.some(existing=>same(existing,item)))merged.push(item);}
-        return {...current,items:merged};
-      });setNotice('Import complete. Existing entries were kept.');
-    }catch(e){setNotice(e instanceof Error?e.message:'Could not import this file.');}
+        const merged=restoreItems(current.items,imported);
+        report=merged;
+        return {...current,items:merged.items};
+      });setNotice(restoreNotice(report));
+    }catch(e){setNotice(e instanceof Error?e.message:'Could not restore this file.');}
   };
   const sort=chatSort(data.settings.chatSort);
   const showPair=pairBadgeVisible({known:serviceKnown,clients:service?.paired});
@@ -1181,7 +1194,7 @@ export default function App() {
     {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} <button type="button" className="text-button" disabled={checking||updating} onClick={()=>void (updateOffer?installUpdate():checkRef.current(true))}>Retry</button> <button type="button" className="text-button" onClick={()=>setUpdateError('')}>Dismiss</button> </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button type="button" className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button type="button" className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>{extensionNotice.startsWith('unknown/invalid')?<>Orbiter Link version is {extensionNotice}. The update feed's extensionVersion could not be read. </>:<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. </>}<button type="button" className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
     {notice&&<div className="toast" role="status"><span>{notice}{fallback&&<> <button type="button" className="text-button" onClick={()=>{void tryOpen(fallback);setNotice('');setFallback('');}}>Open web version <ArrowUpRight size={12}/></button></>}</span><button type="button" className="icon-button" aria-label="Dismiss message" onClick={()=>{setNotice('');setFallback('');}}><X size={14}/></button></div>}
   </>;
-  const preferences=<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={key=>setData(d=>({...d,settings:{...d.settings,[key]:!d.settings[key]}}))} onInsertDraft={()=>setData(d=>({...d,settings:{...d.settings,insertDraft:d.settings.insertDraft!==true}}))} onMicrophone={granted=>{const next=granted?'granted':'denied';setData(d=>({...d,settings:{...d.settings,microphoneConsent:next}}));if(native)void invoke('set_microphone_consent',{granted}).catch(()=>{});}} onDock={dockTo} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} installed={installedBrowsers} installedKnown={installedKnown} onBrowser={browser=>setData(d=>{const next=keptDefaultBrowser(browser);return d.settings.defaultBrowser===next?d:{...d,settings:{...d.settings,defaultBrowser:next}};})} onProviderBrowser={(provider,browser)=>setData(d=>{const next=withProviderBrowser(d.settings.providerBrowsers,provider,browser);return JSON.stringify(next)===JSON.stringify(d.settings.providerBrowsers)?d:{...d,settings:{...d.settings,providerBrowsers:next}};})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={()=>void exportData()} onImport={importData} onOpen={(url,provider)=>void(provider?openLink(url,provider):tryOpen(url))} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onReleaseChannel={channel=>setData(d=>d.settings.updateChannel===channel?d:{...d,settings:{...d.settings,updateChannel:channel}})} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>;
+  const preferences=<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={key=>setData(d=>({...d,settings:{...d.settings,[key]:!d.settings[key]}}))} onInsertDraft={()=>setData(d=>({...d,settings:{...d.settings,insertDraft:d.settings.insertDraft!==true}}))} onMicrophone={granted=>{const next=granted?'granted':'denied';setData(d=>({...d,settings:{...d.settings,microphoneConsent:next}}));if(native)void invoke('set_microphone_consent',{granted}).catch(()=>{});}} onDock={dockTo} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} installed={installedBrowsers} installedKnown={installedKnown} onBrowser={browser=>setData(d=>{const next=keptDefaultBrowser(browser);return d.settings.defaultBrowser===next?d:{...d,settings:{...d.settings,defaultBrowser:next}};})} onProviderBrowser={(provider,browser)=>setData(d=>{const next=withProviderBrowser(d.settings.providerBrowsers,provider,browser);return JSON.stringify(next)===JSON.stringify(d.settings.providerBrowsers)?d:{...d,settings:{...d.settings,providerBrowsers:next}};})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={format=>void exportData(format)} onImport={importData} onOpen={(url,provider)=>void(provider?openLink(url,provider):tryOpen(url))} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onReleaseChannel={channel=>setData(d=>d.settings.updateChannel===channel?d:{...d,settings:{...d.settings,updateChannel:channel}})} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>;
   const pairBadge=showPair?<button type="button" className="pair-badge pair-badge-bot" aria-label="Pair Orbiter Link" onMouseDown={event=>event.stopPropagation()} onClick={askPair}>{PAIR_BADGE_LABEL}</button>:null;
   const paintedHeight=native&&floating?shellHeight({expanded,settings:settingsOpen,nativeHeight,collapsed:frameHeights.collapsed,open:frameHeights.open,settingsHeight:frameHeights.settings}):null;
   return <div className={`${native?`app native${layout==='normal'?'':layout==='tiny'?' compact tiny':' compact'}`:'app browser'}${floating?'':' rail'}${placeable?` dock-${dockSide}`:''}${data.settings.robot?'':' flat'}`} style={paintedHeight?{'--native-frame-height':`${paintedHeight}px`} as CSSProperties:undefined}>
