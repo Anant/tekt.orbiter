@@ -335,9 +335,8 @@ mod tests {
     use std::io::Write as _;
     use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetActiveWindow, SetFocus};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowPlacement, SendMessageW, SetWindowLongW, SetWindowPlacement, SC_MINIMIZE,
-        SHOW_WINDOW_CMD, SWP_SHOWWINDOW, SW_SHOWNA, WINDOWPLACEMENT, WM_SYSCOMMAND,
-        WS_EX_NOACTIVATE,
+        GetWindowPlacement, SetWindowLongW, SetWindowPlacement, SHOW_WINDOW_CMD, SWP_SHOWWINDOW,
+        SW_SHOWNA, WINDOWPLACEMENT, WS_EX_NOACTIVATE,
     };
     fn say(line: String) {
         let _ = writeln!(std::io::stderr(), "PROBE {line}");
@@ -437,21 +436,55 @@ mod tests {
             std::process::exit(1);
         });
         let editor = Editor::new();
-        for how in ["SHOWNOACTIVATE", "SHOWNA", "SWP_SHOWWINDOW"] {
-            for max in [false, true] {
-                let w = Real::new(700, 120, 431, 377);
-                if max {
-                    let _ = unsafe { ShowWindow(w.0, SW_MAXIMIZE) };
-                    w.quiet().hide();
+        // In front, as after a summon, then away.
+        let used = |max: bool| {
+            let w = Real::new(700, 120, 431, 377);
+            let _ = unsafe { ShowWindow(w.0, if max { SW_MAXIMIZE } else { SW_SHOW }) };
+            for _ in 0..20 {
+                let _ = unsafe { SetForegroundWindow(w.0) };
+                pump();
+                if unsafe { GetForegroundWindow() } == w.0 {
+                    break;
                 }
-                editor.focus();
-                editor.focus();
-                state(&format!("A {how} max={max} | hidden"), &w, &editor);
-                act(how, &w);
-                state(&format!("A {how} max={max} | shown "), &w, &editor);
+            }
+            w
+        };
+        for clear in [
+            "nothing",
+            "SetActiveWindow(none)",
+            "SetFocus(none)",
+            "another active",
+        ] {
+            for before in [false, true] {
+                let w = used(false);
+                state(&format!("C {clear} before={before} | used  "), &w, &editor);
+                let apply = || unsafe {
+                    match clear {
+                        "SetActiveWindow(none)" => {
+                            let _ = SetActiveWindow(HWND::default());
+                        }
+                        "SetFocus(none)" => {
+                            let _ = SetFocus(None);
+                        }
+                        "another active" => {
+                            let other = Real::new(0, 0, 10, 10);
+                            let _ = SetActiveWindow(other.0);
+                        }
+                        _ => {}
+                    }
+                };
+                if before {
+                    apply();
+                }
+                w.quiet().hide();
+                state(&format!("C {clear} before={before} | hidden"), &w, &editor);
+                if !before {
+                    apply();
+                }
                 pump();
+                editor.focus();
                 pump();
-                state(&format!("A {how} max={max} | later "), &w, &editor);
+                state(&format!("C {clear} before={before} | later "), &w, &editor);
             }
         }
         for how in [
@@ -464,38 +497,22 @@ mod tests {
             "SetFocus(none)",
             "another active",
         ] {
-            for (first, command) in [
-                ("SHOWNOACTIVATE", true),
-                ("SHOWNOACTIVATE", false),
-                ("SHOWNA", false),
-                ("SWP_SHOWWINDOW", false),
-            ] {
-                for turn in 0..2 {
-                    let w = Real::new(700, 120, 431, 377);
+            for max in [false, true] {
+                for turn in 0..3 {
+                    let w = used(max);
+                    w.quiet().hide();
+                    pump();
                     editor.focus();
-                    editor.focus();
-                    act(first, &w);
-                    let tag =
-                        format!("B up by {first}, WM_SYSCOMMAND={command}, then {how} #{turn}");
-                    if command {
-                        unsafe {
-                            SendMessageW(
-                                w.0,
-                                WM_SYSCOMMAND,
-                                Some(windows::Win32::Foundation::WPARAM(SC_MINIMIZE as usize)),
-                                None,
-                            )
-                        };
-                    } else {
-                        let _ = unsafe { ShowWindow(w.0, SW_MINIMIZE) };
+                    w.quiet().show().unwrap();
+                    if max {
+                        let _ = unsafe { ShowWindow(w.0, SW_MAXIMIZE) };
                     }
+                    let _ = unsafe { ShowWindow(w.0, SW_MINIMIZE) };
                     editor.focus();
+                    let tag = format!("D {how} max={max} #{turn}");
                     state(&format!("{tag} | minimised"), &w, &editor);
                     act(how, &w);
                     state(&format!("{tag} | shown    "), &w, &editor);
-                    pump();
-                    pump();
-                    state(&format!("{tag} | later    "), &w, &editor);
                 }
             }
         }
