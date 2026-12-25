@@ -1,6 +1,6 @@
 // chatgpt.com: projects, custom GPTs and chats.
 
-import { accountKey, annotate, describe, isIncomplete, isThrottleError, markIncomplete, markThrottled, newContext, pages, pause, projectReference, rememberLinks, rethrowCancel, rowsOf, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
+import { accountKey, annotate, describe, isIncomplete, isThrottleError, markIncomplete, markThrottled, newContext, pageIsKnown, pages, pause, projectReference, rememberLinks, rethrowCancel, rowsOf, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
 
 /** ChatGPT's own list endpoints are signed with the token its web app holds for the session. */
 async function chatgptSession(ask) {
@@ -83,7 +83,9 @@ export async function chatgptChats(ask, onProgress, context = newContext()) {
     onProgress,
     found,
     seen,
+    context,
   );
+  if (context.savePage) return found;
   // Conversations created inside a ChatGPT Project (g-p-*) are not always on the main list.
   let projectMore = false;
   let projectFailure = null;
@@ -194,8 +196,10 @@ async function walkGizmos(ask, path, headers, found, seen, onProgress, context) 
     const payload = await ask(cursor ? `${path}${joiner}cursor=${encodeURIComponent(cursor)}` : path, headers);
     const parsed = gizmoPage(payload);
     if (!parsed) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
+    const listed = [];
     for (const row of parsed.rows) {
       const item = stampChatgpt(chatgptProject(row), context);
+      if (item) listed.push(item);
       if (!item || seen.has(item.id)) continue;
       seen.add(item.id);
       found.push(item);
@@ -209,6 +213,7 @@ async function walkGizmos(ask, path, headers, found, seen, onProgress, context) 
       rememberLinks(context, item.id, row);
     }
     onProgress(found.length);
+    if (await pageIsKnown(context, listed)) return false;
     const next = parsed.cursor;
     if (!next || used.has(next)) {
       more = Boolean(next);
@@ -254,12 +259,16 @@ export async function chatgptProjects(ask, onProgress, context = newContext()) {
       if (found.some(item => !item.tags?.includes('bot'))) projectHit = true;
       // A page of only bots is still this path's list. The next path is the fallback
       // for when this one named nothing, not a second copy of the same sidebar.
-      if (found.length) break;
+      if (found.length || context.savePage) break;
     } catch (failure) {
       rethrowCancel(failure);
       if (throttledList(found, failure)) return found;
       refusal ??= failure;
     }
+  }
+  if (context.savePage) {
+    if (!walked) throw refusal;
+    return found;
   }
   let botFailure = null;
   let botWalked = false;

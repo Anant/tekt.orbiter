@@ -1,6 +1,6 @@
 // Copilot agents and chats: copilot.com, m365.cloud.microsoft, and the retired copilot.microsoft.com.
 
-import { COPILOT_HOSTS, accountKey, annotate, describe, isIncomplete, isThrottled, markIncomplete, markThrottled, newContext, notesOf, pause, rethrowCancel, SAFETY_PAGES, signInError, slowed, stampAccount, title, toMillis } from './shared.js';
+import { COPILOT_HOSTS, accountKey, annotate, describe, isIncomplete, isThrottled, markIncomplete, markThrottled, newContext, notesOf, pageIsKnown, pause, rethrowCancel, SAFETY_PAGES, signInError, slowed, stampAccount, title, toMillis } from './shared.js';
 
 /**
  * Consumer Copilot used to list conversations at GET `/c/api/conversations`. That host now
@@ -102,6 +102,12 @@ async function copilotAccountId(ask, context, host) {
 async function stampCopilotHost(ask, context, found, from, host) {
   const accountId = await copilotAccountId(ask, context, host);
   for (let at = from; at < found.length; at += 1) stampAccount(found[at], accountId);
+}
+
+/** Stamped here because an automatic import saves the page before the walk is over. */
+async function copilotPageIsKnown(ask, context, items, host) {
+  if (context?.savePage && items.length) await stampCopilotHost(ask, context, items, 0, host);
+  return pageIsKnown(context, items);
 }
 
 function copilotChat(row, agents, prefix = 'copilot', linkFor = id => `https://copilot.microsoft.com/chats/${id}`) {
@@ -206,12 +212,14 @@ async function copilotAgentPages(ask, start, onProgress, context) {
       hitCap = false;
       break;
     }
+    const listed = [];
     for (const row of parsed.rows) {
       const item = copilotAgent(row, host);
       if (!item) {
         if (row && typeof row === 'object') skipped += 1;
         continue;
       }
+      listed.push(item);
       if (seen.has(item.id)) continue;
       seen.add(item.id);
       found.push(item);
@@ -220,7 +228,7 @@ async function copilotAgentPages(ask, start, onProgress, context) {
     }
     onProgress(found.length);
     const next = parsed.next.trim();
-    if (!next) {
+    if (await copilotPageIsKnown(ask, context, listed, host) || !next) {
       hitCap = false;
       break;
     }
@@ -429,7 +437,7 @@ function shellAbsent(error) {
   return /came back as 404\b/.test(error?.message ?? '');
 }
 
-async function readShell(ask, source, agents, found, seen, loose, onProgress) {
+async function readShell(ask, source, agents, found, seen, loose, onProgress, context) {
   const echoed = [];
   const used = new Set();
   let sync = '';
@@ -461,6 +469,7 @@ async function readShell(ask, source, agents, found, seen, loose, onProgress) {
     // An empty page is still this host answering. A retired-list error must not replace it.
     answered = true;
     let fresh = 0;
+    const listed = [];
     for (const row of parsed.rows) {
       const echo = shellEcho(row);
       if (echo && !echoed.some(item => item.conversationId === echo.conversationId)) echoed.push(echo);
@@ -475,12 +484,17 @@ async function readShell(ask, source, agents, found, seen, loose, onProgress) {
         if (row && typeof row === 'object') skipped += 1;
         continue;
       }
+      listed.push(item);
       if (ref && !item.projectId) loose.add(item.id);
       if (seen.has(item.id)) continue;
       seen.add(item.id);
       found.push(item);
     }
     onProgress(found.length);
+    if (await copilotPageIsKnown(ask, context, listed, source.host)) {
+      hitCap = false;
+      break;
+    }
     const next = parsed.next.trim();
     // A cursor this long is not a page token. Sending it back would hand the transcript to the next request.
     if (!next || next.length > 4000) {
@@ -511,7 +525,7 @@ async function appendShellHistories(ask, agents, found, seen, loose, onProgress,
     if (only && source.host !== only) continue;
     const before = found.length;
     try {
-      const result = await readShell(ask, source, agents, found, seen, loose, onProgress);
+      const result = await readShell(ask, source, agents, found, seen, loose, onProgress, context);
       skipped += result.skipped;
       if (result.more) more = true;
       if (result.answered) answered = true;
@@ -578,6 +592,7 @@ export async function copilotChats(ask, onProgress, context = newContext()) {
       hitCap = false;
       break;
     }
+    const listed = [];
     for (const row of parsed.rows) {
       const ref = copilotAgentRef(row);
       const item = copilotChat(row, agents);
@@ -585,6 +600,7 @@ export async function copilotChats(ask, onProgress, context = newContext()) {
         skipped += 1;
         continue;
       }
+      listed.push(item);
       if (ref && !agents.has(ref)) loose.add(item.id);
       if (seen.has(item.id)) continue;
       seen.add(item.id);
@@ -592,7 +608,7 @@ export async function copilotChats(ask, onProgress, context = newContext()) {
     }
     onProgress(found.length);
     const next = parsed.next.trim();
-    if (!next) {
+    if (await copilotPageIsKnown(ask, context, listed, 'copilot.microsoft.com') || !next) {
       hitCap = false;
       break;
     }
