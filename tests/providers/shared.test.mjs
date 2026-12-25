@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, accountKey, agreedChatSweep, rowsOf, asker as makeAsker, coverImport, findProviders, hasOrgGap, held, importSummary, markIncomplete, markOrgGap, scanOrigins, scannersFor, upgradeImportPending, upgradeImportStamp } from '../../browser-extension/providers.js';
-import { scanner } from './_helpers.mjs';
+import { API_ORG, asker, CHAT_ORG, COPILOT, GEMINI_GEM, geminiRoutes, nothing, scanner, twoOrganisations } from './_helpers.mjs';
 
 test('an HTTP status becomes advice, and every request is recorded', async () => {
   const signIn = 'Open claude.ai, sign in, and try again.';
@@ -182,4 +182,57 @@ test('a list is found wherever these services keep it', () => {
   assert.deepEqual(rowsOf({ wrapped: [{ uuid: 'x' }] }), [{ uuid: 'x' }]);
   assert.equal(rowsOf({ detail: 'no' }), null);
   assert.equal(rowsOf(null), null);
+});
+
+test('each chat list sends the time the provider gives, and none when it gives none', async () => {
+  const when = '2026-12-01T00:00:00.000Z';
+  const lists = {
+    'claude-chats': asker({
+      ...twoOrganisations,
+      [`https://claude.ai/api/organizations/${API_ORG}/chat_conversations`]: { status: 403 },
+      [`https://claude.ai/api/organizations/${CHAT_ORG}/chat_conversations`]: { body: [
+        { uuid: 'timed', name: 'Timed', created_at: '2026-10-01T00:00:00.000Z', updated_at: when },
+        { uuid: 'untimed', name: 'Untimed' },
+      ] },
+    }),
+    'chatgpt-chats': asker({
+      'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
+      'https://chatgpt.com/backend-api/conversations': { body: { total: 2, items: [
+        { id: 'timed', title: 'Timed', create_time: 1760000000, update_time: when },
+        { id: 'untimed', title: 'Untimed', update_time: null },
+      ] } },
+    }),
+    'copilot-chats': asker({
+      [COPILOT]: { body: { next: null, results: [
+        { id: 'timed', title: 'Timed', createdAt: '2026-10-01T00:00:00.000Z', updatedAt: when },
+        { id: 'untimed', title: 'Untimed' },
+      ] } },
+    }),
+    'grok-chats': asker({
+      'https://grok.com/rest/app-chat/conversations': { body: { conversations: [
+        { conversationId: '11111111-1111-1111-1111-111111111111', title: 'Timed', createTime: '2026-10-01T00:00:00.000Z', modifyTime: when },
+        { conversationId: '22222222-2222-2222-2222-222222222222', title: 'Untimed' },
+      ] } },
+    }),
+    'gemini-chats': geminiRoutes({
+      MaZiqc: () => ({ body: [null, '', [
+        ['c_aa', 'Timed', null, null, null, [Date.parse(when) / 1000, 0]],
+        ['c_bb', 'Untimed'],
+      ]] }),
+    }),
+  };
+  for (const [id, ask] of Object.entries(lists)) {
+    const found = await scanner(id).scan(ask, nothing);
+    // As posted. Orbiter reads a missing time as unknown, and a sent one as activity.
+    const posted = JSON.parse(JSON.stringify(found)).map(item => [item.title, item.updated]);
+    assert.deepEqual(posted, [['Timed', Date.parse(when)], ['Untimed', undefined]], id);
+  }
+});
+
+test('a Gemini gem has no time, so an import does not send one', async () => {
+  const found = await scanner('gemini-gems').scan(geminiRoutes({
+    CNgdBe: () => ({ body: [null, '', [[GEMINI_GEM, ['Field guide', 'a blurb', 'prompt']]]] }),
+  }), nothing);
+  assert.equal(found.length, 1);
+  assert.equal('updated' in found[0], false);
 });

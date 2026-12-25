@@ -23,7 +23,7 @@ import { dismissEscape, escapeStep, filterWantsFocus, findShortcut, focusFilter,
 import { allSearchOpen } from './summon-state.mjs';
 import { emptyDetail, listAdd } from './list-offer.mjs';
 import { menuActions, menuBox, menuPosition, nextMenuIndex, rowMenu, tabNeighbor } from './row-menu.mjs';
-import { countIndex, itemsAfterResync, writeClipboard } from './preference-groups.mjs';
+import { countIndex, itemsAfterResync, newlyFiled, writeClipboard } from './preference-groups.mjs';
 import { firstRunCue } from './first-run.mjs';
 import './first-run.css';
 import { defaultBrowserOptions, keptDefaultBrowser, launchStatus, openFailure, openingBrowser, withProviderBrowser } from './default-browser.mjs';
@@ -808,15 +808,15 @@ export default function App() {
     const subscription=listen<Item[]>('chats-added',event=>{
       const arriving=sanitizeData({items:event.payload}).items;
       if(!arriving.length)return;
-      // An arriving entry is either new, or one already saved that the service has just filed under
-      // a project — matching by id replaces that one in place, keeping whatever was edited here.
+      // An arriving entry is either new, or one already saved that the service has just filed,
+      // renamed or moved up — matching by id replaces that one in place, keeping whatever was edited here.
       const fresh=arriving.filter(item=>!dataRef.current.items.some(existing=>same(existing,item)));
-      const refiled=arriving.length-fresh.length;
+      const refiled=newlyFiled(dataRef.current.items,arriving).length;
       setData(current=>({...current,items:[...current.items.map(existing=>arriving.find(item=>item.id===existing.id)??existing),...fresh]}));
       const said=[];
       if(fresh.length)said.push(fresh.length===1?`Saved from your browser: ${fresh[0].title}`:`Saved ${describeItems(fresh)} from your browser.`);
       if(refiled)said.push(`Filed ${refiled} ${refiled===1?'chat':'chats'} under ${refiled===1?'its project':'their projects'}.`);
-      setNotice(said.join(' '));
+      if(said.length)setNotice(said.join(' '));
       void invoke<IndexStatus>('index_status').then(setIndex).catch(()=>{});
     });
     return()=>{void subscription.then(unlisten=>unlisten());};
