@@ -9,9 +9,10 @@ use crate::assist::frame_encode::encode_png;
 use crate::os::a11y_tree::{native as ui_tree_reader, TreeLimits, UiNode, MAX_TIMEOUT};
 use crate::os::capture::Exclusions;
 use crate::os::launcher::{self, AppLauncher};
-use crate::os::switcher::{self, WindowInfo, WindowSwitcher};
+use crate::os::switcher::{self, WindowInfo};
 use crate::os::{Capture, CaptureTarget};
 use crate::session::CancelToken;
+use freefall_lines::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -198,7 +199,9 @@ fn type_text(window: &WindowInfo, text: &str) {
     let mut desktop = WindowsDesktop {
         pid: window.pid,
         window: window.id,
-        parameters: |_command| Ok((Effect::Other, "e2e".into())),
+        parameters: |_command: &Command| -> Result<(Effect, String), Stop> {
+            Ok((Effect::Other, "e2e".into()))
+        },
     };
     for ch in text.chars() {
         desktop

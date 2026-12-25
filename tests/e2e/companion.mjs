@@ -209,7 +209,12 @@ function binaryPath(root) {
 
 export async function startRealCompanion(root) {
   const binary = process.env.ORBIT_BIN || binaryPath(root);
-  if (!binary) return null;
+  if (!binary) {
+    if (process.env.ORBITER_E2E_REQUIRE_BINARY === '1') {
+      throw Error('ORBITER_E2E_REQUIRE_BINARY=1 but no orbit binary was found under src-tauri/target');
+    }
+    return null;
+  }
   const data = mkdtempSync(join(tmpdir(), 'orbiter-e2e-data-'));
   const env = {
     ...process.env,
@@ -219,13 +224,19 @@ export async function startRealCompanion(root) {
     APPDATA: data,
   };
   const child = spawn(binary, [], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  let stderr = '';
-  child.stderr.on('data', chunk => { stderr += chunk; });
+  let output = '';
+  const take = chunk => {
+    output += chunk;
+    if (output.length > 8000) output = output.slice(-8000);
+  };
+  // Drain both pipes. A full stdout buffer stalls Tauri before /health binds.
+  child.stdout.on('data', take);
+  child.stderr.on('data', take);
   const started = Date.now();
-  while (Date.now() - started < 25_000) {
+  while (Date.now() - started < 90_000) {
     if (child.exitCode != null) {
       rmSync(data, { recursive: true, force: true });
-      throw Error(`orbit exited ${child.exitCode} before /health answered: ${stderr.slice(-800)}`);
+      throw Error(`orbit exited ${child.exitCode} before /health answered: ${output.slice(-800)}`);
     }
     const companionPort = await findCompanion();
     const workspacePort = await findWorkspace();
@@ -238,7 +249,7 @@ export async function startRealCompanion(root) {
       if (!pair.ok || typeof body.token !== 'string') {
         child.kill('SIGTERM');
         rmSync(data, { recursive: true, force: true });
-        throw Error(`real Orbiter opened /health but /pair answered ${pair.status}: ${body.error ?? ''}`);
+        throw Error(`real Orbiter opened /health but /pair answered ${pair.status}: ${body.error ?? ''} ${output.slice(-400)}`);
       }
       return {
         kind: 'real',
@@ -257,7 +268,7 @@ export async function startRealCompanion(root) {
   }
   child.kill('SIGTERM');
   rmSync(data, { recursive: true, force: true });
-  throw Error(`orbit did not open /health in time: ${stderr.slice(-800)}`);
+  throw Error(`orbit did not open /health in time: ${output.slice(-800)}`);
 }
 
 export async function startCompanion(root) {
