@@ -278,7 +278,50 @@ mod tests {
         assert!(window.is_topmost());
         check("raised while held");
         window.set_topmost(false).unwrap();
-        assert!(!window.is_topmost() && orbiter.is_above(editor.0));
+        // ---- #377 PROBE, temporary ----
+        let now = std::time::Instant::now();
+        let order = || {
+            let mut next = editor.0;
+            let mut above = Vec::new();
+            while let Ok(window) = unsafe { GetWindow(next, GW_HWNDPREV) } {
+                let top = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0;
+                if unsafe { IsWindowVisible(window) }.as_bool() {
+                    let name = if window == orbiter.0 {
+                        "ORBITER"
+                    } else {
+                        "other"
+                    };
+                    above.push(format!("{name}{}", if top != 0 { "^" } else { "" }));
+                }
+                next = window;
+            }
+            format!(
+                "topmost={} above={} active={} order=[{}] at {:?}",
+                window.is_topmost(),
+                orbiter.is_above(editor.0),
+                unsafe { GetActiveWindow() } == orbiter.0,
+                above.join(" "),
+                now.elapsed()
+            )
+        };
+        if window.is_topmost() || !orbiter.is_above(editor.0) {
+            eprintln!("PROBE let go: {}", order());
+            for _ in 0..10 {
+                pump();
+            }
+            eprintln!("PROBE   waited: {}", order());
+            window.set_topmost(false).unwrap();
+            eprintln!("PROBE   again: {}", order());
+            window.set_topmost(true).unwrap();
+            eprintln!("PROBE   held: {}", order());
+            window.set_topmost(false).unwrap();
+            eprintln!("PROBE   let go: {}", order());
+            for _ in 0..10 {
+                pump();
+            }
+            eprintln!("PROBE   waited: {}", order());
+        }
+        // ---- end of the probe ----
         check("let go");
     }
 
@@ -290,6 +333,7 @@ mod tests {
         for _ in 0..30 {
             once();
         }
+        panic!("PROBE done");
     }
 
     fn once() {
@@ -321,6 +365,7 @@ mod tests {
                 ] {
                     let state = format!("{name}, maximised {zoomed}, left active {active}");
                     let before = orbiter.leave(&editor, zoomed, away, active);
+                    eprintln!("PROBE at {state}");
                     listen(&orbiter, &editor, unchanged(&state, before));
                     assert_eq!(orbiter.is_zoomed(), zoomed, "{state}");
                 }
