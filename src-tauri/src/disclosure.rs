@@ -163,6 +163,7 @@ mod tests {
             dictation: false,
             guide: true,
             guide_excluded: Vec::new(),
+            microphone: None,
             stt: SttSettings {
                 engine: SttEngine::OpenAi,
                 ..SttSettings::default()

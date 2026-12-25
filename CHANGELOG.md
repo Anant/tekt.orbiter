@@ -111,6 +111,10 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   up in Find without pressing Import. It is off by default, needs the same agreement as Import, and
   never removes anything. When a site asks it to slow down it waits longer, and the import report says
   so. A chat that a site lists only inside a project still waits for a full import.
+- **Pick your microphone** ([#341](https://github.com/Anant/tekt.orbiter/issues/341)).
+  Settings → AI & Voice → Microphone input lists the microphones on this computer. System default is
+  the choice until you pick one. If the one you picked is unplugged, Orbiter uses the system default,
+  says so, and goes back to yours when it returns.
 - **Guide Preview runs on Windows** ([#337](https://github.com/Anant/tekt.orbiter/issues/337)).
   Turn on Guide mode in Settings, then ask in the Guide panel. It needs no microphone: a typed
   question works with voice off. Guide names the window behind Orbiter
@@ -260,6 +264,13 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Setup needs no key, microphone or account, and stays away once you leave it**
+  ([#341](https://github.com/Anant/tekt.orbiter/issues/341)). Every step says it is optional. Skip it,
+  finish it, open another page or close Settings, and Settings opens on its normal pages from then on.
+  It used to come back at step 1 of 4. Setup Wizard in the Settings list still opens it.
+- **Orbiter asks for the microphone the first time you use voice**, not when it first starts
+  ([#341](https://github.com/Anant/tekt.orbiter/issues/341)). On a Mac, the system's own question now
+  says what the microphone is for.
 - **Import moves an active chat up, and shows its new name** ([#324](https://github.com/Anant/tekt.orbiter/issues/324)).
   A chat you used since the last import kept its old place unless its title or project had changed.
   Now it moves up by the provider's own time, and an older read never moves it back. A chat renamed

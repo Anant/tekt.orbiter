@@ -19,7 +19,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// One input the OS can record from. `id` is the cpal device id (`host:device`); `name` is only
 /// the label. Two microphones can share a name, so selection uses the id.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct ListedInput {
     pub id: String,
     pub name: String,
@@ -29,11 +29,12 @@ pub struct ListedInput {
 /// cpal `AudioIn`. `None` or `"default"` opens the OS default input.
 pub struct CpalAudio {
     requested: Option<String>,
+    fell_back: bool,
 }
 
 impl CpalAudio {
     pub fn new() -> Self {
-        Self { requested: None }
+        Self::with_device(None)
     }
 
     /// `None`, empty, or `"default"` opens the OS default input. Anything else is a device id
@@ -42,7 +43,10 @@ impl CpalAudio {
         let requested = name
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("default"));
-        Self { requested }
+        Self {
+            requested,
+            fell_back: false,
+        }
     }
 
     /// Default input plus every named input. A host with no microphone returns an empty list
@@ -73,6 +77,12 @@ impl CpalAudio {
         }
         Ok(listed)
     }
+
+    /// What the Settings picker offers beside the system default. Reads names and ids only: no
+    /// stream is opened, so no operating system asks for permission or lights its indicator.
+    pub fn pickable() -> Result<Vec<ListedInput>, AudioError> {
+        Ok(real_inputs(Self::list_input_devices()?))
+    }
 }
 
 impl Default for CpalAudio {
@@ -83,21 +93,43 @@ impl Default for CpalAudio {
 
 impl AudioIn for CpalAudio {
     fn open(&mut self) -> Result<Box<dyn AudioStream>, AudioError> {
-        let device = select_device(self.requested.as_deref())?;
-        let supported = device.default_input_config().map_err(|e| map_open(&e))?;
-        let config = supported.config();
-        let (tx, rx) = pipe(
-            Converter::new(config.sample_rate, config.channels)?,
-            QUEUE_FRAMES,
-        );
-        let tx = Arc::new(Mutex::new(tx));
-        let stream = start_stream(&device, supported.sample_format(), config, &tx)?;
-        Ok(Box::new(CpalStream {
-            rx,
-            stream: Some(stream),
-            _tx: tx,
-        }))
+        let (stream, fell_back) = or_default(self.requested.as_deref(), open_stream)?;
+        self.fell_back = fell_back;
+        Ok(stream)
     }
+
+    fn fell_back(&self) -> bool {
+        self.fell_back
+    }
+}
+
+/// Opens the chosen input, or the system default when the chosen one is gone. Says which. A
+/// refused permission or a busy device is reported, not papered over with another microphone.
+fn or_default<T>(
+    chosen: Option<&str>,
+    mut open: impl FnMut(Option<&str>) -> Result<T, AudioError>,
+) -> Result<(T, bool), AudioError> {
+    match open(chosen) {
+        Err(AudioError::NoDevice) if chosen.is_some() => open(None).map(|stream| (stream, true)),
+        result => result.map(|stream| (stream, false)),
+    }
+}
+
+fn open_stream(requested: Option<&str>) -> Result<Box<dyn AudioStream>, AudioError> {
+    let device = select_device(requested)?;
+    let supported = device.default_input_config().map_err(|e| map_open(&e))?;
+    let config = supported.config();
+    let (tx, rx) = pipe(
+        Converter::new(config.sample_rate, config.channels)?,
+        QUEUE_FRAMES,
+    );
+    let tx = Arc::new(Mutex::new(tx));
+    let stream = start_stream(&device, supported.sample_format(), config, &tx)?;
+    Ok(Box::new(CpalStream {
+        rx,
+        stream: Some(stream),
+        _tx: tx,
+    }))
 }
 
 /// Dropping the cpal stream first is what turns the OS microphone indicator off. The queue
@@ -158,6 +190,20 @@ fn remember(listed: &mut Vec<ListedInput>, id: String, name: String, default_id:
         name,
         is_default,
     });
+}
+
+/// ALSA lists each card several times over (`hw`, `front`, `dsnoop`, by name and by number) and
+/// adds plugins that are no microphone. `plughw` by card name is the one that converts formats and
+/// survives a reboot. Other hosts list real devices only.
+fn real_inputs(listed: Vec<ListedInput>) -> Vec<ListedInput> {
+    let named = |id: &str| {
+        id.strip_prefix("plughw:CARD=")
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    listed
+        .into_iter()
+        .filter(|device| device.id.strip_prefix("alsa:").is_none_or(named))
+        .collect()
 }
 
 fn select_device(requested: Option<&str>) -> Result<cpal::Device, AudioError> {
@@ -612,8 +658,7 @@ mod tests {
 
     #[test]
     fn a_missing_named_device_is_no_device() {
-        let mut audio = CpalAudio::with_device(Some("orbiter-no-such-microphone".into()));
-        match audio.open() {
+        match open_stream(Some("orbiter-no-such-microphone")) {
             Err(AudioError::NoDevice) => {}
             Err(err) => {
                 // A host that cannot start at all is still a clean, named failure.
@@ -634,6 +679,77 @@ mod tests {
                 drop(stream);
                 panic!("a device that does not exist opened");
             }
+        }
+    }
+
+    #[test]
+    fn a_chosen_microphone_that_is_gone_falls_back_to_the_default_and_says_so() {
+        let gone = |device: Option<&str>| match device {
+            Some(_) => Err(AudioError::NoDevice),
+            None => Ok("default"),
+        };
+        assert_eq!(or_default(Some("usb"), gone), Ok(("default", true)));
+        assert_eq!(or_default(None, gone), Ok(("default", false)));
+        let there = |device: Option<&str>| Ok(device.map(str::to_owned));
+        assert_eq!(
+            or_default(Some("usb"), there),
+            Ok((Some("usb".to_owned()), false))
+        );
+        // Nothing else moves to another microphone, and a missing default is still an error.
+        for error in [AudioError::PermissionDenied, AudioError::Busy] {
+            let mut opened = 0;
+            let refused = or_default::<()>(Some("usb"), |_| {
+                opened += 1;
+                Err(error.clone())
+            });
+            assert_eq!((refused, opened), (Err(error.clone()), 1));
+        }
+        let none = or_default::<()>(Some("usb"), |_| Err(AudioError::NoDevice));
+        assert_eq!(none, Err(AudioError::NoDevice));
+    }
+
+    #[test]
+    fn the_picker_offers_each_real_microphone_once() {
+        let listed = |ids: &[&str]| -> Vec<ListedInput> {
+            let input = |id: &&str| ListedInput {
+                id: id.to_string(),
+                name: "Microphone".into(),
+                is_default: false,
+            };
+            ids.iter().map(input).collect()
+        };
+        let alsa = listed(&[
+            "alsa:default",
+            "alsa:null",
+            "alsa:pipewire",
+            "alsa:hw:CARD=PCH,DEV=0",
+            "alsa:plughw:CARD=PCH,DEV=0",
+            "alsa:sysdefault:CARD=PCH",
+            "alsa:dsnoop:CARD=PCH,DEV=0",
+            "alsa:hw:CARD=0,DEV=0",
+            "alsa:plughw:CARD=0,DEV=0",
+        ]);
+        assert_eq!(real_inputs(alsa), listed(&["alsa:plughw:CARD=PCH,DEV=0"]));
+        let real = listed(&["wasapi:{0.0.1.00000000}.{a}", "coreaudio:BuiltInMicrophone"]);
+        assert_eq!(real_inputs(real.clone()), real);
+    }
+
+    /// Asking the device for its formats opens it on ALSA and WASAPI. Listing must not.
+    #[test]
+    fn listing_asks_no_device_for_a_stream_or_its_formats() {
+        let src = include_str!("cpal_audio.rs").replace("\r\n", "\n");
+        let start = src.find("pub fn list_input_devices").unwrap();
+        let listing = &src[start..start + src[start..].find("impl Default").unwrap()];
+        for opens in [
+            "input_config",
+            "build_input_stream",
+            "start_stream",
+            "open_stream",
+        ] {
+            assert!(
+                !listing.contains(opens),
+                "{opens} would open the microphone"
+            );
         }
     }
 
