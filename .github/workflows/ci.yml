@@ -118,6 +118,25 @@ jobs:
           workspaces: src-tauri -> target
           key: ${{ matrix.target }}
 
+      - name: Keep sherpa-onnx native libraries usable after a partial Rust cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          prebuilt="src-tauri/target/sherpa-onnx-prebuilt"
+          mkdir -p "$prebuilt"
+          # A lockfile change is a partial cache match. rust-cache then prunes files
+          # under target/ that are not Cargo profile artifacts, including the
+          # sherpa-onnx .a/.lib files, but leaves the empty lib directory.
+          # sherpa-onnx-sys sees that directory, skips the download, and the link
+          # fails with "could not find native static library sherpa-onnx-c-api".
+          if ! find "$prebuilt" \( -name 'libsherpa-onnx-c-api.a' -o -name 'sherpa-onnx-c-api.lib' -o -name 'libsherpa-onnx-c-api.dylib' \) -print -quit | grep -q .; then
+            echo "sherpa-onnx native libraries are missing after the Rust cache restore; the build script will download them again"
+            find "$prebuilt" -mindepth 1 -maxdepth 1 ! -name CACHEDIR.TAG -exec rm -rf {} +
+          fi
+          # rust-cache skips a directory that contains CACHEDIR.TAG, so the next
+          # save keeps the extracted libraries.
+          printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$prebuilt/CACHEDIR.TAG"
+
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm build:extension
@@ -220,6 +239,18 @@ jobs:
           workspaces: src-tauri -> target
           key: aarch64-apple-darwin
 
+      - name: Keep sherpa-onnx native libraries usable after a partial Rust cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          prebuilt="src-tauri/target/sherpa-onnx-prebuilt"
+          mkdir -p "$prebuilt"
+          if ! find "$prebuilt" \( -name 'libsherpa-onnx-c-api.a' -o -name 'sherpa-onnx-c-api.lib' -o -name 'libsherpa-onnx-c-api.dylib' \) -print -quit | grep -q .; then
+            echo "sherpa-onnx native libraries are missing after the Rust cache restore; the build script will download them again"
+            find "$prebuilt" -mindepth 1 -maxdepth 1 ! -name CACHEDIR.TAG -exec rm -rf {} +
+          fi
+          printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$prebuilt/CACHEDIR.TAG"
+
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm build:extension
@@ -284,6 +315,18 @@ jobs:
         with:
           workspaces: src-tauri -> target
           key: aarch64-apple-darwin
+
+      - name: Keep sherpa-onnx native libraries usable after a partial Rust cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          prebuilt="src-tauri/target/sherpa-onnx-prebuilt"
+          mkdir -p "$prebuilt"
+          if ! find "$prebuilt" \( -name 'libsherpa-onnx-c-api.a' -o -name 'sherpa-onnx-c-api.lib' -o -name 'libsherpa-onnx-c-api.dylib' \) -print -quit | grep -q .; then
+            echo "sherpa-onnx native libraries are missing after the Rust cache restore; the build script will download them again"
+            find "$prebuilt" -mindepth 1 -maxdepth 1 ! -name CACHEDIR.TAG -exec rm -rf {} +
+          fi
+          printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$prebuilt/CACHEDIR.TAG"
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
