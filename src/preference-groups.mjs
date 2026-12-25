@@ -157,6 +157,7 @@ export function controlEnabled(id, state = {}) {
     case 'restore':
     case 'resync':
     case 'dock-side':
+    case 'edge-sliver':
     case 'floating-robot':
     case 'robot':
     case 'pill-place':

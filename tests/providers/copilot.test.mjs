@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from '../_source.mjs';
 import { SCAN_ORIGINS, asker as makeAsker, copilotChatUrl, copilotConversationId, isThrottled, newContext, notesOf, isIncomplete, projectSweep, scanOrigins, scannerOrigins } from '../../browser-extension/providers.js';
 import { buildImportReport, formatImportReport } from '../../browser-extension/background/import-report.js';
 import { signedOutFromImport } from '../../browser-extension/background/link-state.js';
 import { scanner, nothing, asker, importOne, COPILOT, COPILOT_AGENTS, COPILOT_GPTS } from './_helpers.mjs';
 
-const HISTORY = JSON.parse(readFileSync(new URL('../fixtures/providers/copilot/history.json', import.meta.url), 'utf8'));
+const HISTORY = JSON.parse(readSource(new URL('../fixtures/providers/copilot/history.json', import.meta.url)));
 const COPILOT_SHELL = 'https://copilot.com/resources/app-shell-action';
 const M365_HISTORY = 'https://m365.cloud.microsoft/chat';
 const SECRET = 'DO NOT STORE THIS';

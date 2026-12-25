@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from '../_source.mjs';
 
 // "Save current tab" runs in the popup's own module, so it is loaded here once per tab.
-const html = readFileSync(new URL('../../browser-extension/popup.html', import.meta.url), 'utf8');
+const html = readSource(new URL('../../browser-extension/popup.html', import.meta.url));
 const ids = [...html.matchAll(/id="([^"]+)"/g)].map(([, id]) => id);
 const settle = () => new Promise(resolve => setImmediate(resolve));
 let tab, writes;

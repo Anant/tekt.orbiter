@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, otherClientGuidance, pairingLine, requiredOpenIds, RESTORE_WARNING, restoreConfirm, resyncNotice, settingsSectionOrder, settingsTabKey, setupSection, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeDismissed } from '../src/preference-groups.mjs';
 import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure, withTimeout } from '../src/updates.mjs';
@@ -41,8 +41,8 @@ test('settings order, keyboard navigation and saved destinations', () => {
 });
 
 test('the panel has no dead Sync or Show Grok control', () => {
-  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
-  const places = readFileSync(new URL('../src/placement.mjs', import.meta.url), 'utf8');
+  const panel = readSource(new URL('../src/Preferences.tsx', import.meta.url));
+  const places = readSource(new URL('../src/placement.mjs', import.meta.url));
   assert.equal(panel.includes('Coming soon'), false);
   assert.equal(panel.includes('Show Grok'), false);
   assert.ok(panel.includes('pages.map'));
@@ -56,7 +56,7 @@ test('the panel has no dead Sync or Show Grok control', () => {
   }
   assert.equal(panel.includes('Cmd + Option + Shift + M'), true);
   assert.equal(panel.includes('Ctrl + Alt + Shift + M'), true);
-  const rust = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
+  const rust = readSource(new URL('../src-tauri/src/main.rs', import.meta.url));
   assert.equal(rust.includes('Cmd + Option + Shift + M'), true);
   assert.equal(rust.includes('Ctrl + Alt + Shift + M'), true);
   assert.equal(rust.includes('Code::KeyM'), true);
@@ -102,8 +102,8 @@ test('sync cannot be activated, and the other controls follow the service', () =
 });
 
 test('the update channel is read from the version, and Check now speaks when the timer would stay quiet', () => {
-  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  const tauri = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+  const pkg = JSON.parse(readSource(new URL('../package.json', import.meta.url)));
+  const tauri = JSON.parse(readSource(new URL('../src-tauri/tauri.conf.json', import.meta.url)));
   assert.equal(pkg.version, APP_VERSION);
   assert.equal(tauri.version, APP_VERSION);
   assert.equal(updateChannel('0.3.0-alpha.3'), 'alpha');
@@ -195,7 +195,7 @@ test('first-run setup follows pairing and the index, and the panel shows it', ()
   assert.equal(preview.find(step => step.id === 'import').done, true);
   assert.match(setupLine(preview), /Load Orbiter Link from the desktop app/);
   assert.notEqual(preview[0].detail, preview[1].detail);
-  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  const panel = readSource(new URL('../src/Preferences.tsx', import.meta.url));
   assert.ok(panel.includes('<Wizard'));
   assert.ok(panel.includes("sectionBody('pairing')"));
   assert.equal(panel.includes('check_claude_desktop'), true);
@@ -300,13 +300,13 @@ test('each assistant status has its own mark and detail', () => {
     assert.match(item.detail, /does not write|does not open/);
     assert.equal(/[0-9a-fA-F]{64}/.test(item.detail), false);
   }
-  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  const panel = readSource(new URL('../src/Preferences.tsx', import.meta.url));
   assert.equal(panel.includes('OtherClients'), true);
   assert.match(panel, /does not write a config for ChatGPT, Cursor, Grok, Grok Bot, or Claude Code/);
 });
 
 test('local setup names the streamable HTTP transport for each client', () => {
-  const guide = readFileSync(new URL('../INSTALL.md', import.meta.url), 'utf8');
+  const guide = readSource(new URL('../INSTALL.md', import.meta.url));
   for (const heading of ['### Claude', '### ChatGPT', '### Grok', '### Grok Bot', '### Cursor']) {
     assert.equal(guide.includes(heading), true, heading);
   }
@@ -346,7 +346,7 @@ test('the Pair setup step names each paired browser and keeps the Install and un
     'Paired with Chrome, Firefox, and Work laptop (Brave).',
   );
 
-  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  const panel = readSource(new URL('../src/Preferences.tsx', import.meta.url));
   assert.ok(panel.includes("service.paired.map"));
 });
 
@@ -377,7 +377,7 @@ test('Restore asks in the panel and never calls window.confirm', () => {
   assert.equal(armed, false);
   assert.equal(opened, 1);
 
-  const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  const panel = readSource(new URL('../src/Preferences.tsx', import.meta.url));
   assert.equal(/\bwindow\.confirm\s*\(/.test(panel), false);
   assert.ok(panel.includes("if (next.open) backupInput.current?.click()"));
   assert.match(panel, /if \(file\) onImport\(file\)/);

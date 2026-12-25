@@ -22,7 +22,7 @@ import type { DockSide, Item, LaunchId, PillPlace, Settings } from './types';
 
 type Paired = { origin: string; label: string; kind?: string; paired_at: number; last_seen?: number };
 type ServiceInfo = { port: number; pairing_seconds: number; paired: Paired[] } | null;
-type Caps = { docks?: boolean; shortcut_label: string; shortcut: boolean; move_shortcut?: boolean; move_shortcut_label?: string } | null;
+type Caps = { docks?: boolean; layered?: boolean; shortcut_label: string; shortcut: boolean; move_shortcut?: boolean; move_shortcut_label?: string } | null;
 const MOVE_SHORTCUT = { mac: 'Cmd + Option + Shift + M', other: 'Ctrl + Alt + Shift + M' };
 type IndexStatus = { chats: number; projects: number; last_import: number | null };
 type ClaudeReport = { status: string; changed: boolean; path: string; backup?: string | null; message: string };
@@ -64,7 +64,7 @@ export default function Preferences({
   focus?: SettingsFocus;
   installed: Array<{ name?: string } | string>;
   installedKnown: boolean;
-  onToggle: (key: 'robot' | 'floatingRobot') => void;
+  onToggle: (key: 'robot' | 'floatingRobot' | 'edgeSliver') => void;
   onInsertDraft: () => void;
   onMicrophone: (granted: boolean) => void;
   onDock: (side: DockSide) => void;
@@ -335,14 +335,16 @@ export default function Preferences({
       {restoreArmed && <p id="restore-warning" className="pref-note" role="status">{RESTORE_WARNING}</p>}
     </>;
     if (id === 'message-text') return <MessageTextSection onOpen={onOpen}/>;
+    const docks = !settings.floatingRobot && caps?.docks !== false;
     if (id === 'appearance') return <>
       <label className="choice-row"><span>UI Scale</span><Dropdown aria-label="UI Scale" value={String(zoom)} onChange={e=>setScale(Number(e.target.value))}>
         {[100,115,125].map(n=><option key={n} value={String(n)}>{n}%</option>)}
       </Dropdown></label>
       <div className="settings-note"><ShieldCheck size={20} /><p>Orbiter opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
       <label className="choice-row"><span>Docked side</span><Dropdown aria-label="Docked side" value={settings.dockSide} disabled={!enabled('dock-side') || settings.floatingRobot || caps?.docks === false} onChange={event => onDock(event.target.value === 'left' ? 'left' : 'right')}><option value="left">Left edge</option><option value="right">Right edge</option></Dropdown></label>
-      {caps?.docks === false && !settings.floatingRobot && <p className="pref-note">On Wayland the desktop decides where windows go, so Orbiter cannot dock itself to an edge.</p>}
-      <div className="setting"><span><strong>Floating robot</strong><small>The earlier look: a small window with the robot and its pill, placed where you drag it. Off docks Orbiter to the side of the screen.</small></span><button type="button" role="switch" aria-checked={settings.floatingRobot} aria-label="Floating robot" disabled={!enabled('floating-robot')} className={`toggle ${settings.floatingRobot ? 'on' : ''}`} onClick={() => onToggle('floatingRobot')}><span /></button></div>
+      {caps?.docks === false && !settings.floatingRobot && <p className="pref-note">On this Wayland desktop Orbiter cannot dock itself to an edge. It can where the desktop has layer shell, as KDE and sway do, with gtk-layer-shell installed and a tray to call Orbiter from.</p>}
+      <div className="setting"><span><strong>Edge handle</strong><small>Collapsing Orbiter leaves a thin handle on the edge it docks to. Click it to open Orbiter, drag it up or down, or right-click it to move or hide it.</small></span><button type="button" role="switch" aria-checked={settings.edgeSliver && docks} aria-label="Edge handle" disabled={!enabled('edge-sliver') || !docks} className={`toggle ${settings.edgeSliver && docks ? 'on' : ''}`} onClick={() => onToggle('edgeSliver')}><span /></button></div>
+      <div className="setting"><span><strong>Floating robot</strong><small>The earlier look: a small window with the robot and its pill, placed where you drag it. Off docks Orbiter to the side of the screen.{caps?.layered && ' On this desktop the change shows when Orbiter next starts.'}</small></span><button type="button" role="switch" aria-checked={settings.floatingRobot} aria-label="Floating robot" disabled={!enabled('floating-robot')} className={`toggle ${settings.floatingRobot ? 'on' : ''}`} onClick={() => onToggle('floatingRobot')}><span /></button></div>
       <div className="setting"><span><strong>3D robot</strong><small>{settings.floatingRobot ? 'The animated robot. Off leaves a flat mark and never loads the 3D renderer.' : 'Used by the floating robot only.'}</small></span><button type="button" role="switch" aria-checked={settings.floatingRobot && settings.robot} aria-label="3D robot" disabled={!enabled('robot') || !settings.floatingRobot} className={`toggle ${settings.floatingRobot && settings.robot ? 'on' : ''}`} onClick={() => onToggle('robot')}><span /></button></div>
       <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
       <div className="shortcut-row"><span>{native ? 'Move Orbiter' : 'Move Orbiter in the desktop app'}</span><kbd>{native ? (caps?.move_shortcut === false ? 'Unavailable here' : caps?.move_shortcut_label || (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)) : (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)}</kbd></div>

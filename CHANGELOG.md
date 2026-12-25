@@ -41,6 +41,17 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   dragging it across, or Settings → Window & Robot → Docked side moves it to the left, and it stays
   there after a restart. The move shortcut brings it to the screen you are using. The floating robot is
   still off by default and still goes where you put it. On Wayland the desktop places the window.
+- **Orbiter collapses to a thin handle at the edge** ([#368](https://github.com/Anant/tekt.orbiter/issues/368)).
+  Esc, the shortcut or the new button in the header leaves a sliver on the side of the screen. Click it to
+  open Orbiter, drag it up or down, or right-click to change side or hide it. It takes no space, and it
+  goes away for full-screen windows. × still hides Orbiter completely. Turn it off in Settings → Window & Robot
+  → Edge handle.
+- **Other windows make room for the open rail** ([#368](https://github.com/Anant/tekt.orbiter/issues/368)).
+  On Windows, X11 and Wayland desktops with layer shell, a maximised window stops beside Orbiter. The
+  space is given back when Orbiter collapses, hides or quits. On macOS the rail still lies on top.
+- **Orbiter Link can show the same handle on chat sites** ([#368](https://github.com/Anant/tekt.orbiter/issues/368)).
+  It is off until you turn it on in the extension's settings, and it opens the side panel. While it shows
+  in the browser you are using, the desktop's handle steps aside.
 - **The floating robot comes back exactly where you left it**, after a restart and after a spell as the
   docked rail. It used to drift up and to the left at each launch on Linux.
 - **Import asks first** ([#325](https://github.com/Anant/tekt.orbiter/issues/325)).

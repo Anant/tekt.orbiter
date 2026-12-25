@@ -20,6 +20,14 @@ pub fn assist_capture(exclusions: super::capture::Exclusions) -> super::capture:
     super::capture::AssistCapture::new(Box::new(|| x11::open(Session::current())), exclusions)
 }
 
+/// The class of the app in front, and whether it is full screen. X11 only.
+#[cfg(target_os = "linux")]
+pub fn front_app() -> Option<(String, bool)> {
+    (Session::current() == Session::X11)
+        .then(focus::x11_focus::front)
+        .flatten()
+}
+
 pub mod a11y_tree;
 pub mod audio;
 pub mod clipboard;

@@ -136,6 +136,13 @@ impl InsertHost for Win32Host {
     }
 }
 
+/// The executable in front, whoever's it is. Asks nothing of the app itself, unlike `current_target`.
+pub(super) fn front_app() -> Option<String> {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    (pid != 0).then(|| process_image_name(pid).ok()).flatten()
+}
+
 fn current_target() -> Result<FocusTarget, InsertError> {
     unsafe {
         let hwnd = GetForegroundWindow();

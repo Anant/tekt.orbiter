@@ -73,6 +73,27 @@ pub(crate) mod x11_focus {
         Ok(win)
     }
 
+    /// The class of the window in front, and whether it is full screen.
+    pub fn front() -> Option<(String, bool)> {
+        let (conn, screen_num) = RustConnection::connect(None).ok()?;
+        let win = active_window(&conn, conn.setup().roots[screen_num].root).ok()?;
+        let atom = |name: &[u8]| Some(conn.intern_atom(false, name).ok()?.reply().ok()?.atom);
+        let read = |property: u32, kind: AtomEnum| {
+            conn.get_property(false, win, property, kind, 0, 1024)
+                .ok()?
+                .reply()
+                .ok()
+        };
+        let class = read(AtomEnum::WM_CLASS.into(), AtomEnum::STRING)
+            .and_then(|class| parse_wm_class(&class.value))?;
+        let full = atom(b"_NET_WM_STATE_FULLSCREEN")?;
+        let states = read(atom(b"_NET_WM_STATE")?, AtomEnum::ATOM);
+        let fullscreen = states
+            .and_then(|states| Some(states.value32()?.any(|state| state == full)))
+            .unwrap_or(false);
+        Some((class, fullscreen))
+    }
+
     pub fn current() -> Result<FocusTarget, FocusError> {
         let (conn, screen_num) = RustConnection::connect(None)
             .map_err(|e| FocusError::Backend(format!("X11 connect failed: {e}")))?;

@@ -1,7 +1,7 @@
 import { MARKS as sharedMarks } from '../../browser-extension/providers/marks.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from '../_source.mjs';
 import { IMPORT_EPOCH, MARKS, NEW_CHATS, NOT_INDEXED, SCANNERS, SCAN_ORIGINS, accountKey, agreedChatSweep, rowsOf, asker as makeAsker, coverImport, findProviders, hasOrgGap, held, importSummary, markIncomplete, markOrgGap, scanOrigins, scannersFor, upgradeImportPending, upgradeImportStamp } from '../../browser-extension/providers.js';
 import { scanner } from './_helpers.mjs';
 
@@ -30,7 +30,7 @@ test('a report names the shape of what came back', () => {
 });
 
 test('the extension can be granted every origin a scanner reads', () => {
-  const manifest = JSON.parse(readFileSync(new URL('../../browser-extension/manifest.json', import.meta.url), 'utf8'));
+  const manifest = JSON.parse(readSource(new URL('../../browser-extension/manifest.json', import.meta.url)));
   for (const origin of SCAN_ORIGINS) {
     assert.ok(manifest.optional_host_permissions.includes(origin), origin);
   }

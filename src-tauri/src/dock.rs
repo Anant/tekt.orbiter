@@ -4,6 +4,7 @@
 //! edge has to be exact in the screen's own pixels. The opt-in floating robot is still placed by
 //! src/placement.mjs, and everything here stands down for it.
 
+use crate::reserve;
 use crate::settings_window::Rect;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,7 +12,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Mutex, MutexGuard,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Monitor, WebviewWindow};
 
 /// Logical pixels. `RAIL_WIDTH` in browser-extension/rail.js, which the browser panel is designed to.
@@ -23,7 +24,7 @@ const SLACK: f64 = if cfg!(target_os = "linux") { 8. } else { 1. };
 /// Quiet time that ends a drag, once no mouse button is down.
 const SETTLE: Duration = Duration::from_millis(150);
 /// How often a held header is looked at. The pointer is read as it lets go, before it can move on.
-const HOLD: Duration = Duration::from_millis(10);
+pub const HOLD: Duration = Duration::from_millis(10);
 /// How often the work area is read while the rail is up. Nothing reports a taskbar that moved.
 const FOLLOW: Duration = Duration::from_secs(2);
 
@@ -49,6 +50,8 @@ pub struct Docked {
 struct State {
     side: Side,
     floating: bool,
+    /// Since when the rail is on the screen, or about to be. Only then does it keep space there.
+    up: Option<Instant>,
     at: Option<Docked>,
     /// A place the window manager gave instead of the one asked for. Asked again once, never twice.
     refused: Option<Rect>,
@@ -106,6 +109,8 @@ pub struct Dock {
     moves: AtomicU64,
     settling: AtomicBool,
     following: AtomicBool,
+    /// On Wayland, whether the rail is a layer surface (layer.rs). Decided once, before it first shows.
+    layered: AtomicBool,
 }
 
 impl Dock {
@@ -122,7 +127,7 @@ enum On {
     Here,
 }
 
-fn px(logical: f64, scale: f64) -> i32 {
+pub fn px(logical: f64, scale: f64) -> i32 {
     (logical * scale).round() as i32
 }
 
@@ -205,8 +210,25 @@ fn choice(settings: &Value) -> (Side, bool) {
     (side, floating)
 }
 
-pub fn setup(app: &AppHandle, settings: &Value) {
+/// `tray`: a layer surface cannot wait minimised in a taskbar, so without a tray there would be no
+/// way back to it.
+pub fn setup(app: &AppHandle, settings: &Value, tray: bool) {
     let (side, floating) = choice(settings);
+    wayland();
+    reserve::setup(app);
+    #[cfg(target_os = "linux")]
+    if let Some(window) = gtk_main(app) {
+        use gtk::prelude::GtkWindowExt;
+        // Openbox moves a window that asks for 0,0 clear of any strut there, our own among them, unless
+        // it asks by static gravity. With no frame around it the two gravities are the same place.
+        window.set_gravity(gtk::gdk::Gravity::Static);
+        if tray && !floating && crate::layer::available() {
+            crate::layer::adopt(&window, true);
+            app.state::<Dock>().layered.store(true, Ordering::Release);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = tray;
     {
         let mut state = app.state::<Dock>().inner().lock();
         state.side = side;
@@ -229,11 +251,66 @@ pub fn set_dock(app: AppHandle, side: Side, floating: bool) {
         }
         changed
     };
-    if changed && !floating {
+    if !changed {
+        return;
+    }
+    if floating {
+        reserve::release(&app);
+    } else {
+        let up = rail_up(&app).then(Instant::now);
+        app.state::<Dock>().inner().lock().up = up;
         put(&app, On::Here);
         settings_aside(&app);
         follow(&app);
     }
+    crate::sliver::follow_side(&app);
+}
+
+/// The other side, from the edge handle's menu.
+pub fn flip(app: &AppHandle) {
+    let side = match side(app) {
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+    };
+    app.state::<Dock>().inner().lock().side = side;
+    let _ = app.emit_to("main", "dock-side", side);
+    crate::sliver::follow_side(app);
+}
+
+pub fn side(app: &AppHandle) -> Side {
+    app.state::<Dock>().inner().lock().side
+}
+
+/// The rail is going away: collapsed, hidden, minimised. Its screen space goes at once.
+pub fn put_away(app: &AppHandle) {
+    app.state::<Dock>().inner().lock().up = None;
+    reserve::release(app);
+}
+
+pub fn rail_up(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .is_some_and(|main| on_screen(&main))
+}
+
+/// The screen the rail is on, or was when it went away.
+pub fn stands_on(app: &AppHandle) -> Option<Monitor> {
+    here(app, &app.get_webview_window("main")?)
+}
+
+/// Whether a window can be put against a screen edge here.
+pub fn has_edges(app: &AppHandle) -> bool {
+    !wayland() || layered(app)
+}
+
+/// Whether the compositor holds the rail to its edge. It cannot float then: a layer surface is no longer
+/// an ordinary window, and only a restart makes it one.
+pub fn layered(app: &AppHandle) -> bool {
+    app.state::<Dock>().layered.load(Ordering::Acquire)
+}
+
+#[cfg(target_os = "linux")]
+fn gtk_main(app: &AppHandle) -> Option<gtk::ApplicationWindow> {
+    app.get_webview_window("main")?.gtk_window().ok()
 }
 
 /// The header was pressed and the native drag is about to start. The release is watched for from here,
@@ -271,13 +348,13 @@ pub fn dock_drag(app: AppHandle) {
 
 /// Whether the button is still down, then where the pointer is.
 #[cfg(not(target_os = "linux"))]
-fn hold(_: &AppHandle) -> Option<(bool, Option<(f64, f64)>)> {
+pub fn hold(_: &AppHandle) -> Option<(bool, Option<(f64, f64)>)> {
     Some((button_down(), pointer()))
 }
 
 /// GTK answers only on the main thread. Nothing, when the app is on its way out.
 #[cfg(target_os = "linux")]
-fn hold(app: &AppHandle) -> Option<(bool, Option<(f64, f64)>)> {
+pub fn hold(app: &AppHandle) -> Option<(bool, Option<(f64, f64)>)> {
     let (tell, told) = std::sync::mpsc::channel();
     app.run_on_main_thread(move || {
         let _ = tell.send((button_down(), pointer()));
@@ -300,12 +377,18 @@ pub fn is_on(app: &AppHandle) -> bool {
 pub fn before_show(app: &AppHandle, away: bool) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        crate::sliver::rail_back(&handle);
         if !is_on(&handle) {
             return;
         }
+        let was_up = {
+            let dock = handle.state::<Dock>();
+            let mut state = dock.lock();
+            state.up.replace(Instant::now()).is_some()
+        };
         if away {
             put(&handle, On::Active);
-        } else if docked(&handle).is_none() {
+        } else if !was_up || docked(&handle).is_none() {
             put(&handle, On::Here);
         }
         follow(&handle);
@@ -348,24 +431,42 @@ fn put(app: &AppHandle, on: On) {
 }
 
 fn stand(app: &AppHandle, window: &WebviewWindow, monitor: &Monitor) {
-    let (area, scale) = (Rect::work_area(monitor), monitor.scale_factor());
-    let at = {
-        let mut state = app.state::<Dock>().inner().lock();
-        let mut rect = rail(area, scale, state.side);
-        if wayland() {
-            // The compositor places it, does not say where its own bars are, and may maximise a
-            // window that reaches the full height of the screen.
-            rect.height = (rect.height - px(80., scale)).max(px(MIN.1, scale));
-        }
-        let at = Docked {
-            rect,
-            area,
-            scale,
-            origin: (monitor.position().x, monitor.position().y),
-        };
-        state.at = Some(at);
-        at
+    let (area, scale) = (reserve::free_area(app, monitor), monitor.scale_factor());
+    let (side, up) = {
+        let state = app.state::<Dock>().inner().lock();
+        (state.side, state.up.is_some())
     };
+    let mut rect = rail(area, scale, side);
+    if layered(app) {
+        // The compositor gives it the height that its own bars leave.
+    } else if wayland() {
+        // The compositor places it, does not say where its own bars are, and may maximise a
+        // window that reaches the full height of the screen.
+        rect.height = (rect.height - px(80., scale)).max(px(MIN.1, scale));
+    } else if up {
+        // Not under the lock: Windows can send the window its own messages before this returns.
+        rect = reserve::hold(
+            app,
+            reserve::Claim {
+                side,
+                rect,
+                screen: Rect::screen(monitor),
+            },
+        );
+    }
+    let at = Docked {
+        rect,
+        area,
+        scale,
+        origin: (monitor.position().x, monitor.position().y),
+    };
+    app.state::<Dock>().inner().lock().at = Some(at);
+    #[cfg(target_os = "linux")]
+    if layered(app) {
+        if let Some(window) = gtk_main(app) {
+            crate::layer::rail(&window, side, RAIL_WIDTH as i32);
+        }
+    }
     if let Err(error) = place(window, at) {
         eprintln!("Could not dock Orbiter: {error}");
     }
@@ -437,14 +538,23 @@ fn screen_at(app: &AppHandle, (x, y): (f64, f64)) -> Option<Monitor> {
     app.monitor_from_point(x, y).ok().flatten()
 }
 
+/// Pixels of a screen with this scale to one unit of `pointer`.
+pub fn per_unit(scale: f64) -> f64 {
+    if cfg!(windows) {
+        1.
+    } else {
+        scale
+    }
+}
+
 /// In the space `monitor_from_point` takes: physical pixels on Windows, points elsewhere.
 #[cfg(not(target_os = "linux"))]
-fn pointer() -> Option<(f64, f64)> {
+pub fn pointer() -> Option<(f64, f64)> {
     crate::screen::pointer().map(|point| (point.x, point.y))
 }
 
 #[cfg(target_os = "linux")]
-fn pointer() -> Option<(f64, f64)> {
+pub fn pointer() -> Option<(f64, f64)> {
     if wayland() {
         return None;
     }
@@ -456,11 +566,15 @@ fn pointer() -> Option<(f64, f64)> {
     Some((f64::from(x), f64::from(y)))
 }
 
-/// A Wayland client neither places its window nor learns where it is.
+/// A Wayland client neither places its window nor learns where it is. GDK answers on the main thread and
+/// panics on any other, so `setup` asks once for the threads that come after it.
 #[cfg(target_os = "linux")]
 pub fn wayland() -> bool {
     use gtk::gdk::prelude::DisplayExtManual;
-    gtk::gdk::Display::default().is_some_and(|display| display.backend().is_wayland())
+    static WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WAYLAND.get_or_init(|| {
+        gtk::gdk::Display::default().is_some_and(|display| display.backend().is_wayland())
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -502,8 +616,17 @@ pub fn moved(window: &tauri::Window, event: &tauri::WindowEvent) {
     if !is_on(app) {
         return;
     }
+    if matches!(event, Resized(_)) && window.is_minimized().unwrap_or(false) {
+        put_away(app);
+        crate::sliver::rail_away(app);
+        return;
+    }
     if matches!(event, Focused(true)) {
         // From the taskbar it comes back without passing `before_show`.
+        let back = app.state::<Dock>().inner().lock().up.is_none() && rail_up(app);
+        if back {
+            before_show(app, false);
+        }
         follow(app);
     }
     let dock = app.state::<Dock>();
@@ -549,6 +672,10 @@ fn settle(app: &AppHandle) {
         wait_for_quiet(app);
         return;
     }
+    // The compositor anchors a layer surface, and nothing drags one away.
+    if layered(app) {
+        return;
+    }
     let drag = std::mem::take(&mut dock.lock().drag);
     let (Some(reported), Ok(own)) = (reported(&window), window.scale_factor()) else {
         return;
@@ -573,6 +700,9 @@ fn settle(app: &AppHandle) {
             return;
         }
     }
+    if dropped.is_none() && reserve::pushed_out(app, reported, px(SLACK, own)) {
+        eprintln!("The window manager put Orbiter outside the space it kept, so it keeps none now");
+    }
     let Some(monitor) = dropped.or_else(|| here(app, &window)) else {
         return;
     };
@@ -580,10 +710,11 @@ fn settle(app: &AppHandle) {
         stand(app, &window, &monitor);
         return;
     }
+    let area = reserve::free_area(app, &monitor);
     let flipped = {
         let mut state = dock.lock();
         let there = on_scale(reported, own, monitor.scale_factor());
-        let side = nearer_side(Rect::work_area(&monitor), there, state.side);
+        let side = nearer_side(area, there, state.side);
         (std::mem::replace(&mut state.side, side) != side).then_some(side)
     };
     stand(app, &window, &monitor);
@@ -610,7 +741,12 @@ fn follow(app: &AppHandle) {
                     .get_webview_window("main")
                     .filter(|window| on_screen(window) && is_on(&handle));
                 let Some(window) = window else {
-                    dock.following.store(false, Ordering::Release);
+                    // GTK shows a window some time after it is asked to.
+                    let coming = dock.lock().up.is_some_and(|up| up.elapsed() < FOLLOW);
+                    if !coming || !is_on(&handle) {
+                        dock.following.store(false, Ordering::Release);
+                        put_away(&handle);
+                    }
                     return;
                 };
                 if dock.settling.load(Ordering::Acquire) || button_down() {
@@ -619,8 +755,13 @@ fn follow(app: &AppHandle) {
                 let Some(monitor) = here(&handle, &window) else {
                     return;
                 };
-                let now = (Rect::work_area(&monitor), monitor.scale_factor());
-                if docked(&handle).map(|at| (at.area, at.scale)) != Some(now) {
+                let now = (
+                    reserve::free_area(&handle, &monitor),
+                    monitor.scale_factor(),
+                );
+                if docked(&handle).map(|at| (at.area, at.scale)) != Some(now)
+                    || reserve::moved(&handle)
+                {
                     stand(&handle, &window, &monitor);
                     settings_aside(&handle);
                 }

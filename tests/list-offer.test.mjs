@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { emptyDetail, listAdd } from '../src/list-offer.mjs';
 
@@ -27,7 +27,7 @@ test('the bots filter does not offer to save a chat', () => {
 });
 
 test('the panel never calls showAdd for a project', () => {
-  const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const source = readSource(new URL('../src/App.tsx', import.meta.url));
   assert.equal(/showAdd\(\s*['"]project['"]\s*\)/.test(source), false);
   assert.equal(/showAdd\(\s*view\s*===\s*['"]projects['"]/.test(source), false);
   assert.equal(source.includes('New project'), false);

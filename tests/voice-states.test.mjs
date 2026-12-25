@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { blendHex, chestLamp, LAMP_OPEN, LAMP_REST, ROBOT_CYAN, voiceLamp, voiceTint } from '../src/glance.mjs';
 import {
@@ -31,7 +31,7 @@ import {
   voiceView,
 } from '../src/voice-ui.mjs';
 
-const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+const read = (path) => readSource(new URL(path, import.meta.url));
 const listening = (session, extra = {}) => ({ consent: 'granted', phase: 'listening', listening: true, session, error: null, ...extra });
 const working = (session) => ({ consent: 'granted', phase: 'working', session, error: null });
 const ended = (session, last_stop, extra = {}) => ({ consent: 'granted', phase: null, session, last_stop, error: null, ...extra });

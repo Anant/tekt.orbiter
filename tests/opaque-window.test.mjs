@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 
-const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+const read = path => readSource(new URL(path, import.meta.url));
 const conf = JSON.parse(read('../src-tauri/tauri.conf.json'));
 const [main, settings] = ['main', 'settings'].map(label => conf.app.windows.find(item => item.label === label));
 const css = ['../src/styles.css', '../src/voice-ui.css', '../src/first-run.css'].map(read).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { PAIR_BADGE_LABEL, PAIR_BADGE_SECTION, isPaired, pairBadgeTarget, pairBadgeVisible } from '../src/pair-badge.mjs';
 import { frameHeightAfterResize, nativeFrameHeight, nativeFrameStyle, panelMounted, shellHeight } from '../src/native-frame.mjs';
@@ -20,9 +21,9 @@ test('resize grips cover every edge and corner, and the corner people look for i
   }
   assert.equal(resizeDirection('SouthEastWest'), null);
   assert.equal(resizeDirection(''), null);
-  const caps = JSON.parse(readFileSync(new URL('../src-tauri/capabilities/default.json', import.meta.url), 'utf8'));
+  const caps = JSON.parse(readSource(new URL('../src-tauri/capabilities/default.json', import.meta.url)));
   assert.equal(caps.permissions.includes('core:window:allow-start-resize-dragging'), true);
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   assert.equal(app.includes('startResizeDragging'), true);
   assert.equal(app.includes('RESIZE_GRIPS.map'), true);
 });
@@ -37,7 +38,7 @@ test('the pair bubble waits until pairing is known, then shows Pair only while u
   assert.equal(pairBadgeVisible({ known: true, clients: [{}, null] }), true);
   assert.equal(isPaired([{ origin: 'moz-extension://orbiter', label: '' }]), true);
   assert.equal(pairBadgeVisible({ known: true, clients: [{ origin: 'moz-extension://orbiter', label: 'Firefox' }] }), false);
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   assert.equal(app.includes('pair-badge-bot'), true);
   assert.equal(app.includes('pair-badge-pill'), false);
   assert.equal(app.includes('pairBadgeTarget'), true);
@@ -46,7 +47,7 @@ test('the pair bubble waits until pairing is known, then shows Pair only while u
 
 test('clicking Pair expands Settings onto Pairing', () => {
   assert.deepEqual(pairBadgeTarget(), { view: 'settings', expanded: true, section: 'pairing' });
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   assert.match(app, /setView\(next\.view as View\);setExpanded\(next\.expanded\)/);
   assert.equal(app.includes('askPair'), true);
 });
@@ -61,8 +62,8 @@ test('collapsed or dismissed, the panel is gone and the shell is not an open sli
   assert.equal(shellHeight({ expanded: true, settings: false, nativeHeight: 205, ...frames }), 592);
   assert.equal(shellHeight({ expanded: true, settings: true, nativeHeight: 640, ...frames }), 640);
   assert.ok(shellHeight({ expanded: true, settings: true, nativeHeight: 205, collapsed: 0, open: 0, settingsHeight: 0 }) >= 400);
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
+  const css = readSource(new URL('../src/styles.css', import.meta.url));
   assert.equal(app.includes('panelMounted(expanded)'), true);
   assert.equal(app.includes('{expanded&&<section className="panel"'), false);
   assert.match(css, /\.companion\.collapsed \.panel,\.native \.companion\.collapsed \.panel\{display:none;height:0/);
@@ -82,8 +83,8 @@ test('the native shell keeps the asked open height when the viewport is still co
   assert.equal(frameHeightAfterResize({ asked: 688, inner: 640, expanded: true }), 640);
   // Collapsed, the inner height is the one on screen.
   assert.equal(frameHeightAfterResize({ asked: 205, inner: 205, expanded: false }), 205);
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
+  const css = readSource(new URL('../src/styles.css', import.meta.url));
   assert.equal(app.includes('nativeFrameHeight'), true);
   assert.equal(app.includes('useLayoutEffect'), true);
   assert.equal(app.includes('--native-frame-height'), true);
@@ -121,7 +122,7 @@ test('a drag before Settings is the place collapse returns to', () => {
 });
 
 test('provider apps sit under the saved list', () => {
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   const find = app.indexOf('className="search-box"');
   const results = app.indexOf('className="results"', find);
   const apps = app.indexOf('className="apps-section"', find);
@@ -130,7 +131,7 @@ test('provider apps sit under the saved list', () => {
 });
 
 test('Find keeps the Apps chips on screen by letting the saved list shrink', () => {
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const css = readSource(new URL('../src/styles.css', import.meta.url));
   assert.match(css, /\.list-panel \.panel-body\{[^}]*display:flex;[^}]*flex-direction:column;/);
   assert.match(css, /\.list-panel \.panel-body>\*\{flex-shrink:0\}/);
   assert.match(css, /\.list-panel \.results\{flex:1 1 0;/);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 
 // Exercise the popup's actual handlers with a cached list and no live desktop.
 class Element {
@@ -24,7 +24,7 @@ class Element {
 }
 
 test('cached results, tray, keyboard selection and safe prompt routing', async () => {
-  const html = readFileSync(new URL('../browser-extension/popup.html', import.meta.url), 'utf8');
+  const html = readSource(new URL('../browser-extension/popup.html', import.meta.url));
   const els = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
   const matches = ['a', 'b'].map(id => ({ provider: 'claude', title: id, url: 'https://claude.ai/chat/' + id }));
   const tabs = [], messages = [], writes = [];
@@ -93,7 +93,7 @@ test('cached results, tray, keyboard selection and safe prompt routing', async (
 });
 
 test('the extension popup uses the larger width and body font', () => {
-  const css = readFileSync(new URL('../browser-extension/popup.css', import.meta.url), 'utf8');
+  const css = readSource(new URL('../browser-extension/popup.css', import.meta.url));
   assert.match(css, /width: 520px/);
   assert.match(css, /font: 14px/);
 });
