@@ -144,6 +144,8 @@ test('a Claude rate limit records a warning and still reads later providers', as
     return json({}, 404);
   };
 
+  const { agreeToImport } = await import('../browser-extension/background/disclosure.js');
+  await agreeToImport();
   const { runImport } = await import('../browser-extension/background/import.js');
   const result = await runImport();
   assert.equal(result.running, false);

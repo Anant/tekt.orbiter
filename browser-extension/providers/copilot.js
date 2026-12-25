@@ -1,6 +1,6 @@
 // Copilot agents and chats: copilot.com, m365.cloud.microsoft, and the retired copilot.microsoft.com.
 
-import { COPILOT_HOSTS, accountKey, annotate, describe, isIncomplete, isThrottled, markIncomplete, markThrottled, newContext, notesOf, pause, SAFETY_PAGES, signInError, slowed, stampAccount, title, toMillis } from './shared.js';
+import { COPILOT_HOSTS, accountKey, annotate, describe, isIncomplete, isThrottled, markIncomplete, markThrottled, newContext, notesOf, pause, rethrowCancel, SAFETY_PAGES, signInError, slowed, stampAccount, title, toMillis } from './shared.js';
 
 /**
  * Consumer Copilot used to list conversations at GET `/c/api/conversations`. That host now
@@ -91,6 +91,7 @@ async function copilotAccountId(ask, context, host) {
       id = accountKey(payload?.id) || accountKey(payload?.userId) || accountKey(payload?.oid);
       if (id) break;
     } catch (failure) {
+      rethrowCancel(failure);
       if (slowed(failure)) throw failure;
     }
   }
@@ -191,6 +192,7 @@ async function copilotAgentPages(ask, start, onProgress, context) {
     try {
       payload = await ask(url);
     } catch (error) {
+      rethrowCancel(error);
       if (!found.length) throw error;
       if (slowed(error)) markThrottled(found);
       more = true;
@@ -257,6 +259,7 @@ async function copilotAgentSite(ask, hosts, onProgress, context) {
         await stampCopilotHost(ask, context, result.found, 0, host);
         return result;
       } catch (error) {
+        rethrowCancel(error);
         if (slowed(error)) throw error;
         if (signedOut(error)) {
           if (!failure?.signedOut) failure = signInError(`Open ${host}, sign in, and try again.`);
@@ -296,6 +299,7 @@ export async function copilotAgents(ask, onProgress, context = newContext()) {
         break;
       }
     } catch (error) {
+      rethrowCancel(error);
       if (slowed(error)) {
         context.rateLimited = true;
         if (!found.length) throw error;
@@ -440,6 +444,7 @@ async function readShell(ask, source, agents, found, seen, loose, onProgress) {
     try {
       payload = await ask(source.url, shellHeaders(source), shellBody(sync, echoed));
     } catch (error) {
+      rethrowCancel(error);
       if (!echoed.length) throw error;
       if (slowed(error)) markThrottled(found);
       more = true;
@@ -512,6 +517,7 @@ async function appendShellHistories(ask, agents, found, seen, loose, onProgress,
       if (result.answered) answered = true;
       await stampCopilotHost(ask, context, found, before, source.host);
     } catch (error) {
+      rethrowCancel(error);
       if (slowed(error)) {
         markThrottled(found);
         more = true;
@@ -555,6 +561,7 @@ export async function copilotChats(ask, onProgress, context = newContext()) {
     try {
       payload = await ask(url);
     } catch (error) {
+      rethrowCancel(error);
       failure = error;
       more = found.length > 0 || slowed(error);
       hitCap = false;

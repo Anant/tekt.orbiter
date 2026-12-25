@@ -8,6 +8,16 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ## [Unreleased]
 
+### Security
+
+- **The workspace API needs a token** ([#323](https://github.com/Anant/tekt.orbiter/issues/323)).
+  Any local program, or any page served from `localhost`, could read or replace the whole index on
+  ports 41489–41493. Now every request but the port check is refused without one, and
+  Forget pairing also refuses a write that is still arriving. The desktop window
+  gets its own at each launch, so nothing changes there, and Orbiter Link and MCP are not affected.
+  The `pnpm dev` preview needs the pairing token to show the real workspace; see the README. It makes
+  Orbiter prove itself first and never sends that token.
+
 ### Changed
 
 - **Local speech keeps up with you** ([#334](https://github.com/Anant/tekt.orbiter/issues/334)).
@@ -15,6 +25,14 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   finishes each part of a long recording as you go. It used to read the last 8 seconds over and
   over. The time allowed for transcribing now grows with the recording; it was 8 seconds for all of
   them, so a long one was given up on.
+- **Import asks first** ([#325](https://github.com/Anant/tekt.orbiter/issues/325)).
+  Before the first import, Orbiter Link says what it reads, what it keeps and where it goes, and
+  reads nothing until you choose Agree and import. A browser that was already paired is asked once
+  too, and the Grok catch-up after an update waits for that answer. You can turn import off in the
+  settings of the popup or side panel, and an import that is running stops there: nothing more is
+  read, sent or removed, and what was already saved is still counted. The
+  [privacy policy](docs/store/privacy-policy.md) says the same thing, the Firefox manifest declares
+  the data it handles, and Orbiter Link now needs Firefox 140 or later.
 - **Orbiter is an ordinary, solid window** ([#366](https://github.com/Anant/tekt.orbiter/issues/366)).
   Nothing shows through it, it is not held above other windows, and it starts hidden until the
   shortcut or the tray calls it. Settings opens beside it, or above it on a small screen. The
