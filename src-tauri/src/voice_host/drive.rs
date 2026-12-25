@@ -6,7 +6,7 @@ use crate::assist::{
         stage::{app_only, Hands, NoHands, Stage},
         Drive, Scene, Stop, Window,
     },
-    DriveModel, Mode, NamedApp, PlanRequest, PlannerModel,
+    Mode, NamedApp, OfferedModel, PlanRequest, PlannerModel,
 };
 use crate::model_clients;
 use crate::os::{a11y_tree, launcher, platform, switcher};
@@ -91,7 +91,7 @@ pub async fn drive_start(
         app,
         plan,
         desktop,
-        DriveModel::new(super::live_edges(), selection),
+        OfferedModel::new(super::live_edges(), selection),
     )
     .await
 }
@@ -146,7 +146,7 @@ where
     tauri::async_runtime::spawn_blocking(move || {
         // Before the first approval: microphone consent is what usually arms this, and Drive does
         // not need the microphone.
-        let escape = super::DriveEscape::hold(&app);
+        let escape = super::EscapeHold::hold(&app);
         let controls = app.state::<Controls>().inner().clone();
         let emitter = app.clone();
         let mut window = Inline::new(controls, escape.armed, move |entry| {
@@ -207,7 +207,7 @@ pub async fn drive_browser(
         .map_err(|_| "Finish speaking first.")?;
     controller.set_phase(&session, Phase::Working);
     tauri::async_runtime::spawn_blocking(move || {
-        let escape = super::DriveEscape::hold(&app);
+        let escape = super::EscapeHold::hold(&app);
         let controls = app.state::<Controls>().inner().clone();
         let emitter = app.clone();
         let mut view = Inline::new(controls, escape.armed, move |entry| {

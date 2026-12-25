@@ -47,6 +47,8 @@ export type VoiceSettings = {
   consent: ConsentRecord | null;
   dictation: boolean;
   guide: boolean;
+  /** Apps the user never lets Guide look at, on top of the built-in list. */
+  guide_excluded: string[];
   stt: SttSettings;
 };
 
@@ -96,6 +98,7 @@ export const defaultVoiceSettings = (): VoiceSettings => ({
   consent: null,
   dictation: false,
   guide: false,
+  guide_excluded: [],
   stt: defaultSttSettings(),
 });
 
@@ -117,6 +120,10 @@ function keptText(raw: unknown, max: number): string | null {
   }
   return text;
 }
+
+/** What Rust stored. Only Rust decides what an entry has to be, and refuses the rest out loud. */
+export const keptApps = (raw: unknown): string[] =>
+  Array.isArray(raw) ? raw.filter((app): app is string => typeof app === 'string') : [];
 
 export function sanitizeConsent(raw: unknown): ConsentRecord | null {
   const obj = asRecord(raw);
@@ -165,6 +172,7 @@ export function sanitizeVoiceSettings(raw: unknown): VoiceSettings {
     consent: sanitizeConsent(obj?.consent),
     dictation: obj?.dictation === true,
     guide: obj?.guide === true,
+    guide_excluded: keptApps(obj?.guide_excluded),
     stt: sanitizeSttSettings(obj?.stt),
   };
 }

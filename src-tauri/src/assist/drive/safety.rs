@@ -68,7 +68,7 @@ pub(super) fn names_one(text: &str, list: &[&str]) -> Option<String> {
 }
 
 /// Password managers and the system's own credential and elevation prompts.
-const EXCLUDED: &[&str] = &[
+pub const EXCLUDED: &[&str] = &[
     "1password",
     "bitwarden",
     "dashlane",

@@ -5,6 +5,7 @@
 
 use crate::model_clients::{ImageMediaType, PermittedScreenContext};
 use crate::os::{Capture, CaptureError, CaptureFrame, PermittedCapture};
+use crate::session::CancelToken;
 use base64::Engine;
 
 /// Encodes one validated BGRA `CaptureFrame` as an in-memory PNG. Never writes to disk.
@@ -58,8 +59,9 @@ pub fn encode_png_base64(frame: &CaptureFrame) -> Result<String, CaptureError> {
 pub fn capture_to_screen_context(
     capture: &mut dyn Capture,
     permitted: &PermittedCapture,
+    cancel: &CancelToken,
 ) -> Result<PermittedScreenContext, CaptureError> {
-    let frame = capture.capture(&permitted.target)?;
+    let frame = capture.capture(&permitted.target, cancel)?;
     if frame.width != permitted.width || frame.height != permitted.height {
         return Err(CaptureError::NoFrame(format!(
             "captured frame {}x{} does not match permitted bounds {}x{}",

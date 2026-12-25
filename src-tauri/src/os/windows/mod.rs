@@ -185,6 +185,17 @@ pub fn assist_capture(exclusions: Exclusions) -> AssistCapture {
     AssistCapture::new(opener(), exclusions)
 }
 
+/// What the user was looking at before they turned to Orbiter. `None` when no app window is open.
+#[cfg(target_os = "windows")]
+pub fn front_window() -> Result<Option<super::PermittedCapture>, super::CaptureError> {
+    wgc::front_window()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn front_window() -> Result<Option<super::PermittedCapture>, super::CaptureError> {
+    Err(super::CaptureError::Unsupported)
+}
+
 #[cfg(target_os = "windows")]
 fn opener() -> OpenSource {
     Box::new(|| Ok(Box::new(wgc::WgcSource::open()?) as Box<dyn super::capture::CaptureSource>))
@@ -222,7 +233,10 @@ mod tests {
         let mut cap = assist_capture(ex);
         cap.permit(CaptureTarget::Display(0));
         assert_eq!(
-            cap.capture(&CaptureTarget::Display(0)),
+            cap.capture(
+                &CaptureTarget::Display(0),
+                &crate::session::CancelToken::new()
+            ),
             Err(CaptureError::AssistOff)
         );
         if !cfg!(target_os = "windows") {

@@ -293,7 +293,11 @@ pub struct FakeCapture {
 }
 
 impl Capture for FakeCapture {
-    fn capture(&mut self, _target: &CaptureTarget) -> Result<CaptureFrame, CaptureError> {
+    fn capture(
+        &mut self,
+        _target: &CaptureTarget,
+        _cancel: &CancelToken,
+    ) -> Result<CaptureFrame, CaptureError> {
         let len = (self.width * self.height * 4) as usize;
         Ok(CaptureFrame {
             width: self.width,
@@ -318,6 +322,7 @@ struct FakeCaptureState {
     owners_error: Option<CaptureError>,
     grab_result: Result<CaptureFrame, CaptureError>,
     during_grab: Option<GrabHook>,
+    frameless: Option<Duration>,
     grabbed: bool,
     opens: usize,
     grabs: usize,
@@ -337,6 +342,7 @@ impl FakeCaptureSource {
                 bgra: vec![0x80; 16],
             }),
             during_grab: None,
+            frameless: None,
             grabbed: false,
             opens: 0,
             grabs: 0,
@@ -380,6 +386,11 @@ impl FakeCaptureSource {
     pub fn owners_after_grab(&self, owners: Vec<capture::AppIdentity>) {
         self.0.lock().unwrap().owners_after_grab = Some(owners);
     }
+    /// The grab waits this long for a first frame that never comes, as Windows does for a window
+    /// that draws nothing.
+    pub fn never_frames(&self, wait: Duration) {
+        self.0.lock().unwrap().frameless = Some(wait);
+    }
     /// Runs inside the grab, outside the lock.
     pub fn during_grab(&self, f: impl FnMut() + Send + 'static) {
         self.0.lock().unwrap().during_grab = Some(Box::new(f));
@@ -403,15 +414,23 @@ impl capture::CaptureSource for FakeOpenSource {
         })
     }
 
-    fn grab(&mut self, _target: &CaptureTarget) -> Result<CaptureFrame, CaptureError> {
-        let hook = {
+    fn grab(
+        &mut self,
+        _target: &CaptureTarget,
+        cancel: &CancelToken,
+    ) -> Result<CaptureFrame, CaptureError> {
+        let (hook, frameless) = {
             let mut s = self.0 .0.lock().unwrap();
             s.grabs += 1;
             s.grabbed = true;
-            s.during_grab.take()
+            (s.during_grab.take(), s.frameless)
         };
         if let Some(mut hook) = hook {
             hook();
+        }
+        if let Some(wait) = frameless {
+            capture::first_frame(wait, cancel, || Ok(None))?;
+            return Err(CaptureError::NoFrame("no frame arrived".into()));
         }
         self.0 .0.lock().unwrap().grab_result.clone()
     }

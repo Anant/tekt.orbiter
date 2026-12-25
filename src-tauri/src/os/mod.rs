@@ -23,6 +23,7 @@ pub mod platform;
 pub mod switcher;
 pub mod windows;
 
+use crate::session::CancelToken;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
@@ -573,6 +574,8 @@ pub enum CaptureError {
     GpuMismatch(String),
     /// No frame arrived in time, or it came back malformed.
     NoFrame(String),
+    /// Stopped while the frame was being taken. Nothing was kept.
+    Cancelled,
     Unsupported,
     Backend(String),
 }
@@ -582,7 +585,12 @@ pub enum CaptureError {
 /// targets that session was granted, and fails closed on per-app exclusions. Nothing in Phase 1A
 /// may request screen-capture permission. `screen.rs` covers pointer placement and is unrelated.
 pub trait Capture: Send {
-    fn capture(&mut self, target: &CaptureTarget) -> Result<CaptureFrame, CaptureError>;
+    /// `cancel` ends a wait for a frame at once: Stop releases the capture, not only its result.
+    fn capture(
+        &mut self,
+        target: &CaptureTarget,
+        cancel: &CancelToken,
+    ) -> Result<CaptureFrame, CaptureError>;
 }
 
 // ---------------------------------------------------------------------------------------------

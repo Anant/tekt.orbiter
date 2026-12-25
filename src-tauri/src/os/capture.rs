@@ -13,9 +13,13 @@
 //! - **Frames in memory only.** A frame is returned to the caller and dropped; nothing here keeps,
 //!   logs or writes one. Disabling assist drops the backend and with it every OS capture session.
 
-use super::{Capture, CaptureError, CaptureFrame, CaptureTarget};
+use super::{switcher, Capture, CaptureError, CaptureFrame, CaptureTarget};
+use crate::session::CancelToken;
 use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+const FRAME_POLL: Duration = Duration::from_millis(10);
 
 /// An application whose pixels a frame would hold.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -107,7 +111,9 @@ impl Exclusions {
                     owner.pid
                 )));
             }
-            if list.contains(&id) {
+            // The user may have written the name Orbiter shows, such as "Google Chrome".
+            let shown = normalize_app_id(&switcher::display_name_for_app_id(&owner.app_id));
+            if list.contains(&id) || list.contains(&shown) {
                 return Err(CaptureError::Excluded(owner.app_id.clone()));
             }
         }
@@ -121,8 +127,34 @@ pub trait CaptureSource: Send {
     /// process and those of its child windows; for a display, every on-screen window on it.
     /// `Err` when that cannot be determined — never a partial list.
     fn owners(&mut self, target: &CaptureTarget) -> Result<Vec<AppIdentity>, CaptureError>;
-    /// One fresh frame, or an error. Never a cached or substituted frame.
-    fn grab(&mut self, target: &CaptureTarget) -> Result<CaptureFrame, CaptureError>;
+    /// One fresh frame, or an error. Never a cached or substituted frame. A source that waits for
+    /// one waits on `cancel`, and closes its OS session on that path too.
+    fn grab(
+        &mut self,
+        target: &CaptureTarget,
+        cancel: &CancelToken,
+    ) -> Result<CaptureFrame, CaptureError>;
+}
+
+/// Asks `next` until it has a frame. `Ok(None)` when none came within `wait`, and `Cancelled` as
+/// soon as the user stops, so the caller can close its OS session then and not at the deadline.
+pub fn first_frame(
+    wait: Duration,
+    cancel: &CancelToken,
+    mut next: impl FnMut() -> Result<Option<CaptureFrame>, CaptureError>,
+) -> Result<Option<CaptureFrame>, CaptureError> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(frame) = next()? {
+            return Ok(Some(frame));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        cancel
+            .wait(FRAME_POLL)
+            .map_err(|_| CaptureError::Cancelled)?;
+    }
 }
 
 /// Opens the platform backend: the one call that may make the OS show a capture prompt.
@@ -207,7 +239,11 @@ pub fn validate(frame: CaptureFrame) -> Result<CaptureFrame, CaptureError> {
 }
 
 impl Capture for AssistCapture {
-    fn capture(&mut self, target: &CaptureTarget) -> Result<CaptureFrame, CaptureError> {
+    fn capture(
+        &mut self,
+        target: &CaptureTarget,
+        cancel: &CancelToken,
+    ) -> Result<CaptureFrame, CaptureError> {
         let Some(source) = self.source.as_mut() else {
             return Err(CaptureError::AssistOff);
         };
@@ -216,7 +252,9 @@ impl Capture for AssistCapture {
         }
         let before = source.owners(target).map_err(owners_unknown)?;
         self.exclusions.check(&before)?;
-        let frame = source.grab(target)?;
+        cancel.check().map_err(|_| CaptureError::Cancelled)?;
+        let frame = source.grab(target, cancel)?;
+        cancel.check().map_err(|_| CaptureError::Cancelled)?;
         // Read again after the grab: a window can change hands, an excluded app can open on the
         // display, or the user can add an exclusion while the frame was being taken. The frame
         // is dropped on every path but the last.
@@ -279,7 +317,10 @@ mod tests {
         let mut cap = assist(&source, loaded(&[]));
         cap.permit(W);
         for target in [&W, &D] {
-            assert_eq!(cap.capture(target), Err(CaptureError::AssistOff));
+            assert_eq!(
+                cap.capture(target, &CancelToken::new()),
+                Err(CaptureError::AssistOff)
+            );
         }
         assert_eq!(
             source.opens(),
@@ -298,13 +339,16 @@ mod tests {
         cap.enable_assist().unwrap();
         assert_eq!(source.opens(), 1);
         cap.permit(W);
-        assert!(cap.capture(&W).is_ok());
+        assert!(cap.capture(&W, &CancelToken::new()).is_ok());
         cap.disable_assist();
         assert_eq!(source.live(), 0, "the backend and its OS sessions are gone");
-        assert_eq!(cap.capture(&W), Err(CaptureError::AssistOff));
+        assert_eq!(
+            cap.capture(&W, &CancelToken::new()),
+            Err(CaptureError::AssistOff)
+        );
         cap.enable_assist().unwrap();
         assert_eq!(
-            cap.capture(&W),
+            cap.capture(&W, &CancelToken::new()),
             Err(CaptureError::NotPermitted),
             "grants do not survive"
         );
@@ -318,7 +362,10 @@ mod tests {
         assert_eq!(cap.enable_assist(), Err(CaptureError::PermissionDenied));
         assert!(!cap.assist_enabled());
         cap.permit(W);
-        assert_eq!(cap.capture(&W), Err(CaptureError::AssistOff));
+        assert_eq!(
+            cap.capture(&W, &CancelToken::new()),
+            Err(CaptureError::AssistOff)
+        );
     }
 
     #[test]
@@ -327,14 +374,20 @@ mod tests {
         let mut cap = assist(&source, loaded(&[]));
         cap.enable_assist().unwrap();
         cap.permit(W);
-        assert_eq!(cap.capture(&D), Err(CaptureError::NotPermitted));
         assert_eq!(
-            cap.capture(&CaptureTarget::Window(43)),
+            cap.capture(&D, &CancelToken::new()),
             Err(CaptureError::NotPermitted)
         );
-        assert!(cap.capture(&W).is_ok());
+        assert_eq!(
+            cap.capture(&CaptureTarget::Window(43), &CancelToken::new()),
+            Err(CaptureError::NotPermitted)
+        );
+        assert!(cap.capture(&W, &CancelToken::new()).is_ok());
         cap.revoke(&W);
-        assert_eq!(cap.capture(&W), Err(CaptureError::NotPermitted));
+        assert_eq!(
+            cap.capture(&W, &CancelToken::new()),
+            Err(CaptureError::NotPermitted)
+        );
         assert_eq!(source.grabs(), 1);
     }
 
@@ -345,7 +398,7 @@ mod tests {
         cap.enable_assist().unwrap();
         cap.permit(D);
         assert_eq!(
-            cap.capture(&D),
+            cap.capture(&D, &CancelToken::new()),
             Err(CaptureError::Excluded("1Password.exe".into()))
         );
         assert_eq!(
@@ -358,7 +411,7 @@ mod tests {
     #[test]
     fn exclusions_fail_closed_whenever_they_cannot_be_evaluated() {
         let unknown = |cap: &mut AssistCapture, source: &FakeCaptureSource| {
-            let r = cap.capture(&W);
+            let r = cap.capture(&W, &CancelToken::new());
             assert!(matches!(r, Err(CaptureError::ExclusionUnknown(_))), "{r:?}");
             assert_eq!(source.grabs(), 0);
         };
@@ -409,7 +462,7 @@ mod tests {
         cap.enable_assist().unwrap();
         cap.permit(D);
         assert_eq!(
-            cap.capture(&D),
+            cap.capture(&D, &CancelToken::new()),
             Err(CaptureError::Excluded("KeePass.exe".into()))
         );
         assert_eq!(source.grabs(), 1, "grabbed, then thrown away");
@@ -427,7 +480,7 @@ mod tests {
         cap.enable_assist().unwrap();
         cap.permit(W);
         assert_eq!(
-            cap.capture(&W),
+            cap.capture(&W, &CancelToken::new()),
             Err(CaptureError::Excluded("bank.exe".into()))
         );
     }
@@ -439,7 +492,10 @@ mod tests {
         let mut cap = assist(&source, loaded(&[]));
         cap.enable_assist().unwrap();
         cap.permit(W);
-        assert_eq!(cap.capture(&W), Err(CaptureError::TargetGone));
+        assert_eq!(
+            cap.capture(&W, &CancelToken::new()),
+            Err(CaptureError::TargetGone)
+        );
     }
 
     #[test]
@@ -450,7 +506,7 @@ mod tests {
         cap.permit(W);
         source.fail_grab(CaptureError::GpuMismatch("cross-adapter".into()));
         assert_eq!(
-            cap.capture(&W),
+            cap.capture(&W, &CancelToken::new()),
             Err(CaptureError::GpuMismatch("cross-adapter".into()))
         );
         source.grab_frame(CaptureFrame {
@@ -458,13 +514,19 @@ mod tests {
             height: 4,
             bgra: vec![0; 10],
         });
-        assert!(matches!(cap.capture(&W), Err(CaptureError::NoFrame(_))));
+        assert!(matches!(
+            cap.capture(&W, &CancelToken::new()),
+            Err(CaptureError::NoFrame(_))
+        ));
         source.grab_frame(CaptureFrame {
             width: 0,
             height: 0,
             bgra: vec![],
         });
-        assert!(matches!(cap.capture(&W), Err(CaptureError::NoFrame(_))));
+        assert!(matches!(
+            cap.capture(&W, &CancelToken::new()),
+            Err(CaptureError::NoFrame(_))
+        ));
     }
 
     #[test]
@@ -474,7 +536,10 @@ mod tests {
         let mut cap = assist(&source, loaded(&[]));
         cap.enable_assist().unwrap();
         cap.permit(W);
-        assert_eq!(cap.capture(&W), Err(CaptureError::TargetGone));
+        assert_eq!(
+            cap.capture(&W, &CancelToken::new()),
+            Err(CaptureError::TargetGone)
+        );
     }
 
     #[test]

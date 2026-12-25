@@ -19,10 +19,16 @@ use freefall_gate::Platform;
 use freefall_lines::{parse_line, Parsed};
 use serde::Serialize;
 use serde_json::Value;
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::time::{Duration, Instant};
 
 /// Exact Freefall S4 refusal reason for acting commands in Guide mode.
 pub const GUIDE_REFUSAL_REASON: &str = "bad_command: guide mode never acts";
 const MAX_EXPLANATION_CHARS: usize = 200;
+/// How long a pointer nobody steps through stays on screen.
+pub const POINTER_MAX: Duration = Duration::from_secs(120);
+const POINTER_TICK: Duration = Duration::from_millis(50);
+const FRONT_EVERY: Duration = Duration::from_millis(500);
 
 #[derive(Debug)]
 pub enum GuideError {
@@ -49,7 +55,10 @@ impl std::error::Error for GuideError {}
 
 impl From<CaptureError> for GuideError {
     fn from(e: CaptureError) -> Self {
-        Self::Capture(e)
+        match e {
+            CaptureError::Cancelled => Self::Cancelled,
+            other => Self::Capture(other),
+        }
     }
 }
 
@@ -113,6 +122,121 @@ pub struct GuideOutcome {
     pub plan: Plan,
 }
 
+/// A finished turn in the words the window shows. It has no coordinates: the pointer says where.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Answer {
+    pub text: Vec<String>,
+    /// One explanation per cue, in the order `hold_pointer` numbers them.
+    pub cues: Vec<String>,
+    /// What was left out of the reply, and why.
+    pub notes: Vec<String>,
+}
+
+impl GuideOutcome {
+    pub fn answer(&self) -> Answer {
+        let mut answer = Answer {
+            cues: self
+                .shown_cues
+                .iter()
+                .map(|c| c.explanation.clone())
+                .collect(),
+            ..Answer::default()
+        };
+        for text in std::iter::once(&self.summary).chain(&self.explanations) {
+            let text = text.trim();
+            if !text.is_empty() && !answer.text.iter().any(|t| t == text) {
+                answer.text.push(text.into());
+            }
+        }
+        let (acting, other): (Vec<_>, Vec<_>) = self.refused.iter().partition(|r| r.acting);
+        if !acting.is_empty() {
+            answer.notes.push(format!(
+                "The model asked to act {}. Nothing was done: Guide only points and explains.",
+                match acting.len() {
+                    1 => "once".into(),
+                    n => format!("{n} times"),
+                }
+            ));
+        }
+        for refused in other {
+            answer.notes.push(format!(
+                "Guide left out “{}”: {}",
+                refused.line, refused.reason
+            ));
+        }
+        if answer.text.is_empty() && answer.cues.is_empty() {
+            answer
+                .notes
+                .push("The model's reply had nothing to show or explain.".into());
+        }
+        answer
+    }
+}
+
+/// Moves the pointer to one of the cues already on hand.
+pub struct Ask {
+    pub cue: usize,
+    pub reply: SyncSender<Result<(), String>>,
+}
+
+/// Why the pointer came down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Down {
+    Stopped,
+    /// The window it pointed into moved, closed or is no longer in front.
+    Moved,
+    Expired,
+}
+
+/// Keeps the pointer up after the turn that made `cues`, starting at the first one. It is always
+/// hidden on return. The cues are positions in one picture, so they mean nothing once `in_front`
+/// says the window is not where it was.
+pub fn hold_pointer(
+    overlay: &mut dyn GuideOverlay,
+    permitted: &PermittedCapture,
+    cues: &[GuideCue],
+    asks: &Receiver<Ask>,
+    stop: &CancelToken,
+    longest: Duration,
+    mut in_front: impl FnMut() -> bool,
+) -> Down {
+    let show = |overlay: &mut dyn GuideOverlay, index: usize| {
+        let cue = cues.get(index).ok_or("Guide has no such step.")?;
+        overlay.show(cue, permitted).map_err(|e| {
+            overlay.hide();
+            format!("Overlay refused: {e}")
+        })
+    };
+    let mut until = Instant::now() + longest;
+    let mut look = Instant::now();
+    // The turn left its last cue up. A failure here is reported when a step is asked for.
+    if !stop.is_cancelled() && in_front() {
+        let _ = show(overlay, 0);
+    }
+    let down = loop {
+        if stop.wait(POINTER_TICK).is_err() {
+            break Down::Stopped;
+        }
+        let now = Instant::now();
+        let ask = asks.try_recv().ok();
+        if ask.is_some() || now >= look {
+            look = now + FRONT_EVERY;
+            if !in_front() {
+                break Down::Moved;
+            }
+        }
+        if let Some(ask) = ask {
+            until = now + longest;
+            let _ = ask.reply.try_send(show(overlay, ask.cue));
+        }
+        if now >= until {
+            break Down::Expired;
+        }
+    };
+    overlay.hide();
+    down
+}
+
 /// Runs one Guide mode turn end-to-end:
 /// 1. Captures one permitted target frame in memory (Phase 1B gated, fail-closed on exclusions).
 /// 2. Sends the permitted frame + request to the multimodal planner in `Mode::Guide`.
@@ -136,11 +260,12 @@ pub fn run_guide_turn(
         return Err(GuideError::EmptyRequest);
     }
 
-    let screen = capture_to_screen_context(capture, permitted)?;
+    let screen = capture_to_screen_context(capture, permitted, cancel);
     if cancel.is_cancelled() {
         overlay.hide();
         return Err(GuideError::Cancelled);
     }
+    let screen = screen?;
 
     let mut plan_req = PlanRequest::new(trimmed);
     plan_req.mode = Mode::Guide;
@@ -530,7 +655,11 @@ mod tests {
         fn owners(&mut self, _target: &CaptureTarget) -> Result<Vec<AppIdentity>, CaptureError> {
             Ok(self.owners.clone())
         }
-        fn grab(&mut self, _target: &CaptureTarget) -> Result<CaptureFrame, CaptureError> {
+        fn grab(
+            &mut self,
+            _target: &CaptureTarget,
+            _cancel: &CancelToken,
+        ) -> Result<CaptureFrame, CaptureError> {
             Ok(self.frame.clone())
         }
     }
@@ -898,6 +1027,141 @@ mod tests {
             GuideError::Capture(CaptureError::Excluded(_))
         ));
         assert_eq!(*model.calls.lock().unwrap(), 0);
+    }
+
+    fn cues() -> Vec<GuideCue> {
+        ["File menu", "Save as"]
+            .map(|explanation| GuideCue {
+                explanation: explanation.into(),
+                app_id: small_permitted().app_id,
+                capture: small_permitted().target,
+                highlight: GuideHighlight {
+                    x: small_permitted().origin_x,
+                    y: small_permitted().origin_y,
+                    width: 1,
+                    height: 1,
+                },
+            })
+            .into()
+    }
+
+    /// Runs `hold_pointer` and returns why it ended and every cue it showed.
+    fn held(
+        asks: &Receiver<Ask>,
+        stop: &CancelToken,
+        longest: Duration,
+        in_front: impl FnMut() -> bool,
+    ) -> (Down, Vec<String>) {
+        let mut overlay = FakeGuideOverlay::default();
+        let down = hold_pointer(
+            &mut overlay,
+            &small_permitted(),
+            &cues(),
+            asks,
+            stop,
+            longest,
+            in_front,
+        );
+        assert!(!overlay.is_visible(), "{down:?} left the pointer up");
+        let shown = overlay.shown().into_iter().map(|c| c.explanation);
+        (down, shown.collect())
+    }
+
+    #[test]
+    fn the_pointer_starts_at_the_first_step_moves_when_asked_and_stops_at_once() {
+        let (asks, asked) = std::sync::mpsc::channel();
+        let stop = CancelToken::new();
+        let halt = stop.clone();
+        let user = std::thread::spawn(move || {
+            let step = |cue| {
+                let (reply, answer) = std::sync::mpsc::sync_channel(1);
+                asks.send(Ask { cue, reply }).unwrap();
+                answer.recv_timeout(Duration::from_secs(5)).unwrap()
+            };
+            let answers = [step(1), step(9)];
+            halt.cancel();
+            answers
+        });
+        let (down, shown) = held(&asked, &stop, Duration::from_secs(60), || true);
+        assert_eq!(down, Down::Stopped);
+        assert_eq!(shown, ["File menu", "Save as"]);
+        assert_eq!(
+            user.join().unwrap(),
+            [Ok(()), Err("Guide has no such step.".to_string())]
+        );
+    }
+
+    #[test]
+    fn the_pointer_comes_down_when_its_window_is_not_in_front_or_it_gets_old() {
+        let (_asks, asked) = std::sync::mpsc::channel();
+        let stop = CancelToken::new();
+        let long = Duration::from_secs(60);
+        assert_eq!(held(&asked, &stop, long, || false), (Down::Moved, vec![]));
+        let mut looks = 0;
+        let (down, _) = held(&asked, &stop, long, || {
+            looks += 1;
+            looks < 3
+        });
+        assert_eq!(down, Down::Moved);
+        let (down, _) = held(&asked, &stop, Duration::ZERO, || true);
+        assert_eq!(down, Down::Expired);
+        stop.cancel();
+        assert_eq!(held(&asked, &stop, long, || true), (Down::Stopped, vec![]));
+    }
+
+    #[test]
+    fn a_step_asked_for_after_the_window_moved_is_not_shown() {
+        let (asks, asked) = std::sync::mpsc::channel();
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        asks.send(Ask { cue: 1, reply }).unwrap();
+        let mut looks = 0;
+        let (down, shown) = held(&asked, &CancelToken::new(), Duration::from_secs(60), || {
+            looks += 1;
+            looks == 1
+        });
+        assert_eq!((down, shown), (Down::Moved, vec!["File menu".to_string()]));
+        assert!(answer.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_answer_says_what_was_left_out_and_an_empty_reply_is_not_silent() {
+        let turn = |reply: &str| {
+            let permitted = small_permitted();
+            let plan = crate::assist::review_reply(
+                reply,
+                &PlanRequest {
+                    mode: Mode::Guide,
+                    bounds: Some((permitted.width.into(), permitted.height.into())),
+                    ..PlanRequest::new("How do I save?")
+                },
+                &CancelToken::new(),
+            )
+            .unwrap();
+            apply_guide_plan(
+                &plan,
+                &permitted,
+                &mut FakeGuideOverlay::default(),
+                Platform::Windows,
+                &CancelToken::new(),
+            )
+            .unwrap()
+            .answer()
+        };
+        let answer = turn(
+            r#"{"summary":"Use the File menu.","lines":["say \"Use the File menu.\"","point 1 1 \"File menu\"","click 1 1","type \"x\""]}"#,
+        );
+        assert_eq!(answer.text, ["Use the File menu."]);
+        assert_eq!(answer.cues, ["File menu"]);
+        assert_eq!(
+            answer.notes,
+            ["The model asked to act 2 times. Nothing was done: Guide only points and explains."]
+        );
+        let empty = turn(r#"{"summary":"","lines":["clear"]}"#);
+        assert!(empty.text.is_empty() && empty.cues.is_empty());
+        assert_eq!(
+            empty.notes,
+            ["The model's reply had nothing to show or explain."]
+        );
     }
 
     #[test]
