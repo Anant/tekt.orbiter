@@ -8,6 +8,15 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ## [Unreleased]
 
+### Added
+
+- **Export to Markdown, CSV and JSON, and restore** ([#326](https://github.com/Anant/tekt.orbiter/issues/326)).
+  Settings writes the index as Markdown, CSV or a versioned JSON backup, with titles, links,
+  notes, tags, pins, accounts and timestamps. Restore reads that JSON, including an older
+  backup, and merges by id and by account. A row the backup does not mention stays, and the
+  same link on two accounts stays two rows. Message text is left out. The SQLite schema is
+  in `docs/schema.md`.
+
 ### Security
 
 - **The workspace API needs a token** ([#323](https://github.com/Anant/tekt.orbiter/issues/323)).
