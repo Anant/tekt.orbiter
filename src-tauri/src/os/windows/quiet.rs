@@ -172,6 +172,9 @@ mod tests {
                 }
                 let _ = unsafe { SetForegroundWindow(self.0) };
                 if unsafe { GetForegroundWindow() } == self.0 {
+                    if PUMP.load(Ordering::SeqCst) {
+                        pump();
+                    }
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -181,6 +184,7 @@ mod tests {
     }
 
     static ALT: AtomicBool = AtomicBool::new(true);
+    static PUMP: AtomicBool = AtomicBool::new(false);
 
     impl Drop for Editor {
         fn drop(&mut self) {
@@ -270,6 +274,7 @@ mod tests {
     fn listening_leaves_the_foreground_window_and_orbiters_place_alone() {
         probe();
         ALT.store(false, Ordering::SeqCst);
+        PUMP.store(true, Ordering::SeqCst);
         scenario();
     }
 
@@ -333,10 +338,10 @@ mod tests {
     // ---- #377 PROBE, temporary: what restoring a minimised window does to the foreground ----
     use std::io::Write as _;
     use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetGUIThreadInfo, GetWindowPlacement, GetWindowTextW,
-        GetWindowThreadProcessId, PostMessageW, GUITHREADINFO, GUI_INMENUMODE, WINDOWPLACEMENT,
-        WM_CANCELMODE,
+        GetClassNameW, GetWindowPlacement, GetWindowTextW, GetWindowThreadProcessId, PostMessageW,
+        WINDOWPLACEMENT, WM_CANCELMODE,
     };
     fn say(line: String) {
         let _ = writeln!(std::io::stderr(), "PROBE {line}");
@@ -374,14 +379,9 @@ mod tests {
         unsafe {
             let _ = GetWindowPlacement(w.0, &mut p);
             let r = w.quiet().rect().unwrap();
-            let mut g = GUITHREADINFO {
-                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-                ..Default::default()
-            };
-            let _ = GetGUIThreadInfo(GetWindowThreadProcessId(editor.0, None), &mut g);
-            let menu = g.flags.contains(GUI_INMENUMODE);
             say(format!(
-                "{tag}: editor in menu={menu} fg={} above={} iconic={} zoomed={} rect={},{},{},{} placement show={} flags={:x}",
+                "{tag}: this thread's active={} fg={} above={} iconic={} zoomed={} rect={},{},{},{} placement show={} flags={:x}",
+                name(GetActiveWindow(), w.0, editor.0),
                 name(GetForegroundWindow(), w.0, editor.0),
                 w.is_above(editor.0),
                 IsIconic(w.0).as_bool(),
@@ -396,12 +396,14 @@ mod tests {
             say("took too long".into());
             std::process::exit(1);
         });
-        for alt in [true, false] {
+        for (alt, pumped) in [(false, false), (false, true), (true, true)] {
             ALT.store(alt, Ordering::SeqCst);
-            for turn in 0..5 {
-                say(format!("---- alt={alt} turn {turn}"));
+            PUMP.store(pumped, Ordering::SeqCst);
+            for turn in 0..10 {
                 let passed = std::panic::catch_unwind(scenario).is_ok();
-                say(format!("---- alt={alt} turn {turn} passed={passed}"));
+                say(format!(
+                    "---- alt={alt} pumped={pumped} turn {turn} passed={passed}"
+                ));
             }
         }
     }
