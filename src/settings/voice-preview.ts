@@ -308,7 +308,7 @@ function createMockPreview(mock: VoiceContractMock) {
     await mock.invoke('voice_consent_set', { granted });
     if (!granted) input = { ...input, push: false };
     await save(granted ? { enabled: true } : {
-      enabled: false, guide: false, dictation: false,
+      enabled: false, dictation: false,
       stt: { ...mock.voice.stt, engine: 'none', confirmed_recipient: null },
     });
   }
@@ -445,6 +445,11 @@ function createNativePreview() {
     });
   }
   function disclosure_lines() { return [...lines, ...retentionLines(selected)]; }
+  /** Rust keeps the excluded apps it has when they are not sent, so only an edit of them sends them. */
+  function row(settings: VoiceSettings, edited = false) {
+    const { guide_excluded, ...rest } = settings;
+    return edited ? { ...rest, guide_excluded } : rest;
+  }
   let writes = Promise.resolve();
   function enqueue<T>(work: () => Promise<T>) {
     const run = writes.then(work, work);
@@ -456,7 +461,7 @@ function createNativePreview() {
       const next = sanitizeVoiceSettings({ ...voice, ...patch, consent: voice.consent });
       if (patch.enabled && !voice.consent) return;
       if (patch.guide && !guideReady()) return;
-      const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: next }));
+      const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: row(next, !!patch.guide_excluded) }));
       voice = saved;
       lines = await reloadLines();
       commit();
@@ -481,12 +486,11 @@ function createNativePreview() {
       const next = sanitizeVoiceSettings({
         ...voice,
         enabled: false,
-        guide: false,
         dictation: false,
         stt: { ...voice.stt, engine: 'none', confirmed_recipient: null },
         consent: voice.consent,
       });
-      const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: next }));
+      const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: row(next) }));
       voice = saved;
       lines = await reloadLines();
       commit();
@@ -498,7 +502,7 @@ function createNativePreview() {
     if (choice && !selection) return;
     await enqueue(async () => {
       const next = sanitizeModelSettings({ ...models, [task]: selection });
-      await invoke('voice_settings_save', { settings: { ...voice, models: next } });
+      await invoke('voice_settings_save', { settings: { ...row(voice), models: next } });
       rememberModels(next);
       if (task !== 'guide') {
         lines = await reloadLines();

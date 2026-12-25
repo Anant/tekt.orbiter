@@ -74,14 +74,33 @@ test('Guide requires confirmation and excludes even CLI entries marked vision ca
   await preview.select('guide', choices[0]);
   await preview.save({ guide: true });
   assert.equal(preview.voice.guide, false);
-  assert.match(voice(), /aria-label="Guide mode \(Beta\)"[^>]*disabled/);
+  assert.match(voice(), /aria-label="Guide mode \(Preview\)"[^>]*disabled/);
   await preview.select('guide', choices[1]);
   assert.equal(preview.guideReady(), true);
   await preview.save({ guide: true });
   assert.equal(preview.voice.guide, true);
+  // The microphone's consent is another permission: unset above, and refused here.
+  assert.equal(preview.voice.consent, null);
+  await preview.consent(false);
+  assert.equal(preview.voice.guide, true);
   await preview.select('guide', null);
   assert.equal(preview.voice.guide, false);
   assert.equal(preview.selected.intent, null);
+});
+
+test('the apps Guide never looks at are listed, editable and kept by every other change', async () => {
+  assert.match(voice(), /Apps Guide never looks at.*Password managers.*App Guide never looks at/);
+  await preview.save({ guide_excluded: ['outlook.exe'] });
+  await preview.save({ dictation: false });
+  await preview.consent(true);
+  await preview.consent(false);
+  assert.deepEqual(preview.voice.guide_excluded, ['outlook.exe']);
+  assert.match(voice(), /outlook\.exe.*Let Guide look at outlook\.exe again.*Remove/);
+  const { sanitizeData } = await server.ssrLoadModule('/src/storage.ts');
+  const kept = sanitizeData({ settings: { voice: { guide_excluded: ['outlook.exe', 7] } } });
+  assert.deepEqual(kept.settings.voice.guide_excluded, ['outlook.exe']);
+  await preview.save({ guide_excluded: [] });
+  assert.deepEqual(preview.voice.guide_excluded, []);
 });
 
 test('write-only keys clear synchronously, test fails closed without a key', async () => {
