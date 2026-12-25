@@ -278,50 +278,7 @@ mod tests {
         assert!(window.is_topmost());
         check("raised while held");
         window.set_topmost(false).unwrap();
-        // ---- #377 PROBE, temporary ----
-        let now = std::time::Instant::now();
-        let order = || {
-            let mut next = editor.0;
-            let mut above = Vec::new();
-            while let Ok(window) = unsafe { GetWindow(next, GW_HWNDPREV) } {
-                let top = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0;
-                if unsafe { IsWindowVisible(window) }.as_bool() {
-                    let name = if window == orbiter.0 {
-                        "ORBITER"
-                    } else {
-                        "other"
-                    };
-                    above.push(format!("{name}{}", if top != 0 { "^" } else { "" }));
-                }
-                next = window;
-            }
-            format!(
-                "topmost={} above={} active={} order=[{}] at {:?}",
-                window.is_topmost(),
-                orbiter.is_above(editor.0),
-                unsafe { GetActiveWindow() } == orbiter.0,
-                above.join(" "),
-                now.elapsed()
-            )
-        };
-        if window.is_topmost() || !orbiter.is_above(editor.0) {
-            eprintln!("PROBE let go: {}", order());
-            for _ in 0..10 {
-                pump();
-            }
-            eprintln!("PROBE   waited: {}", order());
-            window.set_topmost(false).unwrap();
-            eprintln!("PROBE   again: {}", order());
-            window.set_topmost(true).unwrap();
-            eprintln!("PROBE   held: {}", order());
-            window.set_topmost(false).unwrap();
-            eprintln!("PROBE   let go: {}", order());
-            for _ in 0..10 {
-                pump();
-            }
-            eprintln!("PROBE   waited: {}", order());
-        }
-        // ---- end of the probe ----
+        assert!(!window.is_topmost() && orbiter.is_above(editor.0));
         check("let go");
     }
 
@@ -330,12 +287,126 @@ mod tests {
     #[test]
     fn listening_leaves_the_foreground_window_and_orbiters_place_alone() {
         // Temporary (#377): the failure came and went, so once proves nothing.
-        for _ in 0..30 {
-            once();
-        }
+        probe();
         panic!("PROBE done");
     }
 
+    // ---- #377 PROBE, temporary ----
+    thread_local! {
+        static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        static OLD: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    }
+
+    unsafe extern "system" fn seen(
+        window: HWND,
+        message: u32,
+        w: windows::Win32::Foundation::WPARAM,
+        l: windows::Win32::Foundation::LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
+        use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, WINDOWPOS};
+        let line = match message {
+            0x46 | 0x47 => {
+                let p = &*(l.0 as *const WINDOWPOS);
+                let after = p.hwndInsertAfter.0 as isize;
+                Some(format!(
+                    "{} after={} flags={:#x}",
+                    if message == 0x46 {
+                        "CHANGING"
+                    } else {
+                        "CHANGED"
+                    },
+                    match after {
+                        0 => "TOP".into(),
+                        1 => "BOTTOM".into(),
+                        -1 => "TOPMOST".into(),
+                        -2 => "NOTOPMOST".into(),
+                        _ if p.hwndInsertAfter == GetForegroundWindow() => "FRONT".into(),
+                        other => format!("{other:#x}"),
+                    },
+                    p.flags.0
+                ))
+            }
+            0x06 => Some(format!("ACTIVATE {:#x}", w.0)),
+            0x1c => Some(format!("ACTIVATEAPP {}", w.0)),
+            0x86 => Some(format!("NCACTIVATE {}", w.0)),
+            _ => None,
+        };
+        if let Some(line) = line {
+            LOG.with(|log| log.borrow_mut().push(line));
+        }
+        let old = OLD.with(|old| old.get());
+        CallWindowProcW(std::mem::transmute(old), window, message, w, l)
+    }
+
+    fn probe() {
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+        let editor = Editor::new();
+        let orbiter = Real::new(700, 120, 431, 377);
+        let old = unsafe { SetWindowLongPtrW(orbiter.0, GWLP_WNDPROC, seen as *const () as isize) };
+        OLD.with(|cell| cell.set(old));
+        editor.focus();
+        let window = orbiter.quiet();
+        let say = |line: &str| {
+            let line = format!(
+                "-- {line}: topmost={} above={} active={} front={}",
+                window.is_topmost(),
+                orbiter.is_above(editor.0),
+                unsafe { GetActiveWindow() } == orbiter.0,
+                unsafe { GetForegroundWindow() } == editor.0,
+            );
+            LOG.with(|log| log.borrow_mut().push(line));
+        };
+        let began = std::time::Instant::now();
+        for (pumped, zoomed) in [(false, true), (true, true), (false, false), (true, false)] {
+            let (mut rounds, mut fell, mut shown) = (0, 0, 0);
+            let until = began.elapsed() + Duration::from_secs(30);
+            while rounds < 300 && began.elapsed() < until {
+                rounds += 1;
+                orbiter.leave(&editor, zoomed, Some(SW_MINIMIZE), true);
+                LOG.with(|log| log.borrow_mut().clear());
+                orbiter.send_behind(editor.0);
+                say("behind");
+                window.show().unwrap();
+                say("shown");
+                for name in ["held", "raised", "raised again"] {
+                    if pumped {
+                        pump();
+                    }
+                    window.set_topmost(true).unwrap();
+                    say(name);
+                }
+                if pumped {
+                    pump();
+                }
+                window.set_topmost(false).unwrap();
+                say("let go");
+                let fallen = !orbiter.is_above(editor.0);
+                if fallen {
+                    fell += 1;
+                    window.set_topmost(false).unwrap();
+                    say("again");
+                    window.set_topmost(true).unwrap();
+                    window.set_topmost(false).unwrap();
+                    say("held and let go");
+                }
+                // The first good one too, to compare with.
+                if (fallen && fell <= 3) || (!fallen && shown == 0) {
+                    shown += usize::from(!fallen);
+                    eprintln!("PROBE pumped={pumped} zoomed={zoomed} round {rounds} fell={fallen}");
+                    LOG.with(|log| {
+                        for line in log.borrow().iter() {
+                            eprintln!("PROBE    {line}");
+                        }
+                    });
+                }
+                pump();
+            }
+            eprintln!("PROBE TOTAL pumped={pumped} zoomed={zoomed}: fell {fell} of {rounds}");
+        }
+    }
+    // ---- end of the probe ----
+
+    #[allow(dead_code)]
     fn once() {
         let editor = Editor::new();
         let orbiter = Real::new(700, 120, 431, 377);
@@ -365,7 +436,6 @@ mod tests {
                 ] {
                     let state = format!("{name}, maximised {zoomed}, left active {active}");
                     let before = orbiter.leave(&editor, zoomed, away, active);
-                    eprintln!("PROBE at {state}");
                     listen(&orbiter, &editor, unchanged(&state, before));
                     assert_eq!(orbiter.is_zoomed(), zoomed, "{state}");
                 }
