@@ -1,6 +1,8 @@
 //! Windows Phase 1B only. The host pins the permitted foreground window,
 //! supplies screen-pixel coordinates and reads live application parameters
 //! (recipient, amount, document revision etc.) or refuses unsupported actions.
+use super::packaged::{self, Pinned, Win};
+use super::shell;
 use crate::assist::drive::{
     input::{Event, Monitor, Physical, EVENT_TAG},
     Desktop, Effect, Stop, Target,
@@ -40,8 +42,15 @@ impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Desktop for WindowsDe
         if parameters.trim().is_empty() {
             return Err(Stop::Invalid);
         }
-        let app = super::native::process_image_name(self.pid).map_err(|_| Stop::Stale)?;
-        let hwnd = foreground(self.pid, self.window)?;
+        let (pinned, app) = foreground(self.pid, self.window)?;
+        // A frame is owned by the host of every packaged app. The approval names the one inside.
+        let app = if packaged::is_frame_host(&app) {
+            shell::app_in(&shell::frame(pinned.win, &image_name))
+                .ok_or(Stop::Stale)?
+                .app_name
+        } else {
+            app
+        };
         let mut points = vec![];
         if c.args.contains_key("x") {
             points.push(point((c.int("x"), c.int("y")))?);
@@ -62,7 +71,7 @@ impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Desktop for WindowsDe
             for location in locations {
                 let el = match location {
                     Some(pt) => {
-                        if GetAncestor(WindowFromPoint(pt), GA_ROOT) != hwnd {
+                        if !owns_point(&pinned, pt) {
                             return Err(Stop::Changed);
                         }
                         ui.ElementFromPoint(pt)
@@ -70,7 +79,7 @@ impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Desktop for WindowsDe
                     None => ui.GetFocusedElement(),
                 }
                 .map_err(|_| Stop::Stale)?;
-                if el.CurrentProcessId().map_err(|_| Stop::Stale)? as u32 != self.pid
+                if !pinned.owns_process(el.CurrentProcessId().map_err(|_| Stop::Stale)? as u32)
                     || el.CurrentIsPassword().map_err(|_| Stop::Stale)?.as_bool()
                     || !el.CurrentIsEnabled().map_err(|_| Stop::Stale)?.as_bool()
                 {
@@ -102,14 +111,12 @@ impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Desktop for WindowsDe
         }
         let inputs = encode(event)?;
         if expected.is_some() {
-            let hwnd = foreground(self.pid, self.window)?;
+            let (pinned, _) = foreground(self.pid, self.window)?;
             if let Event::MouseDown(_, xy) | Event::MouseUp(_, xy) | Event::Scroll(xy, ..) = event {
                 let mut cursor = POINT::default();
                 unsafe {
                     GetCursorPos(&mut cursor).map_err(|_| Stop::Unavailable)?;
-                    if cursor != point(*xy)?
-                        || GetAncestor(WindowFromPoint(cursor), GA_ROOT) != hwnd
-                    {
+                    if cursor != point(*xy)? || !owns_point(&pinned, cursor) {
                         return Err(Stop::Changed);
                     }
                 }
@@ -137,16 +144,33 @@ impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> crate::assist::drive:
     }
 }
 
-fn foreground(pid: u32, window: u64) -> Result<HWND, Stop> {
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        let mut current = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut current));
-        if pid == 0 || pid == std::process::id() || current != pid || hwnd.0 as u64 != window {
-            return Err(Stop::Changed);
-        }
-        Ok(hwnd)
+/// The pinned window as it is now, and the executable that owns it. `Changed` unless it, or the
+/// packaged app inside it, is in front.
+fn foreground(pid: u32, window: u64) -> Result<(Pinned, String), Stop> {
+    let win = Win { window, pid };
+    let image = image_name(pid).ok_or(Stop::Stale)?;
+    let hosted = if packaged::is_frame_host(&image) {
+        shell::hosted(win)
+    } else {
+        Vec::new()
+    };
+    let pinned = Pinned { win, hosted };
+    let front = shell::win(unsafe { GetForegroundWindow() });
+    let owner = shell::win(HWND(window as *mut _)).pid;
+    if !pinned.is_front(front, owner, std::process::id()) {
+        return Err(Stop::Changed);
     }
+    Ok((pinned, image))
+}
+fn owns_point(pinned: &Pinned, pt: POINT) -> bool {
+    let (hit, root) = unsafe {
+        let hit = WindowFromPoint(pt);
+        (hit, GetAncestor(hit, GA_ROOT))
+    };
+    pinned.owns_point(shell::win(hit), shell::win(root))
+}
+fn image_name(pid: u32) -> Option<String> {
+    super::native::process_image_name(pid).ok()
 }
 fn point((x, y): (i64, i64)) -> Result<POINT, Stop> {
     Ok(POINT {

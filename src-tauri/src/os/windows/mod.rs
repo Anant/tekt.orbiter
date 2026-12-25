@@ -23,6 +23,9 @@
 //! Built (#225): Windows Graphics Capture for Phase 1B assist. `capture.rs` holds every decision
 //! and is compiled and tested on every OS; `wgc.rs` is the Win32 half and exists only on Windows.
 //! Both are reached only through `assist_capture`, whose gate opens nothing until assist is on.
+//!
+//! Packaged apps draw inside windows another process owns. `packaged` says whose such a window is and
+//! what belongs to it, for the switcher, the tree reader and Drive's hit test; `shell` is its Win32 half.
 
 #[cfg(target_os = "windows")]
 mod a11y_tree;
@@ -43,10 +46,14 @@ mod launcher;
 #[cfg(target_os = "windows")]
 mod native;
 mod overlay;
+mod packaged;
 #[cfg(target_os = "windows")]
 pub mod quiet;
 #[cfg(target_os = "windows")]
+mod shell;
+#[cfg(target_os = "windows")]
 mod switcher;
+mod tree_walk;
 #[cfg(target_os = "windows")]
 mod wasapi;
 #[cfg(target_os = "windows")]

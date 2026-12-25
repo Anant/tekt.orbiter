@@ -1,12 +1,13 @@
-//! Windows Start Menu and App Paths catalog. Launch never goes through `cmd.exe`.
+//! Windows Start Menu, App Paths and AppsFolder catalog. The AppsFolder is the only one of the three
+//! that has the packaged (Store, UWP, MSIX) apps. Launch never goes through `cmd.exe`.
 
 #![cfg(target_os = "windows")]
 
+use super::{packaged, shell};
 use crate::os::launcher::{
-    app_info, deadline_passed, find_on_path, spawn_argv, CatalogLauncher, InstalledApp,
-    LaunchBackend, LaunchError, CATALOG_CAP, SCAN_TIMEOUT,
+    deadline_passed, spawn_argv, Catalog, CatalogLauncher, InstalledApp, LaunchBackend,
+    LaunchError, SCAN_TIMEOUT,
 };
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use windows::core::{HSTRING, PCWSTR};
@@ -29,31 +30,32 @@ pub struct WindowsLaunchBackend;
 impl LaunchBackend for WindowsLaunchBackend {
     fn catalog(&self) -> Result<Vec<InstalledApp>, LaunchError> {
         let start = Instant::now();
-        let mut apps = Vec::new();
+        let mut apps = Catalog::default();
         for dir in start_menu_dirs() {
             walk_start_menu(&dir, &mut apps, start)?;
         }
+        // Before App Paths, which can name a packaged app's executable inside `WindowsApps`: Windows
+        // may refuse to start that directly. Never fatal: a slow or broken shell must not take the
+        // rest away, so what follows has a deadline of its own.
+        match shell::apps_folder(SCAN_TIMEOUT) {
+            Ok((found, whole)) => {
+                if !whole {
+                    eprintln!("The AppsFolder was too slow; some packaged apps are not listed.");
+                }
+                packaged::add_shell_apps(&mut apps, found);
+            }
+            Err(error) => eprintln!("Packaged apps cannot be listed: {error}"),
+        }
+        let start = Instant::now();
         read_app_paths(HKEY_LOCAL_MACHINE, &mut apps, start)?;
         read_app_paths(HKEY_CURRENT_USER, &mut apps, start)?;
-        if let Some(notepad) = find_on_path("notepad").or_else(system32_notepad) {
-            push_unique(
-                &mut apps,
-                InstalledApp {
-                    info: app_info("notepad", "Notepad"),
-                    target: notepad.to_string_lossy().into_owned(),
-                },
-            );
-        }
-        apps.sort_by(|a, b| {
-            a.info
-                .name
-                .cmp(&b.info.name)
-                .then(a.info.id.cmp(&b.info.id))
-        });
-        Ok(apps)
+        Ok(apps.finish())
     }
 
     fn spawn(&self, app: &InstalledApp) -> Result<(), LaunchError> {
+        if packaged::is_launch_target(&app.target) {
+            return shell_open(&app.target);
+        }
         let path = Path::new(&app.target);
         if path
             .extension()
@@ -63,7 +65,7 @@ impl LaunchBackend for WindowsLaunchBackend {
         {
             return spawn_argv(path, &[]);
         }
-        shell_open(path)
+        shell_open(&app.target)
     }
 }
 
@@ -78,11 +80,7 @@ fn start_menu_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn walk_start_menu(
-    dir: &Path,
-    apps: &mut Vec<InstalledApp>,
-    start: Instant,
-) -> Result<(), LaunchError> {
+fn walk_start_menu(dir: &Path, apps: &mut Catalog, start: Instant) -> Result<(), LaunchError> {
     if deadline_passed(start, SCAN_TIMEOUT) {
         return Err(LaunchError::Timeout);
     }
@@ -90,7 +88,7 @@ fn walk_start_menu(
         return Ok(());
     };
     for entry in entries.flatten() {
-        if apps.len() >= CATALOG_CAP {
+        if apps.is_full() {
             break;
         }
         if deadline_passed(start, SCAN_TIMEOUT) {
@@ -112,22 +110,12 @@ fn walk_start_menu(
             continue;
         }
         let id = stem.to_ascii_lowercase().replace(' ', "-");
-        push_unique(
-            apps,
-            InstalledApp {
-                info: app_info(id, stem),
-                target: path.to_string_lossy().into_owned(),
-            },
-        );
+        apps.add(&id, stem, path.to_string_lossy());
     }
     Ok(())
 }
 
-fn read_app_paths(
-    root: HKEY,
-    apps: &mut Vec<InstalledApp>,
-    start: Instant,
-) -> Result<(), LaunchError> {
+fn read_app_paths(root: HKEY, apps: &mut Catalog, start: Instant) -> Result<(), LaunchError> {
     unsafe {
         let mut key = HKEY::default();
         let sub = HSTRING::from(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths");
@@ -136,7 +124,7 @@ fn read_app_paths(
         }
         let mut index = 0u32;
         loop {
-            if apps.len() >= CATALOG_CAP || deadline_passed(start, SCAN_TIMEOUT) {
+            if apps.is_full() || deadline_passed(start, SCAN_TIMEOUT) {
                 let _ = RegCloseKey(key);
                 if deadline_passed(start, SCAN_TIMEOUT) {
                     return Err(LaunchError::Timeout);
@@ -170,13 +158,7 @@ fn read_app_paths(
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or(&exe);
-                push_unique(
-                    apps,
-                    InstalledApp {
-                        info: app_info(stem.to_ascii_lowercase(), display_from_stem(stem)),
-                        target: path,
-                    },
-                );
+                apps.add(&stem.to_ascii_lowercase(), stem, path);
             }
             let _ = RegCloseKey(child);
         }
@@ -228,39 +210,13 @@ fn query_default_string(key: HKEY) -> Option<String> {
     }
 }
 
-fn display_from_stem(stem: &str) -> String {
-    match stem.to_ascii_lowercase().as_str() {
-        "chrome" => "Google Chrome".into(),
-        "code" => "Visual Studio Code".into(),
-        "notepad" => "Notepad".into(),
-        "slack" => "Slack".into(),
-        other => other.to_string(),
-    }
-}
-
-fn push_unique(apps: &mut Vec<InstalledApp>, app: InstalledApp) {
-    if apps
-        .iter()
-        .any(|a| a.info.id == app.info.id || a.target == app.target)
-    {
-        return;
-    }
-    apps.push(app);
-}
-
-fn system32_notepad() -> Option<PathBuf> {
-    let root = std::env::var_os("SystemRoot")?;
-    let path = PathBuf::from(root).join(r"System32\notepad.exe");
-    path.is_file().then_some(path)
-}
-
-fn shell_open(path: &Path) -> Result<(), LaunchError> {
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+fn shell_open(target: &str) -> Result<(), LaunchError> {
+    let file = HSTRING::from(target);
     let result = unsafe {
         ShellExecuteW(
             None,
             windows::core::w!("open"),
-            PCWSTR(wide.as_ptr()),
+            &file,
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
@@ -268,8 +224,7 @@ fn shell_open(path: &Path) -> Result<(), LaunchError> {
     };
     if result.0 as usize <= 32 {
         return Err(LaunchError::Backend(format!(
-            "ShellExecuteW refused {}",
-            path.display()
+            "ShellExecuteW refused {target}"
         )));
     }
     Ok(())
