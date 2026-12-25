@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,7 +12,7 @@ import { screenKey } from '../src/settings-frame.mjs';
 const chrome = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']
   .map(name => spawnSync('which', [name], { encoding: 'utf8' }))
   .find(result => result.status === 0)?.stdout.trim();
-const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+const read = path => readSource(new URL(path, import.meta.url));
 
 const icon = size => `<svg width="${size}" height="${size}" viewBox="0 0 24 24"></svg>`;
 const wide = text => `<span class="wide-label">${text}</span>`;

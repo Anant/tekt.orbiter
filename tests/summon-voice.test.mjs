@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chrome, inApp } from './_app.mjs';
+import { inApp, skip } from './_app.mjs';
 
 /** Runs in the page: the real App on a Tauri bridge with a window that can be hidden, shown and focused. */
 function play() {
@@ -102,8 +102,7 @@ function play() {
   });
 }
 
-// Skipping is for a developer without Chrome. On CI it would pass a platform nobody tested.
-test('a view voice opened stays up, and a summon shows Find unless Drive is waiting', { skip: !chrome && !process.env.CI }, async t => {
+test('a view voice opened stays up, and a summon shows Find unless Drive is waiting', { skip }, async t => {
   const result = await inApp(t, play);
   assert.equal(result.error, undefined);
   assert.deepEqual(result, {

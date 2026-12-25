@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { ABOUT_LINES, BUILD_FRESH_NOTE, MODEL_WEIGHTS_NOTE, ORBITER_LICENSE, THIRD_PARTY_CREDITS } from '../src/third-party.mjs';
 
-const notice = readFileSync(new URL('../NOTICE', import.meta.url), 'utf8');
-const license = readFileSync(new URL('../LICENSE', import.meta.url), 'utf8');
-const deny = readFileSync(new URL('../deny.toml', import.meta.url), 'utf8');
-const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
-const panel = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+const notice = readSource(new URL('../NOTICE', import.meta.url));
+const license = readSource(new URL('../LICENSE', import.meta.url));
+const deny = readSource(new URL('../deny.toml', import.meta.url));
+const ci = readSource(new URL('../.github/workflows/ci.yml', import.meta.url));
+const panel = readSource(new URL('../src/Preferences.tsx', import.meta.url));
 const licenses = readdirSync(new URL('../THIRD_PARTY_LICENSES', import.meta.url));
-const tauri = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+const tauri = JSON.parse(readSource(new URL('../src-tauri/tauri.conf.json', import.meta.url)));
 
 test('Orbiter stays BSL 1.1 and NOTICE keeps the Anant attribution', () => {
   assert.match(license, /Business Source License 1.1/);
@@ -30,7 +31,7 @@ test('NOTICE records the build-fresh rule and does not attribute unused opendive
 
 test('every file adapted from Freefall carries its MIT copyright and is named in NOTICE', () => {
   for (const path of ['src-tauri/src/os/windows/wgc.rs', 'src-tauri/src/os/windows/capture.rs']) {
-    const text = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+    const text = readSource(new URL(`../${path}`, import.meta.url));
     const header = text.split('\nuse ')[0];
     assert.match(header, /Copyright \(c\) 2026 Freefall contributors/, path);
     assert.match(header, /MIT License/, path);
@@ -45,13 +46,13 @@ test('THIRD_PARTY_LICENSES carries Freefall MIT texts and model-weight rules', (
     assert.equal(licenses.includes(name), true, name);
     assert.equal(existsSync(new URL(`../THIRD_PARTY_LICENSES/${name}`, import.meta.url)), true, name);
   }
-  const freefall = readFileSync(new URL('../THIRD_PARTY_LICENSES/freefall-MIT.txt', import.meta.url), 'utf8');
+  const freefall = readSource(new URL('../THIRD_PARTY_LICENSES/freefall-MIT.txt', import.meta.url));
   assert.match(freefall, /Copyright \(c\) 2026 Freefall contributors/);
   assert.match(freefall, /MIT License/);
   assert.match(notice, /freefall-gate/);
   assert.match(notice, /freefall-lines/);
   assert.match(notice, /67d3757/);
-  const weights = readFileSync(new URL('../THIRD_PARTY_LICENSES/model-weights.md', import.meta.url), 'utf8');
+  const weights = readSource(new URL('../THIRD_PARTY_LICENSES/model-weights.md', import.meta.url));
   assert.match(weights, /No STT engine is chosen yet/);
   assert.match(notice, /WebKitGTK/);
   assert.match(notice, /SQLite/);
@@ -71,8 +72,8 @@ test('NOTICE matches bundled fonts, cross-platform cpal, sherpa-onnx and Orbiter
   assert.match(notice, /sherpa-onnx 2\.0\.4/);
   assert.match(notice, /freefall-gate/);
   assert.match(notice, /Copyright \(c\) 2026 Freefall contributors/);
-  const dm = readFileSync(new URL('../THIRD_PARTY_LICENSES/DM-Sans-OFL.txt', import.meta.url), 'utf8');
-  const manrope = readFileSync(new URL('../THIRD_PARTY_LICENSES/Manrope-OFL.txt', import.meta.url), 'utf8');
+  const dm = readSource(new URL('../THIRD_PARTY_LICENSES/DM-Sans-OFL.txt', import.meta.url));
+  const manrope = readSource(new URL('../THIRD_PARTY_LICENSES/Manrope-OFL.txt', import.meta.url));
   assert.match(dm, /SIL OPEN FONT LICENSE Version 1.1/);
   assert.match(manrope, /SIL OPEN FONT LICENSE Version 1.1/);
 });
@@ -95,8 +96,8 @@ test('cargo-deny is configured and CI runs it', () => {
   assert.match(ci, /macOS Apple Silicon is skipped off main/);
   assert.match(ci, /needs\.build-macos\.result \}\}" != "skipped"/);
   assert.doesNotMatch(ci, /target: x86_64-apple-darwin/);
-  const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
-  const devRelease = readFileSync(new URL('../.github/workflows/dev-release.yml', import.meta.url), 'utf8');
+  const release = readSource(new URL('../.github/workflows/release.yml', import.meta.url));
+  const devRelease = readSource(new URL('../.github/workflows/dev-release.yml', import.meta.url));
   assert.match(release, /target: x86_64-apple-darwin/);
   assert.doesNotMatch(devRelease, /target: x86_64-apple-darwin/);
 });
@@ -122,7 +123,7 @@ test('native desktop installers bundle LICENSE, NOTICE, and THIRD_PARTY_LICENSES
 });
 
 test('NOTICE names the bundled JavaScript libraries and CI runs that check', () => {
-  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const pkg = JSON.parse(readSource(new URL('../package.json', import.meta.url)));
   for (const name of Object.keys(pkg.dependencies)) {
     const token = name.replace('@tauri-apps/', '').replace('lucide-react', 'lucide');
     assert.equal(notice.toLowerCase().includes(token.toLowerCase()) || notice.includes(name), true, name);

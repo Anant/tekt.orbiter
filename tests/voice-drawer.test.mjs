@@ -2,20 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { place } from '../src/placement.mjs';
-import { chromeHandoff, drawerRequest, findSpellings, parseCommand, routeCommand, NO_SAVED_CHATS, NOT_A_COMMAND, nothingNamed, saysOnlyAName, SCREEN_CONTROL_OFF, voiceFrame } from '../src/voice-routing.mjs';
+import { chromeHandoff, drawerRequest, findSpellings, parseCommand, routeCommand, NO_SAVED_CHATS, NOT_A_COMMAND, drawerHeight, nothingNamed, saysOnlyAName, SCREEN_CONTROL_OFF, voiceFrame } from '../src/voice-routing.mjs';
 import { CONSENT_ALLOW, CONSENT_DENY, CONSENT_BODY, CONSENT_TITLE, plainError } from '../src/voice-ui.mjs';
 
 test('the window parses the shared fixture exactly as Rust does', () => {
-  const rows = JSON.parse(readFileSync(new URL('./fixtures/voice-grammar.json', import.meta.url), 'utf8'));
+  const rows = JSON.parse(readSource(new URL('./fixtures/voice-grammar.json', import.meta.url)));
   assert.ok(rows.length > 60);
   for (const { said, command } of rows) assert.deepEqual(parseCommand(said), command, said);
 });
 
 test('the window says the same refusals as Rust, and the pill does not reword them', () => {
-  const rust = readFileSync(new URL('../src-tauri/src/voice/intent.rs', import.meta.url), 'utf8');
+  const rust = readSource(new URL('../src-tauri/src/voice/intent.rs', import.meta.url));
   for (const line of [NO_SAVED_CHATS, SCREEN_CONTROL_OFF, NOT_A_COMMAND]) {
     assert.ok(rust.includes(`"${line}"`), line);
     assert.equal(plainError(line), line);
@@ -89,7 +90,7 @@ test('a kind said after "in" is not retried in the others, and a bare kind is', 
   assert.deepEqual(tries('look for Apollo in projects'), [{query:'Apollo', scope:'project'}]);
   assert.deepEqual(tries('look for Apollo project'), [{query:'Apollo', scope:'project'}, {query:'Apollo project', scope:'all'}]);
   assert.deepEqual(tries('look for dot matrix in projects'), [{query:'.matrix', scope:'project'}, {query:'dot matrix', scope:'project'}]);
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   assert.ok(app.includes('findSpellings(words,target,strict)'), 'the window drops the strict kind');
 });
 
@@ -143,11 +144,13 @@ test('growth preserves horizontal coordinates, raises the drawer, and flips near
       area:{left:0,right:1500,top:0,bottom:1200},anchor:{cx:500,top},stage:126,expanded,preferAbove:true,
       ...voiceFrame(expanded ? {width:620,height:540} : {width:318,height:205},extra,1200),
     });
-    const idle=frame(800,0), live=frame(800,52);
+    const idle=frame(800,0), live=frame(800,drawerHeight(true,true));
     assert.equal(live.x,idle.x);
-    assert.equal(live.y,idle.y-52);
-    assert.equal(live.height,idle.height+52);
-    assert.equal(frame(5,52).above,false);
+    assert.equal(live.y,idle.y-32);
+    assert.equal(live.height,idle.height+32);
+    assert.equal(frame(5,32).above,false);
+    // Only the robot's window grows, and only for the drawer.
+    assert.deepEqual([drawerHeight(true,false),drawerHeight(false,true),drawerHeight(false,false)],[0,0,0]);
   }
 });
 

@@ -56,7 +56,7 @@ upload can be the Firefox zip.
 | --- | --- |
 | `activeTab` | **Save this chat** reads the open tab's title and URL when the person clicks the button. |
 | `alarms` | **Import new chats automatically** waits 15 minutes or more between reads. It is off until the person turns it on. The permission gives no access to any site. |
-| `scripting` | **Import existing chats** and the automatic import run the provider's own list request in a tab on that site. |
+| `scripting` | **Import existing chats** and the automatic import run the provider's own list request in a tab on that site. **Edge handle on chat sites**, off by default, draws a small button at the side of the pages of sites already allowed. It does not read the page. |
 | `sidePanel` | The toolbar icon opens Orbiter Link docked beside the page. Chrome and Edge only. It gives no access to the page. |
 | `storage` | The pairing token, the companion port, and the rename queue stay in extension storage on this computer. |
 

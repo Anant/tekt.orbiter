@@ -138,8 +138,9 @@ The builds aren't code-signed yet, so your computer may warn you the first time:
 ### Everyday use
 
 - Orbiter starts hidden. **Ctrl + Shift + Space** (**Cmd + Shift + Space** on Mac) shows or hides it from anywhere. It is also in the tray / menu bar.
-- **Click** Voice, New chat, Find or Projects to switch view. **Esc** or the header's **×** puts Orbiter away.
-- Orbiter docks to the **right** side of the screen. The button in its header moves it to the **left**, and so does dragging it across. **Ctrl + Alt + Shift + M** (**Cmd + Option + Shift + M** on Mac) brings it to the screen you are using.
+- **Click** Voice, New chat, Find or Projects to switch view. **Esc** collapses Orbiter to a thin handle at the edge of the screen; click the handle to open it again. The header's **×** hides it completely.
+- Orbiter docks to the **right** side of the screen. The button in its header moves it to the **left**, and so does dragging it across. **Ctrl + Alt + Shift + M** (**Cmd + Option + Shift + M** on Mac) brings it to the screen you are using. On Windows and most Linux desktops, other windows make room for it while it is open.
+- Drag the handle up or down, or right-click it to change side or hide it. Orbiter Link can show one on chat sites too: turn on **Edge handle on chat sites** in its settings.
 - Prefer the floating robot and pill, as in the pictures above? Turn on **Settings → Window & Robot → Floating robot**.
 
 ## Claude Code and Codex

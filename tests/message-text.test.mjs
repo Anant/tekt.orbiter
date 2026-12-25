@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { matchedLine, messageTextLine, nextStep, offWarning, providerName } from '../src/message-text.mjs';
@@ -7,7 +7,7 @@ import { openingBrowser } from '../src/default-browser.mjs';
 import { providers } from '../src/providers.mjs';
 import { emptyData, messageTextStatus, recall, sanitizeData, setMessageText } from '../src/storage.ts';
 
-const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+const read = path => readSource(new URL(path, import.meta.url));
 const row = change => ({ provider: 'claude', on: true, enabledAt: 1, chats: 1240, chatsWithText: 2, messages: 31, ...change });
 
 test('a provider that is on but empty does not read as if its chats were searched', () => {

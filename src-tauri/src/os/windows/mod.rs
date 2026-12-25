@@ -10,11 +10,15 @@
 //! never-activating window that Guide mode uses to highlight a permitted target.
 //!
 //! Insertion is paced `SendInput` with `KEYEVENTF_UNICODE`. It never posts Enter and never
-//! touches the clipboard: a Unicode type does not own a clipboard change, so restoring one
+//! touches the clipboard while it types: a Unicode type does not own a clipboard change, so restoring one
 //! would erase whatever the user copied while dictation ran. Password and secure fields are
 //! refused (UI Automation `IsPassword`, then Win32 `ES_PASSWORD`). Focus is the foreground
 //! window, the focused control, and the UI Automation element, rebound at the start of
-//! dictation and checked again before every unit. Stop is checked before every unit too.
+//! dictation and checked again before every unit. Stop is checked before every unit too. When that
+//! target is gone the words go to the clipboard instead (`clipboard`, #377). Started from Orbiter's
+//! own window, dictation goes to the window used before it (`foreground`).
+//!
+//! `quiet` shows, raises and holds Orbiter's own window without activating or resizing it.
 //!
 //! Built (#225): Windows Graphics Capture for Phase 1B assist. `capture.rs` holds every decision
 //! and is compiled and tested on every OS; `wgc.rs` is the Win32 half and exists only on Windows.
@@ -25,7 +29,11 @@ mod a11y_tree;
 pub mod audio;
 pub mod capture;
 #[cfg(target_os = "windows")]
+mod clipboard;
+#[cfg(target_os = "windows")]
 pub mod drive;
+#[cfg(target_os = "windows")]
+pub mod foreground;
 mod hotkey;
 mod identity;
 mod insert;
@@ -35,6 +43,8 @@ mod launcher;
 #[cfg(target_os = "windows")]
 mod native;
 mod overlay;
+#[cfg(target_os = "windows")]
+pub mod quiet;
 #[cfg(target_os = "windows")]
 mod switcher;
 #[cfg(target_os = "windows")]
@@ -62,6 +72,11 @@ pub fn kill_switch() -> Option<Box<dyn KillSwitch>> {
 }
 
 #[cfg(target_os = "windows")]
+pub fn front_app() -> Option<String> {
+    native::front_app()
+}
+
+#[cfg(target_os = "windows")]
 pub fn focus() -> Option<Box<dyn super::Focus>> {
     Some(Box::new(native::WindowsFocus))
 }
@@ -78,6 +93,16 @@ pub fn text_input() -> Option<Box<dyn super::TextInput>> {
 
 #[cfg(not(target_os = "windows"))]
 pub fn text_input() -> Option<Box<dyn super::TextInput>> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn clipboard() -> Option<Box<dyn super::Clipboard>> {
+    Some(Box::new(clipboard::WindowsClipboard))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn clipboard() -> Option<Box<dyn super::Clipboard>> {
     None
 }
 

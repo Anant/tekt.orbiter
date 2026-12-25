@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { emptyData, sanitizeData } from '../src/storage.ts';
 import {
@@ -15,7 +15,7 @@ import {
   talkKey,
 } from '../src/voice-ui.mjs';
 
-const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+const read = (path) => readSource(new URL(path, import.meta.url));
 
 test('the microphone is off until consent is granted', () => {
   assert.equal(emptyData.settings.microphoneConsent, CONSENT_UNSET);

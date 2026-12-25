@@ -12,8 +12,11 @@ export const chrome = platform === 'win32'
     ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)
     : ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'].find(name => spawnSync('which', [name]).status === 0);
 
-/** Builds the real App with `play` running in its page, opens it in Chrome, and returns what `play` posts to /seen. */
-export async function inApp(t, play) {
+/** Skipping is for a developer without Chrome. On CI it would pass a platform nobody tested. */
+export const skip = !chrome && !env.CI;
+
+/** Builds the real App, runs `play` in its page before it loads, and returns what the page posts to /seen. */
+export async function inApp(t, play, { hash = '', size = '620,540' } = {}) {
   assert.ok(chrome, 'Google Chrome is not where this test looks for it on ' + platform);
   const { build, preview } = await import('vite');
   const temp = mkdtempSync(join(tmpdir(), 'orbiter-app-'));
@@ -44,7 +47,7 @@ export async function inApp(t, play) {
   });
   const failed = new Promise((_, fail) => {
     page = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--no-proxy-server',
-      '--use-mock-keychain', '--password-store=basic', '--user-data-dir=' + join(temp, 'profile'), '--window-size=620,540', server.resolvedUrls.local[0]], { stdio: 'ignore' });
+      '--use-mock-keychain', '--password-store=basic', '--user-data-dir=' + join(temp, 'profile'), '--window-size=' + size, server.resolvedUrls.local[0] + hash], { stdio: 'ignore' });
     page.once('error', fail);
     setTimeout(fail, 90_000, new Error('the page never reported')).unref();
   });

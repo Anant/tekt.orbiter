@@ -157,6 +157,7 @@ export function controlEnabled(id, state = {}) {
     case 'restore':
     case 'resync':
     case 'dock-side':
+    case 'edge-sliver':
     case 'floating-robot':
     case 'robot':
     case 'pill-place':
@@ -259,6 +260,13 @@ export function lastSyncLine(at, now) {
   const when = ago(Number(at), now);
   if (!when) return 'No import yet. Open Orbiter Link and import your chats.';
   return `Last sync ${when}.`;
+}
+
+/** Rows an import has just filed under a project. It also sends saved rows whose title or activity
+ *  time moved, and those were not filed. */
+export function newlyFiled(local, arriving) {
+  const projects = new Map(local.map(item => [item.id, item.projectId ?? '']));
+  return arriving.filter(item => item.projectId && projects.has(item.id) && projects.get(item.id) !== item.projectId);
 }
 
 /** The database is the list Re-sync shows. A local edit newer than the stored row stays.

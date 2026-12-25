@@ -329,6 +329,15 @@ export function findSpellings(query, scope, strict = false) {
   return tries;
 }
 
+/**
+ * How much taller the window is for the voice drawer. The voice row is no reason to grow: it comes and
+ * goes with the microphone, and a window the user has placed keeps its size and position through that
+ * (#377). The open panel gives the row its room, and on a closed robot the pill lies over the robot.
+ */
+export function drawerHeight(floating, drawerOpen) {
+  return floating && drawerOpen ? 32 : 0;
+}
+
 export function voiceFrame(size, extra, available) {
   return { width: size.width, height: Math.min(size.height + extra, available || Infinity) };
 }

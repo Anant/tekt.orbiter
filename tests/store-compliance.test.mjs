@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { auditSourceManifest, DATA_COLLECTION } from '../scripts/package-extension.mjs';
 
 // Windows can check these files out with CRLF, and the checks below look for whole lines.
 const lines = text => text.replace(/\r\n/g, '\n');
-const read = path => lines(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'));
+const read = path => lines(readSource(new URL(`../${path}`, import.meta.url)));
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
 const store = {};

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { COMPACT_WIDTH, LAYOUTS, SHORT_HEIGHT, WINDOW_MIN, footprint, keptClosed, layoutOf, monitorFootprint, restoreAt, windowFor } from '../src/footprint.mjs';
 import { anchorOf, place } from '../src/placement.mjs';
 import { screenKey } from "../src/settings-frame.mjs";
@@ -122,7 +122,7 @@ test('opening into a wider window and closing back keeps the robot where it was'
 });
 
 test('the stage heights in styles.css match the layouts', () => {
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const css = readSource(new URL('../src/styles.css', import.meta.url));
   const height = selector => {
     const at = css.indexOf(`${selector}{height:`);
     assert.ok(at >= 0, `${selector} has no height in styles.css`);
