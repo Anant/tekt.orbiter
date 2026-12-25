@@ -189,7 +189,9 @@ voice_intent_routing:
     search. A failed path is a clear error, never retried on another billing source. Session
     cancel aborts inference (#234). Grammar is voice/intent.rs (#217, #331):
     parse is pure, execute takes the Host. src/voice-routing.mjs mirrors it, held to it by
-    tests/fixtures/voice-grammar.json, which both suites run. With no model chosen, speech no
+    tests/fixtures/voice-grammar.json, which both suites run. "open <item> in <browser>" names a
+    browser only at the end, only from the fixed list in OPEN_IN, and only when no saved title
+    reads that way itself (#342). With no model chosen, speech no
     verb claims is refused with NOT_A_COMMAND rather than dropped (#363).
   host: "{ memory: Option<Arc<dyn MemoryIndex>>, drive }; memory None answers 'No saved chats yet', never Drive"
   screen_verbs: refused unless the Drive panel is open
@@ -209,8 +211,11 @@ events_emitted:
   voice-command: speech for the window's own panels (Guide, Drive), or addressed to Orbiter
   guide:pointer: "the Guide pointer came down; carries the answer's id and why"
   voice-find:    show matches; carries query, provider, scope, the prompt apart from the query, and
-                 ids when a bot's alias chose the rows, since no index holds an alias
-  voice-open:    open one saved link; carries a prompt when one was spoken, which is never sent
+                 ids when a bot's alias chose the rows, since no index holds an alias. browser is
+                 the one that was named: the row the person chooses opens there
+  voice-open:    open one saved link; carries a prompt when one was spoken, which is never sent, and
+                 browser when one was named. Without it the window uses the source browser Link
+                 recorded, and without that the default-browser settings
   voice-new-chat: start a chat with a provider; the prompt is placed, never sent
 ```
 

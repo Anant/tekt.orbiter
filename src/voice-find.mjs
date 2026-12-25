@@ -3,13 +3,14 @@
 import { splitFindPrompt } from '../browser-extension/prime.js';
 
 /**
- * `prompt` is null when nothing was asked, and '' while it is being retyped.
- * @typedef {{prompt: string | null, ids: string[], provider: string, scope: string}} Spoken
+ * `prompt` is null when nothing was asked, and '' while it is being retyped. `browser` is the one
+ * "open GTM in Firefox" named when more than one item matched, or ''.
+ * @typedef {{prompt: string | null, ids: string[], provider: string, scope: string, browser: string}} Spoken
  */
 
 /** @returns {Spoken} */
-export function spokenFind({ provider = 'all', scope = 'all', prompt = '', ids = /** @type {string[]} */ ([]) }) {
-  return { prompt: prompt || null, ids, provider, scope };
+export function spokenFind({ provider = 'all', scope = 'all', prompt = '', ids = /** @type {string[]} */ ([]), browser = '' }) {
+  return { prompt: prompt || null, ids, provider, scope, browser };
 }
 
 /**
@@ -23,11 +24,12 @@ export function findRequest(query, spoken) {
 
 /**
  * Typing in the box searches again. A prompt outlives that, so a name that was misheard can be
- * put right without saying the rest again.
+ * put right without saying the rest again. A named browser does not, because nothing on screen
+ * would still say so.
  * @param {Spoken | null} spoken
  */
 export function retyped(spoken) {
-  return spoken?.prompt ? { ...spoken, ids: [] } : null;
+  return spoken?.prompt ? { ...spoken, ids: [], browser: '' } : null;
 }
 
 /**

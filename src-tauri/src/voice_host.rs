@@ -874,6 +874,8 @@ struct VoiceFind {
     scope: Scope,
     /// Apart from `query`, because a saved title may contain the ">" that splits a typed one.
     prompt: String,
+    /// The browser `open` named. Choosing one of the matches opens it there.
+    browser: Option<String>,
     /// The rows to show when searching for `query` would not find them. Empty: search.
     ids: Vec<String>,
 }
@@ -888,6 +890,7 @@ fn find_for(outcome: &intent::Outcome) -> Option<VoiceFind> {
             provider,
             scope,
             prompt,
+            browser,
             by_name,
             hits,
         } => VoiceFind {
@@ -895,6 +898,7 @@ fn find_for(outcome: &intent::Outcome) -> Option<VoiceFind> {
             provider: provider.clone(),
             scope: *scope,
             prompt: prompt.clone(),
+            browser: browser.clone(),
             ids: if *by_name { ids(hits) } else { Vec::new() },
         },
         Outcome::ZeroHits {
@@ -908,6 +912,7 @@ fn find_for(outcome: &intent::Outcome) -> Option<VoiceFind> {
             provider: provider.clone(),
             scope: *scope,
             prompt: prompt.clone(),
+            browser: None,
             ids: Vec::new(),
         },
         // A project kept only in Orbiter has no page to open. Show it, and say why.
@@ -916,6 +921,7 @@ fn find_for(outcome: &intent::Outcome) -> Option<VoiceFind> {
             provider: None,
             scope: Scope::All,
             prompt: prompt.clone(),
+            browser: None,
             ids: vec![hit.id.clone()],
         },
         Outcome::NoSavedChats { query, prompt, .. } if !prompt.is_empty() => VoiceFind {
@@ -923,6 +929,7 @@ fn find_for(outcome: &intent::Outcome) -> Option<VoiceFind> {
             provider: None,
             scope: Scope::All,
             prompt: prompt.clone(),
+            browser: None,
             ids: Vec::new(),
         },
         _ => return None,
@@ -1052,18 +1059,26 @@ fn open_index(db_path: &std::path::Path) -> Result<Option<Arc<dyn MemoryIndex>>,
 }
 
 /// The window routes speech addressed to Orbiter. It hands back `open`, `ask` and `new chat`,
-/// because only the index knows whether there is a clear winner.
+/// because only the index knows whether there is a clear winner. `true` hands "open Gmail in
+/// Chrome" back for the Drive panel, because nothing saved has that name.
 #[tauri::command]
-pub fn voice_run(window: tauri::WebviewWindow, app: AppHandle, text: String) -> Result<(), String> {
+pub fn voice_run(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    text: String,
+) -> Result<bool, String> {
     if window.label() != "main" {
         return Err("Voice is available in the companion only.".into());
     }
-    match intent::resolve(&text, &command_host(&app)?) {
+    let command = intent::parse(&text);
+    let opens = matches!(command, Command::Open { .. });
+    match intent::execute(command, &text, &command_host(&app)?) {
+        intent::Outcome::Handoff { .. } if opens => Ok(true),
         // The window sent this here because it was not for the window. Sending it back would loop.
         intent::Outcome::Handoff { utterance } => Err(format!(
             "The window and the voice grammar disagree about '{utterance}'. Nothing was run."
         )),
-        outcome => publish_outcome(&app, outcome),
+        outcome => publish_outcome(&app, outcome).map(|()| false),
     }
 }
 
@@ -1187,8 +1202,8 @@ fn publish_outcome(app: &AppHandle, outcome: intent::Outcome) -> Result<(), Stri
         emit_find(app, found);
     }
     match outcome {
-        Outcome::Open { hit } => emit_open(app, &hit, ""),
-        Outcome::Prime { hit, prompt } => emit_open(app, &hit, &prompt),
+        Outcome::Open { hit, browser } => emit_open(app, &hit, "", browser.as_deref()),
+        Outcome::Prime { hit, prompt } => emit_open(app, &hit, &prompt, None),
         Outcome::NewChat { provider, prompt } => {
             reveal_for_voice(app);
             app.emit_to(
@@ -1231,6 +1246,7 @@ fn publish_routed(app: &AppHandle, routed: crate::voice::route::Routed) -> Resul
                 provider,
                 scope,
                 prompt: String::new(),
+                browser: None,
                 by_name,
                 hits,
             },
@@ -1251,7 +1267,7 @@ fn publish_routed(app: &AppHandle, routed: crate::voice::route::Routed) -> Resul
                 message,
             },
         ),
-        Routed::Open { hit, .. } | Routed::Focus { hit, .. } => emit_open(app, &hit, ""),
+        Routed::Open { hit, .. } | Routed::Focus { hit, .. } => emit_open(app, &hit, "", None),
         Routed::Command(outcome) => publish_outcome(app, outcome),
         Routed::EmptyQuery { message }
         | Routed::UnknownProvider { message, .. }
@@ -1300,14 +1316,20 @@ fn emit_find(app: &AppHandle, found: VoiceFind) {
     let _ = app.emit("voice-find", found);
 }
 
-fn emit_open(app: &AppHandle, hit: &intent::Hit, prompt: &str) -> Result<(), String> {
+/// The window knows which browser indexed the item, so `browser` is only the one that was named.
+fn emit_open(
+    app: &AppHandle,
+    hit: &intent::Hit,
+    prompt: &str,
+    browser: Option<&str>,
+) -> Result<(), String> {
     if hit.url.is_empty() {
         return Err("That saved item has no link, so it was not opened.".into());
     }
     reveal_for_voice(app);
     let _ = app.emit(
         "voice-open",
-        serde_json::json!({ "id": hit.id, "url": hit.url, "prompt": prompt }),
+        serde_json::json!({ "id": hit.id, "url": hit.url, "prompt": prompt, "browser": browser }),
     );
     Ok(())
 }
@@ -1420,12 +1442,13 @@ mod tests {
         assert_eq!(
             find_event("Ask GTM to list the launch risks"),
             serde_json::json!({"query": "GTM", "provider": null, "scope": "bot",
-                "prompt": "list the launch risks", "ids": ["b1", "b2"]})
+                "prompt": "list the launch risks", "browser": null, "ids": ["b1", "b2"]})
         );
         assert_eq!(
             find_event("open GTM")["ids"],
             serde_json::json!(["b1", "b2"])
         );
+        assert_eq!(find_event("open GTM in Firefox")["browser"], "Firefox");
         // Ordinary words are searched live, so the list is not cut at `HIT_LIMIT`.
         assert_eq!(find_event("find market")["ids"], serde_json::json!([]));
     }
@@ -1460,7 +1483,7 @@ mod tests {
         assert_eq!(
             find_event("ask latency to explain the spike"),
             serde_json::json!({"query": "Latency > 100ms", "provider": null, "scope": "all",
-                "prompt": "explain the spike", "ids": ["n"]})
+                "prompt": "explain the spike", "browser": null, "ids": ["n"]})
         );
         let missed = find_event("ask Zebra to summarize the week");
         assert_eq!(missed["query"], "Zebra");
