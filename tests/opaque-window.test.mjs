@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 
-const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+const read = path => readSource(new URL(path, import.meta.url));
 const conf = JSON.parse(read('../src-tauri/tauri.conf.json'));
 const [main, settings] = ['main', 'settings'].map(label => conf.app.windows.find(item => item.label === label));
 const css = ['../src/styles.css', '../src/voice-ui.css', '../src/first-run.css'].map(read).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -21,9 +21,12 @@ test('the main window is opaque, hidden at launch and never held above other win
   // Raising is on top and straight back to whatever it was. A lone `true` would leave the window over
   // everything; only an open microphone holds it there (`held_on_top`, tested in main.rs).
   const rust = ['main', 'voice_host', 'settings_window'].map(name => read(`../src-tauri/src/${name}.rs`)).join('\n');
-  const calls = [...rust.matchAll(/set_always_on_top\((\w+)\)/g)].map(match => match[1]);
+  const calls = [...rust.matchAll(/set_on_top\(&?window, (\w+)\)/g)].map(match => match[1]);
   assert.deepEqual(calls, ['on', 'true', 'held']);
-  assert.match(rust, /set_always_on_top\(true\);\s*let _ = window\.set_always_on_top\(held\);/);
+  assert.match(rust, /set_on_top\(window, true\);\s*let _ = set_on_top\(window, held\);/);
+  // tao's own is only for the platforms where it does not hide a window it did not show (#368).
+  assert.equal(rust.match(/set_always_on_top\(/g).length, 1);
+  assert.match(rust, /#\[cfg\(not\(windows\)\)\]\nfn set_on_top[^}]*set_always_on_top\(on\)/);
   assert.doesNotMatch(read('../src/App.tsx'), /setAlwaysOnTop/);
 });
 

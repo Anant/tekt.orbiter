@@ -726,6 +726,16 @@ fn respond(
                     }
                 }
             }
+            Route::Handle => match gate(
+                &caller,
+                service,
+                authorization.as_deref(),
+                host.as_deref(),
+                origin,
+            ) {
+                Err(reply) => reply,
+                Ok(()) => browser_handle(app, request, &query, origin),
+            },
             Route::Chats => match caller {
                 Caller::Web => error(403, "A web page cannot save to Orbiter.", None),
                 _ if !authorized(service, authorization.as_deref()) => {
@@ -1543,6 +1553,7 @@ enum Route {
     Chats,
     Search,
     Apps,
+    Handle,
     McpGet,
     McpPost,
     Renames,
@@ -1564,6 +1575,7 @@ fn route_for(method: &Method, path: &str) -> Route {
         (Method::Post, "/chats") => Route::Chats,
         (Method::Get, "/search") => Route::Search,
         (Method::Get, "/apps") => Route::Apps,
+        (Method::Post, "/handle") => Route::Handle,
         (Method::Get, "/mcp") => Route::McpGet,
         (Method::Post, "/mcp") => Route::McpPost,
         (Method::Get, "/renames") => Route::Renames,
@@ -2109,6 +2121,30 @@ fn remember_paired(
 /// A Chromium extension sends its origin. Firefox does not, and neither does an MCP client.
 /// Only the extension's own routes move `last_seen`, so a copied MCP connection is not a
 /// sighting of the paired browser.
+/// Orbiter Link has its own edge handle in sight in this tab, or no longer does (#368). The desktop's
+/// stands down while that browser is in front. A tab number means nothing outside its browser, and the
+/// page is not named.
+fn browser_handle(
+    app: &AppHandle,
+    request: &mut Request,
+    query: &str,
+    origin: Option<&str>,
+) -> Reply {
+    let browser = match crate::link_browser::parse_query(query) {
+        Ok(browser) => browser.unwrap_or_default(),
+        Err(fail) => return error(fail.status, &fail.message, origin),
+    };
+    let body = match read_json(request, origin) {
+        Ok(body) => body,
+        Err(reply) => return reply,
+    };
+    let (Some(tab), Some(up)) = (body["tab"].as_i64(), body["up"].as_bool()) else {
+        return error(400, "Say which tab, and whether its handle is up.", origin);
+    };
+    crate::sliver::browser_handle(app, &browser, tab, up);
+    json(200, "{}".into(), origin)
+}
+
 fn extension_route(route: &Route) -> bool {
     matches!(
         route,
@@ -3869,6 +3905,8 @@ mod tests {
     fn mcp_and_the_rename_queue_have_routes_and_the_install_page_is_the_only_loopback_url() {
         assert!(matches!(route_for(&Method::Get, "/search"), Route::Search));
         assert!(matches!(route_for(&Method::Get, "/apps"), Route::Apps));
+        assert!(matches!(route_for(&Method::Post, "/handle"), Route::Handle));
+        assert!(matches!(route_for(&Method::Get, "/handle"), Route::Missing));
         assert!(matches!(route_for(&Method::Post, "/mcp"), Route::McpPost));
         assert!(matches!(route_for(&Method::Get, "/mcp"), Route::McpGet));
         assert!(matches!(

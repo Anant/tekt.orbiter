@@ -2,7 +2,7 @@ import { SettingsHost, showSettings } from './settings/Desktop';
 import { useVoiceDrawer } from './VoiceDrawer';
 import { findSpellings, NO_SAVED_CHATS, nothingNamed, voiceFrame } from './voice-routing.mjs';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
-import { Search, Plus, Folder, ArrowUpRight, Pin, Trash2, X, Settings as SettingsIcon, Command, ChevronRight, MessageSquare, ShieldCheck, Minimize2, PanelLeft, PanelRight, Terminal, ArrowLeft, Bot, Clock, ArrowDownAZ } from 'lucide-react';
+import { Search, Plus, Folder, ArrowUpRight, Pin, Trash2, X, Settings as SettingsIcon, Command, ChevronRight, MessageSquare, ShieldCheck, ChevronsLeft, ChevronsRight, Minimize2, PanelLeft, PanelRight, Terminal, ArrowLeft, Bot, Clock, ArrowDownAZ } from 'lucide-react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, LogicalPosition, LogicalSize, PhysicalPosition, primaryMonitor } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
@@ -82,7 +82,9 @@ export default function App() {
   const [scope,setScope]=useState<'all'|'chat'|'project'|'bot'>('all');
   // Only the opt-in floating robot has a closed state. Otherwise the window is the rail, docked to a
   // screen edge by src-tauri/src/dock.rs: it is open or hidden, and nothing here sizes or places it.
-  const {floatingRobot:floating,dockSide}=data.settings;
+  const {dockSide,edgeSliver}=data.settings;
+  const [caps,setCaps]=useState<{os:string;session?:string;docks?:boolean;layered?:boolean;shortcut_label:string;tray:boolean;shortcut:boolean;move_shortcut?:boolean;move_shortcut_label?:string}|null>(null);
+  const floating=data.settings.floatingRobot&&!caps?.layered;
   const [open,setExpanded]=useState(false);
   // Changing the look while the window is up: the robot starts closed. Settled before anything is
   // drawn, so the window is sized for it once.
@@ -117,7 +119,6 @@ export default function App() {
   const [busy,setBusy]=useState(false);
   const [fallback,setFallback]=useState('');
   const drag=useRef<{x:number;y:number;moved:boolean}|null>(null);
-  const [caps,setCaps]=useState<{os:string;session?:string;docks?:boolean;shortcut_label:string;tray:boolean;shortcut:boolean;move_shortcut?:boolean;move_shortcut_label?:string}|null>(null);
   const [service,setService]=useState<ServiceInfo|null>(null);
   const [installedBrowsers,setInstalledBrowsers]=useState<string[]>([]);
   const [installedKnown,setInstalledKnown]=useState(false);
@@ -267,9 +268,9 @@ export default function App() {
   const transientHeight=useRef(0);
   transientHeight.current=extraHeight;
   // Every Stop also stops Drive, whose last word is which steps already ran. The drawer stays for it.
-  const hideWindow=()=>{if(native)void invoke('hide_window').catch(error=>setNotice(`Could not hide Orbiter: ${error instanceof Error?error.message:String(error)}`));};
-  /** Puts the panel away: down to the robot when it floats, out of sight when it does not. */
-  const collapse=()=>{if(floatingRef.current)setExpanded(false);else hideWindow();};
+  const hideWindow=(away:'collapse'|'hide'|'back')=>{if(native)void invoke('hide_window',{away}).catch(error=>setNotice(`Could not hide Orbiter: ${error instanceof Error?error.message:String(error)}`));};
+  /** Puts the panel away: down to the robot when it floats, down to the edge handle when it is docked. */
+  const collapse=()=>{if(floatingRef.current)setExpanded(false);else hideWindow('collapse');};
   voice.onStop.current=()=>{
     if(drawer.busy)return;
     if(drawer.mode)setExpanded(false);
@@ -751,7 +752,7 @@ export default function App() {
     if(!native||!voiceIdle||!cameForVoice.current)return;
     const timer=window.setTimeout(async()=>{
       cameForVoice.current=false;
-      if(!floatingRef.current&&nothingToShow&&!await getCurrentWindow().isFocused())hideWindow();
+      if(!floatingRef.current&&nothingToShow&&!await getCurrentWindow().isFocused())hideWindow('back');
     },400);
     return()=>window.clearTimeout(timer);
   },[voiceIdle,nothingToShow]);
@@ -765,17 +766,22 @@ export default function App() {
   useEffect(()=>{
     if(native&&ready)void invoke('set_dock',{side:dockSide,floating}).catch(error=>setNotice(`Could not dock Orbiter: ${error instanceof Error?error.message:String(error)}`));
   },[ready,floating,dockSide]);
+  useEffect(()=>{
+    if(native&&ready)void invoke('set_sliver',{on:edgeSliver}).catch(error=>setNotice(`Could not change the edge handle: ${error instanceof Error?error.message:String(error)}`));
+  },[ready,edgeSliver]);
   const dockTo=(side:DockSide)=>setData(d=>d.settings.dockSide===side?d:{...d,settings:{...d.settings,dockSide:side}});
   useEffect(()=>{
     if(!native)return;
     const dragged=listen<DockSide>('dock-side',({payload})=>dockTo(payload));
     const stayed=listen<string>('dock-notice',({payload})=>setNotice(payload));
-    return()=>{void dragged.then(stop=>stop());void stayed.then(stop=>stop());};
+    const off=listen('sliver-off',()=>setData(d=>({...d,settings:{...d.settings,edgeSliver:false}})));
+    return()=>{void dragged.then(stop=>stop());void stayed.then(stop=>stop());void off.then(stop=>stop());};
   },[]);
   // A Wayland compositor decides where the window goes, so there is no side to choose or to draw.
   const placeable=native&&!floating&&caps?.docks!==false;
   const otherSide:DockSide=dockSide==='left'?'right':'left';
   const OtherSide=otherSide==='left'?PanelLeft:PanelRight;
+  const Collapse=dockSide==='left'?ChevronsLeft:ChevronsRight;
   useEffect(()=>{
     if(!native)return;
     // Panel changes do not blur the window, so the shortcut still thinks All search
@@ -1183,7 +1189,7 @@ export default function App() {
     {!native&&<><header className="page-header"><a className="brand" href="#"><span className="brand-symbol">◉</span> Orbiter<span className="version">EARLY BUILD 01</span></a><span className="header-caption">Your AI workspace, within reach.</span><button className="outline-button" onClick={()=>navigate('settings')}><SettingsIcon size={15}/> Preferences</button></header><aside className="intro"><div className="eyebrow"><span/> DESKTOP COMPANION</div><h1>A small robot. <br/>A doorway to <br/><em>all your work.</em></h1><p>Start a conversation, pick up a thread,<br/>or return to your next big idea.</p><div className="intro-rule"/><div className="principles"><span><ShieldCheck size={16}/> Your accounts. Your subscriptions.</span><span><Folder size={16}/> Chats and projects, together.</span><span><Command size={16}/> One shortcut away.</span></div><div className="preview-label"><span className="status-dot"/> Interactive browser preview <small>The floating companion runs in the desktop app.</small></div></aside></>}
     <main className={`companion ${expanded?'expanded':'collapsed'}${pillHeld?' pill-held':''}${pillHidden?' pill-hidden':''}${placement.above?' above':''}${rowHeight||voice.view.pillRing?' voice-live':''}`} {...voice.attrs} style={{...voice.attrs.style,'--shift':`${placement.shift}px`,'--pill-shift':`${placement.pill}px`} as CSSProperties} onMouseEnter={event=>{const from=event.relatedTarget;if(from instanceof Node&&event.currentTarget.contains(from))return;setPillHidden(false);}}>
       {floating?<div className="robot-stage" data-tauri-drag-region data-surface={data.settings.robot?'robot':'circle'}><div className="robot-halo"/><VoiceRig view={voice.view}/><button className="robot-button" aria-label={expanded?'Collapse companion':'Open companion'} title={native?`Click to open or close.${caps?.tray?' Double-click to hide in the tray.':''} Drag to move.`:undefined} onMouseDown={e=>{if(native&&e.button===0)drag.current={x:e.screenX,y:e.screenY,moved:false};}} onMouseMove={e=>{const d=drag.current;if(!d||d.moved||Math.abs(e.screenX-d.x)+Math.abs(e.screenY-d.y)<5)return;d.moved=true;void getCurrentWindow().startDragging();}} onClick={e=>{const d=drag.current;drag.current=null;if(d?.moved)return;const tray=native&&!!caps?.tray;window.clearTimeout(clickTimer.current);if(tray&&e.detail>1){void getCurrentWindow().hide();return;}if(expanded){setExpanded(false);return;}clickTimer.current=window.setTimeout(()=>setExpanded(true),tray?DOUBLE_CLICK_MS:0);}}>{data.settings.robot?<Suspense fallback={<span className="robot-glyph" aria-hidden="true">◉</span>}><Robot active={expanded} voice={voice.view} level={voice.level}/></Suspense>:<span className="robot-glyph" aria-hidden="true">◉</span>}</button><span className="robot-caption"><span/> ORBITER / 360</span>{pairBadge}</div>
-      :<header className="rail-header" onMouseDown={dragWindow}><RobotGlyph/><strong>Orbiter</strong>{pairBadge}<span className="rail-actions">{placeable&&<button type="button" className="icon-button rail-side" aria-label={`Dock to the ${otherSide} edge`} title={`Dock to the ${otherSide} edge`} onClick={()=>dockTo(otherSide)}><OtherSide size={16}/></button>}<button type="button" className="icon-button" aria-label="Settings" title="Settings" onClick={()=>navigate('settings')}><SettingsIcon size={16}/></button>{native&&<button type="button" className="icon-button rail-hide" aria-label="Hide Orbiter" title={caps?.tray===false?'Hide in the taskbar (Esc)':'Hide in the tray (Esc)'} onClick={hideWindow}><X size={16}/></button>}</span></header>}
+      :<header className="rail-header" onMouseDown={dragWindow}><RobotGlyph/><strong>Orbiter</strong>{pairBadge}<span className="rail-actions">{placeable&&<button type="button" className="icon-button rail-side" aria-label={`Dock to the ${otherSide} edge`} title={`Dock to the ${otherSide} edge`} onClick={()=>dockTo(otherSide)}><OtherSide size={16}/></button>}<button type="button" className="icon-button" aria-label="Settings" title="Settings" onClick={()=>navigate('settings')}><SettingsIcon size={16}/></button>{placeable&&edgeSliver&&<button type="button" className="icon-button rail-collapse" aria-label="Collapse to the edge" title="Collapse to the edge (Esc)" onClick={()=>hideWindow('collapse')}><Collapse size={16}/></button>}{native&&<button type="button" className="icon-button rail-hide" aria-label="Hide Orbiter" title={`Hide in the ${caps?.tray===false?'taskbar':'tray'}${placeable&&edgeSliver?'':' (Esc)'}`} onClick={()=>hideWindow('hide')}><X size={16}/></button>}</span></header>}
       <nav className={`pill ${expanded?'open':''}${floating?'':` rail-tabs${drawer.mode?' voice-open':''}`}`} aria-label="Companion actions" style={{'--row-height':rowHeight+'px'} as CSSProperties}>
         {voice.mic}
         {RAIL_TABS.filter(tab=>tab.id!=='voice').map(({id,label})=>{const Icon=TAB_ICONS[id],here=!drawer.mode&&view===id&&expanded;return <button key={id} aria-label={label} aria-current={here?'page':undefined} className={`rail-tab${here?' selected':''}`} onClick={()=>{if(drawer.mode){leaveDrawer();navigate(id as View);}else if(floating&&view===id&&expanded&&!project)setExpanded(false);else navigate(id as View);}}><Icon size={17}/><span>{label}</span></button>;})}{rowHeight ? <div className="voice-row" onMouseDown={e=>e.preventDefault()}>

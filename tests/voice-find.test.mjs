@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { chosenRows, findRequest, retyped, spokenFind } from '../src/voice-find.mjs';
 import { parseCommand } from '../src/voice-routing.mjs';
 import { searchItems } from '../src/providers.mjs';
@@ -51,7 +51,7 @@ test('a spoken prompt keeps a leading minus sign', () => {
 });
 
 test('App hands every part of a spoken search over apart', () => {
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   assert.ok(app.includes("payload.scope||'all',payload.prompt,payload.ids)"), 'voice-find drops the scope, the prompt or the ids');
   const show = app.slice(app.indexOf('const showFound='), app.indexOf('const drawer=useVoiceDrawer'));
   assert.ok(show.includes('setScope(target)'), 'a spoken search leaves the previous scope tab selected');
@@ -60,7 +60,7 @@ test('App hands every part of a spoken search over apart', () => {
 });
 
 test('a spoken prompt is handed to Orbiter Link like a typed one, and it is the spoken one', () => {
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   const voice = app.slice(app.indexOf('onVoice.current={'), app.indexOf('const showAdd='));
   assert.ok(voice.includes("decision.mode==='handoff'?handOff(decision.url,provider,prompt,go)"), 'voice-open drops the prompt when typing into a chat is on');
   const launch = app.slice(app.indexOf('const launchPrimed='), app.indexOf('onVoice.current={'));

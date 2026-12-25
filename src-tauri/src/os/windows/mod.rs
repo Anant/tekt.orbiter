@@ -62,6 +62,11 @@ pub fn kill_switch() -> Option<Box<dyn KillSwitch>> {
 }
 
 #[cfg(target_os = "windows")]
+pub fn front_app() -> Option<String> {
+    native::front_app()
+}
+
+#[cfg(target_os = "windows")]
 pub fn focus() -> Option<Box<dyn super::Focus>> {
     Some(Box::new(native::WindowsFocus))
 }

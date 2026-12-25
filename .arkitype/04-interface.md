@@ -13,7 +13,7 @@ stage, a pill, a collapsed state or an anchor applies only to the opt-in floatin
 ```yaml
 default:
   shell: the rail Orbiter Link draws, from browser-extension/rail.css and rail.js. Text tabs, no icons
-  header: flat robot glyph, the name, Pair when no browser is paired, dock to the other side, Settings, hide
+  header: flat robot glyph, the name, Pair when no browser is paired, dock to the other side, Settings, collapse, hide
   position: >
     SITE PROFILE.window.rail, flush with the left or right edge of the work area (dockSide). One 1px line,
     on the side facing the work. A drag ends against the nearer edge of the screen the pointer let go on. It
@@ -22,6 +22,13 @@ default:
   screen: >
     called from hidden, the one in use; raised from behind other windows, its own. The move shortcut
     brings it to the one in use, on the same side.
+  collapsed: >
+    SITE PROFILE.window.sliver, a window of its own flush with the dockSide edge and exactly as large as it
+    looks. Esc, the shortcut and the collapse button leave it; X, the tray and closing do not. Click opens
+    the rail, a drag moves it up and down (kept per screen), right click has the side, Hide for now and
+    Always hide. It never takes the keyboard or screen space. Not shown over a full-screen window, over
+    Settings, or while the browser in front shows Link's own handle.
+  room: other windows stop at the open rail where the system allows it. See 03, reserved screen space.
   summon: >
     hidden, minimised or unfocused is raised; focused opens Find; focused on Find hides. An idle voice
     drawer closes for Find. One Drive is using stays.
@@ -223,6 +230,14 @@ robot:
     module boundary are what keep that swap cheap. Nothing else in the app should reach into it.
     See .manage/issue.0017.robot-genome.md
 ```
+
+## Browser edge handle
+
+Off until turned on in Orbiter Link's settings, and only on sites it already has access to. The desktop's
+handle, drawn in a closed shadow root by `browser-extension/sliver.js`: 4 x 48, 24 x 48 under the pointer,
+against the page's edge or its scrollbar. A click opens the side panel, or the quick panel in a small
+window if the browser refuses. Side, height and hidden are kept per site. Gone in full screen and while
+the panel is open.
 
 ## Browser extension popup
 

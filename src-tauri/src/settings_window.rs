@@ -8,7 +8,7 @@ struct Frames {
     sizes: Mutex<Sizes>,
 }
 
-fn screen(m: &tauri::Monitor) -> String {
+pub fn screen(m: &tauri::Monitor) -> String {
     format!(
         "{:?}@{},{}:{}",
         m.name(),
@@ -165,6 +165,12 @@ impl Rect {
         )
     }
 
+    /// The whole of it, bars and all, in its own pixels.
+    pub fn screen(monitor: &tauri::Monitor) -> Self {
+        let (at, size) = (monitor.position(), monitor.size());
+        Self::new(at.x, at.y, size.width, size.height)
+    }
+
     pub fn overlaps(&self, other: &Self) -> bool {
         self.x < other.x + other.width
             && other.x < self.x + self.width
@@ -206,6 +212,13 @@ pub fn on_screen(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     app.get_webview_window("settings").filter(|settings| {
         settings.is_visible().unwrap_or(false) && !settings.is_minimized().unwrap_or(false)
     })
+}
+
+/// Whether Settings is where this is, in pixels of a screen with this scale.
+pub fn under(app: &AppHandle, rect: Rect, scale: f64) -> bool {
+    on_screen(app)
+        .and_then(|settings| Rect::of(&settings).ok())
+        .is_some_and(|settings| settings.overlaps(&shared(rect, scale, POINTS)))
 }
 
 /// Settings opened first stands in the middle of the screen, where Orbiter then comes up as well.

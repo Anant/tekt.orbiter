@@ -2,6 +2,7 @@ import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -57,8 +58,8 @@ import {
   wixVersion,
 } from '../scripts/updater-manifest.mjs';
 
-const tauri = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
-const extension = JSON.parse(readFileSync(new URL('../browser-extension/manifest.json', import.meta.url), 'utf8'));
+const tauri = JSON.parse(readSource(new URL('../src-tauri/tauri.conf.json', import.meta.url)));
+const extension = JSON.parse(readSource(new URL('../browser-extension/manifest.json', import.meta.url)));
 
 test('a prerelease is older than the next prerelease, and older than the release', () => {
   assert.ok(compareSemver('0.3.0-alpha.3', '0.3.0-alpha.2') > 0);
@@ -245,7 +246,7 @@ test('an alpha.3 install still matches this build: same identity, same binary, r
     platforms: { [platform]: { signature: 'c2ln', url: assetUrl(platform) } },
   })), { extensionVersion: '0.3.2', pubDate: '2026-12-08T00:00:00Z' }).notes;
   assert.equal(notes, 'Orbiter 0.3.0-alpha.4. Orbiter Link 0.3.2.');
-  const hooks = readFileSync(new URL('../src-tauri/windows/installer-hooks.nsh', import.meta.url), 'utf8');
+  const hooks = readSource(new URL('../src-tauri/windows/installer-hooks.nsh', import.meta.url));
   assert.match(hooks, /Software\\\$\{MANUFACTURER\}\\Orbit/);
   assert.match(hooks, /LOCALAPPDATA\\Orbiter/);
   assert.match(hooks, /RMDir "\$LOCALAPPDATA\\Orbiter"/);
@@ -263,19 +264,19 @@ test('an alpha.3 install still matches this build: same identity, same binary, r
   assert.ok(leaveAt !== -1 && leaveAt < renameAt, 'rename while the installer still uses the old folder');
   assert.ok(cwdAt !== -1 && cwdAt < renameAt, 'working directory still inside the folder being renamed');
   assert.ok(restoreAt > renameAt, 'output path not restored after the rename');
-  const sh = readFileSync(new URL('../scripts/install.sh', import.meta.url), 'utf8');
-  const ps1 = readFileSync(new URL('../scripts/install.ps1', import.meta.url), 'utf8');
+  const sh = readSource(new URL('../scripts/install.sh', import.meta.url));
+  const ps1 = readSource(new URL('../scripts/install.ps1', import.meta.url));
   assert.match(sh, /Orbiter\.app/);
   assert.match(sh, /Orbit\.app/);
   assert.match(sh, /Contents\/MacOS\/orbit/);
   assert.match(ps1, /LOCALAPPDATA\\Orbiter\\orbit\.exe/);
   assert.match(ps1, /LOCALAPPDATA\\Orbit\\orbit\.exe/);
-  const service = readFileSync(new URL('../src-tauri/src/service.rs', import.meta.url), 'utf8');
-  const probe = readFileSync(new URL('../browser-extension/orbit.js', import.meta.url), 'utf8');
+  const service = readSource(new URL('../src-tauri/src/service.rs', import.meta.url));
+  const probe = readSource(new URL('../browser-extension/orbit.js', import.meta.url));
   assert.match(service, /"orbit": true/);
   assert.match(probe, /orbit === true/);
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const main = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
+  const main = readSource(new URL('../src-tauri/src/main.rs', import.meta.url));
   assert.match(app, /orbiter-backup\.json/);
   assert.match(app, /orbit-backup\.json/);
   assert.match(main, /orbiter-backup\.json/);
@@ -321,7 +322,7 @@ test('a dispatch of an older tag uploads that release and leaves a newer feed', 
   assert.ok(edit.includes('--latest=false'), 'the updater release must not become Latest');
   assert.equal(edit[edit.indexOf('--title') + 1], UPDATER_TITLE);
   assert.equal(/\bOrbit update manifest\b/.test(edit[edit.indexOf('--title') + 1]), false);
-  const releaseYml = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const releaseYml = readSource(new URL('../.github/workflows/release.yml', import.meta.url));
   const manifestJob = releaseYml.slice(releaseYml.indexOf('  manifest:'));
   assert.match(manifestJob, /node scripts\/publish-updater-feed\.mjs "\$RELEASE_TAG" latest\.json/);
   assert.doesNotMatch(manifestJob, /gh release upload updater/);
@@ -518,7 +519,7 @@ test('the manifest check gives up at exactly eight seconds, and a slow answer un
   assert.match(explicitUpdateFailure(timeout), /within 8 seconds/);
   assert.match(explicitUpdateFailure(timeout), /Check now to try again/);
   assert.match(timeout.message, new RegExp(UPDATE_ENDPOINT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   assert.match(app, /check_channel_update/);
   assert.match(app, /downloadAndInstall/);
   assert.match(app, /relaunch/);
@@ -580,7 +581,7 @@ test('a bad signature or a malformed manifest is shown word for word; a missed c
   assert.equal(isMissingUpdaterPlatform('missing field `platforms` at line 1 column 42'), false);
   assert.equal(isMissingUpdaterPlatform('error decoding response body for url (https://github.com/Anant/tekt.orbiter/releases/download/updater-dev/latest.json)'), false);
   assert.equal(updateFailure('the platform `darwin-aarch64` was not found in the response `platforms` object'), 'the platform `darwin-aarch64` was not found in the response `platforms` object');
-  const appCheck = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const appCheck = readSource(new URL('../src/App.tsx', import.meta.url));
   assert.match(appCheck, /channel==='dev'&&isMissingUpdaterPlatform\(error\)/);
   assert.equal(updateFailure('Could not fetch a valid release JSON from the remote'), 'Could not fetch a valid release JSON from the remote');
   assert.equal(updateFailure('operation timed out'), '', 'the timer classifier stays quiet; Check now says it');
@@ -630,7 +631,7 @@ test('fetchUpdateManifest reads through Rust invoke when invokeImpl is provided'
     error => error instanceof UpdateTimeoutError && error.ms === 5000 && error.url === UPDATE_ENDPOINT,
   );
 
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
   assert.match(app, /fetchUpdateManifest\(endpoint,\{invokeImpl:invoke,timeoutMs:APP_CHECK_MS\}\)/);
   assert.match(app, /check_channel_update/);
   assert.match(app, /new Update\(metadata\)/);
@@ -702,13 +703,13 @@ test('the Orbiter Link notice offers only a newer version and names a broken one
 });
 
 test('package.json, tauri.conf.json and the bundled APP_VERSION are one version, and the release stamp moves all of them', () => {
-  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const pkg = JSON.parse(readSource(new URL('../package.json', import.meta.url)));
   assert.equal(APP_VERSION, pkg.version);
   assert.equal(tauri.version, pkg.version);
   assert.equal(tauri.bundle.windows.wix.version, wixVersion(pkg.version));
   assert.ok(isVersion(APP_VERSION));
   // A literal here is what the stamp missed: alpha.4 to alpha.6 bundled '0.3.0-alpha.3'.
-  const source = readFileSync(new URL('../src/updates.mjs', import.meta.url), 'utf8');
+  const source = readSource(new URL('../src/updates.mjs', import.meta.url));
   assert.doesNotMatch(source, /APP_VERSION\s*=\s*['"]/);
   assert.match(source, /from '\.\.\/package\.json' with \{ type: 'json' \}/);
 
@@ -1008,14 +1009,14 @@ test('an older tag does not take Latest back, and a newer one does', () => {
 
 test('download pages point at the latest release', () => {
   for (const file of ['README.md', 'INSTALL.md', 'src-tauri/src/install_page.rs', '.github/workflows/release.yml']) {
-    const text = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    const text = readSource(new URL(`../${file}`, import.meta.url));
     assert.match(text, /https:\/\/github\.com\/Anant\/tekt\.orbiter\/releases\/latest/, file);
   }
-  const install = readFileSync(new URL('../INSTALL.md', import.meta.url), 'utf8');
+  const install = readSource(new URL('../INSTALL.md', import.meta.url));
   assert.doesNotMatch(install, /releases\/download\/v0\.3\.0/);
   assert.match(install, /releases\/latest\/download\/install\.sh/);
   assert.match(install, /releases\/latest\/download\/install\.ps1/);
-  const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const release = readSource(new URL('../.github/workflows/release.yml', import.meta.url));
   assert.doesNotMatch(release, /releases\/download\/\$\{\{ github\.ref_name \}\}/);
   assert.match(release, /prerelease:\s*false/);
   assert.doesNotMatch(release, /prerelease:\s*\$\{\{\s*contains\(github\.ref_name,\s*'-'\)\s*\}\}/);
@@ -1029,7 +1030,7 @@ test('download pages point at the latest release', () => {
   assert.match(promote, /needs: \[publish, extension\]/);
   assert.match(promote, /group: orbiter-release-latest/);
   assert.match(promote, /node scripts\/promote-latest-release\.mjs "\$GITHUB_REF_NAME"/);
-  const feed = readFileSync(new URL('../scripts/publish-updater-feed.mjs', import.meta.url), 'utf8');
+  const feed = readSource(new URL('../scripts/publish-updater-feed.mjs', import.meta.url));
   assert.match(feed, /--latest=false/);
   assert.doesNotMatch(feed, /--latest(?!=false)/);
   assert.equal(LATEST_RELEASE_PAGE, 'https://github.com/Anant/tekt.orbiter/releases/latest');
@@ -1095,7 +1096,7 @@ test('the dev updater feed never writes the stable updater release or Latest', (
   assert.ok(create.includes('--latest=false'));
   assert.throws(() => publishDevUpdaterFeed({ tag: 'v0.3.0-alpha.6', manifestPath: manifest, gh() {} }), /dev-latest/);
 
-  const workflow = readFileSync(new URL('../.github/workflows/dev-release.yml', import.meta.url), 'utf8');
+  const workflow = readSource(new URL('../.github/workflows/dev-release.yml', import.meta.url));
   assert.match(workflow, /branches: \[dev\]/);
   assert.match(workflow, /cancel-in-progress: true/);
   assert.match(workflow, /--prerelease/);
@@ -1127,9 +1128,9 @@ test('the dev updater feed never writes the stable updater release or Latest', (
   const pruneAt = workflow.indexOf('prune-dev-release-assets.mjs');
   const publishAt = workflow.indexOf('publish-dev-updater-feed.mjs');
   assert.ok(publishAt > 0 && pruneAt > publishAt, 'old assets are removed only after the feed is published');
-  const fragment = readFileSync(new URL('../scripts/updater-fragment.mjs', import.meta.url), 'utf8');
+  const fragment = readSource(new URL('../scripts/updater-fragment.mjs', import.meta.url));
   assert.match(fragment, /dev-latest/);
-  const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const release = readSource(new URL('../.github/workflows/release.yml', import.meta.url));
   assert.match(release, /verify-windows-authenticode\.ps1$/m);
   assert.doesNotMatch(release, /RequireMsi/);
   assert.match(release, /macOS Apple Silicon/);
@@ -1208,7 +1209,7 @@ test('dev-release-gate stdout stays publish or skip even when gh writes to stdou
 });
 
 test('the Dev prerelease workflow fails when the gate writes neither publish nor skip', () => {
-  const workflow = readFileSync(new URL('../.github/workflows/dev-release.yml', import.meta.url), 'utf8');
+  const workflow = readSource(new URL('../.github/workflows/dev-release.yml', import.meta.url));
   assert.match(workflow, /\[ "\$action" = "publish" \]/);
   assert.match(workflow, /\[ "\$action" = "skip" \]/);
   assert.match(workflow, /The Dev release gate wrote an unexpected action/);

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { CONNECT_SECTION, FIND_ACTION, firstRunCue } from '../src/first-run.mjs';
 
-const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+const read = (path) => readSource(new URL(path, import.meta.url));
 
 test('an empty index says nothing is saved and offers start or import', () => {
   const cue = firstRunCue(0, true);

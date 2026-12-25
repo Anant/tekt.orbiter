@@ -1,7 +1,7 @@
 // The provider scanners against stand-in responses, including the shapes that broke a real import:
 // an account whose first Claude organization answers 403, and a list endpoint that returns JSON
 // without a list in it.
-import { readFileSync } from 'node:fs';
+import { readSource } from '../_source.mjs';
 import { SCANNERS } from '../../browser-extension/providers.js';
 
 export const scanner = id => SCANNERS.find(entry => entry.id === id);
@@ -38,7 +38,7 @@ export const twoOrganisations = {
   },
 };
 
-export const grokSession = JSON.parse(readFileSync(new URL('../fixtures/grok.session.json', import.meta.url), 'utf8'));
+export const grokSession = JSON.parse(readSource(new URL('../fixtures/grok.session.json', import.meta.url)));
 export const FIELD = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 export const SAME_SHAPE = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 

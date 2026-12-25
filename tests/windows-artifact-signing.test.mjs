@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -68,7 +69,7 @@ test('the generated Tauri config signs through the Windows script and invents no
 });
 
 test('the committed Tauri config does not embed a Windows sign command or certificate', () => {
-  const tauri = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+  const tauri = JSON.parse(readSource(new URL('../src-tauri/tauri.conf.json', import.meta.url)));
   assert.equal(tauri.bundle.windows.signCommand, undefined);
   assert.equal(tauri.bundle.windows.certificateThumbprint, undefined);
   assert.equal(tauri.plugins.updater.requireSignedVersion, true);
@@ -76,7 +77,7 @@ test('the committed Tauri config does not embed a Windows sign command or certif
 });
 
 test('release signing is gated, uses OIDC, and keeps updater signing separate', () => {
-  const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const release = readSource(new URL('../.github/workflows/release.yml', import.meta.url));
   assert.match(release, /node scripts\/windows-artifact-signing\.mjs configure/);
   assert.match(release, /azure\/login@v3/);
   assert.match(release, /id-token: write/);
@@ -84,13 +85,13 @@ test('release signing is gated, uses OIDC, and keeps updater signing separate', 
   assert.match(release, /TAURI_SIGNING_PRIVATE_KEY/);
   assert.doesNotMatch(release, /AZURE_CLIENT_SECRET/);
   assert.doesNotMatch(release, /artifact-signing-cli/);
-  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const ci = readSource(new URL('../.github/workflows/ci.yml', import.meta.url));
   assert.doesNotMatch(ci, /AZURE_ARTIFACT_SIGNING/);
   assert.match(ci, /Build installer \(unsigned\)/);
 });
 
 test('the signed-installer workflow refuses to run unsigned', () => {
-  const workflow = readFileSync(new URL('../.github/workflows/windows-signed-installer.yml', import.meta.url), 'utf8');
+  const workflow = readSource(new URL('../.github/workflows/windows-signed-installer.yml', import.meta.url));
   assert.match(workflow, /workflow_dispatch/);
   assert.match(workflow, /steps\.windows_signing\.outputs\.mode != 'sign'/);
   assert.match(workflow, /TAURI_SIGNING_PRIVATE_KEY/);
@@ -99,7 +100,7 @@ test('the signed-installer workflow refuses to run unsigned', () => {
 });
 
 test('the signing docs keep Artifact Signing and updater signing apart', () => {
-  const docs = readFileSync(new URL('../docs/windows-artifact-signing.md', import.meta.url), 'utf8');
+  const docs = readSource(new URL('../docs/windows-artifact-signing.md', import.meta.url));
   assert.match(docs, /Confirm Anant qualifies for Artifact Signing/);
   assert.match(docs, /SignPath fallback/);
   assert.match(docs, /AZURE_CLIENT_ID/);
@@ -112,11 +113,11 @@ test('the signing docs keep Artifact Signing and updater signing apart', () => {
 });
 
 test('the Windows sign script refuses a missing file and names the empty variable', () => {
-  const script = readFileSync(new URL('../scripts/sign-windows.ps1', import.meta.url), 'utf8');
+  const script = readSource(new URL('../scripts/sign-windows.ps1', import.meta.url));
   assert.match(script, /because \$key is empty/);
   assert.match(script, /missing file/);
   assert.match(script, /Invoke-ArtifactSigning/);
-  const verify = readFileSync(new URL('../scripts/verify-windows-authenticode.ps1', import.meta.url), 'utf8');
+  const verify = readSource(new URL('../scripts/verify-windows-authenticode.ps1', import.meta.url));
   assert.match(verify, /Authenticode status is/);
   assert.match(verify, /updater \.sig/);
   assert.match(verify, /bundle\/nsis/);
@@ -125,7 +126,7 @@ test('the Windows sign script refuses a missing file and names the empty variabl
   assert.match(verify, /if \(\$RequireMsi -and \$msi\.Count -eq 0\)/);
   assert.doesNotMatch(verify, /orbit\.exe/);
   assert.doesNotMatch(verify, /target\/release'/);
-  const dev = readFileSync(new URL('../.github/workflows/dev-release.yml', import.meta.url), 'utf8');
+  const dev = readSource(new URL('../.github/workflows/dev-release.yml', import.meta.url));
   assert.match(dev, /verify-windows-authenticode\.ps1 -RequireMsi:\$false/);
 });
 

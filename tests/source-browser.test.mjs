@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { chatBody } from '../browser-extension/orbit.js';
 import { browserMark, indexedBrowser, sourceMap } from '../src/source-browser.mjs';
@@ -51,10 +51,10 @@ test('an import names the browser Link reported, and nothing else', () => {
 });
 
 test('the index row shows the browser Link recorded, and Open in uses the setting list', () => {
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const menu = readFileSync(new URL('../src/row-menu.mjs', import.meta.url), 'utf8');
-  const prefs = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
-  const mark = readFileSync(new URL('../src/browser-mark.tsx', import.meta.url), 'utf8');
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
+  const menu = readSource(new URL('../src/row-menu.mjs', import.meta.url));
+  const prefs = readSource(new URL('../src/Preferences.tsx', import.meta.url));
+  const mark = readSource(new URL('../src/browser-mark.tsx', import.meta.url));
   assert.match(app, /BrowserMark/);
   assert.match(app, /Indexed in /);
   assert.match(app, /source_browsers/);

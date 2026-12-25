@@ -375,6 +375,31 @@ pub fn known_browser(raw: &str) -> Option<&'static str> {
     None
 }
 
+/// The browser an app in front is: an executable name on Windows, a bundle name on macOS, a `WM_CLASS`
+/// on X11. Windows gives Chromium and Chrome one name, `chrome.exe`, and it comes back as Chrome.
+pub fn of_app(app: &str) -> Option<&'static str> {
+    let app = app.trim();
+    let bare = match app
+        .len()
+        .checked_sub(4)
+        .and_then(|at| app.split_at_checked(at))
+    {
+        Some((name, exe)) if exe.eq_ignore_ascii_case(".exe") => name,
+        _ => app,
+    };
+    known_browser(bare).or_else(|| {
+        let same = |name: &str| !name.is_empty() && name.eq_ignore_ascii_case(bare);
+        specs()
+            .iter()
+            .find(|spec| {
+                same(spec.macos_exe)
+                    || same(spec.macos_app.trim_end_matches(".app"))
+                    || spec.linux_bins.iter().any(|bin| same(bin))
+            })
+            .map(|spec| spec.name)
+    })
+}
+
 pub fn canonical_name(raw: &str) -> Result<String, String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -1388,6 +1413,38 @@ fn command_stdout(program: &str, args: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_in_front_is_named_as_link_names_itself() {
+        for (app, name) in [
+            ("chrome.exe", "Chrome"),
+            ("msedge.EXE", "Edge"),
+            ("brave.exe", "Brave"),
+            ("Google-chrome", "Chrome"),
+            ("Google Chrome", "Chrome"),
+            ("Brave-browser", "Brave"),
+            ("Brave Browser", "Brave"),
+            ("Chromium-browser", "Chromium"),
+            ("Vivaldi-stable", "Vivaldi"),
+            ("firefox", "Firefox"),
+            ("Firefox-esr", "Firefox"),
+            ("Microsoft-edge", "Edge"),
+            ("Arc", "Arc"),
+        ] {
+            assert_eq!(of_app(app), Some(name), "{app}");
+        }
+        for app in [
+            "",
+            ".exe",
+            "Code",
+            "explorer.exe",
+            "orbit",
+            "é.exe",
+            "chromedriver",
+        ] {
+            assert_eq!(of_app(app), None, "{app}");
+        }
+    }
 
     struct MapHost {
         env: Vec<(String, String)>,

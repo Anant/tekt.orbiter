@@ -1,6 +1,7 @@
 import { build } from 'vite';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -160,7 +161,7 @@ test('store zips drop Firefox keys and the Firefox zip keeps them', async () => 
   assert.ok(firefox.optional_host_permissions.includes('https://m365.cloud.microsoft/*'));
 
   // Firefox MV3 does not support world: 'MAIN' in scripting.executeScript (#171).
-  const background = readFileSync(new URL('../browser-extension/background.js', import.meta.url), 'utf8');
+  const background = readSource(new URL('../browser-extension/background.js', import.meta.url));
   assert.equal(/world\s*:\s*['"]MAIN['"]/.test(background), false);
 
   for (const zip of [built.chromeZip, built.edgeZip]) {
@@ -176,7 +177,7 @@ test('store zips drop Firefox keys and the Firefox zip keeps them', async () => 
 });
 
 test('docs and the release workflow do not say Orbit Link', () => {
-  const endpoints = readFileSync(new URL('../.knowledge/provider.web.endpoints.md', import.meta.url), 'utf8');
+  const endpoints = readSource(new URL('../.knowledge/provider.web.endpoints.md', import.meta.url));
   assert.equal(endpoints.includes('Orbit Link'), false);
   assert.match(endpoints, /Orbiter Link counts queued rows/);
   const bare = /\bOrbit\b/;
@@ -190,7 +191,7 @@ test('docs and the release workflow do not say Orbit Link', () => {
     assert.equal(text.includes('Orbit Link'), false, file);
     assert.equal(bare.test(text), false, file);
   }
-  const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const release = readSource(new URL('../.github/workflows/release.yml', import.meta.url));
   assert.match(release, /node scripts\/package-extension\.mjs/);
   assert.match(release, /orbiter-link-chrome-v\$version\.zip/);
   assert.match(release, /orbiter-link-edge-v\$version\.zip/);

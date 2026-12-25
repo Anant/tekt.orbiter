@@ -6,9 +6,12 @@ mod claude_desktop;
 mod clients;
 mod disclosure;
 mod dock;
+mod front;
 mod handoff;
 mod index;
 mod install_page;
+#[cfg(target_os = "linux")]
+mod layer;
 mod link_browser;
 mod mcp;
 mod message_text;
@@ -19,11 +22,13 @@ mod paths;
 mod providers;
 mod ptt;
 mod renames;
+mod reserve;
 mod screen;
 mod service;
 mod session;
 mod settings_snapshot;
 mod settings_window;
+mod sliver;
 mod source_browser;
 mod store;
 mod stt;
@@ -54,8 +59,10 @@ struct Capabilities {
     /// Linux: `x11`, `wayland` or `unknown`; other platforms: `native`.
     session: String,
     desktop: String,
-    /// Whether the window can be put against a screen edge. A Wayland compositor does not let it.
+    /// Whether the window can be put against a screen edge. On Wayland only layer shell lets it.
     docks: bool,
+    /// Docked by layer shell, and so unable to float before a restart.
+    layered: bool,
     tray: bool,
     shortcut: bool,
     shortcut_label: &'static str,
@@ -340,10 +347,21 @@ fn reveal_pill(app: tauri::AppHandle) -> Result<(), String> {
     show_quietly(&app)
 }
 
-/// The close button in the header, Escape and the tray all put the window away the same way.
+/// How the window is put away, and so what becomes of the edge handle.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Away {
+    /// Down to the handle: the collapse button, Escape, the summon shortcut.
+    Collapse,
+    /// Out of sight: the close button in the header and the tray.
+    Hide,
+    /// Back to what there was before it was called up, with the handle or without.
+    Back,
+}
+
 #[tauri::command]
-fn hide_window(app: tauri::AppHandle) {
-    hide_companion(&app);
+fn hide_window(app: tauri::AppHandle, away: Away) {
+    hide_companion(&app, away);
 }
 
 /// Shows and raises the window without taking the keyboard where the platform allows it.
@@ -422,7 +440,7 @@ pub(crate) fn hold_indicator(app: &tauri::AppHandle) {
             ("settings", before.settings, next.settings),
         ] {
             if let Some(window) = window(label).filter(|_| was != on) {
-                if let Err(error) = window.set_always_on_top(on) {
+                if let Err(error) = set_on_top(&window, on) {
                     eprintln!("Could not keep the microphone indicator in sight: {error}");
                 }
             }
@@ -494,8 +512,8 @@ fn bring_forward(app: &tauri::AppHandle, focus: bool) {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let raise = |window: &tauri::WebviewWindow, held: bool| {
-            let _ = window.set_always_on_top(true);
-            let _ = window.set_always_on_top(held);
+            let _ = set_on_top(window, true);
+            let _ = set_on_top(window, held);
         };
         // Focus raises a window too, but it can be refused, which over a maximised Settings would
         // leave nothing to see.
@@ -507,6 +525,24 @@ fn bring_forward(app: &tauri::AppHandle, focus: bool) {
             raise(&settings, held.settings);
         }
     }
+}
+
+/// Past tao on Windows. It hides a window it did not show itself at the next change to its flags, and
+/// `show_without_activating` shows this one behind its back.
+#[cfg(windows)]
+fn set_on_top(window: &tauri::WebviewWindow, on: bool) -> Result<(), String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags) }.map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+fn set_on_top(window: &tauri::WebviewWindow, on: bool) -> tauri::Result<()> {
+    window.set_always_on_top(on)
 }
 
 #[cfg(windows)]
@@ -925,7 +961,7 @@ async fn launch_code(
         .map_err(|e| e.to_string())?
 }
 
-fn show_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+pub(crate) fn show_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     // Activating from a second launch or the Dock can turn the menu-bar companion into a regular app.
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -995,7 +1031,7 @@ fn summon_log_line(
 
 // Keep the primary webview (and its workspace listeners) alive while the
 // preloaded Settings window exists. Explicit Quit still exits the process.
-fn hide_companion(app: &tauri::AppHandle) {
+fn hide_companion(app: &tauri::AppHandle, away: Away) {
     set_summon_open_all(app, false);
     // Principle 8: the window is what shows the microphone is live, so it takes the capture with it.
     voice_host::stop_capture(app);
@@ -1010,6 +1046,12 @@ fn hide_companion(app: &tauri::AppHandle) {
         // An unmapped window has no taskbar entry to bring it back.
         let _ = window.set_skip_taskbar(false);
         let _ = window.minimize();
+    }
+    dock::put_away(app);
+    match away {
+        Away::Collapse => sliver::collapse(app),
+        Away::Hide => sliver::put_away(app),
+        Away::Back => sliver::rail_away(app),
     }
 }
 
@@ -1030,7 +1072,7 @@ fn toggle(app: &tauri::AppHandle) {
         summon_log_line(&decision, visible, minimized, focused, already_open_all)
     );
     match decision {
-        Summon::Hide => hide_companion(app),
+        Summon::Hide => hide_companion(app, Away::Collapse),
         Summon::OpenAll => {
             set_summon_open_all(app, true);
             let _ = window.emit("open-launcher", ());
@@ -1270,7 +1312,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 }
                 show_view(app, "settings");
             }
-            "hide" => hide_companion(app),
+            "hide" => hide_companion(app, Away::Hide),
             "quit" => app.exit(0),
             id => {
                 if let Some(view) = id.strip_prefix("view:") {
@@ -1350,6 +1392,7 @@ fn desktop() {
         // Managed here because a window can report a move before `setup` runs.
         .manage(HeldOnTop::default())
         .manage(dock::Dock::default())
+        .manage(sliver::Sliver::default())
         .on_window_event(|window, event| {
             guard_indicator(window, event);
             dock::moved(window, event);
@@ -1365,7 +1408,7 @@ fn desktop() {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    hide_companion(window.app_handle());
+                    hide_companion(window.app_handle(), Away::Hide);
                     return;
                 }
             }
@@ -1427,7 +1470,6 @@ fn desktop() {
             app.manage(workspace);
 
             let mut caps = base_capabilities();
-            caps.docks = !dock::wayland();
             // A shortcut collision or an unsupported compositor must not prevent the companion from opening.
             match app.global_shortcut().register(summon_shortcut()) {
                 Ok(()) => caps.shortcut = true,
@@ -1471,7 +1513,10 @@ fn desktop() {
                     eprintln!("Docking on the default side, the saved one could not be read: {error}");
                     serde_json::Value::Null
                 });
-                dock::setup(app.handle(), &settings);
+                dock::setup(app.handle(), &settings, caps.tray);
+                caps.docks = dock::has_edges(app.handle());
+                caps.layered = dock::layered(app.handle());
+                sliver::setup(app.handle(), &settings, data_path.join("edge-sliver.json"));
             }
             if let Some(window) = app.get_webview_window("main") {
                 // Without a tray or shortcut the taskbar/dock entry is the only reliable way back to a hidden window.
@@ -1511,7 +1556,7 @@ fn desktop() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![dock::set_dock, dock::dock_drag, settings_window::show_settings, settings_snapshot::settings_snapshot, capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_access, index_status, search_index, message_text_status, message_text_set, recall, start_pairing, stop_pairing, prime_handoff, prime_withdraw, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, hide_window, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::drive::drive_browser, voice_host::drive::drive_start, voice_host::guide::guide_look, voice_host::guide::guide_start, voice_host::guide::guide_show, voice_host::guide::guide_hide, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send, voice_host::voice_run, voice_host::set_drive_open])
+        .invoke_handler(tauri::generate_handler![dock::set_dock, dock::dock_drag, sliver::set_sliver, sliver::sliver_look, sliver::sliver_hover, sliver::sliver_press, sliver::sliver_open, sliver::sliver_menu, sliver::sliver_nudge, sliver::sliver_drop, settings_window::show_settings, settings_snapshot::settings_snapshot, capabilities, load_data, save_data, open_url, open_in_browser, installed_browsers, source_browsers, open_folder, pick_folder, export_backup, client_status, launch_code, service_info, workspace_access, index_status, search_index, message_text_status, message_text_set, recall, start_pairing, stop_pairing, prime_handoff, prime_withdraw, rename_browser, unpair_browsers, check_claude_desktop, connect_claude_desktop, mcp_link, screen_pointer, focused_point, reveal_pill, hide_window, set_all_search_open, push_to_talk_settings, set_push_to_talk_settings, update_manifest::fetch_update_manifest, update_channel::check_channel_update, model_clients::model_recipient, model_clients::model_route_intent, model_clients::model_cancel, model_clients::model_key_set, model_clients::model_key_present, model_clients::model_key_delete, model_commands::voice_settings_get, model_commands::voice_settings_save, model_commands::voice_consent_set, model_commands::model_list, model_commands::model_verify_key, model_commands::model_test, model_commands::disclosure_lines, stt::commands::stt_models, stt::commands::stt_model_download, stt::commands::stt_model_cancel, stt::commands::stt_model_remove, voice_host::drive::drive_browser, voice_host::drive::drive_start, voice_host::guide::guide_look, voice_host::guide::guide_start, voice_host::guide::guide_show, voice_host::guide::guide_hide, voice_host::voice_status, voice_host::voice_stop, voice_host::set_microphone_consent, voice_host::voice_ptt, voice_host::voice_send, voice_host::voice_run, voice_host::set_drive_open])
         .build(tauri::generate_context!())
         .expect("Could not start Orbiter")
         .run(|_app, _event| {
