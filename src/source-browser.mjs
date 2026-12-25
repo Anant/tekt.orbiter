@@ -3,6 +3,8 @@
  *  A missing row is unknown. The name is not guessed from the user agent, and a
  *  pairing row is not an item. The mark is the small index icon for a known name. */
 
+import { keptDefaultBrowser } from './default-browser.mjs';
+
 const MARKS = {
   firefox: { letter: 'F', color: '#ff9a4a' },
   chrome: { letter: 'C', color: '#8ab4f8' },
@@ -49,4 +51,16 @@ export function sourceMap(rows) {
     map[id] = shown;
   }
   return map;
+}
+
+/**
+ * The browser a spoken `open` or `ask` uses: the one that was named, else the one Link recorded.
+ * `undefined` is neither, and then the default-browser settings decide as they do for a click.
+ * A coarse label such as "Chrome or Edge" is not a browser Orbiter can launch, so it is neither.
+ * @param {string | null | undefined} named
+ * @param {{ name?: string } | null | undefined} recorded
+ * @returns {string | undefined}
+ */
+export function spokenBrowser(named, recorded) {
+  return keptDefaultBrowser(named) || keptDefaultBrowser(recorded?.name) || undefined;
 }

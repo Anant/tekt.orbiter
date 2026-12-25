@@ -20,6 +20,7 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **The Voice bar shows what you are saying.** Local speech appears in that bar as it is recognised, in full, with Stop still on the row. The words used to be cut short, dropped if they arrived before the session was named, or left only in the Guide drawer. Hosted speech still finishes after you stop, and the bar keeps Listening and Transcribing in view until then.
 - **The voice shortcut leaves your windows alone** ([#377](https://github.com/Anant/tekt.orbiter/issues/377)).
   On Windows it no longer takes the keyboard from the app you are dictating into, and Orbiter keeps
   the place and size you gave it, open, snapped or maximised. Dictation started from Orbiter goes to
@@ -98,6 +99,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Say which browser to open a saved chat in** ([#342](https://github.com/Anant/tekt.orbiter/issues/342)).
+  "Open my GTM chat in Firefox" opens it there. Without a browser name it opens in the one Orbiter
+  Link recorded for that chat, then in your default. If that browser is not installed, Orbiter says
+  so and uses the system default. "Ask my Apollo project to summarise risks" opens the project and,
+  with "Type into an open chat" on, fills the composer and stops: you press send. Two similar titles
+  are both listed and neither opens.
 - **Guide Preview runs on Windows** ([#337](https://github.com/Anant/tekt.orbiter/issues/337)).
   Turn on Guide mode in Settings, then ask in the Guide panel. It needs no microphone: a typed
   question works with voice off. Guide names the window behind Orbiter
@@ -247,6 +254,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Import moves an active chat up, and shows its new name** ([#324](https://github.com/Anant/tekt.orbiter/issues/324)).
+  A chat you used since the last import kept its old place unless its title or project had changed.
+  Now it moves up by the provider's own time, and an older read never moves it back. A chat renamed
+  at the provider is found by its new name. Lists that give no time, such as Gemini gems, keep
+  their place; they are no longer dated to the moment of the import. Orbiter also no longer says
+  chats were filed under a project when they were only renamed or moved.
 - **Gemini and Copilot import again** ([#170](https://github.com/Anant/tekt.orbiter/issues/170)).
   One dash, accent or emoji in a chat title made the whole Gemini list unreadable. Copilot is read
   from copilot.com, where copilot.microsoft.com now redirects, and the retry in a tab reads the site
