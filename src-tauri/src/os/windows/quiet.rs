@@ -313,12 +313,9 @@ mod tests {
 
     // ---- #377 PROBE, temporary: what restoring a minimised window does to the foreground ----
     use std::io::Write as _;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, GetClassNameW, GetWindowPlacement, GetWindowThreadProcessId,
-        RegisterClassW, SetWindowLongW, SetWindowPlacement, SHOW_WINDOW_CMD, SW_RESTORE,
-        SW_SHOWMINNOACTIVE, SW_SHOWNA, WINDOWPLACEMENT, WM_ACTIVATE, WNDCLASSW, WS_EX_NOACTIVATE,
+        GetClassNameW, GetWindowPlacement, GetWindowTextW, GetWindowThreadProcessId,
+        WINDOWPLACEMENT,
     };
     fn say(line: String) {
         let _ = writeln!(std::io::stderr(), "PROBE {line}");
@@ -332,51 +329,20 @@ mod tests {
         }
         let mut b = [0u16; 64];
         let n = unsafe { GetClassNameW(h, &mut b) };
+        let mut t = [0u16; 64];
+        let m = unsafe { GetWindowTextW(h, &mut t) };
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
         format!(
-            "{:?}/{}/{}",
+            "{:?}/{}/{:?}/pid {pid} {}",
             h.0,
             String::from_utf16_lossy(&b[..n.max(0) as usize]),
+            String::from_utf16_lossy(&t[..m.max(0) as usize]),
             if pid == std::process::id() {
                 "mine"
             } else {
                 "other"
             }
-        )
-    }
-    extern "system" fn logged(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        if m == WM_ACTIVATE {
-            say(format!("    WM_ACTIVATE {:x}", w.0));
-        }
-        unsafe { DefWindowProcW(h, m, w, l) }
-    }
-    fn plain() -> Real {
-        let class = w!("orbiter quiet probe");
-        let c = WNDCLASSW {
-            lpfnWndProc: Some(logged),
-            lpszClassName: class,
-            ..Default::default()
-        };
-        unsafe { RegisterClassW(&c) };
-        Real(
-            unsafe {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    class,
-                    PCWSTR::null(),
-                    WS_OVERLAPPEDWINDOW,
-                    700,
-                    120,
-                    431,
-                    377,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            }
-            .unwrap(),
         )
     }
     fn state(tag: &str, w: &Real, editor: &Editor) {
@@ -397,122 +363,52 @@ mod tests {
             ))
         }
     }
-    fn restore(how: &str, w: &Real) {
-        let show = |c: SHOW_WINDOW_CMD| unsafe {
-            let _ = ShowWindow(w.0, c);
-        };
-        let quietly = |c: SHOW_WINDOW_CMD| unsafe {
-            let ex = GetWindowLongW(w.0, GWL_EXSTYLE);
-            SetWindowLongW(w.0, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as i32);
-            show(c);
-            let now = GetWindowLongW(w.0, GWL_EXSTYLE);
-            SetWindowLongW(w.0, GWL_EXSTYLE, now & !(WS_EX_NOACTIVATE.0 as i32));
-        };
-        match how {
-            "SHOWNOACTIVATE" => show(SW_SHOWNOACTIVATE),
-            "SHOWNA" => show(SW_SHOWNA),
-            "hide+SHOWNOACTIVATE" => {
-                show(SW_HIDE);
-                show(SW_SHOWNOACTIVATE)
-            }
-            "NOACTIVATE+SHOWNOACTIVATE" => quietly(SW_SHOWNOACTIVATE),
-            "NOACTIVATE+RESTORE" => quietly(SW_RESTORE),
-            "NOACTIVATE+MAXIMIZE" => quietly(SW_MAXIMIZE),
-            "placement" => unsafe {
-                let mut p = WINDOWPLACEMENT {
-                    length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-                    ..Default::default()
-                };
-                let _ = GetWindowPlacement(w.0, &mut p);
-                p.showCmd = SW_SHOWNOACTIVATE.0 as u32;
-                let _ = SetWindowPlacement(w.0, &p);
-            },
-            _ => unreachable!(),
-        }
-    }
-    fn round(who: &str, editor: &Editor) {
-        for how in [
-            "SHOWNOACTIVATE",
-            "SHOWNOACTIVATE",
-            "SHOWNA",
-            "hide+SHOWNOACTIVATE",
-            "NOACTIVATE+SHOWNOACTIVATE",
-            "NOACTIVATE+RESTORE",
-            "NOACTIVATE+MAXIMIZE",
-            "placement",
-        ] {
-            for (from, max, minimise) in [
-                ("normal", false, SW_MINIMIZE),
-                ("maximised", true, SW_MINIMIZE),
-                ("normal, never active", false, SW_SHOWMINNOACTIVE),
-                ("maximised, still up", true, SW_SHOWNA),
-                ("maximised, hidden", true, SW_HIDE),
-            ] {
-                let w = plain();
-                w.quiet().show().unwrap();
-                if max {
-                    let _ = unsafe { ShowWindow(w.0, SW_MAXIMIZE) };
-                }
-                if minimise == SW_MINIMIZE {
-                    let _ = unsafe { SetForegroundWindow(w.0) };
-                    pump();
-                }
-                let _ = unsafe { ShowWindow(w.0, minimise) };
-                editor.focus();
-                pump();
-                let tag = format!("[{who}] {how}, from {from}");
-                state(&format!("{tag} | minimised"), &w, editor);
-                restore(how, &w);
-                state(&format!("{tag} | restored "), &w, editor);
-                pump();
-                std::thread::sleep(Duration::from_millis(60));
-                pump();
-                state(&format!("{tag} | later    "), &w, editor);
-            }
-        }
-    }
-    #[test]
-    #[ignore = "started by the probe"]
-    fn probe_child() {
-        let w = Real::new(60, 420, 400, 200);
-        let _ = unsafe { ShowWindow(w.0, SW_SHOW) };
-        let _ = writeln!(std::io::stderr(), "\nCHILD {}", w.0 .0 as isize);
-        for _ in 0..6000 {
-            pump();
-        }
-    }
+    /// The step that failed, step by step, with each part of it left out in turn.
     fn probe() {
-        use std::io::BufRead as _;
         std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_secs(150));
+            std::thread::sleep(Duration::from_secs(100));
             say("took too long".into());
             std::process::exit(1);
         });
-        {
-            let editor = Editor::new();
-            editor.focus();
-            round("same process", &editor);
+        for turn in 0..3 {
+            for (held, hidden, pumped) in [
+                (true, true, false),
+                (true, true, true),
+                (true, false, false),
+                (false, true, false),
+                (false, false, false),
+            ] {
+                let editor = Editor::new();
+                editor.focus();
+                let w = Real::new(700, 120, 431, 377);
+                w.quiet().show().unwrap();
+                let tag = format!("[{turn}] held={held} hidden={hidden} pumped={pumped}");
+                if held {
+                    w.quiet().set_topmost(true).unwrap();
+                    w.quiet().set_topmost(false).unwrap();
+                }
+                if hidden {
+                    w.quiet().hide();
+                }
+                state(&format!("{tag} | before   "), &w, &editor);
+                let _ = unsafe { ShowWindow(w.0, SW_MINIMIZE) };
+                state(&format!("{tag} | minimised"), &w, &editor);
+                editor.focus();
+                state(&format!("{tag} | focused  "), &w, &editor);
+                if pumped {
+                    for _ in 0..20 {
+                        pump();
+                    }
+                    state(&format!("{tag} | settled  "), &w, &editor);
+                }
+                w.quiet().show().unwrap();
+                state(&format!("{tag} | shown    "), &w, &editor);
+                for _ in 0..20 {
+                    pump();
+                }
+                state(&format!("{tag} | later    "), &w, &editor);
+            }
         }
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--ignored",
-                "--exact",
-                "--nocapture",
-                "os::windows::quiet::tests::probe_child",
-            ])
-            .stderr(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
-        let h = lines
-            .find_map(|l| l.ok()?.strip_prefix("CHILD ")?.parse::<isize>().ok())
-            .expect("child window");
-        let theirs = Editor(HWND(h as *mut _), Arc::new(AtomicBool::new(true)), None);
-        theirs.focus();
-        round("other process", &theirs);
-        let _ = child.kill();
-        let _ = child.wait();
     }
     // ---- end of the probe ----
 }
