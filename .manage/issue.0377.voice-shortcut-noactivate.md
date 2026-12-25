@@ -33,6 +33,10 @@ The GitHub issue is the report. This file is the reading used while fixing it.
   reports success. The Windows CI runner showed it: `WM_WINDOWPOSCHANGING` arrives with the
   foreground window in place of `HWND_TOPMOST`, for any class or style, however often it is asked.
   After `HWND_NOTOPMOST`, which raises without activating, `HWND_TOPMOST` holds. Wine does not do this.
+- **Minimised.** `SW_SHOWNOACTIVATE` brings a minimised window back in front of everything while its
+  thread still believes it is active, which lasts until the thread next takes a message. The app shows
+  its window from the event loop, so it has heard by then. The test had no event loop, and failed on
+  the CI runner by chance. It now waits until its thread has heard.
 
 Docking (#367) landed while this was open, and its two sizing causes went with it: only the floating
 robot is still sized by the webview. It brought two ways back in, closed here. A maximised rail was
@@ -64,6 +68,8 @@ whoever raised it.
 - **Copying from a password field, or after a stop.** One is a refusal, the other a cancel.
 - **Growing the robot's window for the voice row.** It is a move and a resize on every press.
 
+- **A tap of Alt to be allowed the foreground, in the test.** It opens the window's own menu, whose
+  loop its thread then never leaves. A mouse input that moves nothing gives the same permission.
 - **Trusting `SetWindowPos`.** It says yes and does something else. `set_topmost` reads the style back.
 
 ## Done when
