@@ -30,8 +30,9 @@ ring = "0.17"
 tokio = { version = "1", features = ["process", "time", "sync", "macros", "io-util", "rt"] }
 # Each answer-only CLI turn runs in an empty throwaway directory (#224).
 tempfile = "3"
-# The user's own model key lives only in the OS keychain (#224): Keychain, Credential Manager, keyutils.
-keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
+# The user's own model key lives only in the OS keychain (#224, #340): Keychain, Credential Manager,
+# Linux Secret Service. The kernel keyutils store is ruled out: it does not survive a reboot.
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 # MIT Freefall safety gate and command parser (#235), pinned to 67d3757.
 freefall-gate = { path = "vendor/freefall/gate" }
 freefall-lines = { path = "vendor/freefall/lines" }

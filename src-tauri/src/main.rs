@@ -18,6 +18,7 @@ mod message_text;
 mod model_clients;
 mod model_commands;
 mod os;
+mod os_secrets;
 mod paths;
 mod providers;
 mod ptt;

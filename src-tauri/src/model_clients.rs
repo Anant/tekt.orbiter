@@ -33,7 +33,6 @@ const MAX_REPLY_BYTES: usize = 256 * 1024;
 // Catalogs include metadata for hundreds of models, particularly on OpenRouter.
 const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
 const MAX_OUTPUT_TOKENS: u32 = 256;
-const KEYCHAIN_SERVICE: &str = "orbiter.model-key";
 /// Always allowed so a model can say nothing matched instead of guessing.
 pub const NO_INTENT: &str = "none";
 
@@ -2076,29 +2075,17 @@ pub async fn run_answer(
 pub struct OsKeychain;
 
 impl OsKeychain {
-    fn entry(vendor: KeyVendor) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(KEYCHAIN_SERVICE, vendor.id()).map_err(|e| e.to_string())
-    }
     pub fn set(vendor: KeyVendor, key: &str) -> Result<(), String> {
-        Self::entry(vendor)?
-            .set_password(key)
-            .map_err(|e| e.to_string())
+        crate::os_secrets::set(vendor.id(), key)
     }
     pub fn delete(vendor: KeyVendor) -> Result<(), String> {
-        match Self::entry(vendor)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
+        crate::os_secrets::delete(vendor.id())
     }
 }
 
 impl KeyStore for OsKeychain {
     fn get(&self, vendor: KeyVendor) -> Result<Option<String>, String> {
-        match Self::entry(vendor)?.get_password() {
-            Ok(k) => Ok(Some(k)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+        crate::os_secrets::get(vendor.id())
     }
 }
 
