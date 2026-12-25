@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { playInApp, skip } from './_app.mjs';
+import { inApp, skip } from './_app.mjs';
 
 /** Runs in the page: the real App on a Tauri bridge with a window that can be hidden, shown and focused. */
 function play() {
@@ -103,7 +103,7 @@ function play() {
 }
 
 test('a view voice opened stays up, and a summon shows Find unless Drive is waiting', { skip }, async t => {
-  const result = await playInApp(t, play);
+  const result = await inApp(t, play);
   assert.equal(result.error, undefined);
   assert.deepEqual(result, {
     // Up only for the microphone: gone again with nothing to show, or once the chat is in the browser.

@@ -55,6 +55,12 @@ impl QuietWindow {
         }
     }
 
+    /// Back from maximised to its ordinary size. Tauri's `unmaximize` activates the window. A hidden
+    /// one is shown by this.
+    pub fn unmaximise(self) {
+        let _ = unsafe { ShowWindow(self.0, SW_SHOWNOACTIVATE) };
+    }
+
     pub fn hide(self) {
         let _ = unsafe { ShowWindow(self.0, SW_HIDE) };
     }
@@ -439,6 +445,8 @@ mod tests {
                 ("normal", false, SW_MINIMIZE),
                 ("maximised", true, SW_MINIMIZE),
                 ("normal, never active", false, SW_SHOWMINNOACTIVE),
+                ("maximised, still up", true, SW_SHOWNA),
+                ("maximised, hidden", true, SW_HIDE),
             ] {
                 let w = plain();
                 w.quiet().show().unwrap();

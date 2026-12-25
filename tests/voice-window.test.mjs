@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { playInApp, skip } from './_app.mjs';
+import { inApp, skip } from './_app.mjs';
 
 /** Runs in the page: the real App in a window the user has put somewhere, and what it asks of that window. */
 function play() {
@@ -98,10 +98,11 @@ function play() {
   });
 }
 
-for (const [look, options] of [['the open panel', {}], ['the closed robot', { hash: '#floating', size: '318,205' }]]) {
+// The rail's place is kept from src-tauri/src/dock.rs, so the page has no rescue for it.
+for (const [look, rescued, options] of [['the docked rail', false, {}], ['the closed robot', true, { hash: '#floating', size: '318,205' }]]) {
   test(`${look} is not moved or resized by the voice shortcut, whatever gets the focus`, { skip }, async t => {
-    const seen = await playInApp(t, play, options);
+    const seen = await inApp(t, play, options);
     assert.equal(seen.error, undefined);
-    assert.deepEqual(seen, { rowInSight: true, pillInSight: true, started: [], focusTaken: [], ended: [], withoutVoice: true });
+    assert.deepEqual(seen, { rowInSight: true, pillInSight: true, started: [], focusTaken: [], ended: [], withoutVoice: rescued });
   });
 }

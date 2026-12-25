@@ -161,6 +161,21 @@ test('a remembered corner on a shorter screen is read at that screen\'s closed s
   assert.deepEqual({ x: pass.x, y: pass.y }, saved);
 });
 
+test('a remembered corner is where the closed window ends up, from any window and however often', () => {
+  const fits = [footprint({ workWidth: 2560, workHeight: 1400 }), footprint({ workWidth: 500, workHeight: 824 })];
+  const area = { left: 0, top: 30, right: 1536, bottom: 824 };
+  for (const fit of fits) for (const from of fits) for (const above of [true, false]) for (const y of [24, 30, 60, 200, 500]) {
+    const at = JSON.stringify({ layout: fit.layout, from: from.layout, above, y });
+    let saved = { x: 420, y }, current = { ...from.collapsed, stage: from.stage, shift: 0, above };
+    for (let launch = 0; launch < 3; launch += 1) {
+      const to = restoreAt({ saved, fit, current, pad, top: area.top });
+      const pass = place({ anchor: anchorOf({ ...to, ...current, pad }), pad, ...fit.collapsed, stage: fit.stage, expanded: false, preferAbove: true, area, reach: 40 });
+      assert.deepEqual({ x: pass.x, y: pass.y }, { x: 420, y }, at);
+      saved = { x: pass.x, y: pass.y }; current = { ...fit.collapsed, stage: fit.stage, shift: 0, above: pass.above };
+    }
+  }
+});
+
 test('a remembered corner on the same screen size is left alone', () => {
   const big = footprint({ workWidth: 2560, workHeight: 1400 });
   const current = { width: big.collapsed.width, height: big.collapsed.height, stage: big.stage, shift: 0, above: false };

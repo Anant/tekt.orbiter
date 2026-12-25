@@ -244,7 +244,7 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
   const Icon = view.phase === 'ready' ? Check : Mic;
   const mic = <button
     type="button"
-    className={`pill-mic${view.micOutlined ? ' capture' : ''}`}
+    className={`pill-mic rail-tab${view.micOutlined ? ' capture' : ''}`}
     aria-label={view.phase === 'listening' ? 'Send what you said' : view.asksConsent ? 'Set up voice' : 'Voice'}
     aria-pressed={view.micOutlined}
     title={view.title}

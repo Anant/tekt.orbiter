@@ -97,6 +97,13 @@ verification_status:
     - the microphone hold (#366, 2026-12-24, same setup, a noise file as the ALSA default device):
       over a maximised xterm and a maximised Settings while listening, let go when the capture ends,
       microphone closed on minimise and on hide
+    - docked rail (#367, 2026-12-24, same setup): both edges, a taskbar resized and moved, 2x, 1366x768,
+      restart, drag, toggle, Settings beside it, and two screens faked under GDK and openbox by a preload
+      library. The webview against a mocked bridge in Chrome
+    - docked rail after review: a quick drag across two faked screens, the floating robot returning to its own
+      screen and place, three restarts of it, and the rail resized, moved and tiled by headless sway
+    - not observed for #367 (dock.rs and settings_window.rs only type-checked for the first two): Windows, macOS,
+      screens with different scales, a Wayland desktop other than sway
     - not observed for #366: Windows, macOS, Wayland, a second monitor, a real microphone
   static_analysis_only:
     - the in-page scripting.executeScript fallback, which has never run in a browser here

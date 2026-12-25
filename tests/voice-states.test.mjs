@@ -320,7 +320,7 @@ test('the chest lamp rides the level inside its shipped range and takes the stat
 test('the pill carries the mic as the first button, and the overlay is folded into it', () => {
   const app = read('../src/App.tsx');
   const chrome = read('../src/VoiceChrome.tsx');
-  assert.match(app, /\{voice\.mic\}\s*\{\(\[\['new','New chat',Plus\],\['find','Find',Search\],\['projects','Projects',Folder\]\]/);
+  assert.match(app, /\{voice\.mic\}\s*\{RAIL_TABS\.filter\(tab=>tab\.id!=='voice'\)\.map\(/);
   assert.match(app, /<VoiceBars phase=\{voice\.view\.phase\}\/>/);
   assert.match(app, /<Robot active=\{expanded\} voice=\{voice\.view\} level=\{voice\.level\}\/>/);
   assert.match(app, /data-surface=\{data\.settings\.robot\?'robot':'circle'\}/);

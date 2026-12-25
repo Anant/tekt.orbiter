@@ -18,11 +18,11 @@ import VoiceSection from './settings/VoiceSection';
 import ModelsSection, {ModelPickers} from './settings/ModelsSection';
 import MessageTextSection from './settings/MessageTextSection';
 
-import type { Item, LaunchId, PillPlace, Settings } from './types';
+import type { DockSide, Item, LaunchId, PillPlace, Settings } from './types';
 
 type Paired = { origin: string; label: string; kind?: string; paired_at: number; last_seen?: number };
 type ServiceInfo = { port: number; pairing_seconds: number; paired: Paired[] } | null;
-type Caps = { shortcut_label: string; shortcut: boolean; move_shortcut?: boolean; move_shortcut_label?: string } | null;
+type Caps = { docks?: boolean; shortcut_label: string; shortcut: boolean; move_shortcut?: boolean; move_shortcut_label?: string } | null;
 const MOVE_SHORTCUT = { mac: 'Cmd + Option + Shift + M', other: 'Ctrl + Alt + Shift + M' };
 type IndexStatus = { chats: number; projects: number; last_import: number | null };
 type ClaudeReport = { status: string; changed: boolean; path: string; backup?: string | null; message: string };
@@ -41,7 +41,7 @@ const pages = [
 export default function Preferences({
   native, ready, mac, caps, settings, service, pairing, extensionNotice, items, index, indexError,
   version, availableUpdate, updateError, checkNote, checking, checkedAt, updating, focus,
-  installed, installedKnown, onToggle, onInsertDraft, onMicrophone, onApps, onPlace, onBrowser, onProviderBrowser, onReleaseChannel, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
+  installed, installedKnown, onToggle, onInsertDraft, onMicrophone, onApps, onDock, onPlace, onBrowser, onProviderBrowser, onReleaseChannel, onExport, onImport, onOpen, onNotice, onPairing, onRefresh, onResync, onCheck, onInstall,
 }: {
   native: boolean;
   ready: boolean;
@@ -67,6 +67,7 @@ export default function Preferences({
   onToggle: (key: 'robot' | 'floatingRobot') => void;
   onInsertDraft: () => void;
   onMicrophone: (granted: boolean) => void;
+  onDock: (side: DockSide) => void;
   onPlace: (place: PillPlace) => void;
   onBrowser: (browser: string) => void;
   onProviderBrowser: (provider: string, browser: string) => void;
@@ -339,11 +340,13 @@ export default function Preferences({
         {[100,115,125].map(n=><option key={n} value={String(n)}>{n}%</option>)}
       </Dropdown></label>
       <div className="settings-note"><ShieldCheck size={20} /><p>Orbiter opens official apps and websites. Sign in there with your existing subscriptions. Your saved links stay on this device.</p></div>
-      <div className="setting"><span><strong>Floating robot</strong><small>The earlier look: close the panel to a small window with the robot and its pill. Off hides Orbiter until you call it.</small></span><button type="button" role="switch" aria-checked={settings.floatingRobot} aria-label="Floating robot" disabled={!enabled('floating-robot')} className={`toggle ${settings.floatingRobot ? 'on' : ''}`} onClick={() => onToggle('floatingRobot')}><span /></button></div>
+      <label className="choice-row"><span>Docked side</span><Dropdown aria-label="Docked side" value={settings.dockSide} disabled={!enabled('dock-side') || settings.floatingRobot || caps?.docks === false} onChange={event => onDock(event.target.value === 'left' ? 'left' : 'right')}><option value="left">Left edge</option><option value="right">Right edge</option></Dropdown></label>
+      {caps?.docks === false && !settings.floatingRobot && <p className="pref-note">On Wayland the desktop decides where windows go, so Orbiter cannot dock itself to an edge.</p>}
+      <div className="setting"><span><strong>Floating robot</strong><small>The earlier look: a small window with the robot and its pill, placed where you drag it. Off docks Orbiter to the side of the screen.</small></span><button type="button" role="switch" aria-checked={settings.floatingRobot} aria-label="Floating robot" disabled={!enabled('floating-robot')} className={`toggle ${settings.floatingRobot ? 'on' : ''}`} onClick={() => onToggle('floatingRobot')}><span /></button></div>
       <div className="setting"><span><strong>3D robot</strong><small>{settings.floatingRobot ? 'The animated robot. Off leaves a flat mark and never loads the 3D renderer.' : 'Used by the floating robot only.'}</small></span><button type="button" role="switch" aria-checked={settings.floatingRobot && settings.robot} aria-label="3D robot" disabled={!enabled('robot') || !settings.floatingRobot} className={`toggle ${settings.floatingRobot && settings.robot ? 'on' : ''}`} onClick={() => onToggle('robot')}><span /></button></div>
       <div className="shortcut-row"><span>{native ? 'Global shortcut' : 'Search shortcut in this window'}</span><kbd>{native ? (caps?.shortcut === false ? 'Unavailable here' : caps?.shortcut_label || 'Ctrl + Shift + Space') : mac ? '⌘ K' : 'Ctrl + K'}</kbd></div>
       <div className="shortcut-row"><span>{native ? 'Move Orbiter' : 'Move Orbiter in the desktop app'}</span><kbd>{native ? (caps?.move_shortcut === false ? 'Unavailable here' : caps?.move_shortcut_label || (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)) : (mac ? MOVE_SHORTCUT.mac : MOVE_SHORTCUT.other)}</kbd></div>
-      <label className="pill-place"><span>Where that shortcut puts it</span><Dropdown aria-label="Where the move shortcut puts Orbiter" value={pillPlace(settings.pillPlace)} disabled={!enabled('pill-place')} onChange={event => onPlace(pillPlace(event.target.value) as PillPlace)}>{PILL_PLACES.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}</Dropdown></label>
+      {settings.floatingRobot ? <label className="pill-place"><span>Where that shortcut puts it</span><Dropdown aria-label="Where the move shortcut puts Orbiter" value={pillPlace(settings.pillPlace)} disabled={!enabled('pill-place')} onChange={event => onPlace(pillPlace(event.target.value) as PillPlace)}>{PILL_PLACES.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}</Dropdown></label> : <p className="pref-note">That shortcut brings Orbiter to the same side of the screen you are using.</p>}
     </>;
     if (id === 'voice') return <>
       <VoiceSection><ModelPickers/></VoiceSection>

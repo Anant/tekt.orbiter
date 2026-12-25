@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const { env, platform } = process;
-const chrome = platform === 'win32'
+export const chrome = platform === 'win32'
   ? [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean)
     .map(root => join(root, 'Google', 'Chrome', 'Application', 'chrome.exe')).find(existsSync)
   : platform === 'darwin'
@@ -16,7 +16,7 @@ const chrome = platform === 'win32'
 export const skip = !chrome && !env.CI;
 
 /** Builds the real App, runs `play` in its page before it loads, and returns what the page posts to /seen. */
-export async function playInApp(t, play, { hash = '', size = '620,540' } = {}) {
+export async function inApp(t, play, { hash = '', size = '620,540' } = {}) {
   assert.ok(chrome, 'Google Chrome is not where this test looks for it on ' + platform);
   const { build, preview } = await import('vite');
   const temp = mkdtempSync(join(tmpdir(), 'orbiter-app-'));
@@ -27,7 +27,7 @@ export async function playInApp(t, play, { hash = '', size = '620,540' } = {}) {
     build: { outDir: join(temp, 'app'), emptyOutDir: true },
     preview: { host: '127.0.0.1' },
     plugins: [{
-      name: 'play-in-app',
+      name: 'in-app',
       load: id => /\/src\/Robot\.tsx$/.test(id) ? 'export default () => null;' : null,
       configurePreviewServer: ({ middlewares }) => { middlewares.use('/seen', (request, response) => {
         let body = '';
