@@ -14,6 +14,10 @@ pub const SERVICE: &str = "orbiter.model-key";
 #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
 pub const SECRET_SERVICE_UNAVAILABLE: &str = "Linux Secret Service is not available. Start gnome-keyring, KWallet, or another Secret Service daemon. Keys are not stored anywhere else.";
 
+/// The daemon is running, but there is no default collection to put a new key in.
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+pub const SECRET_SERVICE_NO_DEFAULT: &str = "Linux Secret Service has no default keyring collection. Unlock or create the login keyring, then save the key again. Keys are not stored anywhere else.";
+
 pub fn set(account: &str, secret: &str) -> Result<(), String> {
     entry(account)?.set_password(secret).map_err(describe_error)
 }
@@ -45,11 +49,22 @@ pub fn describe_error_text(raw: &str) -> String {
     let raw = raw.replace("\r\n", "\n");
     #[cfg(target_os = "linux")]
     {
+        if secret_service_missing_default(&raw) {
+            return format!("{SECRET_SERVICE_NO_DEFAULT} ({raw})");
+        }
         if secret_service_unavailable(&raw) {
             return format!("{SECRET_SERVICE_UNAVAILABLE} ({raw})");
         }
     }
     raw
+}
+
+#[cfg(target_os = "linux")]
+fn secret_service_missing_default(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("collection/login")
+        || lower.contains("default collection")
+        || lower.contains("no default collection")
 }
 
 #[cfg(target_os = "linux")]
@@ -221,6 +236,21 @@ mod tests {
     }
 
     #[test]
+    fn missing_default_collection_is_named() {
+        let raw = "Platform secure storage failure: DBus error: Object does not exist at path “/org/freedesktop/secrets/collection/login”";
+        let text = describe_error_text(raw).replace("\r\n", "\n");
+        #[cfg(target_os = "linux")]
+        {
+            assert!(text.contains("no default keyring collection"), "{text}");
+            assert!(text.contains("not stored anywhere else"), "{text}");
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert_eq!(text, raw.replace("\r\n", "\n"));
+        }
+    }
+
+    #[test]
     fn cargo_toml_selects_secret_service_on_linux() {
         let toml = include_str!("../Cargo.toml").replace("\r\n", "\n");
         assert!(
@@ -254,12 +284,14 @@ mod tests {
             Err(e) => {
                 let text = e.replace("\r\n", "\n");
                 assert!(
-                    text.contains("Linux Secret Service is not available"),
-                    "missing daemon must be named, got: {text}"
+                    text.contains("Linux Secret Service is not available")
+                        || text.contains("no default keyring collection"),
+                    "missing daemon or default collection must be named, got: {text}"
                 );
                 let get_err = get(&account).unwrap_err().replace("\r\n", "\n");
                 assert!(
-                    get_err.contains("Linux Secret Service is not available"),
+                    get_err.contains("Linux Secret Service is not available")
+                        || get_err.contains("no default keyring collection"),
                     "{get_err}"
                 );
             }
