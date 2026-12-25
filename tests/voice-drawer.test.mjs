@@ -47,7 +47,24 @@ test('an instruction no verb claims is told apart from a search', () => {
     assert.equal(saysOnlyAName(text), true, text);
   }
   for (const text of ['find calculator', 'look for gtd in chats', 'show me pricing']) assert.equal(saysOnlyAName(text), false, text);
-  assert.match(nothingNamed('calculate 5x5 in calculator'), /calculate 5x5 in calculator.*can't run other apps.*find, open, ask or new chat/);
+  assert.match(nothingNamed('calculate 5x5 in calculator'), /Nothing saved matches “calculate 5x5 in calculator”.*app, say open and its name.*Drive/);
+});
+
+test('no refusal says that Orbiter cannot use apps, or lists only the saved-chat verbs', () => {
+  for (const line of [NOT_A_COMMAND, nothingNamed('add a cube in Blender')]) {
+    assert.doesNotMatch(line, /can't run other apps|find, open, ask or new chat/);
+    assert.match(line, /\bapp\b.*Drive/);
+  }
+});
+
+test('a request for an app goes to Rust, which knows the installed ones, unless Drive is open', () => {
+  for (const text of ['switch to Slack', 'launch Blender', 'Orbiter, please launch Notepad and type hello',
+    'open Blender then press R', 'start Notepad then type hello']) {
+    assert.deepEqual(routeCommand(text), {kind:'run'}, text);
+    assert.equal(routeCommand(text, false, true).kind, 'drive', text);
+  }
+  for (const text of ['open Blender to add a cube', 'open Notepad and type hello']) assert.deepEqual(routeCommand(text), {kind:'run'}, text);
+  assert.equal(routeCommand('focus group notes').kind, 'local');
 });
 
 test('open, ask and new chat go to Rust, which has the index', () => {

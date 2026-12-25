@@ -4,7 +4,7 @@
 
 export const NO_SAVED_CHATS = 'No saved chats yet. Import some?';
 export const SCREEN_CONTROL_OFF = 'Screen control is off. Open Drive to use it.';
-export const NOT_A_COMMAND = "Orbiter can't do that. Say find, open, ask or new chat.";
+export const NOT_A_COMMAND = 'Orbiter did not catch a command. Say open and an app or a saved chat, or describe the task in Drive.';
 
 const PROVIDERS = {
   claude: 'claude', claud: 'claude', 'claude code': 'claude-code',
@@ -185,6 +185,13 @@ function parseNewChat(said) {
   return { intent: 'new_chat', provider, prompt: promptText(rest) };
 }
 
+/** Verbs that ask for an app. "focus" is left out: after "Orbiter" it also starts a saved name. */
+const APP_VERBS = ['open', 'launch', 'start', 'switch to'];
+const asksForAnApp = said => {
+  const text = politely(said);
+  return APP_VERBS.some(verb => stripPhrase(text, verb));
+};
+
 const isScreenCommand = text => SCREEN_VERBS.some(verb => stripPhrase(text, verb) !== null);
 
 // "then" inside a title is literal. Only "then" and a verb make a second step.
@@ -256,7 +263,7 @@ export function parseCommand(utterance) {
  *  likely an instruction, such as "calculate 5x5 in calculator". */
 export const saysOnlyAName = command => parseCommand(address(command) ?? command).intent === 'unresolved';
 export const nothingNamed = query =>
-  `Nothing saved matches “${query}”, and Orbiter can't run other apps. Say find, open, ask or new chat.`;
+  `Nothing saved matches “${query}”. To use an app, say open and its name, or describe the task in Drive.`;
 
 // Resolve the destination before adding the search title to the transcript.
 export function drawerRequest(command, { query, filter, preferred }) {
@@ -284,7 +291,8 @@ export function chromeHandoff(command) {
 /**
  * What the window does with a command. Consent is already checked, and only speech addressed to
  * Orbiter arrives here, so text that matches nothing is a search of the workspace.
- * `run` goes back to Rust, which has the index and knows whether there is a clear winner.
+ * `run` goes back to Rust, which has the index and the list of installed apps, and knows whether there
+ * is a clear winner. Rust starts Drive itself for an app this computer has.
  * `drive` is whether the Drive panel is open. Without it nothing may act on the screen.
  * @returns {{kind:'idle'|'guide'|'drive'|'clarify'|'run'} | {kind:'blocked', message:string} |
  *   {kind:'local', scope:'all'|'chat'|'project'|'bot', query:string, provider:string, strict?:boolean}}
@@ -298,7 +306,8 @@ export function routeCommand(command, clarified = false, drive = false) {
     case 'unresolved': return { kind: 'idle' };
     case 'guide': return { kind: 'guide' };
     case 'drive': return { kind: 'drive' };
-    case 'screen': return drive ? { kind: 'drive' } : { kind: 'blocked', message: SCREEN_CONTROL_OFF };
+    case 'screen': return drive ? { kind: 'drive' }
+      : asksForAnApp(text) ? { kind: 'run' } : { kind: 'blocked', message: SCREEN_CONTROL_OFF };
     case 'empty': return { kind: clarified ? 'guide' : 'clarify' };
     case 'find': return {
       kind: 'local',

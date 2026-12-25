@@ -16,6 +16,7 @@ use crate::voice::consent::{refuse_reason, MicConsent};
 use crate::voice::deadline::transcribe_timeout;
 use crate::voice::intent::{self, Command, MemoryIndex, Scope};
 use crate::voice::memory::SavedIndex;
+use crate::voice::os_intent::{self, NativeApps, Saved};
 use crate::voice::{Aim, Meter, PushToTalk, Step, SttError, Transcriber, VoiceError};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -939,6 +940,166 @@ fn dictation_keeps_a_sentence_that_only_sounds_like_the_prefix() {
     assert_eq!(orbiter_command(sentence, false), Some("mechanics is hard"));
 }
 
+/// Where a transcript goes.
+#[derive(Debug, PartialEq, Eq)]
+enum Destination<'a> {
+    /// Orbiter's name and nothing after it.
+    Nowhere,
+    /// Asks for an application.
+    Drive(&'a str),
+    /// Addressed to Orbiter: the window routes it.
+    Window(&'a str),
+    /// Dictation, for the focused field.
+    Field,
+    Grammar,
+}
+
+/// A request for an application is looked for first, so dictation does not type it out. `for_app`
+/// is told whether the words are typed otherwise, because then a wrong yes costs the user the words.
+fn destination<'a>(
+    text: &'a str,
+    dictating: bool,
+    for_app: impl Fn(&str, bool) -> bool,
+) -> Destination<'a> {
+    match orbiter_command(text, dictating) {
+        Some("") => Destination::Nowhere,
+        Some(command) if for_app(command, false) => Destination::Drive(command),
+        Some(command) => Destination::Window(command),
+        None if for_app(text, dictating) => Destination::Drive(text),
+        None if dictating => Destination::Field,
+        None => Destination::Grammar,
+    }
+}
+
+#[test]
+fn a_request_for_an_app_is_found_before_dictation_and_nothing_else_moves() {
+    let apps = os_intent::fake::Names(&["Notepad", "Blender"]);
+    let none = os_intent::fake::Names(&[]);
+    let sent = |text, dictating| {
+        destination(text, dictating, |said, _| {
+            os_intent::local(said, &apps, &none).is_some()
+        })
+    };
+    for dictating in [false, true] {
+        for text in [
+            "open Notepad to write a list",
+            "launch Blender",
+            "switch to Notepad",
+        ] {
+            assert_eq!(sent(text, dictating), Destination::Drive(text));
+        }
+        assert_eq!(
+            sent("Orbiter, open Blender and add a cube.", dictating),
+            Destination::Drive("open Blender and add a cube.")
+        );
+        assert_eq!(
+            sent("Orbiter, open my GTM chat", dictating),
+            Destination::Window("open my GTM chat")
+        );
+        assert_eq!(sent("Orbiter.", dictating), Destination::Nowhere);
+    }
+    for text in ["open my GTM chat", "The report is late.", "find Notepad"] {
+        assert_eq!(sent(text, true), Destination::Field, "{text}");
+        assert_eq!(sent(text, false), Destination::Grammar, "{text}");
+    }
+    // Only words that would otherwise be typed are held to the stricter match.
+    for (text, dictating, strict) in [
+        ("open x", true, true),
+        ("open x", false, false),
+        ("Orbiter, open x", true, false),
+    ] {
+        destination(text, dictating, |_, typed| {
+            assert_eq!(typed, strict, "{text}");
+            false
+        });
+    }
+}
+
+/// Whether the words ask for an application this computer has. A store that will not open answers
+/// no: the path the words take instead is the one that reports it.
+fn asks_for_an_app(app: &AppHandle, text: &str, typed_otherwise: bool) -> bool {
+    if !os_intent::starts_like_one(text) {
+        return false;
+    }
+    let Ok(host) = command_host(app) else {
+        return false;
+    };
+    let apps = if typed_otherwise {
+        NativeApps::while_dictating(text)
+    } else {
+        NativeApps::default()
+    };
+    os_intent::local(text, &apps, &Saved(host.memory)).is_some()
+}
+
+/// The voice session is over once its words are Drive's: Drive needs a session of its own, and only
+/// one runs at a time. A stop that got in first wins, and Drive does not start (principle 9).
+fn release_for_drive(controller: &Controller, session: &Session) -> Result<(), String> {
+    if controller.end(session, StopReason::Finished) {
+        Ok(())
+    } else {
+        Err(STOPPED_DELIVERY.into())
+    }
+}
+
+#[test]
+fn drive_gets_the_session_from_speech_unless_it_was_stopped() {
+    let controller = Controller::default();
+    let spoken = controller.begin(SessionKind::VoiceSearch).unwrap();
+    assert!(controller.begin(SessionKind::Drive).is_err());
+    release_for_drive(&controller, &spoken).unwrap();
+    assert!(finished_cleanly(&controller, spoken.id));
+    let drive = controller.begin(SessionKind::Drive).unwrap();
+    controller.end(&drive, StopReason::Finished);
+
+    let stopped = controller.begin(SessionKind::VoiceSearch).unwrap();
+    controller.stop(StopReason::KillSwitch);
+    assert_eq!(
+        release_for_drive(&controller, &stopped),
+        Err(STOPPED_DELIVERY.into())
+    );
+}
+
+/// How a request that did not come from the Start Drive button ended. `message` is the same list of
+/// steps, or refusal, that the button gets.
+#[derive(Serialize, Clone)]
+struct DriveEnded {
+    ok: bool,
+    message: String,
+}
+
+/// Starts Drive on `text` as if it had been typed in the panel and Start Drive pressed. Returns at
+/// once; the panel shows the steps, the Stop, and how it ended.
+fn hand_to_drive(app: &AppHandle, text: &str) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("The companion window is not open, so Drive was not started.")?;
+    let request = os_intent::request(text).to_string();
+    reveal_for_voice(app);
+    app.emit_to("main", "drive:asked", &request)
+        .map_err(|error| error.to_string())?;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = drive::drive_start(window, app.clone(), request).await;
+        let ok = result.is_ok();
+        let message = result.unwrap_or_else(|refusal| refusal);
+        if let Err(error) = app.emit_to("main", "drive:ended", DriveEnded { ok, message }) {
+            eprintln!("Voice could not report how Drive ended: {error}");
+        }
+    });
+    Ok(())
+}
+
+fn speech_to_drive(
+    app: &AppHandle,
+    controller: &Controller,
+    session: &Session,
+    text: &str,
+) -> Result<(), String> {
+    release_for_drive(controller, session)?;
+    hand_to_drive(app, text)
+}
+
 fn dispatch_transcript(
     app: &AppHandle,
     session: &Session,
@@ -971,25 +1132,34 @@ fn dispatch_transcript(
     if session.token.is_cancelled() || !controller.is_live(session) {
         return Err(STOPPED_DELIVERY.into());
     }
-    // Only addressed speech goes to the widget. Keep dictation (including
-    // phrases starting with "find" or "open") in the focused input.
-    if let Some(command) = orbiter_command(text, voice.dictation) {
-        if !command.is_empty() {
+    // Only a request for an app and addressed speech leave the focused input. Other dictation stays
+    // in it, phrases starting with "find" or "open" included.
+    let for_app = |said: &str, typed: bool| asks_for_an_app(app, said, typed);
+    match destination(text, voice.dictation, for_app) {
+        Destination::Nowhere => return Ok(()),
+        Destination::Drive(request) => return speech_to_drive(app, controller, session, request),
+        Destination::Window(command) => {
+            if let Some(selection) = models.intent {
+                if model_hears_an_app(app, session, command, controller, selection)? {
+                    return speech_to_drive(app, controller, session, command);
+                }
+            }
             reveal_for_voice(app);
-            app.emit_to("main", "voice-command", command)
-                .map_err(|error| error.to_string())?;
+            return app
+                .emit_to("main", "voice-command", command)
+                .map_err(|error| error.to_string());
         }
-        return Ok(());
-    }
-    if voice.dictation {
-        return insert_transcript(controller, session, text);
+        Destination::Field => return insert_transcript(controller, session, text),
+        Destination::Grammar => {}
     }
     let command = intent::parse(text);
-    if command == Command::Unresolved {
-        if models.intent.is_none() {
-            return Err(intent::NOT_A_COMMAND.into());
+    match (&command, models.intent) {
+        (Command::Unresolved, None) => return Err(intent::NOT_A_COMMAND.into()),
+        // `route` keeps the grammar's answer for a screen verb that names no app.
+        (Command::Unresolved | Command::Screen, Some(selection)) => {
+            return classify_unresolved(app, session, text, controller, selection)
         }
-        return classify_unresolved(app, session, text, controller, models.intent);
+        _ => {}
     }
     let outcome = intent::execute(command, text, &command_host(app)?);
     if session.token.is_cancelled() || !controller.is_live(session) {
@@ -1022,10 +1192,20 @@ fn open_index(db_path: &std::path::Path) -> Result<Option<Arc<dyn MemoryIndex>>,
 
 /// The window routes speech addressed to Orbiter. It hands back `open`, `ask` and `new chat`,
 /// because only the index knows whether there is a clear winner.
-#[tauri::command]
+///
+/// Off the main thread: finding out whether the words name an app reads the list of installed ones.
+#[tauri::command(async)]
 pub fn voice_run(window: tauri::WebviewWindow, app: AppHandle, text: String) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Voice is available in the companion only.".into());
+    }
+    if asks_for_an_app(&app, &text, false) {
+        // Checked before the panel is told, so a refusal cannot wipe the log of a running Drive.
+        let controller = app.state::<VoiceHost>().controller.clone();
+        if controller.snapshot().active.is_some() {
+            return Err("Orbiter is busy. Stop what is running, then ask again.".into());
+        }
+        return hand_to_drive(&app, &text);
     }
     match intent::resolve(&text, &command_host(&app)?) {
         // The window sent this here because it was not for the window. Sending it back would loop.
@@ -1118,19 +1298,17 @@ fn type_or_copy(
     })
 }
 
-fn classify_unresolved(
+/// One call to the model the user chose for commands, on the path they confirmed.
+fn ask_the_model(
     app: &AppHandle,
     session: &Session,
     text: &str,
     controller: &Controller,
-    selection: Option<crate::model_clients::Selection>,
-) -> Result<(), String> {
+    selection: crate::model_clients::Selection,
+) -> Result<crate::voice::route::Routed, String> {
     if session.token.is_cancelled() || !controller.is_live(session) {
         return Err(STOPPED_DELIVERY.into());
     }
-    let Some(selection) = selection else {
-        return Ok(());
-    };
     let settings = crate::voice::route::RoutingSettings {
         ai_intent: true,
         selection: Some(selection.clone()),
@@ -1142,12 +1320,87 @@ fn classify_unresolved(
         timeout_ms: Some(8_000),
     };
     let host = command_host(app)?;
-    let routed =
-        crate::voice::route::route(text, &settings, &host, Some(&classifier), &session.token);
+    let routed = crate::voice::route::route(
+        text,
+        &settings,
+        &host,
+        &NativeApps::default(),
+        Some(&classifier),
+        &session.token,
+    );
     if session.token.is_cancelled() || !controller.is_live(session) {
         return Err(STOPPED_DELIVERY.into());
     }
-    publish_routed(app, routed)
+    Ok(routed)
+}
+
+fn classify_unresolved(
+    app: &AppHandle,
+    session: &Session,
+    text: &str,
+    controller: &Controller,
+    selection: crate::model_clients::Selection,
+) -> Result<(), String> {
+    match ask_the_model(app, session, text, controller, selection)? {
+        crate::voice::route::Routed::Os(_) => speech_to_drive(app, controller, session, text),
+        routed => publish_routed(app, routed),
+    }
+}
+
+/// Speech addressed to Orbiter that no verb claims: "Orbiter, add these up in <app>". The window
+/// would search for it by name, so the model is asked only when nothing saved would be found, and
+/// only an application counts. Everything else is still the window's.
+fn model_hears_an_app(
+    app: &AppHandle,
+    session: &Session,
+    command: &str,
+    controller: &Controller,
+    selection: crate::model_clients::Selection,
+) -> Result<bool, String> {
+    use crate::voice::route::{is_confirmed, Routed};
+    let unclaimed = match intent::parse(command) {
+        Command::Unresolved => !anything_saved_matches(&command_host(app)?, command),
+        Command::Screen => true,
+        _ => false,
+    };
+    if !unclaimed || !is_confirmed(&selection) {
+        return Ok(false);
+    }
+    match ask_the_model(app, session, command, controller, selection)? {
+        Routed::Os(_) => Ok(true),
+        Routed::ModelUnavailable { message } => Err(message),
+        _ => Ok(false),
+    }
+}
+
+/// An index that cannot be read counts as a match, so the window's own search answers for it.
+fn anything_saved_matches(host: &intent::Host, words: &str) -> bool {
+    let Some(index) = &host.memory else {
+        return false;
+    };
+    let query = intent::SearchQuery {
+        text: words.to_string(),
+        provider: None,
+        scope: Scope::All,
+        limit: 1,
+    };
+    index.search(&query).map_or(true, |hits| !hits.is_empty())
+}
+
+#[test]
+fn a_saved_name_is_never_sent_to_the_model_as_a_request() {
+    use crate::voice::intent::fake::{host, item, FakeIndex};
+    let link = "https://claude.ai/chat/r";
+    let saved = host(&FakeIndex::new(vec![item(
+        "chat",
+        "r",
+        "Roadmap Helper",
+        "claude",
+        link,
+    )]));
+    assert!(anything_saved_matches(&saved, "roadmap helper"));
+    assert!(!anything_saved_matches(&saved, "add these up in Excel"));
+    assert!(!anything_saved_matches(&intent::Host::default(), "roadmap"));
 }
 
 fn publish_outcome(app: &AppHandle, outcome: intent::Outcome) -> Result<(), String> {
@@ -1222,6 +1475,8 @@ fn publish_routed(app: &AppHandle, routed: crate::voice::route::Routed) -> Resul
         ),
         Routed::Open { hit, .. } | Routed::Focus { hit, .. } => emit_open(app, &hit, ""),
         Routed::Command(outcome) => publish_outcome(app, outcome),
+        // Both callers hand this to Drive, which needs the voice session to end first.
+        Routed::Os(_) => Err("Orbiter heard a request for an app but did not start Drive.".into()),
         Routed::EmptyQuery { message }
         | Routed::UnknownProvider { message, .. }
         | Routed::MissingUrl { message, .. }
