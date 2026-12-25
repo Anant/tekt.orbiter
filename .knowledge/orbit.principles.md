@@ -4,6 +4,38 @@ The rules Orbiter is not allowed to break. Each one has a reason; an agent or a 
 Orbiter should be able to read the reason and decide whether the rule still applies, rather than
 rediscovering the constraint by breaking something.
 
+## True North — the mission every change serves
+
+Read this before starting any task, so every change serves Orbiter's core mission. The principles
+below are the rules Orbiter is not allowed to break on the way there.
+
+Orbiter is a **Freefall / DeskDive-grade local AI OS operator and universal AI workspace**.
+
+1. **Operate the real OS and browser from natural voice or text.** The user says or types a goal
+   in their own words — open any app and do a task in it, or find or continue a chat — and Orbiter
+   discovers the installed desktop and Store apps dynamically, observes the screen and the
+   accessibility tree, and carries the request through end to end.
+2. **Zero hardcoded app names.** Production logic never special-cases an individual app.
+   Discovery is generic: the Windows `AppsFolder`, the Start Menu, App Paths, UI Automation and
+   Windows Graphics Capture, and the equivalent on each platform. An app named in a test or an
+   example is an example, not a case to code for.
+3. **Live feedback, low friction, high safety.** While the user is speaking, the recognised text
+   is shown as it arrives, before it commits, and is not kept afterwards (principle 2). Low-risk
+   actions inside the app the user asked Orbiter to open run on their own, with a visible
+   Cancel/Stop bar, rather than asking for approval on every click. Approve is reserved for
+   destructive or sensitive actions: sending a message, deleting, purchasing, password fields and
+   excluded apps (principles 5 and 8). Stop always wins (principle 9).
+4. **Never steal focus or fight the user's layout.** Voice and overlay windows stay
+   non-activating on Windows (`SWP_NOACTIVATE` / `SW_SHOWNOACTIVATE`) and keep the bounds the
+   user docked or placed.
+5. **Prove it works.** Every pull request passes Linux and Windows CI, with `\r\n` normalised
+   in tests, lists only current 2026 model IDs rather than stale placeholders, and moves Orbiter
+   closer to real end-to-end OS and browser operation.
+
+*Why:* a change can satisfy every principle below and still leave Orbiter unable to do what the
+user asked — a spoken request that lands in dictation instead of operating the app. The mission
+says what the work is for; the principles say what it may not break getting there.
+
 ## 1. The user's subscription, never an API bill
 
 Orbiter makes **zero model calls by default**. A fresh install never calls a model, never asks for
