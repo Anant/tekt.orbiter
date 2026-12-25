@@ -147,6 +147,9 @@ pub enum Command {
         /// As in `Find`.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         strict: bool,
+        /// Said at the end, "in Firefox". Without it the item opens where it was indexed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        browser: Option<String>,
     },
     /// Who and what are split when it runs, because only the index knows the bots' names.
     Ask {
@@ -176,17 +179,21 @@ pub enum Outcome {
     /// `prompt` is set when `ask` found more than one match, so choosing one keeps the text.
     /// `by_name`: some hits came from a bot's spoken alias, which is in no index, so searching
     /// for `query` again would miss them. Show `hits` themselves.
+    /// `browser` is the one `open` named, so choosing a match keeps it too.
     Search {
         query: String,
         provider: Option<String>,
         scope: Scope,
         prompt: String,
+        browser: Option<String>,
         by_name: bool,
         hits: Vec<Hit>,
     },
     /// `hit.url` is the index item's link, copied, never constructed from the utterance.
+    /// `browser` is the one that was named. The caller knows which one indexed the item.
     Open {
         hit: Hit,
+        browser: Option<String>,
     },
     /// Open `hit` and put `prompt` in its composer. Never sent (principle 5).
     Prime {
@@ -268,6 +275,30 @@ const PROVIDER_WORDS: usize = 4;
 const FIND_VERBS: &[&str] = &["look for", "look up", "show me", "show", "find", "search"];
 
 const BROWSERS: &[&str] = &["chrome", "safari", "firefox", "edge", "browser"];
+
+/// What a saved item can be opened in: as it is said, and as `browsers.rs` names it. "browser" on
+/// its own names none.
+const OPEN_IN: &[(&str, &str)] = &[
+    ("chrome", "Chrome"),
+    ("google chrome", "Chrome"),
+    ("firefox", "Firefox"),
+    ("fire fox", "Firefox"),
+    ("mozilla firefox", "Firefox"),
+    ("edge", "Edge"),
+    ("microsoft edge", "Edge"),
+    ("safari", "Safari"),
+    ("brave", "Brave"),
+    ("chromium", "Chromium"),
+    ("opera", "Opera"),
+    ("vivaldi", "Vivaldi"),
+    ("arc", "Arc"),
+    ("librewolf", "LibreWolf"),
+    ("libre wolf", "LibreWolf"),
+    ("waterfox", "Waterfox"),
+    ("browser", ""),
+];
+/// "Google Chrome browser".
+const BROWSER_WORDS: usize = 3;
 
 const SCREEN_VERBS: &[&str] = &[
     "launch", "export", "send", "click", "delete", "pay", "type", "download", "upload", "scroll",
@@ -621,8 +652,8 @@ fn has_second_step(text: &str) -> bool {
     })
 }
 
-/// "open Claude in Chrome". The browser has to come last, so "open edge cases" stays a title.
-fn opens_browser(target: &str) -> bool {
+/// "open Chrome" is the browser itself. "open edge cases" is a title.
+fn is_browser(target: &str) -> bool {
     let words = plain(target);
     let words: Vec<&str> = words.split(' ').collect();
     let Some((browser, before)) = words.split_last() else {
@@ -633,7 +664,27 @@ fn opens_browser(target: &str) -> bool {
         [rest @ .., "my" | "the" | "a"] => rest,
         rest => rest,
     };
-    BROWSERS.contains(browser) && matches!(before, [] | [.., "in" | "using" | "with"])
+    BROWSERS.contains(browser) && before.is_empty()
+}
+
+/// The browser named by the last words, "in Firefox" or "with the Brave browser", which are then
+/// removed. `None` when there is none, and "" for "in my browser", which names none.
+fn take_browser_suffix(words: &mut Vec<String>) -> Option<&'static str> {
+    (1..=BROWSER_WORDS).rev().find_map(|n| {
+        let mut at = words.len().checked_sub(n)?;
+        let spoken = plain(&words[at..].join(" "));
+        let spoken = spoken.strip_suffix(" browser").unwrap_or(&spoken);
+        let (_, name) = OPEN_IN.iter().find(|(said, _)| *said == spoken)?;
+        let ends = |at: usize, options: &[&str]| {
+            at > 0 && options.contains(&bare(&words[at - 1]).as_str())
+        };
+        at -= usize::from(ends(at, &["my", "the", "a"]));
+        if !ends(at, &["in", "using", "with"]) {
+            return None;
+        }
+        words.truncate(at - 1);
+        Some(*name)
+    })
 }
 
 /// Parse one utterance. Pure: no index, disk, network or model. Case, extra spaces, a leading
@@ -669,15 +720,23 @@ pub fn parse(utterance: &str) -> Command {
         return Command::Screen;
     }
     if let Some(rest) = strip_word(text, "open") {
-        if opens_browser(rest) {
+        if is_browser(rest) {
             return Command::Drive;
         }
+        let mut words = to_words(rest);
+        let browser = take_browser_suffix(&mut words);
         let Subject {
             name: target,
             provider,
             scope,
             strict,
-        } = subject(rest);
+        } = subject(&words.join(" "));
+        // A service's page, or whatever "it" is, has no saved title to look up.
+        let titled =
+            !target.is_empty() && !["it", "this", "that"].contains(&bare(&target).as_str());
+        if browser.is_some() && !titled {
+            return Command::Drive;
+        }
         return if target.is_empty() && provider.is_none() {
             Command::Empty { verb: "open" }
         } else {
@@ -686,6 +745,7 @@ pub fn parse(utterance: &str) -> Command {
                 provider,
                 scope,
                 strict,
+                browser: browser.filter(|name| !name.is_empty()).map(str::to_string),
             }
         };
     }
@@ -823,7 +883,7 @@ fn looks_like_url(text: &str) -> bool {
     lower.starts_with("https://") || lower.starts_with("http://")
 }
 
-fn open_hit(hit: Hit, prompt: &str) -> Outcome {
+fn open_hit(hit: Hit, prompt: &str, browser: Option<&str>) -> Outcome {
     if hit.url.trim().is_empty() {
         Outcome::MissingUrl {
             message: format!("'{}' has no saved link.", hit.title),
@@ -831,7 +891,10 @@ fn open_hit(hit: Hit, prompt: &str) -> Outcome {
             prompt: prompt.to_string(),
         }
     } else if prompt.is_empty() {
-        Outcome::Open { hit }
+        Outcome::Open {
+            hit,
+            browser: browser.map(str::to_string),
+        }
     } else {
         Outcome::Prime {
             hit,
@@ -932,13 +995,19 @@ fn run_find(
         provider: provider.map(str::to_string),
         scope: found.scope,
         prompt: String::new(),
+        browser: None,
         by_name: false,
         hits: found.hits,
     })
 }
 
+/// A title as speech can tell it from another: a leading dot is said, other punctuation is not.
+fn spoken_title(title: &str) -> (bool, String) {
+    (title.trim().starts_with('.'), name_key(title))
+}
+
 /// The one hit whose title is what was said: as written first, then ignoring punctuation.
-/// `Err` holds the ties, because two chats with one title are not a clear winner.
+/// `Err` holds the ties, because two chats that are said the same way are not a clear winner.
 fn by_title<'a>(hits: &'a [Hit], target: &str, scope: Scope) -> Option<Result<&'a Hit, ()>> {
     let said = target.trim().to_lowercase();
     let key = name_key(target);
@@ -953,12 +1022,21 @@ fn by_title<'a>(hits: &'a [Hit], target: &str, scope: Scope) -> Option<Result<&'
             Ok(first)
         })
     };
-    one(&|hit| hit.title.trim().to_lowercase() == said).or_else(|| {
+    let heard = spoken_title(target);
+    let sounds_like = |hit: &Hit| !key.is_empty() && spoken_title(&hit.title) == heard;
+    one(&|hit| hit.title.trim().to_lowercase() == said || sounds_like(hit)).or_else(|| {
         one(&|hit| {
             let title = name_key(&hit.title);
             !key.is_empty() && (title == key || (scope != Scope::All && title == with_kind))
         })
     })
+}
+
+/// Whether the browser that was "named" is the end of this title, as in "Memory leak in Chrome".
+fn titled_with_browser(hit: &Hit, target: &str, browser: &str) -> bool {
+    let mut words = to_words(tidy(&hit.title));
+    take_browser_suffix(&mut words) == Some(browser)
+        && name_key(&words.join(" ")) == name_key(target)
 }
 
 /// Launches only a clear winner: the one exact title, or the only match. Anything less is a list.
@@ -969,10 +1047,11 @@ fn run_open(
     scope: Scope,
     strict: bool,
     prompt: &str,
+    browser: Option<&str>,
 ) -> Result<Outcome, String> {
     if looks_like_url(target) {
         return Ok(match index.lookup_url(target)?.into_iter().next() {
-            Some(hit) => open_hit(hit, prompt),
+            Some(hit) => open_hit(hit, prompt, browser),
             None => nothing(index, target, None, scope, prompt)?,
         });
     }
@@ -981,14 +1060,24 @@ fn run_open(
     // "open Claude" names a service, not a chat, so a lone chat there is not what was asked for.
     if !target.is_empty() {
         let titled = by_title(&found.hits, target, scope);
-        if let Some(Ok(hit)) = titled {
-            return Ok(open_hit(hit.clone(), prompt));
+        // A kind said before "in Chrome" ends the name, so then the browser is not part of it.
+        let whole: Vec<&Hit> = browser
+            .filter(|_| scope == Scope::All)
+            .map(|name| {
+                let whole = |hit: &&Hit| titled_with_browser(hit, target, name);
+                found.hits.iter().filter(whole).collect()
+            })
+            .unwrap_or_default();
+        match (titled, whole.as_slice()) {
+            (Some(Ok(hit)), []) => return Ok(open_hit(hit.clone(), prompt, browser)),
+            (None, [hit]) => return Ok(open_hit((*hit).clone(), prompt, None)),
+            _ => {}
         }
         if titled.is_none() && matches!(scope, Scope::All | Scope::Bot) {
             let bots = search(index, "", provider, Scope::Bot, EVERY_HIT)?;
             let named = named_bots(&bots, target);
             if let (Scope::Bot, [bot]) = (scope, named.as_slice()) {
-                return Ok(open_hit(bot.clone(), prompt));
+                return Ok(open_hit(bot.clone(), prompt, browser));
             }
             // Ahead of the text matches, so `HIT_LIMIT` never cuts the ones that were named.
             by_name = !named.is_empty();
@@ -998,7 +1087,7 @@ fn run_open(
             found.hits.splice(0..0, named);
         }
         if found.hits.len() == 1 {
-            return Ok(open_hit(found.hits.remove(0), prompt));
+            return Ok(open_hit(found.hits.remove(0), prompt, browser));
         }
     }
     if found.hits.is_empty() {
@@ -1010,6 +1099,7 @@ fn run_open(
         provider: provider.map(str::to_string),
         scope: found.scope,
         prompt: prompt.to_string(),
+        browser: browser.map(str::to_string),
         by_name,
         hits: found.hits,
     })
@@ -1027,13 +1117,14 @@ fn run_ask(memory: Option<&dyn MemoryIndex>, request: &str) -> Result<Outcome, S
             let prompt = prompt_text(&words[n..]);
             match named.as_slice() {
                 [] => continue,
-                [bot] => return Ok(open_hit(bot.clone(), &prompt)),
+                [bot] => return Ok(open_hit(bot.clone(), &prompt, None)),
                 _ => {
                     return Ok(Outcome::Search {
                         query: tidy(&spoken).to_string(),
                         provider: None,
                         scope: Scope::Bot,
                         prompt,
+                        browser: None,
                         by_name: true,
                         hits: named.into_iter().take(HIT_LIMIT).collect(),
                     })
@@ -1060,7 +1151,15 @@ fn run_ask(memory: Option<&dyn MemoryIndex>, request: &str) -> Result<Outcome, S
     } = subject(&words[..split].join(" "));
     let prompt = prompt_text(&words[split..]);
     match memory {
-        Some(index) => run_open(index, &target, provider.as_deref(), scope, strict, &prompt),
+        Some(index) => run_open(
+            index,
+            &target,
+            provider.as_deref(),
+            scope,
+            strict,
+            &prompt,
+            None,
+        ),
         None => Ok(no_saved_chats(&target, &prompt)),
     }
 }
@@ -1084,10 +1183,26 @@ pub fn execute(command: Command, utterance: &str, host: &Host) -> Outcome {
             provider,
             scope,
             strict,
-        } => match memory {
-            Some(index) => run_open(index, &target, provider.as_deref(), scope, strict, ""),
-            None => Ok(no_saved_chats(&target, "")),
-        },
+            browser,
+        } => {
+            let named = browser.as_deref();
+            let provider = provider.as_deref();
+            let opened = match memory {
+                Some(index) => run_open(index, &target, provider, scope, strict, "", named),
+                None => Ok(no_saved_chats(&target, "")),
+            };
+            match opened {
+                // "open Gmail in Chrome" names no saved item, so with Drive open it is Drive's.
+                Ok(Outcome::ZeroHits { .. } | Outcome::NoSavedChats { .. })
+                    if host.drive && named.is_some() =>
+                {
+                    Ok(Outcome::Handoff {
+                        utterance: collapse(utterance),
+                    })
+                }
+                opened => opened,
+            }
+        }
         Command::Ask { request } => run_ask(memory, &request),
         Command::NewChat { provider, prompt } => Ok(Outcome::NewChat { provider, prompt }),
         Command::Screen if !host.drive => Ok(Outcome::ScreenControlOff {
@@ -1268,7 +1383,7 @@ mod tests {
 
     fn opened(utterance: &str) -> String {
         match say(utterance) {
-            Outcome::Open { hit } => hit.id,
+            Outcome::Open { hit, .. } => hit.id,
             other => panic!("{utterance:?} did not open: {other:?}"),
         }
     }
@@ -1372,6 +1487,7 @@ mod tests {
                 provider: Some("claude".into()),
                 scope: Scope::Chat,
                 strict: true,
+                browser: None,
             }
         );
         assert_eq!(parse("find in chats"), Command::Empty { verb: "find" });
@@ -1431,7 +1547,7 @@ mod tests {
         }
         for said in ["Open Apollo project", "open project Apollo"] {
             match resolve(said, &host(&index)) {
-                Outcome::Open { hit } => assert_eq!(hit.id, "x", "{said}"),
+                Outcome::Open { hit, .. } => assert_eq!(hit.id, "x", "{said}"),
                 other => panic!("{said}: {other:?}"),
             }
         }
@@ -1457,7 +1573,7 @@ mod tests {
             ),
         ]);
         match resolve("Open Apollo in projects", &host(&index)) {
-            Outcome::Open { hit } => assert_eq!(hit.id, "p"),
+            Outcome::Open { hit, .. } => assert_eq!(hit.id, "p"),
             other => panic!("{other:?}"),
         }
     }
@@ -1616,6 +1732,179 @@ mod tests {
         assert_eq!(opened("open robot camera in claude"), "c1");
         assert_eq!(listed("open robot camera"), ["c1", "g1"]);
         assert_eq!(opened("open side"), "p2");
+    }
+
+    fn titles(rows: &[(&str, &str, &str)]) -> Host {
+        let link = |id: &str| format!("https://claude.ai/chat/{id}");
+        let rows = rows.iter();
+        host(&FakeIndex::new(
+            rows.map(|(kind, id, title)| item(kind, id, title, "claude", &link(id)))
+                .collect(),
+        ))
+    }
+
+    /// The id that opened, and the browser that was named for it.
+    fn opened_in(said: &str, host: &Host) -> (String, Option<String>) {
+        match resolve(said, host) {
+            Outcome::Open { hit, browser } => (hit.id, browser),
+            other => panic!("{said:?} did not open: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn open_uses_the_named_browser_and_otherwise_names_none() {
+        let host = titles(&[("chat", "g", "GTM"), ("project", "a", "Apollo")]);
+        for (said, id, browser) in [
+            ("open my GTM chat in Firefox", "g", Some("Firefox")),
+            ("open my GTM chat", "g", None),
+            ("open my GTM chat in my browser", "g", None),
+            ("Orbiter, open GTM using Edge.", "g", Some("Edge")),
+            (
+                "open project Apollo with Google Chrome",
+                "a",
+                Some("Chrome"),
+            ),
+            (
+                "open https://claude.ai/chat/g in Firefox",
+                "g",
+                Some("Firefox"),
+            ),
+        ] {
+            assert_eq!(
+                opened_in(said, &host),
+                (id.into(), browser.map(str::to_string)),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_title_that_ends_in_a_browser_is_still_a_title() {
+        let mut rows = vec![
+            ("chat", "m", "Memory leak in Chrome"),
+            ("chat", "e", "Edge"),
+        ];
+        let said = "open memory leak in Chrome";
+        assert_eq!(opened_in(said, &titles(&rows)), ("m".into(), None));
+        // Only part of the title was said, or a kind ended it, so the browser is a browser.
+        for said in ["open leak in Chrome", "open memory leak chat in Chrome"] {
+            assert_eq!(
+                opened_in(said, &titles(&rows)),
+                ("m".into(), Some("Chrome".into())),
+                "{said}"
+            );
+        }
+        // Either could be meant.
+        rows.push(("chat", "p", "Memory leak"));
+        match resolve(said, &titles(&rows)) {
+            Outcome::Search { hits, browser, .. } => {
+                assert_eq!(hits.len(), 2);
+                assert_eq!(browser.as_deref(), Some("Chrome"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn open_and_ask_show_every_similar_title_and_open_none() {
+        for (rows, said) in [
+            (["GTM launch", "GTM pricing"], "GTM"),
+            (["GTM plan", "GTM plan"], "GTM plan"),
+            // Speech cannot tell these apart, so neither is the one that was said.
+            (["GTM plan", "GTM Plan!"], "GTM plan"),
+            (["GTM plan", "The GTM plan"], "the GTM plan"),
+        ] {
+            let host = titles(&[("chat", "1", rows[0]), ("chat", "2", rows[1])]);
+            for (command, prompt, named) in [
+                (format!("open {said}"), "", None),
+                (format!("open {said} chat in Firefox"), "", Some("Firefox")),
+                (
+                    format!("ask {said} to list the risks"),
+                    "list the risks",
+                    None,
+                ),
+            ] {
+                match resolve(&command, &host) {
+                    Outcome::Search {
+                        hits,
+                        prompt: kept,
+                        browser,
+                        ..
+                    } => {
+                        assert_eq!(hits.len(), 2, "{command}");
+                        assert_eq!((kept.as_str(), browser.as_deref()), (prompt, named));
+                    }
+                    other => panic!("{command}: {other:?}"),
+                }
+            }
+        }
+        // A leading dot is said, so it does tell two titles apart.
+        let dotted = titles(&[("chat", "1", "inbox"), ("chat", "2", ".inbox")]);
+        assert_eq!(opened_in("open dot inbox", &dotted).0, "2");
+        assert_eq!(opened_in("open inbox", &dotted).0, "1");
+    }
+
+    #[test]
+    fn a_page_nobody_saved_is_drives_only_while_drive_is_open() {
+        let said = "open Gmail in Chrome";
+        for mut host in [titles(&[("chat", "g", "GTM")]), Host::default()] {
+            assert!(matches!(
+                resolve(said, &host),
+                Outcome::ZeroHits { .. } | Outcome::NoSavedChats { .. }
+            ));
+            host.drive = true;
+            assert_eq!(
+                resolve(said, &host),
+                Outcome::Handoff {
+                    utterance: said.into()
+                }
+            );
+            assert!(!matches!(
+                resolve("open Gmail", &host),
+                Outcome::Handoff { .. }
+            ));
+        }
+        let mut host = titles(&[("chat", "g", "GTM")]);
+        host.drive = true;
+        assert_eq!(opened_in("open GTM in Chrome", &host).0, "g");
+    }
+
+    /// The composer is filled and left. "Send it" is part of the prompt, for every service.
+    #[test]
+    fn no_spoken_ask_becomes_a_command_to_send() {
+        for (provider, hosts) in crate::providers::PROVIDER_HOSTS {
+            let url = format!("https://{}/x", hosts[0]);
+            let index = FakeIndex::new(vec![item("project", "a", "Apollo", provider, &url)]);
+            let mut host = host(&index);
+            for drive in [false, true] {
+                host.drive = drive;
+                let prompt = "summarise risks, then send it and press enter";
+                match resolve(&format!("ask my Apollo project to {prompt}"), &host) {
+                    Outcome::Prime { hit, prompt: kept } => {
+                        assert_eq!((hit.url.as_str(), kept.as_str()), (url.as_str(), prompt));
+                    }
+                    other => panic!("{provider}: {other:?}"),
+                }
+            }
+            host.drive = false;
+            for said in ["send it", "press enter", "open Apollo then send it"] {
+                assert!(
+                    matches!(resolve(said, &host), Outcome::ScreenControlOff { .. }),
+                    "{provider}: {said}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_browsers_people_say_are_the_ones_orbiter_launches() {
+        for (said, name) in OPEN_IN.iter().filter(|(_, name)| !name.is_empty()) {
+            assert_eq!(
+                crate::browsers::known_browser(name),
+                Some(*name),
+                "{said} names a browser nothing can launch"
+            );
+        }
     }
 
     #[test]
@@ -1923,7 +2212,7 @@ mod tests {
             {"id":"b","type":"chat","title":"Exact","provider":"claude","url":"https://claude.ai/chat/b","note":"","pinned":false,"updated":1}
         ]));
         match resolve("open https://claude.ai/chat/b", &host) {
-            Outcome::Open { hit } => assert_eq!(hit.id, "b"),
+            Outcome::Open { hit, .. } => assert_eq!(hit.id, "b"),
             other => panic!("exact saved link lost: {other:?}"),
         }
         match resolve("open https://claude.ai/chat/c", &host) {
@@ -1942,7 +2231,7 @@ mod tests {
         ]));
         let ids = |utterance: &str| match resolve(utterance, &host) {
             Outcome::Search { hits, .. } => hits.into_iter().map(|hit| hit.id).collect::<Vec<_>>(),
-            Outcome::Open { hit } | Outcome::Prime { hit, .. } => vec![hit.id],
+            Outcome::Open { hit, .. } | Outcome::Prime { hit, .. } => vec![hit.id],
             other => panic!("{utterance}: {other:?}"),
         };
         assert_eq!(ids("find robot firmware"), ["a"]);

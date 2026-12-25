@@ -98,6 +98,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Say which browser to open a saved chat in** ([#342](https://github.com/Anant/tekt.orbiter/issues/342)).
+  "Open my GTM chat in Firefox" opens it there. Without a browser name it opens in the one Orbiter
+  Link recorded for that chat, then in your default. If that browser is not installed, Orbiter says
+  so and uses the system default. "Ask my Apollo project to summarise risks" opens the project and,
+  with "Type into an open chat" on, fills the composer and stops: you press send. Two similar titles
+  are both listed and neither opens.
 - **New chats can import themselves** ([#327](https://github.com/Anant/tekt.orbiter/issues/327)).
   Turn on **Import new chats automatically** in Orbiter Link's settings. While a chat site is open in
   a tab, Orbiter Link checks the newest titles on its lists about every 15 minutes, so a new chat shows
