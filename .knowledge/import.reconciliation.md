@@ -16,9 +16,18 @@ before the import ever ran.
 ## A duplicate is not an error
 
 Re-importing is the normal case and must be cheap, safe and silent. A duplicate is reported as
-`skipped` and **nothing about the stored entry is changed**, with one exception.
+`skipped` and **nothing the person set on the stored entry is changed**. A newer activity time is
+taken, a changed title is taken, and a missing project link is filled in.
 
-## The exception: a missing link is filled in
+## Newer activity moves the entry up
+
+The list is ordered by `updated`, so an active chat has to move even when its title and project are
+the same. The time only goes forward. It is still reported as `skipped`, because it was already saved.
+
+**A list that gives no time sends none.** The time of the import is not activity. Sending it would
+put that entry at the top on every run, above the chats that were really used.
+
+## A missing link is filled in
 
 If the stored entry is a chat with no project, and the arriving copy names a project that exists,
 the link is written and reported as `linked`. Nothing else about the entry is touched.
@@ -36,14 +45,13 @@ A `projectId` survives only if that project is already in the workspace or arriv
 batch. A link to a chat, to a project inside a project, or to nothing at all is dropped and the
 chat is saved loose. Hence: **each service's projects are read before its chats.**
 
-## Upstream renames — not yet handled
+## Upstream renames
 
-A title changed at the provider does not reach a stored entry. This is a consequence of "nothing is
-overwritten", and it is wrong, but the fix needs a distinction the data model does not have: *the
-user renamed it* (keep) versus *the provider renamed it* (refresh). One flag per entry, set when the
-user edits a title, plus "refresh when the flag is unset and the title differs".
+A title changed at the provider replaces the stored one, unless `titleEditedByUser` is set. A read
+older than the row does not change its title. Opening a chat from Orbiter stamps the row with that
+moment, so a rename the provider does not count as activity waits until the chat is next used there.
 
-Tracked in `.manage/issue.0008.upstream-renames.md`.
+See `.manage/issue.0008.upstream-renames.md` and `.manage/issue.0324.reimport-recency.md`.
 
 ## Upstream deletes and archives — not yet handled, and the dangerous one
 
