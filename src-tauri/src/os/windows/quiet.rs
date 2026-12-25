@@ -287,13 +287,6 @@ mod tests {
     #[test]
     fn listening_leaves_the_foreground_window_and_orbiters_place_alone() {
         // Temporary (#377): the failure came and went, so once proves nothing.
-        for _ in 0..20 {
-            once();
-        }
-    }
-
-    fn once() {
-        // Temporary (#377): the failure came and went, so once proves nothing.
         for _ in 0..30 {
             once();
         }
