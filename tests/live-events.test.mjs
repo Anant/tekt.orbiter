@@ -30,6 +30,8 @@ test('the Voice bar keeps the full live line, even when the Guide drawer is open
   assert.equal(voiceBarLine({ phase: 'transcribing', liveText: words, line: 'Transcribing…' }), words);
   assert.equal(voiceBarLine({ phase: 'listening', liveText: '', line: 'Listening · release to send' }), 'Listening · release to send');
   assert.equal(voiceBarLine({ phase: 'transcribing', liveText: '', line: 'Transcribing…' }), 'Transcribing…');
+  assert.equal(voiceBarLine({ phase: 'listening', liveText: '', drawerMode: true, drawerStatus: 'Guide Preview', line: 'Listening · release to send' }), 'Listening · release to send');
+  assert.equal(voiceBarLine({ phase: 'transcribing', liveText: '', drawerMode: true, drawerStatus: 'Guide Preview', line: 'Transcribing…' }), 'Transcribing…');
   assert.equal(voiceBarLine({ phase: 'idle', drawerMode: true, drawerStatus: 'Guide Preview' }), 'Guide Preview');
   const chrome = readSource(new URL('../src/VoiceChrome.tsx', import.meta.url));
   const app = readSource(new URL('../src/App.tsx', import.meta.url));

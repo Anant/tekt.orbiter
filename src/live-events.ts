@@ -47,13 +47,16 @@ export function voiceBarLine({
   line?: string;
 }) {
   const capturing = phase === 'listening' || phase === 'transcribing' || phase === 'arming';
-  if (capturing && liveText) return liveText;
+  if (capturing) {
+    if (liveText) return liveText;
+    if (line) return line;
+    if (phase === 'listening') return 'Listening…';
+    if (phase === 'transcribing') return 'Transcribing…';
+    return 'Opening the microphone…';
+  }
   if (drawerMode) return drawerStatus || '';
   if (clarify) return 'Which chat, project or bot?';
   if (line) return line;
-  if (phase === 'listening') return 'Listening…';
-  if (phase === 'transcribing') return 'Transcribing…';
-  if (phase === 'arming') return 'Opening the microphone…';
   return '';
 }
 
