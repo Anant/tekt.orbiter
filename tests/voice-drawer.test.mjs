@@ -6,7 +6,7 @@ import { readSource } from './_source.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { place } from '../src/placement.mjs';
-import { chromeHandoff, drawerRequest, findSpellings, parseCommand, routeCommand, NO_SAVED_CHATS, NOT_A_COMMAND, nothingNamed, saysOnlyAName, SCREEN_CONTROL_OFF, voiceFrame } from '../src/voice-routing.mjs';
+import { chromeHandoff, drawerRequest, findSpellings, parseCommand, routeCommand, NO_SAVED_CHATS, NOT_A_COMMAND, drawerHeight, nothingNamed, saysOnlyAName, SCREEN_CONTROL_OFF, voiceFrame } from '../src/voice-routing.mjs';
 import { CONSENT_ALLOW, CONSENT_DENY, CONSENT_BODY, CONSENT_TITLE, plainError } from '../src/voice-ui.mjs';
 
 test('the window parses the shared fixture exactly as Rust does', () => {
@@ -144,11 +144,13 @@ test('growth preserves horizontal coordinates, raises the drawer, and flips near
       area:{left:0,right:1500,top:0,bottom:1200},anchor:{cx:500,top},stage:126,expanded,preferAbove:true,
       ...voiceFrame(expanded ? {width:620,height:540} : {width:318,height:205},extra,1200),
     });
-    const idle=frame(800,0), live=frame(800,52);
+    const idle=frame(800,0), live=frame(800,drawerHeight(true,true));
     assert.equal(live.x,idle.x);
-    assert.equal(live.y,idle.y-52);
-    assert.equal(live.height,idle.height+52);
-    assert.equal(frame(5,52).above,false);
+    assert.equal(live.y,idle.y-32);
+    assert.equal(live.height,idle.height+32);
+    assert.equal(frame(5,32).above,false);
+    // Only the robot's window grows, and only for the drawer.
+    assert.deepEqual([drawerHeight(true,false),drawerHeight(false,true),drawerHeight(false,false)],[0,0,0]);
   }
 });
 

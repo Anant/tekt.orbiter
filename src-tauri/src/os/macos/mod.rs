@@ -9,6 +9,7 @@
 
 pub mod a11y_tree;
 pub mod audio;
+pub mod clipboard;
 pub mod focus;
 pub mod hotkey;
 pub mod keys;
@@ -17,7 +18,9 @@ pub mod launcher;
 pub mod switcher;
 pub mod text_input;
 
-use super::{AudioIn, Capabilities, CapabilityStatus as S, Focus, Hotkey, KillSwitch, TextInput};
+use super::{
+    AudioIn, Capabilities, CapabilityStatus as S, Clipboard, Focus, Hotkey, KillSwitch, TextInput,
+};
 
 pub fn report() -> Option<Capabilities> {
     cfg!(target_os = "macos").then(capabilities)
@@ -43,6 +46,10 @@ pub fn focus() -> Option<Box<dyn Focus>> {
 pub fn text_input() -> Option<Box<dyn TextInput>> {
     cfg!(target_os = "macos")
         .then(|| Box::new(text_input::MacTextInput::new()) as Box<dyn TextInput>)
+}
+
+pub fn clipboard() -> Option<Box<dyn Clipboard>> {
+    cfg!(target_os = "macos").then(|| Box::new(clipboard::MacClipboard) as Box<dyn Clipboard>)
 }
 
 pub fn kill_switch() -> Option<Box<dyn KillSwitch>> {

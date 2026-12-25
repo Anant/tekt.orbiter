@@ -479,7 +479,8 @@ fn stand(app: &AppHandle, window: &WebviewWindow, monitor: &Monitor) {
 fn place(window: &WebviewWindow, Docked { rect, .. }: Docked) -> tauri::Result<()> {
     let at = tauri::PhysicalPosition::new(rect.x, rect.y);
     if window.is_maximized()? {
-        window.unmaximize()?;
+        // The rail can be placed for the microphone, which never takes the keyboard (#377).
+        crate::os::windows::quiet::QuietWindow::new(window.hwnd()?.0 as isize).unmaximise();
     }
     window.set_position(at)?;
     window.set_size(tauri::PhysicalSize::new(rect.width, rect.height))?;
@@ -596,7 +597,7 @@ fn settings_aside(app: &AppHandle) {
         .get_webview_window("main")
         .is_some_and(|main| on_screen(&main))
     {
-        crate::settings_window::make_room(app);
+        crate::settings_window::make_room(app, true);
     }
 }
 

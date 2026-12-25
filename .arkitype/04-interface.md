@@ -38,7 +38,11 @@ default:
   voice: >
     a live microphone brings the window up without focus, as its indicator. It goes away again when
     voice ends with nothing to show; a chooser or a result voice opened is something to show. Held on
-    top while the microphone is open. Hiding or minimising the window stops the microphone, and on
+    top while the microphone is open. On Windows it is shown, held and let go without ever being
+    activated (os/windows/quiet.rs). A hidden rail docks on the screen in use as it comes up, as for any
+    show. Voice moves or resizes nothing that is already up, Orbiter or Settings, whatever gets the
+    focus meanwhile; on a closed robot the pill lies over the robot instead of growing the window.
+    Hiding or minimising the window stops the microphone, and on
     Wayland, which cannot hold a window on top, so does leaving it.
 floating_robot_states:
   collapsed: robot stage, with the pill appearing on hover or keyboard focus (native only)
@@ -140,6 +144,12 @@ voice:
     and is not prompted.
   indicator: while the microphone is open, a visible indicator says Listening. The overlay names
     Working or Inserting after the mic closes. Stop on the overlay cancels the session.
+  dictation: >
+    Typed into the field that had the caret when the key went down, read before the microphone opens.
+    Never into Orbiter: started from Orbiter, it goes back to the window used before it (Windows).
+    When that target is gone, or there is none, the words are copied and the message says so, with
+    the paste keys. They replace what was on the clipboard and stay out of its Windows history. A
+    password field gets neither, and Enter is never pressed.
   kill_switch: Esc Esc stops listening and dictation. A single Esc still steps the window and
     still reaches other applications.
 pair_badge: >

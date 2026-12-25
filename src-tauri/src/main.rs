@@ -378,7 +378,7 @@ pub(crate) fn show_quietly(app: &tauri::AppHandle) -> Result<(), String> {
         if !minimized {
             dock::before_show(app, away);
         }
-        show_without_activating(&window)?;
+        quiet(&window)?.show()?;
         if minimized {
             dock::before_show(app, away);
         }
@@ -397,6 +397,20 @@ pub(crate) fn show_quietly(app: &tauri::AppHandle) -> Result<(), String> {
     }
     bring_forward(app, false);
     Ok(())
+}
+
+#[cfg(windows)]
+fn quiet(window: &tauri::WebviewWindow) -> Result<os::windows::quiet::QuietWindow, String> {
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    Ok(os::windows::quiet::QuietWindow::new(hwnd.0 as isize))
+}
+
+/// Tauri's own always-on-top takes the keyboard on Windows (`os/windows/quiet.rs`).
+fn keep_on_top(window: &tauri::WebviewWindow, on: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    return quiet(window)?.set_topmost(on);
+    #[cfg(not(windows))]
+    window.set_always_on_top(on).map_err(|e| e.to_string())
 }
 
 /// GTK maps the window after `show` has returned and reads this then, so every show says which it
@@ -440,7 +454,7 @@ pub(crate) fn hold_indicator(app: &tauri::AppHandle) {
             ("settings", before.settings, next.settings),
         ] {
             if let Some(window) = window(label).filter(|_| was != on) {
-                if let Err(error) = set_on_top(&window, on) {
+                if let Err(error) = keep_on_top(&window, on) {
                     eprintln!("Could not keep the microphone indicator in sight: {error}");
                 }
             }
@@ -469,7 +483,8 @@ fn guard_indicator(window: &tauri::Window, event: &tauri::WindowEvent) {
 
 /// Brings the shown window to the front of the ordinary ones, and Settings, when it is open, beside
 /// and above it: summoning Orbiter must not cover its own Settings, nor come up unseen behind it.
-/// Settings that would hide it, maximised for one, stays below and keeps its size.
+/// Settings that would hide it, maximised for one, stays below and keeps its size. Shown
+/// without focus, Orbiter comes up where the user last put it and neither window is moved (#377).
 fn bring_forward(app: &tauri::AppHandle, focus: bool) {
     #[cfg(target_os = "linux")]
     {
@@ -493,7 +508,7 @@ fn bring_forward(app: &tauri::AppHandle, focus: bool) {
                 } else if let Some(surface) = main.window() {
                     surface.raise();
                 }
-                if settings_window::make_room(&handle) {
+                if settings_window::make_room(&handle, focus) {
                     if let Some(surface) = shown("settings").and_then(|w| w.window()) {
                         surface.raise();
                     }
@@ -512,12 +527,12 @@ fn bring_forward(app: &tauri::AppHandle, focus: bool) {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let raise = |window: &tauri::WebviewWindow, held: bool| {
-            let _ = set_on_top(window, true);
-            let _ = set_on_top(window, held);
+            let _ = keep_on_top(window, true);
+            let _ = keep_on_top(window, held);
         };
         // Focus raises a window too, but it can be refused, which over a maximised Settings would
         // leave nothing to see.
-        let above = settings_window::make_room(app);
+        let above = settings_window::make_room(app, focus);
         if let Some(main) = app.get_webview_window("main").filter(|_| !focus || !above) {
             raise(&main, held.main);
         }
@@ -525,43 +540,6 @@ fn bring_forward(app: &tauri::AppHandle, focus: bool) {
             raise(&settings, held.settings);
         }
     }
-}
-
-/// Past tao on Windows. It hides a window it did not show itself at the next change to its flags, and
-/// `show_without_activating` shows this one behind its back.
-#[cfg(windows)]
-fn set_on_top(window: &tauri::WebviewWindow, on: bool) -> Result<(), String> {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    };
-    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
-    let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
-    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-    unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags) }.map_err(|e| e.to_string())
-}
-
-#[cfg(not(windows))]
-fn set_on_top(window: &tauri::WebviewWindow, on: bool) -> tauri::Result<()> {
-    window.set_always_on_top(on)
-}
-
-#[cfg(windows)]
-fn show_without_activating(window: &tauri::WebviewWindow) -> Result<(), String> {
-    const SW_SHOWNOACTIVATE: i32 = 4;
-    #[link(name = "user32")]
-    extern "system" {
-        fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd: i32) -> i32;
-    }
-    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
-    // `HWND` is a pointer-sized handle. Copying the bits avoids taking the `windows` crate
-    // on as a direct dependency just to name the type.
-    let raw: *mut std::ffi::c_void = unsafe { std::mem::transmute_copy(&hwnd) };
-    // The return is the previous visibility, not a failure. A still-hidden window is the failure.
-    unsafe { ShowWindow(raw, SW_SHOWNOACTIVATE) };
-    if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(false) {
-        return Err("The window could not be shown.".into());
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -1042,7 +1020,11 @@ fn hide_companion(app: &tauri::AppHandle, away: Away) {
         .try_state::<CapabilityState>()
         .and_then(|state| state.0.lock().ok().map(|caps| caps.tray))
         .unwrap_or(false);
-    if !has_tray || window.hide().is_err() {
+    let hidden = has_tray && window.hide().is_ok();
+    // Tauri does not know about a window voice showed, and leaves it up.
+    #[cfg(windows)]
+    let hidden = hidden && quiet(&window).map(|window| window.hide()).is_ok();
+    if !hidden {
         // An unmapped window has no taskbar entry to bring it back.
         let _ = window.set_skip_taskbar(false);
         let _ = window.minimize();
@@ -1546,6 +1528,10 @@ fn desktop() {
             #[cfg(target_os = "linux")]
             if tray_built && !host_available {
                 schedule_tray_host_recheck(app.handle().clone());
+            }
+            #[cfg(windows)]
+            if let Err(error) = os::windows::foreground::watch() {
+                eprintln!("Dictation started from Orbiter will have no window to go to: {error}");
             }
             settings_snapshot::warm(app.handle());
             settings_window::setup(app.handle(),data_path.join("settings-window.json"));

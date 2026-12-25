@@ -154,10 +154,18 @@ pub enum FocusCheck {
     Moved,
 }
 
+/// What a dictation will be typed into.
+enum Bound {
+    /// The field that had the caret.
+    Field(FocusTarget),
+    /// Orbiter itself was in front, so only the window used before it is known.
+    Window(FocusTarget),
+}
+
 struct Active {
     session: Session,
     phase: Phase,
-    focus: Option<FocusTarget>,
+    focus: Option<Bound>,
 }
 
 struct Inner {
@@ -318,6 +326,40 @@ impl Controller {
     /// Binds dictation to the window that had focus when it started. Refused for an excluded
     /// application before anything is heard.
     pub fn bind_focus(&self, session: &Session, target: FocusTarget) -> Result<(), FocusCheck> {
+        self.bind(session, target, Bound::Field)
+    }
+
+    /// Binds to the window used before Orbiter. Nothing is typed until `bind_focus` has named the
+    /// field in it.
+    pub fn bind_window(&self, session: &Session, window: FocusTarget) -> Result<(), FocusCheck> {
+        self.bind(session, window, Bound::Window)
+    }
+
+    /// Whether `session` is live and has something to type into.
+    pub fn is_bound(&self, session: &Session) -> bool {
+        self.lock()
+            .active
+            .as_ref()
+            .is_some_and(|a| a.session.id == session.id && a.focus.is_some())
+    }
+
+    /// The window a session is waiting to be put back into, when it is bound to no field yet.
+    pub fn bound_window(&self, session: &Session) -> Option<FocusTarget> {
+        match self.lock().active.as_ref() {
+            Some(a) if a.session.id == session.id => match &a.focus {
+                Some(Bound::Window(window)) => Some(window.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn bind(
+        &self,
+        session: &Session,
+        target: FocusTarget,
+        to: fn(FocusTarget) -> Bound,
+    ) -> Result<(), FocusCheck> {
         let mut inner = self.lock();
         if inner.excluded.contains(&target.app_id) {
             return Err(FocusCheck::Excluded(target.app_id));
@@ -327,7 +369,7 @@ impl Controller {
             .as_mut()
             .filter(|a| a.session.id == session.id)
             .ok_or(FocusCheck::Stale)?;
-        active.focus = Some(target);
+        active.focus = Some(to(target));
         Ok(())
     }
 
@@ -344,7 +386,15 @@ impl Controller {
             .as_ref()
             .filter(|a| a.session.id == session.id)
             .ok_or(FocusCheck::Stale)?;
-        let bound = active.focus.clone().ok_or(FocusCheck::Unbound)?;
+        let Some(Bound::Field(bound)) = &active.focus else {
+            // An excluded application is refused at the press, which leaves nothing bound.
+            return Err(if inner.excluded.contains(&now.app_id) {
+                FocusCheck::Excluded(now.app_id.clone())
+            } else {
+                FocusCheck::Unbound
+            });
+        };
+        let bound = bound.clone();
         let refused = if bound != *now {
             FocusCheck::Moved
         } else if inner.excluded.contains(&now.app_id) {
@@ -553,7 +603,19 @@ mod tests {
             c.bind_focus(&s, target("com.1password", 9)),
             Err(FocusCheck::Excluded("com.1password".into()))
         );
+        assert_eq!(
+            c.revalidate_focus(&s, &target("com.1password", 9)),
+            Err(FocusCheck::Excluded("com.1password".into()))
+        );
+        // A window alone is not a field: nothing may be typed on the strength of it.
+        c.bind_window(&s, target("code", 1)).unwrap();
+        assert_eq!(c.bound_window(&s), Some(target("code", 1)));
+        assert_eq!(
+            c.revalidate_focus(&s, &target("code", 1)),
+            Err(FocusCheck::Unbound)
+        );
         c.bind_focus(&s, target("code", 1)).unwrap();
+        assert_eq!(c.bound_window(&s), None);
         assert_eq!(
             c.revalidate_focus(&s, &target("code", 1)),
             Ok(target("code", 1))
