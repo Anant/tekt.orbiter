@@ -5,6 +5,7 @@
 // A new lane is a module under background/ and one register call. The lane signs its message
 // types up with onMessage() inside that call. Register the listener last, in this same turn,
 // so a message cannot arrive for a lane that has not signed up.
+import { registerAutoImport } from './background/auto-import.js';
 import { registerBrowser } from './background/browser.js';
 import { registerCatchUp } from './background/catch-up.js';
 import { registerHandoff } from './background/handoff.js';
@@ -17,6 +18,7 @@ import { registerVoice } from './background/voice.js';
 registerBrowser();
 registerImport();
 registerCatchUp();
+registerAutoImport();
 registerPrime();
 registerHandoff();
 registerVoice();

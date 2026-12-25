@@ -477,6 +477,15 @@ export function restoreContext(context, saved) {
   context.rateLimited = saved.rateLimited;
 }
 
+/**
+ * An automatic import hands each page over as it arrives, and stops at the first one that held
+ * nothing new. True means stop here. `savePage` also means the main list only: the lists inside a
+ * project or a bot, and the second rosters, are a full import's. A full import has no `savePage`.
+ */
+export async function pageIsKnown(context, items) {
+  return context?.savePage ? !(await context.savePage(items)) : false;
+}
+
 /** Accepts an ISO string or epoch seconds, which the two services use interchangeably. */
 export function toMillis(value) {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -496,7 +505,7 @@ export function title(value, fallback) {
  * means the endpoint ignored `offset` and is repeating itself. Hitting the safety cap while the
  * page was still full is reported; those later entries were not indexed.
  */
-export async function pages(ask, url, map, onProgress, into, seen) {
+export async function pages(ask, url, map, onProgress, into, seen, context) {
   const joiner = url.includes('?') ? '&' : '?';
   let offset = 0;
   for (let page = 0; page < SAFETY_PAGES; page += 1) {
@@ -504,14 +513,17 @@ export async function pages(ask, url, map, onProgress, into, seen) {
     const rows = rowsOf(payload);
     if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
     let fresh = 0;
+    const listed = [];
     for (const row of rows) {
       const item = map(row);
+      if (item) listed.push(item);
       if (!item || seen.has(item.id)) continue;
       seen.add(item.id);
       into.push(item);
       fresh += 1;
     }
     onProgress(into.length);
+    if (await pageIsKnown(context, listed)) return into;
     if (!rows.length || !fresh) return into;
     // Some endpoints cap the returned page size below PAGE or filter rows out of a slice while
     // reporting a larger `total`. Respect the server's `limit` and `total` so paging does not stop early.

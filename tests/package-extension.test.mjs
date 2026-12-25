@@ -62,7 +62,7 @@ test('packaging refuses a manifest that lost the docked panel or the popup behin
   assert.throws(without(m => { delete m.side_panel; }), /side_panel/);
   assert.throws(without(m => { delete m.sidebar_action; }), /sidebar_action/);
   assert.throws(without(m => { delete m.sidebar_action.open_at_install; }), /open_at_install/);
-  assert.throws(without(m => { m.permissions = ['activeTab', 'scripting', 'storage']; }), /sidePanel/);
+  assert.throws(without(m => { m.permissions = ['activeTab', 'alarms', 'scripting', 'storage']; }), /sidePanel/);
   assert.throws(without(m => { delete m.action.default_popup; }), /default_popup/);
   assert.throws(without(m => { delete m.commands; }), /_execute_action/);
 });

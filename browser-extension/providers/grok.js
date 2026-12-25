@@ -1,6 +1,6 @@
 // grok.com: projects, the bot roster and chats.
 
-import { annotate, describe, isThrottleError, markIncomplete, markThrottled, newContext, pause, rethrowCancel, retryWithBackoff, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
+import { annotate, describe, isThrottleError, markIncomplete, markThrottled, newContext, pageIsKnown, pause, rethrowCancel, retryWithBackoff, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
 
 /**
  * grok.com pages with `pageToken` / `nextPageToken`. Cookies only: the same-origin session, no
@@ -121,7 +121,13 @@ async function grokStampList(ask, context, found) {
   return found;
 }
 
-async function grokWorkspaceList(ask, shared, onProgress) {
+/** Stamped here because an automatic import saves the page before the walk is over. */
+async function grokPageIsKnown(ask, context, items) {
+  if (context?.savePage && items.length) await grokStampList(ask, context, items);
+  return pageIsKnown(context, items);
+}
+
+async function grokWorkspaceList(ask, shared, onProgress, context) {
   const found = [];
   const seen = new Set();
   const used = new Set();
@@ -136,13 +142,16 @@ async function grokWorkspaceList(ask, shared, onProgress) {
     if (rows.length && rows.every(row => !grokId(row?.workspaceId, GROK_WORKSPACE_ID))) {
       throw Error(`could not find a workspace id in that response (it held: ${describe(rows[0])}).`);
     }
+    const listed = [];
     for (const row of rows) {
       const item = grokProject(row);
+      if (item) listed.push(item);
       if (!item || seen.has(item.id)) continue;
       seen.add(item.id);
       found.push(item);
     }
     onProgress(found.length);
+    if (await grokPageIsKnown(ask, context, listed)) return { found, more: false };
     const next = typeof payload?.nextPageToken === 'string' ? payload.nextPageToken : '';
     if (next && !used.has(next)) {
       used.add(next);
@@ -179,13 +188,13 @@ export async function grokProjects(ask, onProgress, context = newContext()) {
   let ownFailure = null;
   let sharedFailure = null;
   try {
-    own = await grokWorkspaceList(ask, false, onProgress);
+    own = await grokWorkspaceList(ask, false, onProgress, context);
   } catch (failure) {
     rethrowCancel(failure);
     ownFailure = failure;
   }
   // A throttle stops the walk. Any other failure of one list still reads the other.
-  if (!grokSlowed(ownFailure)) {
+  if (!grokSlowed(ownFailure) && !context.savePage) {
     try {
       shared = await grokWorkspaceList(ask, true, count => onProgress(own.found.length + count));
     } catch (failure) {
@@ -321,6 +330,7 @@ export async function grokBots(ask, onProgress, context = newContext()) {
   onProgress(found.length);
   context.grokBotsIncomplete = false;
   for (const item of found) stampGrok(item, userId);
+  await pageIsKnown(context, found);
   return found;
 }
 
@@ -355,7 +365,7 @@ function grokChat(row, projectId) {
  * Walks one conversation list. `workspaceId` set asks for the chats inside that project.
  * Only an id, a title, and timestamps are kept. A message body on the row is ignored.
  */
-async function grokChatPages(ask, workspaceId, projectFor, onProgress, found, seen, botAgentId = '') {
+async function grokChatPages(ask, workspaceId, projectFor, onProgress, found, seen, botAgentId = '', context = null) {
   const used = new Set();
   let token = '';
   let more = false;
@@ -363,10 +373,12 @@ async function grokChatPages(ask, workspaceId, projectFor, onProgress, found, se
     const payload = await grokAsk(ask, grokChatUrl(workspaceId, token, botAgentId));
     const rows = Array.isArray(payload?.conversations) ? payload.conversations : null;
     if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
+    const listed = [];
     for (const row of rows) {
       const projectId = projectFor(row);
       const item = grokChat(row, projectId);
       if (!item) continue;
+      listed.push(item);
       const existing = seen.get(item.id);
       if (existing) {
         const incomingBot = typeof item.projectId === 'string' && item.projectId.startsWith('grok-bot-');
@@ -379,6 +391,7 @@ async function grokChatPages(ask, workspaceId, projectFor, onProgress, found, se
       found.push(item);
     }
     onProgress(found.length);
+    if (await grokPageIsKnown(ask, context, listed)) return false;
     const next = typeof payload?.nextPageToken === 'string' ? payload.nextPageToken : '';
     // No token is the end. The same token again is not, so the read stays unfinished.
     if (!next) {
@@ -411,7 +424,8 @@ export async function grokChats(ask, onProgress, context = newContext()) {
     const raw = grokWorkspaceRef(row);
     return raw && known.has(raw) ? `grok-project-${raw}` : '';
   };
-  const more = await grokChatPages(ask, '', projectFor, onProgress, found, seen);
+  const more = await grokChatPages(ask, '', projectFor, onProgress, found, seen, '', context);
+  if (context.savePage) return found;
   let projectMore = false;
   let projectFailure = null;
   for (const raw of known) {

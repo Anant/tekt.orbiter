@@ -281,6 +281,10 @@ The browser asks for access to those sites the first time, and the import runs i
 so you can close the popup while it works. Anything Orbiter already has is skipped, so running it
 again is safe and costs nothing.
 
+**Import new chats automatically**, in the same settings, is off until you turn it on. While a chat site is
+open in a tab it reads the newest page of that site's lists about every 15 minutes, and stops at the first
+page with nothing new. It never removes an entry; a full import does that.
+
 It stores titles, ids and dates. A Gemini gem list also carries a description and an instruction; those are not stored. Message bodies are not requested. It uses the
 endpoints each site's own sidebar uses, through the session already in your browser, so nothing asks
 for a password and no API key is involved.

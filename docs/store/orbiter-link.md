@@ -38,7 +38,7 @@ Stripping happens when the zip is built.
 
 - Name is Orbiter Link.
 - Description is 1–132 characters (the Chrome Web Store limit on `description`).
-- Permissions are `activeTab`, `scripting`, `sidePanel`, and `storage`. No `<all_urls>`, no `*://*/*`.
+- Permissions are `activeTab`, `alarms`, `scripting`, `sidePanel`, and `storage`. No `<all_urls>`, no `*://*/*`.
 - Optional hosts are exactly loopback and the official provider origins listed below.
 - Firefox id is `orbit@anant.us`, `strict_min_version` is 140 or later, and
   `data_collection_permissions` is exactly the list under [Firefox Add-ons](#firefox-add-ons).
@@ -55,7 +55,8 @@ upload can be the Firefox zip.
 | Permission | Why it is there |
 | --- | --- |
 | `activeTab` | **Save this chat** reads the open tab's title and URL when the person clicks the button. |
-| `scripting` | **Import existing chats** runs the provider's own list request in a tab on that site. |
+| `alarms` | **Import new chats automatically** waits 15 minutes or more between reads. It is off until the person turns it on. The permission gives no access to any site. |
+| `scripting` | **Import existing chats** and the automatic import run the provider's own list request in a tab on that site. |
 | `sidePanel` | The toolbar icon opens Orbiter Link docked beside the page. Chrome and Edge only. It gives no access to the page. |
 | `storage` | The pairing token, the companion port, and the rename queue stay in extension storage on this computer. |
 
@@ -92,7 +93,9 @@ Chrome wants the disclosure and an affirmative answer inside the product, not on
 same lines are in the policy, and a test compares them word for word.
 
 The background worker checks the answer as well, so the Grok catch-up after an update does not run
-for someone who has not agreed. When a change alters what is read, kept or sent, change both texts
+for someone who has not agreed, and neither does the automatic import. That one also has its own
+switch, which is off by default. A release that turns it on by default has to say so in the
+disclosure. When a change alters what is read, kept or sent, change both texts
 and raise `DISCLOSURE_VERSION`, and everyone is asked again.
 
 ## Listing copy

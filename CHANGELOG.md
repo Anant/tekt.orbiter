@@ -77,6 +77,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **New chats can import themselves** ([#327](https://github.com/Anant/tekt.orbiter/issues/327)).
+  Turn on **Import new chats automatically** in Orbiter Link's settings. While a chat site is open in
+  a tab, Orbiter Link checks the newest titles on its lists about every 15 minutes, so a new chat shows
+  up in Find without pressing Import. It is off by default, needs the same agreement as Import, and
+  never removes anything. When a site asks it to slow down it waits longer, and the import report says
+  so. A chat that a site lists only inside a project still waits for a full import.
 - **Guide Preview runs on Windows** ([#337](https://github.com/Anant/tekt.orbiter/issues/337)).
   Turn on Guide mode in Settings, then ask in the Guide panel. It needs no microphone: a typed
   question works with voice off. Guide names the window behind Orbiter

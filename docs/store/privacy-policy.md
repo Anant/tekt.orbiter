@@ -27,7 +27,7 @@ If this text changes what is read, kept or sent, Orbiter Link asks you again.
 
 | What | When | Where it goes |
 | --- | --- | --- |
-| Titles, links, ids and dates of chats, projects and bots, and which project or bot a chat belongs to | You import, or an update reads Grok again | The Orbiter app on this computer |
+| Titles, links, ids and dates of chats, projects and bots, and which project or bot a chat belongs to | You import, an update reads Grok again, or you turned on automatic import and a chat site is open in a tab | The Orbiter app on this computer |
 | The id of the chat-site account a chat came from. It is an opaque id. Email addresses are refused | Import | The Orbiter app on this computer |
 | The title and link of the open tab | The title is shown in the popup or side panel when the tab is a chat. It is saved when you click **Save current tab** | The Orbiter app on this computer |
 | What you type to search your saved chats | You search | The Orbiter app on this computer |
@@ -43,6 +43,14 @@ A few details of import:
 - To read more than one Claude organization, Orbiter Link switches the active organization in your
   claude.ai cookie and puts it back when it is done.
 
+## Automatic import
+
+This is off until you turn on **Import new chats automatically** in Orbiter Link's settings, and it does
+nothing before you have agreed to import. While a chat site is open in a tab, it reads the newest page of
+that site's lists about every 15 minutes, and goes further only while it finds something new. It reads
+and keeps the same things as an import and sends them to the same place. It does not open tabs, switch
+your Claude organization, read private windows, or remove anything from Orbiter.
+
 ## What stays in the extension
 
 Orbiter Link keeps these in the browser's own extension storage on this computer:
@@ -52,6 +60,8 @@ Orbiter Link keeps these in the browser's own extension storage on this computer
 - the most recent chats list, so the popup opens at once;
 - the last import report, which can name your Claude organizations. It is copied only when you
   click **Copy import report**;
+- whether automatic import is on, and for each site when it last ran, what it counted and when it may
+  run again;
 - your answer to the disclosure, the name of your browser, and small display settings.
 
 They stay until they are replaced or you remove the extension, which deletes them.
@@ -80,6 +90,8 @@ Chrome Web Store User Data Policy, including the Limited Use requirements.
   off**, then **Turn import off**. A running import makes no further request to a chat site and sends
   nothing more to the Orbiter app, even if you agree again straight away. What the app had already
   saved stays there. If Claude's active organization was switched, it is still put back.
+- **Turn automatic import off.** Clear **Import new chats automatically**. Turning import off does this
+  too, and agreeing to import again does not turn it back on.
 - **Limit the sites.** Each chat site is a separate permission you can remove in the browser's
   extension settings.
 - **See and delete.** Everything imported is visible in the Orbiter app, and you can delete it there.

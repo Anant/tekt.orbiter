@@ -60,8 +60,8 @@ export function auditSourceManifest(manifest) {
     throw Error(`Extension description is ${description.length} characters. Chrome Web Store allows ${DESCRIPTION_LIMIT}.`);
   }
   const permissions = Array.isArray(manifest.permissions) ? [...manifest.permissions].sort() : [];
-  if (permissions.join(',') !== 'activeTab,scripting,sidePanel,storage') {
-    throw Error(`Extension permissions are ${permissions.join(',') || 'missing'}. Expected activeTab, scripting, sidePanel, storage.`);
+  if (permissions.join(',') !== 'activeTab,alarms,scripting,sidePanel,storage') {
+    throw Error(`Extension permissions are ${permissions.join(',') || 'missing'}. Expected activeTab, alarms, scripting, sidePanel, storage.`);
   }
   const hosts = Array.isArray(manifest.optional_host_permissions) ? manifest.optional_host_permissions : [];
   const expected = new Set(HOST_PERMISSIONS);

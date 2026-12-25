@@ -240,6 +240,7 @@ controls:
   - { id: import,      label: Import existing chats and projects }
   - { id: disclosure,  shows: "what import reads, before the first one. Text and answer: browser-extension/background/disclosure.js" }
   - { id: import-privacy, label: "What import reads, and turning it off", when: the person has agreed }
+  - { id: auto-import, label: Import new chats automatically, control: checkbox, default: off, when: the person has agreed }
   - { id: progress,    shows: per-list progress, and "Filed N under their projects" }
   - { id: report,      label: Copy import report, with a textarea fallback when the clipboard is refused }
 queueing: >

@@ -163,6 +163,7 @@ class Element {
   click() { return this.listeners.click?.({ currentTarget: this }); }
   scrollIntoView() {}
   focus() { document.focused = this; }
+  select() {}
   all() { return this.children.flatMap(node => (node instanceof Element ? [node, ...node.all()] : [])); }
 }
 
@@ -173,8 +174,19 @@ test('both the popup and the docked panel can turn import off', () => {
   }
 });
 
+test('both the popup and the docked panel have the automatic import switch, off and hidden', () => {
+  for (const page of ['popup.html', 'panel.html']) {
+    const options = read(`browser-extension/${page}`).split('<section id="options"')[1].split('</section>')[0];
+    assert.match(options, /<div id="auto-import-choice" hidden>/, page);
+    const box = options.match(/<input id="auto-import"[^>]*>/)?.[0] ?? '';
+    assert.ok(box.includes('type="checkbox"') && !/\bchecked\b/.test(box), page);
+  }
+});
+
 test('the popup shows the disclosure before the first import and only Agree starts it', async () => {
-  reset();
+  const at = Date.now();
+  const row = { providerName: 'ChatGPT', account: 'signed-in session', added: 0, filed: 0, skipped: 0, failed: 1, reason: 'ChatGPT asked to slow down.' };
+  reset({ autoImportRuns: { chatgpt: { at, nextAt: at + 30 * 60_000, throttles: 1, rows: [row] } } });
   const els = Object.fromEntries([...read('browser-extension/popup.html').matchAll(/id="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
   const body = new Element('body');
   let closed = false;
@@ -192,6 +204,8 @@ test('the popup shows the disclosure before the first import and only Agree star
   const button = name => dialog().all().find(node => node.tag === 'button' && node.textContent === name);
   const imports = () => sent.filter(message => message.type === 'import');
   assert.equal(els['import-privacy'].hidden, true);
+  assert.equal(els['auto-import-choice'].hidden, true, 'no switch before there is an agreement');
+  assert.equal(els['auto-import'].checked, false);
 
   els.import.click();
   assert.equal(body.classes.has('disclosing'), true);
@@ -225,8 +239,20 @@ test('the popup shows the disclosure before the first import and only Agree star
   assert.equal(dialog(), undefined, 'asked once');
   assert.equal(imports().length, 2);
 
+  assert.equal(els['auto-import-choice'].hidden, false);
+  assert.equal(store.autoImport, undefined, 'agreeing to import does not turn on automatic import');
+  els['auto-import'].checked = true;
+  await els['auto-import'].listeners.change();
+  assert.deepEqual(store.autoImport, { on: true });
+  assert.ok(els['auto-import-status'].children.includes(`Automatic, ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: ChatGPT · signed-in session: added 0, filed 0, skipped 0 (already saved), failed 1. ChatGPT asked to slow down.`));
+  await els.report.listeners.click();
+  assert.match(els.diagnostics.value, /ChatGPT asked to slow down\.\nChatGPT is read again after /, 'the copied report says so too');
+
   els['import-privacy'].click();
   await button('Turn import off').click();
+  assert.equal(store.autoImport, undefined);
+  assert.equal(els['auto-import'].checked, false);
+  assert.equal(els['auto-import-choice'].hidden, true);
   assert.equal(store.importConsent, undefined);
   assert.equal(els['import-privacy'].hidden, true);
   els.import.click();
