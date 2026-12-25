@@ -94,7 +94,7 @@ impl QuietWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::thread::JoinHandle;
     use std::time::Duration;
@@ -109,59 +109,6 @@ mod tests {
         SHOW_WINDOW_CMD, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
     };
 
-    // ---- #377 PROBE, temporary ----
-    use std::sync::atomic::AtomicIsize;
-    use std::sync::{LazyLock, Mutex};
-    use std::time::Instant;
-    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, GetGUIThreadInfo, GetWindowThreadProcessId, SetWindowLongPtrW,
-        GUITHREADINFO, GWLP_WNDPROC, WINDOWPOS,
-    };
-    static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
-    static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    static OLD: AtomicIsize = AtomicIsize::new(0);
-    static SETTLE: AtomicBool = AtomicBool::new(false);
-
-    fn note(line: String) {
-        LOG.lock()
-            .unwrap()
-            .push(format!("{:>12.6?} {line}", BEGAN.elapsed()));
-    }
-
-    unsafe extern "system" fn seen(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        match message {
-            0x46 | 0x47 => {
-                let p = &*(l.0 as *const WINDOWPOS);
-                let which = if message == 0x46 {
-                    "CHANGING"
-                } else {
-                    "CHANGED"
-                };
-                let after = p.hwndInsertAfter.0 as isize;
-                note(format!(
-                    "editor {which} after={after:#x} flags={:#x}",
-                    p.flags.0
-                ));
-            }
-            0x06 => note(format!("editor ACTIVATE {:#x}", w.0)),
-            0x1c => note(format!("editor ACTIVATEAPP {}", w.0)),
-            _ => {}
-        }
-        let old = OLD.load(Ordering::SeqCst);
-        CallWindowProcW(std::mem::transmute(old), window, message, w, l)
-    }
-
-    fn editor_active(editor: HWND) -> bool {
-        let mut info = GUITHREADINFO {
-            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        let thread = unsafe { GetWindowThreadProcessId(editor, None) };
-        unsafe { GetGUIThreadInfo(thread, &mut info) }.is_ok() && info.hwndActive == editor
-    }
-    // ---- end of the probe ----
-
     fn pump() {
         let mut message = MSG::default();
         while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
@@ -172,31 +119,38 @@ mod tests {
 
     /// The app being dictated into. On a thread of its own, as another program's window is: windows
     /// of one thread share their focus, and Orbiter never shares its thread with that app.
-    struct Editor(HWND, Arc<AtomicBool>, Option<JoinHandle<()>>);
+    struct Editor {
+        window: HWND,
+        open: Arc<AtomicBool>,
+        turns: Arc<AtomicUsize>,
+        thread: Option<JoinHandle<()>>,
+    }
 
     impl Editor {
         fn new() -> Self {
             let (tx, rx) = std::sync::mpsc::channel();
             let open = Arc::new(AtomicBool::new(true));
-            let still = open.clone();
+            let turns = Arc::new(AtomicUsize::new(0));
+            let (still, turn) = (open.clone(), turns.clone());
             let thread = std::thread::spawn(move || {
                 let window = Real::new(40, 40, 500, 300);
-                let old = unsafe {
-                    SetWindowLongPtrW(window.0, GWLP_WNDPROC, seen as *const () as isize)
-                };
-                OLD.store(old, Ordering::SeqCst);
                 let _ = unsafe { ShowWindow(window.0, SW_SHOW) };
                 tx.send(window.0 .0 as isize).unwrap();
                 while still.load(Ordering::SeqCst) {
                     pump();
+                    turn.fetch_add(1, Ordering::SeqCst);
                 }
             });
-            let hwnd = HWND(rx.recv().unwrap() as *mut _);
-            Self(hwnd, open, Some(thread))
+            Self {
+                window: HWND(rx.recv().unwrap() as *mut _),
+                open,
+                turns,
+                thread: Some(thread),
+            }
         }
 
         fn focus(&self) {
-            for _ in 0..100 {
+            for _ in 0..30 {
                 // Windows gives the foreground only to a process that has just had input. A mouse that
                 // does not move will do; a tap of Alt opens the window's menu, and its thread stays there.
                 let input = INPUT {
@@ -204,14 +158,18 @@ mod tests {
                     ..Default::default()
                 };
                 unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
-                let _ = unsafe { SetForegroundWindow(self.0) };
-                pump();
-                if unsafe { GetForegroundWindow() } == self.0
-                    && (!SETTLE.load(Ordering::SeqCst) || editor_active(self.0))
-                {
-                    return;
+                let _ = unsafe { SetForegroundWindow(self.window) };
+                // It is the foreground window at once, but raises itself only when its own loop comes
+                // round: over Orbiter, if that is in the middle of a check.
+                let asked = self.turns.load(Ordering::SeqCst);
+                for _ in 0..20 {
+                    pump();
+                    if self.turns.load(Ordering::SeqCst) >= asked + 2
+                        && unsafe { GetForegroundWindow() } == self.window
+                    {
+                        return;
+                    }
                 }
-                std::thread::sleep(Duration::from_millis(20));
             }
             panic!("the editor never got the foreground, so this check would prove nothing");
         }
@@ -219,10 +177,14 @@ mod tests {
 
     impl Drop for Editor {
         fn drop(&mut self) {
-            self.1.store(false, Ordering::SeqCst);
+            self.open.store(false, Ordering::SeqCst);
             // Closing the window in front talks to the windows of this thread, so a plain join never
             // returns, and a failed check would hang the job instead of failing it.
-            while self.2.as_ref().is_some_and(|thread| !thread.is_finished()) {
+            while self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
+            {
                 pump();
             }
         }
@@ -323,57 +285,23 @@ mod tests {
         }
     }
 
-    thread_local! {
-        static FELL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-        static LATE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-        static LISTENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
-
     /// What the voice shortcut does to Orbiter's window when listening starts, then when it ends.
     fn listen(orbiter: &Real, editor: &Editor, mut check: impl FnMut(&str)) {
         let window = orbiter.quiet();
-        LOG.lock().unwrap().clear();
-        note(format!(
-            "-- begins: active={} editor active={}",
-            unsafe { GetActiveWindow() } == orbiter.0,
-            editor_active(editor.0)
-        ));
-        LISTENS.with(|n| n.set(n.get() + 1));
-        if !editor_active(editor.0) {
-            LATE.with(|n| n.set(n.get() + 1));
-        }
-        orbiter.send_behind(editor.0);
+        orbiter.send_behind(editor.window);
         window.show().unwrap();
         check("shown");
         window.set_topmost(true).unwrap();
-        assert!(window.is_topmost() && orbiter.is_above(editor.0));
+        assert!(window.is_topmost());
+        assert!(orbiter.is_above(editor.window));
         check("held on top");
         window.set_topmost(true).unwrap();
         window.set_topmost(true).unwrap();
         assert!(window.is_topmost());
         check("raised while held");
-        let state = |name: &str| {
-            note(format!(
-                "-- {name}: topmost={} above={} active={} editor active={}",
-                window.is_topmost(),
-                orbiter.is_above(editor.0),
-                unsafe { GetActiveWindow() } == orbiter.0,
-                editor_active(editor.0)
-            ))
-        };
-        state("letting go");
         window.set_topmost(false).unwrap();
-        let above = orbiter.is_above(editor.0);
-        state("let go");
         assert!(!window.is_topmost());
-        if !above || !orbiter.is_above(editor.0) {
-            pump();
-            FELL.with(|fell| fell.set(fell.get() + 1));
-            eprintln!("PROBE fell, settle={}", SETTLE.load(Ordering::SeqCst));
-            for line in LOG.lock().unwrap().iter() {
-                eprintln!("PROBE    {line}");
-            }
-        }
+        assert!(orbiter.is_above(editor.window));
         check("let go");
     }
 
@@ -382,22 +310,9 @@ mod tests {
     #[test]
     fn listening_leaves_the_foreground_window_and_orbiters_place_alone() {
         // Temporary (#377): the failure came and went, so once proves nothing.
-        for settle in [false, true] {
-            SETTLE.store(settle, Ordering::SeqCst);
-            let (now, mut rounds) = (Instant::now(), 0);
-            while rounds < 150 && now.elapsed() < Duration::from_secs(75) {
-                once();
-                rounds += 1;
-            }
-            eprintln!(
-                "PROBE TOTAL settle={settle}: {rounds} rounds, {} listens, {} begun with the editor not active, {} fell, {:?}",
-                LISTENS.with(|n| n.replace(0)),
-                LATE.with(|n| n.replace(0)),
-                FELL.with(|n| n.replace(0)),
-                now.elapsed()
-            );
+        for _ in 0..150 {
+            once();
         }
-        panic!("PROBE done");
     }
 
     fn once() {
@@ -412,7 +327,10 @@ mod tests {
                     foreground, orbiter.0,
                     "{state}, {step}: took the foreground"
                 );
-                assert_eq!(foreground, editor.0, "{state}, {step}: foreground changed");
+                assert_eq!(
+                    foreground, editor.window,
+                    "{state}, {step}: foreground changed"
+                );
                 assert_eq!(orbiter.place(), before, "{state}, {step}: moved or resized");
             }
         };
@@ -439,17 +357,17 @@ mod tests {
                 orbiter.leave(&editor, true, away, active);
                 orbiter.quiet().unmaximise();
                 assert!(!orbiter.is_zoomed());
-                assert_eq!(unsafe { GetForegroundWindow() }, editor.0);
+                assert_eq!(unsafe { GetForegroundWindow() }, editor.window);
             }
         }
 
         // The microphone can open before the window is shown.
         orbiter.leave(&editor, false, Some(SW_HIDE), false);
-        orbiter.send_behind(editor.0);
+        orbiter.send_behind(editor.window);
         orbiter.quiet().set_topmost(true).unwrap();
         orbiter.quiet().show().unwrap();
-        assert!(orbiter.quiet().is_topmost() && orbiter.is_above(editor.0));
-        assert_eq!(unsafe { GetForegroundWindow() }, editor.0);
+        assert!(orbiter.quiet().is_topmost() && orbiter.is_above(editor.window));
+        assert_eq!(unsafe { GetForegroundWindow() }, editor.window);
         orbiter.quiet().set_topmost(false).unwrap();
     }
 }
