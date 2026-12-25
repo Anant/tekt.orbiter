@@ -53,6 +53,7 @@ export const groups = [
     id: 'appearance',
     title: 'Window & Robot',
     controls: [
+      { id: 'dock-side', label: 'Docked side' },
       { id: 'floating-robot', label: 'Floating robot' },
       { id: 'robot', label: '3D robot' },
       { id: 'pill-place', label: 'Move Orbiter' },
@@ -155,6 +156,7 @@ export function controlEnabled(id, state = {}) {
       return true;
     case 'restore':
     case 'resync':
+    case 'dock-side':
     case 'floating-robot':
     case 'robot':
     case 'pill-place':

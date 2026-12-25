@@ -57,7 +57,7 @@ test('footer Settings link has at least a 32x24 hit target and toasts sit above 
 
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   const toastsAt = app.indexOf('<div className="panel-toasts">');
-  const footerAt = app.indexOf('<footer className="panel-footer">');
+  const footerAt = app.indexOf('<footer className={`panel-footer');
   assert.ok(toastsAt > 0 && footerAt > toastsAt, 'panel toasts must render above the panel footer');
 });
 
@@ -95,7 +95,7 @@ function matchesDragSkip(selector, node) {
 
 test('mousedown on a disclosure summary does not start a window drag', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const found = app.match(/className=\{`panel\$[^\n]*? onMouseDown=\{e=>\{if\(native&&e\.button===0&&!\(e\.target as Element\)\.closest\('([^']+)'\)\)void getCurrentWindow\(\)\.startDragging\(\)/);
+  const found = app.match(/className=\{`panel\$[^\n]*? onMouseDown=\{e=>\{if\(native&&e\.button===0&&!\(e\.target as Element\)\.closest\('([^']+)'\)\)startDrag\(\)/);
   assert.ok(found, 'panel drag guard');
   const selector = found[1];
   const summary = { tag: 'summary', parent: { tag: 'details' } };

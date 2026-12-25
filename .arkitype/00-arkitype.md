@@ -52,7 +52,8 @@ SITE PROFILE:
     apps:    { default: { claude: true, chatgpt: true, grok: true, gemini: true, copilot: true }, effect: "each launcher app can be turned off; one stays on" }
     defaultApp: { default: "", effect: "optional; that app is offered first. Cleared when the app is off" }
     robot:   { default: true,  effect: "3D robot, only while floatingRobot is on; off loads a flat mark and never fetches Three.js" }
-    floatingRobot: { default: false, effect: "opt-in legacy robot and pill. Off, the panel fills the window" }
+    floatingRobot: { default: false, effect: "opt-in legacy robot and pill. Off, the window is the docked rail" }
+    dockSide: { default: right, effect: "left or right screen edge the rail stands against" }
     compact: { default: false, effect: "derived from window width, not user-set" }
 
   service:
@@ -63,6 +64,7 @@ SITE PROFILE:
     workspace_limit_bytes: 2000000
 
   window:
+    rail: { width: 400, height: the work area }   # the default window; the rest is the floating robot's
     design: { width: 510, height: 820, collapsed: 270 }
     footprint: 0.12           # share of the monitor work area the open widget may occupy
     minimum: { width: 330, height: 430 }

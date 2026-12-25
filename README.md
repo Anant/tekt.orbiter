@@ -139,7 +139,7 @@ The builds aren't code-signed yet, so your computer may warn you the first time:
 
 - Orbiter starts hidden. **Ctrl + Shift + Space** (**Cmd + Shift + Space** on Mac) shows or hides it from anywhere. It is also in the tray / menu bar.
 - **Click** Voice, New chat, Find or Projects to switch view. **Esc** or the header's **×** puts Orbiter away.
-- **Drag** the header, or any empty spot on the panel, to move it anywhere on screen.
+- Orbiter docks to the **right** side of the screen. The button in its header moves it to the **left**, and so does dragging it across. **Ctrl + Alt + Shift + M** (**Cmd + Option + Shift + M** on Mac) brings it to the screen you are using.
 - Prefer the floating robot and pill, as in the pictures above? Turn on **Settings → Window & Robot → Floating robot**.
 
 ## Claude Code and Codex

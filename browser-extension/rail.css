@@ -55,7 +55,7 @@
 }
 .rail .rail-tab + .rail-tab { border-left: 1px solid var(--rail-line) }
 .rail .rail-tab:hover { color: var(--rail-text) }
-.rail .rail-tab[aria-selected="true"] {
+.rail .rail-tab:is([aria-selected="true"], [aria-current="page"]) {
   background: var(--rail-canvas);
   border-bottom-color: var(--rail-accent);
   color: var(--rail-accent);

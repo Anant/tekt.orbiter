@@ -89,21 +89,56 @@ pub fn open(app: &AppHandle) {
 /// Logical pixels left between Orbiter and Settings when they stand side by side.
 const GAP: f64 = 12.;
 const SLIVER: f64 = 24.;
-/// The header, the voice row under it, and how much of that row has to stay in sight. src/styles.css.
-const HEADER: f64 = 40.;
+/// The header, the voice row under it, and how much of that row has to stay in sight.
+/// browser-extension/rail.css and src/styles.css.
+const HEADER: f64 = 44.;
 const VOICE_ROW: f64 = 52.;
 const INDICATOR: f64 = 160.;
 
+/// Whether windows and screens are compared in points. macOS reports each in pixels of the scale of the
+/// screen it is on, so a 2x screen and the 1x one beside it number the same places differently.
+const POINTS: bool = cfg!(target_os = "macos");
+
+/// Pixels to a unit of the space `shared` puts everything in.
+fn unit(scale: f64, points: bool) -> f64 {
+    if points {
+        1.
+    } else {
+        scale
+    }
+}
+
+/// A place on a screen of this scale, in the one space all screens share.
+fn shared(rect: Rect, scale: f64, points: bool) -> Rect {
+    let by = unit(scale, points) / scale;
+    let to = |value: i32| (f64::from(value) * by).round() as i32;
+    Rect {
+        x: to(rect.x),
+        y: to(rect.y),
+        width: to(rect.width),
+        height: to(rect.height),
+    }
+}
+
+/// Said in points on macOS: a pixel is turned into one by the scale of the screen the window is on now.
+fn move_to(window: &tauri::WebviewWindow, (x, y): (i32, i32)) -> tauri::Result<()> {
+    if POINTS {
+        window.set_position(tauri::LogicalPosition::new(x, y))
+    } else {
+        window.set_position(tauri::PhysicalPosition::new(x, y))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Rect {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
 }
 
 impl Rect {
-    fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
+    pub fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
         Self {
             x,
             y,
@@ -112,12 +147,15 @@ impl Rect {
         }
     }
 
+    /// In the shared space.
     fn of(window: &tauri::WebviewWindow) -> tauri::Result<Self> {
         let (at, size) = (window.outer_position()?, window.outer_size()?);
-        Ok(Self::new(at.x, at.y, size.width, size.height))
+        let rect = Self::new(at.x, at.y, size.width, size.height);
+        Ok(shared(rect, window.scale_factor()?, POINTS))
     }
 
-    fn work_area(monitor: &tauri::Monitor) -> Self {
+    /// In the screen's own pixels.
+    pub fn work_area(monitor: &tauri::Monitor) -> Self {
         let area = monitor.work_area();
         Self::new(
             area.position.x,
@@ -127,7 +165,7 @@ impl Rect {
         )
     }
 
-    fn overlaps(&self, other: &Self) -> bool {
+    pub fn overlaps(&self, other: &Self) -> bool {
         self.x < other.x + other.width
             && other.x < self.x + self.width
             && self.y < other.y + other.height
@@ -178,6 +216,25 @@ pub fn make_room(app: &AppHandle) -> bool {
     let (Some(settings), Some(main)) = (on_screen(app), app.get_webview_window("main")) else {
         return false;
     };
+    // The rail holds its edge and Settings steps off it, no further than it has to.
+    if let Some(at) = crate::dock::docked(app) {
+        let step = || -> tauri::Result<bool> {
+            let rail = shared(at.rect, at.scale, POINTS);
+            let mut theirs = Rect::of(&settings)?;
+            if !settings.is_maximized()? {
+                let area = shared(at.area, at.scale, POINTS);
+                if let Some(to) = aside(area, rail, theirs, unit(at.scale, POINTS)) {
+                    (theirs.x, theirs.y) = to;
+                    move_to(&settings, to)?;
+                }
+            }
+            Ok(!theirs.hides(&rail, unit(at.scale, POINTS)))
+        };
+        return step().unwrap_or_else(|error| {
+            eprintln!("Could not move Settings off the rail: {error}");
+            true
+        });
+    }
     let step = || -> tauri::Result<bool> {
         let (mut ours, mut theirs) = (Rect::of(&main)?, Rect::of(&settings)?);
         let Some(monitor) = main.current_monitor()?.filter(|_| ours.overlaps(&theirs)) else {
@@ -186,9 +243,9 @@ pub fn make_room(app: &AppHandle) -> bool {
         if !settings.is_maximized()? {
             // Judged by where they are sent: GTK reports the old places until it has moved them.
             (ours, theirs.x, theirs.y) = beside(&main, &monitor, (theirs.width, theirs.height))?;
-            settings.set_position(tauri::PhysicalPosition::new(theirs.x, theirs.y))?;
+            move_to(&settings, (theirs.x, theirs.y))?;
         }
-        Ok(!theirs.hides(&ours, monitor.scale_factor()))
+        Ok(!theirs.hides(&ours, unit(monitor.scale_factor(), POINTS)))
     };
     step().unwrap_or_else(|error| {
         eprintln!("Could not move Settings beside Orbiter: {error}");
@@ -202,7 +259,8 @@ pub fn clear_of_indicator(app: &AppHandle) -> bool {
         return false;
     };
     let clear = || -> tauri::Result<bool> {
-        Ok(!Rect::of(&settings)?.hides_indicator(&Rect::of(&main)?, main.scale_factor()?))
+        let scale = unit(main.scale_factor()?, POINTS);
+        Ok(!Rect::of(&settings)?.hides_indicator(&Rect::of(&main)?, scale))
     };
     clear().unwrap_or(false)
 }
@@ -221,7 +279,7 @@ fn nudge(area: Rect, main: Rect, w: i32, gap: i32) -> i32 {
     }
 }
 
-/// Where Settings opens, in physical pixels: beside Orbiter where a side has room, against the
+/// Where Settings opens: beside Orbiter where a side has room, against the
 /// roomier edge where neither does, and centred when Orbiter is not on screen.
 fn place(area: Rect, main: Option<Rect>, (w, h): (i32, i32), gap: i32) -> (i32, i32) {
     let within = |value: i32, low: i32, high: i32| value.min(high).max(low);
@@ -244,18 +302,41 @@ fn place(area: Rect, main: Option<Rect>, (w, h): (i32, i32), gap: i32) -> (i32, 
     )
 }
 
+/// Settings off the docked rail by the shortest way that keeps it on the screen. Where the screen
+/// cannot hold both it takes the edge across from the rail, and overlaps as little as it can.
+fn clear(area: Rect, rail: Rect, settings: Rect, gap: i32) -> (i32, i32) {
+    let across = area.x + area.width - settings.width;
+    let x = if rail.x > area.x {
+        settings.x.min(rail.x - gap - settings.width)
+    } else {
+        settings.x.max(rail.x + rail.width + gap).min(across)
+    };
+    let down = area.y + area.height - settings.height;
+    (x.max(area.x), settings.y.min(down).max(area.y))
+}
+
+/// Where Settings goes to clear the rail, when it is over it.
+fn aside(area: Rect, rail: Rect, settings: Rect, scale: f64) -> Option<(i32, i32)> {
+    let gap = (GAP * scale).round() as i32;
+    settings
+        .overlaps(&rail)
+        .then(|| clear(area, rail, settings, gap))
+}
+
 /// Moves Orbiter over when that is what it takes. Says where it now is, and where Settings goes.
 fn beside(
     main: &tauri::WebviewWindow,
     monitor: &tauri::Monitor,
     size: (i32, i32),
 ) -> tauri::Result<(Rect, i32, i32)> {
-    let gap = (GAP * monitor.scale_factor()).round() as i32;
-    let (area, mut at) = (Rect::work_area(monitor), Rect::of(main)?);
+    let scale = monitor.scale_factor();
+    let gap = (GAP * unit(scale, POINTS)).round() as i32;
+    let area = shared(Rect::work_area(monitor), scale, POINTS);
+    let mut at = Rect::of(main)?;
     let by = nudge(area, at, size.0, gap);
     if by != 0 {
         at.x += by;
-        main.set_position(tauri::PhysicalPosition::new(at.x, at.y))?;
+        move_to(main, (at.x, at.y))?;
     }
     let (x, y) = place(area, Some(at), size, gap);
     Ok((at, x, y))
@@ -283,14 +364,23 @@ pub fn show_settings(app: tauri::AppHandle) -> Result<(), String> {
                         app.state::<Frames>()
                             .size(&screen(&monitor), size.width, size.height);
                     window.set_size(tauri::LogicalSize::new(w, h))?;
-                    let size = ((w * scale).round() as i32, (h * scale).round() as i32);
-                    let (x, y) = if main.is_visible()? && !main.is_minimized()? {
+                    let per = unit(scale, POINTS);
+                    let size = ((w * per).round() as i32, (h * per).round() as i32);
+                    let up = main.is_visible()? && !main.is_minimized()?;
+                    let area = shared(Rect::work_area(&monitor), scale, POINTS);
+                    let to = if let Some(at) = crate::dock::docked(&app).filter(|_| up) {
+                        let area = shared(at.area, at.scale, POINTS);
+                        let rail = shared(at.rect, at.scale, POINTS);
+                        let (x, y) = place(area, None, size, 0);
+                        let centred = Rect::new(x, y, size.0 as u32, size.1 as u32);
+                        aside(area, rail, centred, unit(at.scale, POINTS)).unwrap_or((x, y))
+                    } else if up {
                         let (_, x, y) = beside(&main, &monitor, size)?;
                         (x, y)
                     } else {
-                        place(Rect::work_area(&monitor), None, size, 0)
+                        place(area, None, size, 0)
                     };
-                    window.set_position(tauri::PhysicalPosition::new(x, y))?;
+                    move_to(&window, to)?;
                 }
             }
             window.show()?;
@@ -385,4 +475,80 @@ fn settings_open_beside_orbiter_and_never_off_the_screen() {
         place(small, Some(Rect::new(-640, 50, 620, 540)), size, 12),
         (-1280, 50)
     );
+}
+
+#[test]
+fn settings_steps_off_the_docked_rail_and_the_rail_never_gives_way() {
+    let area = Rect::new(0, 0, 1366, 728);
+    let settings = Rect::new(293, 84, 780, 560);
+    let (left, right) = (Rect::new(0, 0, 400, 728), Rect::new(966, 0, 400, 728));
+    assert!(settings.overlaps(&left) && settings.overlaps(&right));
+    // Just far enough, and no higher or lower than it was.
+    assert_eq!(clear(area, right, settings, 12), (174, 84));
+    assert_eq!(clear(area, left, settings, 12), (412, 84));
+    // Dragged somewhere clear already, it is not asked to move; asked anyway, it stays.
+    let away = Rect::new(20, 90, 780, 560);
+    assert_eq!(clear(area, right, away, 12), (20, 90));
+    // Low on the screen it is lifted until its foot is in the work area.
+    assert_eq!(clear(area, right, Rect::new(293, 400, 780, 560), 12).1, 168);
+
+    // Too narrow for both: against the far edge, whole.
+    let small = Rect::new(-1024, 40, 1024, 700);
+    let at = Rect::new(-900, 100, 780, 560);
+    assert_eq!(
+        clear(small, Rect::new(-400, 40, 400, 700), at, 12),
+        (-1024, 100)
+    );
+    assert_eq!(
+        clear(small, Rect::new(-1024, 40, 400, 700), at, 12),
+        (-780, 100)
+    );
+    // At 200% everything doubles.
+    let twice = |r: Rect| Rect::new(r.x * 2, r.y * 2, r.width as u32 * 2, r.height as u32 * 2);
+    assert_eq!(
+        clear(twice(area), twice(right), twice(settings), 24),
+        (348, 168)
+    );
+}
+
+#[test]
+fn settings_on_a_screen_of_another_scale_is_only_moved_when_it_is_over_the_rail() {
+    // macOS: a 2x screen of 1440x900 points, rail docked right, and a 1x screen to its right. Each is
+    // reported in its own pixels.
+    let area = Rect::new(0, 50, 2880, 1750);
+    let rail = Rect::new(2080, 50, 800, 1750);
+    let settings = Rect::new(2000, 200, 780, 560);
+    assert!(
+        settings.overlaps(&rail),
+        "in unlike pixels they seem to meet"
+    );
+
+    let (area_pt, rail_pt) = (shared(area, 2., true), shared(rail, 2., true));
+    assert_eq!(rail_pt, Rect::new(1040, 25, 400, 875));
+    assert_eq!(unit(2., true), 1.);
+    assert_eq!(
+        aside(area_pt, rail_pt, shared(settings, 1., true), 1.),
+        None
+    );
+
+    // Over the rail on the 2x screen it does step off, to a place in points that is on that screen.
+    let over = shared(Rect::new(1000, 200, 1560, 1120), 2., true);
+    assert_eq!(over, Rect::new(500, 100, 780, 560));
+    assert_eq!(aside(area_pt, rail_pt, over, 1.), Some((248, 100)));
+
+    // The other way about: the rail on the left of the 1x screen, Settings across the join and
+    // reported at 2x. The pixels are a screen apart, the windows are not.
+    let area = Rect::new(1440, 0, 1920, 1080);
+    let rail = Rect::new(1440, 0, 400, 1080);
+    let settings = Rect::new(2200, 200, 1560, 1120);
+    assert!(!settings.overlaps(&rail));
+    let points = shared(settings, 2., true);
+    assert_eq!(
+        aside(shared(area, 1., true), shared(rail, 1., true), points, 1.),
+        Some((1852, 100))
+    );
+
+    // Windows and X11 already have one space, and nothing about them changes.
+    assert_eq!(shared(settings, 2., false), settings);
+    assert_eq!(unit(1.5, false), 1.5);
 }
