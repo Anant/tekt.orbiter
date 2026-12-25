@@ -114,6 +114,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   so and uses the system default. "Ask my Apollo project to summarise risks" opens the project and,
   with "Type into an open chat" on, fills the composer and stops: you press send. Two similar titles
   are both listed and neither opens.
+- **New chats can import themselves** ([#327](https://github.com/Anant/tekt.orbiter/issues/327)).
+  Turn on **Import new chats automatically** in Orbiter Link's settings. While a chat site is open in
+  a tab, Orbiter Link checks the newest titles on its lists about every 15 minutes, so a new chat shows
+  up in Find without pressing Import. It is off by default, needs the same agreement as Import, and
+  never removes anything. When a site asks it to slow down it waits longer, and the import report says
+  so. A chat that a site lists only inside a project still waits for a full import.
 - **Pick your microphone** ([#341](https://github.com/Anant/tekt.orbiter/issues/341)).
   Settings → AI & Voice → Microphone input lists the microphones on this computer. System default is
   the choice until you pick one. If the one you picked is unplugged, Orbiter uses the system default,

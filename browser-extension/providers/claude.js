@@ -316,6 +316,7 @@ export function claudeChats(ask, onProgress, context = newContext()) {
       onProgress,
       found,
       seen,
+      context,
     ),
   );
 }
@@ -389,15 +390,16 @@ export async function claudeProjects(ask, onProgress, context = newContext()) {
         onProgress,
         batch,
         seen,
+        context,
       ),
     );
   } catch (failure) {
     rethrowCancel(failure);
-    if (isThrottleError(failure)) throw failure;
+    if (isThrottleError(failure) || context.savePage) throw failure;
     legacyFailure = failure;
   }
   // A 429 already marked this list. Another request would keep going after the slow-down.
-  if (isThrottled(found)) return found;
+  if (isThrottled(found) || context.savePage) return found;
   let coordinatorFailure = null;
   try {
     await claudeCoordinators(ask, onProgress, found, context);

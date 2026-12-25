@@ -137,6 +137,24 @@ async function scanPlaces(scanner, places, onProgress, context, trace, check) {
   return { found, failure, hosts, failures };
 }
 
+/**
+ * Runs `read` only while no import is running, so a provider is never asked by two at once. The
+ * Import button wins: `read` is told when it was pressed, and that import starts as soon as `read` ends.
+ */
+export async function whileIdle(read) {
+  if (running) return;
+  running = true;
+  try {
+    await read(() => pendingFullImport);
+  } finally {
+    running = false;
+    if (pendingFullImport) {
+      pendingFullImport = false;
+      if (await importAgreed()) void runImport();
+    }
+  }
+}
+
 /** Reads one provider list, falling back to the in-page attempt when this page finds nothing. */
 async function scan(scanner, onProgress, context, check) {
   const trace = [];

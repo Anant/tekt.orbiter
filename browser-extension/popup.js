@@ -3,6 +3,7 @@
 // panel.html, the docked rail, loads this file too: `rail` is null in the popup.
 import { api, ORBIT_ORIGINS, findOrbit, linkUrl, readApps, searchChats, sendChats, stored } from './orbit.js';
 import { DISCLOSURE, PRIVACY_POLICY_URL, agreeToImport, agreedTo, importAgreed, turnImportOff } from './background/disclosure.js';
+import { AUTO_IMPORT_KEY, AUTO_RUNS_KEY, autoImportLines, autoImportOn, setAutoImport } from './background/auto-import-state.js';
 import { visibleImportLines, formatImportReport } from './background/import-report.js';
 import { importIsLive, staleImportState } from './background/import-lock.js';
 import { linkSurfaceState, signedOutProvider } from './background/link-state.js';
@@ -25,6 +26,7 @@ let current = null; // The saveable conversation in the active tab, if any.
 let port = null;    // Where Orbiter answered.
 let token = null;   // Pairing token, once this browser is paired.
 let polling = null;
+let autoLines = []; // What automatic import last did, for the report.
 let missingOrigins = []; // Provider host permissions not yet granted (opt-in on Firefox MV3).
 const rail = document.body?.dataset?.surface === 'panel' ? createRail(el, showTab) : null;
 
@@ -152,7 +154,7 @@ function renderImport(state) {
       + `${listed ? ` Listed ${listed}.` : ''}${filed}${renamed}${removed}${problems}`;
   }
   // The counts are how a person tells a finished import from one that should be run again.
-  reportButton.hidden = !(state.error || state.problems?.length || state.report?.rows?.length);
+  reportButton.hidden = !(autoLines.length || state.error || state.problems?.length || state.report?.rows?.length);
   reportButton.dataset.report = reportText(state);
 }
 
@@ -375,11 +377,38 @@ grantProvidersButton?.addEventListener('click', async () => {
 
 let importAllowed = false; // The person agreed to the disclosure as it reads now.
 let closeDisclosure = null;
+const [autoChoice, autoSwitch] = ['auto-import-choice', 'auto-import'].map(el);
 
 function setImportAllowed(allowed) {
   importAllowed = allowed;
   const review = el('import-privacy');
   if (review) review.hidden = !allowed;
+  // Nothing is read automatically before the first import has been agreed to, so there is no switch yet.
+  if (autoChoice) autoChoice.hidden = !allowed;
+}
+
+/** What the automatic reads came to, including one a site refused. Each has its own line in the report. */
+function renderAutoImport(runs) {
+  autoLines = autoImportLines(runs);
+  const status = el('auto-import-status');
+  if (!status) return;
+  status.hidden = !autoLines.length;
+  fillLines(status, autoLines);
+  if (autoLines.length && !importButton.disabled) reportButton.hidden = false;
+}
+
+autoSwitch?.addEventListener('change', async () => {
+  const on = autoSwitch.checked;
+  try {
+    await setAutoImport(on);
+  } catch (failure) {
+    autoSwitch.checked = !on;
+    message.textContent = `Could not change automatic import: ${failure.message}`;
+  }
+});
+if (autoSwitch) {
+  void autoImportOn().then(on => { autoSwitch.checked = on; });
+  void stored(AUTO_RUNS_KEY).then(saved => renderAutoImport(saved[AUTO_RUNS_KEY]));
 }
 
 /**
@@ -426,6 +455,7 @@ function showDisclosure() {
     try {
       await turnImportOff();
       setImportAllowed(false);
+      if (autoSwitch) autoSwitch.checked = false;
       message.textContent = 'Import is off. What Orbiter already has stays in Orbiter.';
     } catch (failure) {
       message.textContent = `Could not turn import off: ${failure.message}`;
@@ -479,7 +509,7 @@ async function startImport(agreement) {
 }
 
 reportButton.addEventListener('click', async () => {
-  const text = reportButton.dataset.report ?? '';
+  const text = [reportButton.dataset.report, ...autoLines].filter(Boolean).join('\n');
   try {
     await navigator.clipboard.writeText(text);
     message.textContent = 'Import report copied.';
@@ -927,6 +957,8 @@ if (rail) {
         renderImport(changes.import.newValue);
         if (changes.import.oldValue?.running && !changes.import.newValue?.running) void refreshPanel(true);
       }
+      if (changes[AUTO_IMPORT_KEY] && autoSwitch) autoSwitch.checked = changes[AUTO_IMPORT_KEY].newValue?.on === true;
+      if (changes[AUTO_RUNS_KEY]) renderAutoImport(changes[AUTO_RUNS_KEY].newValue);
       if (changes.importConsent) setImportAllowed(agreedTo(changes.importConsent.newValue));
       // Paired from another page, or the token was refused and removed.
       if (changes.token && (changes.token.newValue ?? null) !== token) void beginOpen();
