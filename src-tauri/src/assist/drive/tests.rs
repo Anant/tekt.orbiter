@@ -33,8 +33,23 @@ pub(super) struct Fake {
     opened: Vec<String>,
     /// Stop arrives while the app is being found (`Err`) or while it opens (`Ok`).
     stop_opening: Option<Result<(), Stop>>,
+    arrived: usize,
+    pub(super) in_named_app: bool,
+    picture: Option<PermittedScreenContext>,
 }
 impl Scene for Fake {
+    fn arrived(&mut self) {
+        self.arrived += 1;
+    }
+    fn in_named_app(&self, _: &freefall_lines::Command, _: &Target) -> bool {
+        self.arrived > 0 && self.in_named_app
+    }
+    fn sight(&mut self) -> Option<Sight> {
+        self.picture.take().map(|screen| Sight {
+            scene: "picture".into(),
+            screen,
+        })
+    }
     fn look(&mut self, _: &CancelToken) -> Result<String, Stop> {
         self.looks += 1;
         Ok(format!("screen {}", self.looks))
@@ -112,6 +127,9 @@ pub(super) fn fixture(effect: Effect) -> (PlanRequest, Fake) {
             presented: 0,
             opened: vec![],
             stop_opening: None,
+            arrived: 0,
+            in_named_app: true,
+            picture: None,
         },
     )
 }
@@ -553,5 +571,209 @@ fn open_only_asks_once_runs_one_open_and_nothing_else() {
             Err(Stop::Invalid)
         );
         assert!(d.desktop.posted.is_empty());
+    }
+}
+
+/// Says yes to everything and keeps whether each action would have counted down.
+#[derive(Default)]
+struct Shown(Vec<(String, bool)>);
+impl sealed::Window for Shown {}
+impl Window for Shown {
+    fn ask(&mut self, _: &Session, prompt: Prompt<'_>, safe: bool, reply: Sender<ConfirmPolicy>) {
+        let line = match prompt {
+            Prompt::Consent(_) => "consent",
+            Prompt::Action { line, .. } => line,
+        };
+        self.0.push((line.into(), safe));
+        reply.send(ConfirmPolicy::Yes).unwrap();
+    }
+}
+
+fn leading(effect: Effect, app: &str, task: &str) -> (PlanRequest, Fake) {
+    let (mut request, desktop) = fixture(effect);
+    request.request = format!("open {app} and {task}");
+    request.leading = Some(crate::assist::Leading {
+        app: app.into(),
+        task: task.into(),
+    });
+    (request, desktop)
+}
+
+/// Runs `lines` after the named app opened, and returns what was asked about them.
+fn shown(effect: Effect, inside: bool, lines: &[&'static str]) -> Vec<(String, bool)> {
+    let (request, mut desktop) = leading(effect, "Paint", "draw");
+    desktop.in_named_app = inside;
+    let mut window = Shown::default();
+    let mut d = Drive::begin(Controller::new(1), request, desktop, &mut window).unwrap();
+    d.run_turn(&Script::new(&[lines, &["done"]].concat()), &mut window)
+        .unwrap();
+    assert_eq!(
+        window.0[..2],
+        [
+            ("consent".to_string(), false),
+            ("open \"Paint\"".to_string(), false)
+        ]
+    );
+    window.0.split_off(2)
+}
+
+#[test]
+fn the_named_app_opens_without_the_model_which_then_gets_only_the_task() {
+    for (app, task) in [("Paint", "draw a circle"), ("Slack", "type hello")] {
+        let (request, desktop) = leading(Effect::Other, app, task);
+        let model = Script::new(&["click 1 2", "done"]);
+        let mut window = Shown::default();
+        let mut d = Drive::begin(Controller::new(1), request, desktop, &mut window).unwrap();
+        d.run_turn(&model, &mut window).unwrap();
+        let open = format!("open \"{app}\"");
+        assert_eq!(d.desktop.opened, [open.clone()]);
+        assert_eq!((d.desktop.arrived, d.desktop.looks), (1, 2));
+        assert_eq!(d.ran, [open.as_str(), "click 1 2"]);
+        let shown = model.shown();
+        assert_eq!(shown.len(), 2);
+        assert!(
+            shown[0].contains(&format!("Request: {task}\n")),
+            "{}",
+            shown[0]
+        );
+        assert!(shown[0].contains(&format!("1. {open}")));
+    }
+}
+
+#[test]
+fn an_app_that_does_not_open_leaves_the_model_unasked() {
+    let (request, mut desktop) = leading(Effect::Other, "Paint", "draw");
+    desktop.stop_opening = Some(Err(Stop::Interrupted));
+    let model = Script::new(&[]);
+    let mut window = Shown::default();
+    let mut d = Drive::begin(Controller::new(1), request, desktop, &mut window).unwrap();
+    assert_eq!(d.run_turn(&model, &mut window), Err(Stop::Interrupted));
+    assert_eq!((d.desktop.arrived, d.desktop.looks), (0, 0));
+    assert!(model.shown().is_empty());
+}
+
+#[test]
+fn routine_steps_count_down_in_the_named_app_and_nothing_else_does() {
+    let routine = [
+        "click 1 2",
+        "double 1 2",
+        "press 5",
+        "press ctrl+s",
+        "type \"x\"",
+        "move 1 2",
+        "scroll 1 2 0 120",
+    ];
+    let safe = |shown: Vec<(String, bool)>| shown.into_iter().map(|(_, safe)| safe).collect();
+    let all: Vec<bool> = safe(shown(Effect::Other, true, &routine));
+    assert_eq!(all, [true; 7]);
+    // Another app or window, whatever the step.
+    let all: Vec<bool> = safe(shown(Effect::Other, false, &routine));
+    assert_eq!(all, [false; 7]);
+    let asks = ["drag 1 2 3 4", "open \"Slack\""];
+    let all: Vec<bool> = safe(shown(Effect::Other, true, &asks));
+    assert_eq!(all, [false; 2]);
+    for effect in [
+        Effect::Send,
+        Effect::Delete,
+        Effect::Pay,
+        Effect::Install,
+        Effect::Close,
+        Effect::SignIn,
+        Effect::Unknown,
+    ] {
+        let all: Vec<bool> = safe(shown(effect.clone(), true, &routine));
+        assert_eq!(all, [false; 7], "{effect:?}");
+    }
+}
+
+#[test]
+fn a_request_that_names_no_app_keeps_an_approval_on_every_step() {
+    let (request, mut desktop) = fixture(Effect::Other);
+    desktop.arrived = 1;
+    let mut window = Shown::default();
+    let mut d = Drive::begin(Controller::new(1), request, desktop, &mut window).unwrap();
+    let model = Script::new(&["click 1 2", "press 5", "type \"x\"", "move 1 2", "done"]);
+    d.run_turn(&model, &mut window).unwrap();
+    let safe: Vec<bool> = window.0.iter().map(|(_, safe)| *safe).collect();
+    assert_eq!(safe, [false, false, false, false, true]);
+}
+
+#[test]
+fn a_picture_plans_one_step_and_its_positions_move_to_the_screen() {
+    struct Sees(Script, Mutex<Vec<String>>);
+    impl crate::assist::PlannerModel for Sees {
+        fn complete(
+            &self,
+            user: &str,
+            token: &CancelToken,
+        ) -> Result<String, crate::assist::PlanError> {
+            self.0.complete(user, token)
+        }
+        fn sees(&self) -> Option<&dyn crate::assist::MultimodalPlannerModel> {
+            Some(self)
+        }
+    }
+    impl crate::assist::MultimodalPlannerModel for Sees {
+        fn complete_with_screen(
+            &self,
+            user: &str,
+            _: &PermittedScreenContext,
+            _: &CancelToken,
+        ) -> Result<String, crate::assist::PlanError> {
+            self.1.lock().unwrap().push(user.into());
+            Ok(r#"{"lines":["click 3 4"]}"#.into())
+        }
+    }
+    let picture = || {
+        PermittedScreenContext::new(
+            crate::os::PermittedCapture {
+                target: crate::os::CaptureTarget::Window(1),
+                app_id: "paint.exe".into(),
+                origin_x: -900,
+                origin_y: 40,
+                width: 8,
+                height: 8,
+            },
+            crate::model_clients::ImageMediaType::Png,
+            "aGk=".into(),
+        )
+        .unwrap()
+    };
+    let mut d = begin(Effect::Unknown);
+    d.desktop.picture = Some(picture());
+    let model = Sees(Script::new(&["done"]), Mutex::default());
+    d.run_turn(&model, &mut yes(1)).unwrap();
+    assert_eq!(d.desktop.posted[0], Event::Move((-897, 44)));
+    assert_eq!(d.ran, ["click -897 44 left x1"]);
+    let seen = model.1.lock().unwrap();
+    assert!(seen.len() == 1 && seen[0].contains("picture"), "{seen:?}");
+    // The next look was rich enough, so it went as text.
+    assert_eq!(model.0.shown().len(), 1);
+    // A model that cannot see is never offered the picture.
+    let mut d = begin(Effect::Other);
+    d.desktop.picture = Some(picture());
+    d.run_turn(&Script::new(&["done"]), &mut yes(0)).unwrap();
+    assert!(d.desktop.picture.is_some());
+}
+
+#[test]
+fn a_position_in_a_picture_keeps_everything_else_about_the_step() {
+    for (line, moved) in [
+        ("move 1 2", "move 11 22"),
+        ("double 1 2", "double 11 22"),
+        ("click 1 2", "click 11 22 left x1"),
+        ("rightclick 1, 2", "click 11 22 right x1"),
+        ("click 1 2 middle x3", "click 11 22 middle x3"),
+        ("scroll 1 2 0 -120", "scroll 11 22 0 -120"),
+        ("drag 1 2 3 4", "drag 11 22 13 24"),
+        ("press ctrl+s", "press ctrl+s"),
+        ("type \"1 2\"", "type \"1 2\""),
+    ] {
+        let Some(freefall_lines::Parsed::Command(command)) =
+            freefall_lines::parse_desktop_line(line, 0, true)
+        else {
+            panic!("{line}")
+        };
+        assert_eq!(on_screen(&command, (10, 20)), moved);
     }
 }

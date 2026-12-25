@@ -408,7 +408,7 @@ fn screen_text_stays_quoted_and_bounded() {
             children: vec![],
         })
         .collect();
-    let scene = describe(&window(1, "a", "A", 1), &tree, &[]);
+    let scene = describe(&window(1, "a", "A", 1), &tree, &[], (0, 0));
     assert!(scene.chars().count() <= MAX_SCENE_CHARS + 100);
     assert!(scene.ends_with("Some controls are not listed."));
     for line in scene.lines() {
@@ -442,4 +442,362 @@ fn only_a_bare_app_name_skips_the_model() {
     ] {
         assert_eq!(app_only(request), None, "{request}");
     }
+}
+
+#[test]
+fn a_named_app_and_its_task_are_split_for_any_app() {
+    for (request, app, task, may_launch) in [
+        (
+            "open Calculator to add 5 and 6",
+            "Calculator",
+            "add 5 and 6",
+            true,
+        ),
+        (
+            "Launch the Visual Studio Code and then open a file",
+            "Visual Studio Code",
+            "open a file",
+            true,
+        ),
+        (
+            "start Slack then go to general.",
+            "Slack",
+            "go to general.",
+            true,
+        ),
+        (
+            "Please open Notepad, and type  two  spaces",
+            "Notepad",
+            "type  two  spaces",
+            true,
+        ),
+        ("drive open Paint AND draw", "Paint", "draw", true),
+        ("switch to Paint and draw", "Paint", "draw", false),
+        ("open Paint", "Paint", "", true),
+        ("switch to Slack.", "Slack", "", false),
+        ("focus Paint", "Paint", "", false),
+    ] {
+        let opening = Opening {
+            app: app.into(),
+            task: task.into(),
+            may_launch,
+        };
+        assert_eq!(leading_open(request), Some(opening), "{request}");
+    }
+    for request in [
+        "",
+        "open",
+        "open and type hello",
+        "open Paint and",
+        "switch to",
+        "open Claude in Chrome and type hello",
+        "type hello and open Paint",
+        "click Save",
+        "start a new document with today's date on top",
+    ] {
+        assert_eq!(leading_open(request), None, "{request}");
+    }
+}
+
+#[test]
+fn only_something_installed_or_open_counts_as_an_app() {
+    let world = || World {
+        windows: vec![window(1, "paint.exe", "Paint", 11)],
+        ..World::default()
+    };
+    let (launching, ..) = stage(world(), true);
+    // Bitwarden is excluded, and is refused by name when it is opened rather than sent to a model.
+    for app in ["Notepad", "Paint", "Chrome", "Bitwarden"] {
+        assert!(launching.knows(app), "{app}");
+    }
+    for app in ["file menu", "Gmail", "example.com/page"] {
+        assert!(!launching.knows(app), "{app}");
+    }
+    let (switching, ..) = stage(world(), false);
+    assert!(switching.knows("Paint") && !switching.knows("Notepad"));
+}
+
+/// Reports the control under the pointer, or the focused one, the way the native desktop does.
+struct Live {
+    window: u64,
+    focus: &'static str,
+    tree: UiTree,
+}
+impl Desktop for Live {
+    type Guard = Monitor;
+    fn observe(&mut self, monitor: Monitor) -> Result<Monitor, Stop> {
+        Ok(monitor)
+    }
+    fn resolve(&mut self, command: &Command, _: bool) -> Result<Target, Stop> {
+        let name = if command.args.contains_key("x") {
+            let (x, y) = (command.int("x") as i32, command.int("y") as i32);
+            find_at(&self.tree, x, y).map_or(String::new(), |node| node.name.clone())
+        } else {
+            self.focus.into()
+        };
+        Ok(Target {
+            app: "app.exe (11)".into(),
+            window: self.window.to_string(),
+            element: format!("{:?}", vec![(vec![42], name)]),
+            parameters: "native".into(),
+            effect: Effect::Unknown,
+        })
+    }
+    fn post(&mut self, _: &Event, _: u32, _: Option<&Target>) -> Result<(), Stop> {
+        Ok(())
+    }
+}
+impl Hands for Live {
+    fn pin(&mut self, _: u32, _: u64) {}
+}
+
+/// A 20 pixel wide control per name, left to right.
+fn row(controls: &[(&str, &str)]) -> UiTree {
+    let mut tree = FakeUiTreeReader::sample();
+    tree.root.children = controls
+        .iter()
+        .zip(0..)
+        .map(|((role, name), i)| UiNode {
+            role: (*role).into(),
+            name: (*name).into(),
+            value: None,
+            bounds: Some(BoundingBox {
+                x: i * 20,
+                y: 0,
+                width: 20,
+                height: 20,
+            }),
+            password: false,
+            children: vec![],
+        })
+        .collect();
+    tree
+}
+
+fn live(app: &str, tree: UiTree) -> (Stage<Live>, Shared) {
+    let world = Arc::new(Mutex::new(World {
+        windows: vec![
+            window(1, "app.exe", app, 11),
+            window(2, "other.exe", "Other", 22),
+        ],
+        tree: Some(tree.clone()),
+        ..World::default()
+    }));
+    let stage = Stage::new(
+        Live {
+            window: 1,
+            focus: "",
+            tree,
+        },
+        Box::new(Launcher(
+            world.clone(),
+            crate::os::launcher::FakeAppLauncher::from_names(&[]),
+        )),
+        Box::new(Switcher(world.clone())),
+        Box::new(Reader(world.clone())),
+        Arc::new(PreviewSafety::default()),
+        true,
+    );
+    (stage, world)
+}
+
+fn enter(stage: &mut Stage<Live>, app: &str) {
+    let command = command(&format!("open \"{app}\""));
+    let target = stage.resolve(&command, false).unwrap();
+    stage.open(&command, &target, &CancelToken::new()).unwrap();
+}
+
+/// The two halves of what `Drive::step` asks before it lets a step count down.
+fn counts_down(stage: &mut Stage<Live>, line: &str) -> bool {
+    let command = command(line);
+    stage.resolve(&command, false).is_ok_and(|target| {
+        super::super::routine(&command.verb, &target.effect)
+            && stage.in_named_app(&command, &target)
+    })
+}
+
+#[test]
+fn buttons_and_keys_of_the_named_app_count_down_and_risky_ones_ask() {
+    for (app, routine, risky) in [
+        (
+            "Calculator",
+            ["Five", "Plus", "Six", "Equals"],
+            ["Clear", "", "OK"],
+        ),
+        (
+            "Paint",
+            ["Brush", "Red", "Fill", "Undo"],
+            ["Delete", "Send", "Pay now"],
+        ),
+    ] {
+        let controls: Vec<_> = routine
+            .iter()
+            .chain(&risky)
+            .map(|name| ("Button", *name))
+            .collect();
+        let (mut stage, _) = live(app, row(&controls));
+        enter(&mut stage, app);
+        stage.look(&CancelToken::new()).unwrap();
+        assert!(!counts_down(&mut stage, "click 5 5"), "before it is named");
+        stage.arrived();
+        for x in [5, 25, 45, 65] {
+            assert!(
+                counts_down(&mut stage, &format!("click {x} 5")),
+                "{app} {x}"
+            );
+        }
+        for x in [85, 105, 125, 900] {
+            assert!(
+                !counts_down(&mut stage, &format!("click {x} 5")),
+                "{app} {x}"
+            );
+        }
+        for (line, safe) in [
+            ("press 5", true),
+            ("press ctrl+s", true),
+            ("press enter", false),
+            ("press delete", false),
+            ("press alt+f4", false),
+            ("press ctrl+enter", false),
+            ("drag 5 5 25 5", false),
+        ] {
+            assert_eq!(counts_down(&mut stage, line), safe, "{app}: {line}");
+        }
+    }
+}
+
+#[test]
+fn the_icon_inside_a_risky_button_is_not_routine() {
+    for (button, safe) in [
+        ("Red", true),
+        ("Send", false),
+        ("Delete", false),
+        ("", false),
+    ] {
+        let mut tree = row(&[("Button", button)]);
+        tree.root.children[0].children = row(&[("Image", "arrow")]).root.children;
+        let (mut stage, _) = live("Paint", tree);
+        enter(&mut stage, "Paint");
+        stage.arrived();
+        stage.look(&CancelToken::new()).unwrap();
+        let command = command("click 5 5");
+        let target = stage.resolve(&command, false).unwrap();
+        assert_eq!(target.effect, Effect::Other);
+        assert_eq!(counts_down(&mut stage, "click 5 5"), safe, "{button}");
+    }
+}
+
+#[test]
+fn typing_counts_down_only_in_a_text_field_the_tree_knows() {
+    let mut page = row(&[("Document", "Inbox")]);
+    page.root.children[0].children = row(&[("Button", "Archive")]).root.children;
+    let mut secret = row(&[("Edit", "PIN")]);
+    secret.root.children[0].password = true;
+    let mut cut = row(&[("Document", "Text editor")]);
+    cut.truncated = true;
+    for (tree, focus, safe) in [
+        (row(&[("Edit", "Name")]), "Name", true),
+        (row(&[("Document", "Text editor")]), "Text editor", true),
+        (row(&[("Document", "say \"hi\"")]), "say \"hi\"", true),
+        (cut, "Text editor", false),
+        // Keys typed at a page or a button are its shortcuts.
+        (page, "Inbox", false),
+        (row(&[("Button", "Archive")]), "Archive", false),
+        (row(&[("Edit", "Name"), ("Button", "Name")]), "Name", false),
+        (row(&[("Edit", "Name")]), "Something new", false),
+        (row(&[("Edit", "")]), "", false),
+        (row(&[("Edit", "Password")]), "Password", false),
+        (secret, "PIN", false),
+    ] {
+        let (mut stage, _) = live("Paint", tree);
+        stage.hands.focus = focus;
+        enter(&mut stage, "Paint");
+        stage.arrived();
+        stage.look(&CancelToken::new()).unwrap();
+        assert_eq!(counts_down(&mut stage, "type \"hello\""), safe, "{focus}");
+    }
+}
+
+#[test]
+fn a_step_outside_the_named_window_always_asks() {
+    let tree = row(&[("Button", "Red")]);
+    let ready = || {
+        let (mut stage, _) = live("Paint", tree.clone());
+        enter(&mut stage, "Paint");
+        stage.arrived();
+        stage.look(&CancelToken::new()).unwrap();
+        assert!(counts_down(&mut stage, "click 5 5"));
+        stage
+    };
+    // The native desktop answered for another window.
+    let mut stage = ready();
+    stage.hands.window = 2;
+    assert!(!counts_down(&mut stage, "click 5 5"));
+    // What is there now has no name, so it is not known to be the control in the tree.
+    let mut stage = ready();
+    stage.hands.tree = row(&[("Button", "")]);
+    assert!(!counts_down(&mut stage, "click 5 5"));
+    // Opening the same window again changes nothing. Another app asks, and so does coming back.
+    let mut stage = ready();
+    enter(&mut stage, "Paint");
+    stage.tree = Some(tree.clone());
+    assert!(counts_down(&mut stage, "click 5 5"));
+    for app in ["Other", "Paint"] {
+        enter(&mut stage, app);
+        stage.tree = Some(tree.clone());
+        stage.hands.window = if app == "Paint" { 1 } else { 2 };
+        assert!(!counts_down(&mut stage, "click 5 5"), "{app}");
+    }
+    // An app that became excluded while it was open.
+    let mut stage = ready();
+    stage.safety.exclusions().set(["paint"]);
+    assert!(!counts_down(&mut stage, "click 5 5"));
+}
+
+#[test]
+fn a_picture_is_taken_only_of_the_pinned_window_and_never_of_a_secret() {
+    fn at(window: u64) -> Option<PermittedCapture> {
+        Some(PermittedCapture {
+            target: CaptureTarget::Window(window),
+            app_id: "app.exe".into(),
+            origin_x: -100,
+            origin_y: 0,
+            width: 8,
+            height: 8,
+        })
+    }
+    fn frame(_: &UiTree, target: &PermittedCapture) -> Option<PermittedScreenContext> {
+        let png = crate::model_clients::ImageMediaType::Png;
+        PermittedScreenContext::new(target.clone(), png, "aGk=".into()).ok()
+    }
+    let sees = |target, frame, excluded: Option<&[&str]>, tree: UiTree| {
+        let exclusions = Exclusions::default();
+        if let Some(excluded) = excluded {
+            exclusions.set(excluded);
+        }
+        let eyes = Eyes {
+            target,
+            frame,
+            exclusions,
+        };
+        let stage = live("Paint", tree).0.with_eyes(Some(eyes));
+        let mut stage = stage;
+        assert!(stage.sight().is_none(), "before anything is open");
+        enter(&mut stage, "Paint");
+        stage.look(&CancelToken::new()).unwrap();
+        stage.sight()
+    };
+    let tree = || row(&[("Button", "Red")]);
+    let none: Option<&[&str]> = Some(&[]);
+    let sight = sees(at, frame, none, tree()).unwrap();
+    assert!(sight.scene.contains(r#""x":110,"y":10"#), "{}", sight.scene);
+    assert!(sees(|_| None, frame, none, tree()).is_none());
+    assert!(sees(|_| at(2), frame, none, tree()).is_none());
+    assert!(sees(at, |_, _| None, none, tree()).is_none());
+    assert!(sees(at, |tree, _| frame(tree, &at(2)?), none, tree()).is_none());
+    // By either name, and not at all while the list is not loaded.
+    assert!(sees(at, frame, Some(&["Paint"]), tree()).is_none());
+    assert!(sees(at, frame, Some(&["app.exe"]), tree()).is_none());
+    assert!(sees(at, frame, None, tree()).is_none());
+    assert!(sees(at, frame, none, row(&[("Edit", "Card number")])).is_none());
 }

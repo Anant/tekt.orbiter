@@ -4,6 +4,7 @@ pub mod input;
 use input::{Event, Monitor};
 
 use super::{Disposition, Mode, Plan, PlanRequest, Rules};
+use crate::model_clients::PermittedScreenContext;
 use crate::session::{Controller, Phase, Session, SessionKind, StopReason};
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
@@ -63,6 +64,7 @@ pub enum Prompt<'a> {
 
 pub mod inline;
 pub mod safety;
+pub mod sight;
 pub mod stage;
 
 mod sealed {
@@ -85,6 +87,16 @@ pub trait Window: sealed::Window {
 
 fn reversible(verb: &str, effect: &Effect) -> bool {
     matches!(effect, Effect::Other) && matches!(verb, "move" | "scroll")
+}
+
+/// What may count down in the app the user named (Rahul, 2026-12-25). A drag can end in another
+/// app and `open` chooses which window all of this applies to, so both always ask.
+fn routine(verb: &str, effect: &Effect) -> bool {
+    matches!(effect, Effect::Other)
+        && matches!(
+            verb,
+            "click" | "double" | "press" | "type" | "move" | "scroll"
+        )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -152,9 +164,27 @@ pub trait Scene: Desktop {
         approved: &Target,
         token: &super::CancelToken,
     ) -> Result<(), Stop>;
+    /// The app that was just opened is the one the user named.
+    fn arrived(&mut self) {}
+    /// Whether this resolved step lands in the window opened by the user's own words. A desktop
+    /// that cannot tell says no, and the step asks.
+    fn in_named_app(&self, _command: &freefall_lines::Command, _target: &Target) -> bool {
+        false
+    }
+    /// A picture of the window last looked at, when its controls say too little to plan from.
+    fn sight(&mut self) -> Option<Sight> {
+        None
+    }
 }
 
-/// Each step is one model call and one approval. A plan that needs more has lost its way.
+/// One picture, and what `look` said with positions counted from the picture's top left corner.
+pub struct Sight {
+    pub scene: String,
+    pub screen: PermittedScreenContext,
+}
+
+/// Each step is one model call and one approval or countdown. A plan that needs more has lost its
+/// way.
 const MAX_STEPS: usize = 12;
 const MAX_HISTORY_CHARS: usize = 120;
 /// The click that approved a step is still moving the pointer. Escape works throughout.
@@ -182,6 +212,38 @@ fn gate(
         return Err(Stop::Invalid);
     }
     Ok(())
+}
+
+fn planning(error: super::PlanError) -> Stop {
+    match error {
+        super::PlanError::Cancelled => Stop::Interrupted,
+        error => Stop::Planning(error),
+    }
+}
+
+/// The same line with positions in a picture moved to where the picture was taken.
+fn on_screen(command: &freefall_lines::Command, (left, top): (i64, i64)) -> String {
+    let x = |key| command.int(key).saturating_add(left);
+    let y = |key| command.int(key).saturating_add(top);
+    match command.verb.as_str() {
+        verb @ ("move" | "double") => format!("{verb} {} {}", x("x"), y("y")),
+        "click" => format!(
+            "click {} {} {} x{}",
+            x("x"),
+            y("y"),
+            command.args["button"].as_str().unwrap_or("left"),
+            command.int("count")
+        ),
+        "scroll" => format!(
+            "scroll {} {} {} {}",
+            x("x"),
+            y("y"),
+            command.int("dx"),
+            command.int("dy")
+        ),
+        "drag" => format!("drag {} {} {} {}", x("x1"), y("y1"), x("x2"), y("y2")),
+        _ => command.raw.clone(),
+    }
 }
 
 fn resolve(desktop: &mut impl Desktop, command: &freefall_lines::Command) -> Result<Target, Stop> {
@@ -281,23 +343,31 @@ impl<D: Scene> Drive<D> {
         model: &dyn super::PlannerModel,
         window: &mut impl Window,
     ) -> Result<(), Stop> {
-        for step in 1..=MAX_STEPS {
+        let mut first = 1;
+        if let Some(leading) = self.request.leading.clone().filter(|_| self.ran.is_empty()) {
+            window.progress(first, 0);
+            window.planning(&self.session);
+            let plan = super::plan(
+                &super::NamedApp(leading.app),
+                &self.request,
+                &self.session.token,
+            )
+            .map_err(planning)?;
+            if !self.step(&plan, first, window)? {
+                return Err(Stop::Invalid);
+            }
+            self.desktop.arrived();
+            self.request.request = leading.task;
+            first += 1;
+        }
+        for step in first..first + MAX_STEPS {
             window.progress(step, 0);
             window.planning(&self.session);
             if step > 1 {
                 // What the last step changed is not on screen the instant it returns.
                 self.settle()?;
             }
-            if !self.request.open_only {
-                self.request.context = self.observation()?;
-            }
-            let plan =
-                super::plan(model, &self.request, &self.session.token).map_err(
-                    |error| match error {
-                        super::PlanError::Cancelled => Stop::Interrupted,
-                        error => Stop::Planning(error),
-                    },
-                )?;
+            let plan = self.next(model)?;
             self.summary = plan.summary.clone();
             if !self.step(&plan, step, window)? || self.request.open_only {
                 return Ok(());
@@ -308,15 +378,54 @@ impl<D: Scene> Drive<D> {
         )))
     }
 
-    fn observation(&mut self) -> Result<String, Stop> {
-        let mut out = self.desktop.look(&self.session.token)?;
-        out.push_str("\nSteps already run: ");
+    /// Looks, then asks the model for the next step: from the controls, or from one picture when the
+    /// app lists too few of them.
+    fn next(&mut self, model: &dyn super::PlannerModel) -> Result<Plan, Stop> {
+        if !self.request.open_only {
+            let scene = self.desktop.look(&self.session.token)?;
+            self.request.context = self.observation(scene, "Steps already run: ");
+            if let Some(eyes) = model.sees() {
+                if let Some(sight) = self.desktop.sight() {
+                    return self.next_from(eyes, sight);
+                }
+            }
+        }
+        super::plan(model, &self.request, &self.session.token).map_err(planning)
+    }
+
+    fn next_from(
+        &self,
+        model: &dyn super::MultimodalPlannerModel,
+        sight: Sight,
+    ) -> Result<Plan, Stop> {
+        let mut request = self.request.clone();
+        request.context = self.observation(
+            sight.scene,
+            "Steps already run, with positions on the whole screen: ",
+        );
+        let mut plan = super::plan_with_screen(model, &request, &sight.screen, &self.session.token)
+            .map_err(planning)?;
+        let picture = sight.screen.permitted();
+        let origin = (i64::from(picture.origin_x), i64::from(picture.origin_y));
+        for action in &mut plan.actions {
+            if let Some(super::Parsed::Command(command)) =
+                super::parse_request_line(&action.line, 0, &self.request)
+            {
+                action.line = on_screen(&command, origin);
+            }
+        }
+        Ok(plan)
+    }
+
+    fn observation(&self, mut out: String, history: &str) -> String {
+        out.push('\n');
+        out.push_str(history);
         out.push_str(if self.ran.is_empty() { "none" } else { "" });
         for (i, line) in self.ran.iter().enumerate() {
             let line: String = line.chars().take(MAX_HISTORY_CHARS).collect();
             out.push_str(&format!("\n{}. {line}", i + 1));
         }
-        Ok(out)
+        out
     }
 
     /// What happened, for the user: which steps ran, and that none of them was undone.
@@ -442,13 +551,18 @@ impl<D: Scene> Drive<D> {
             input::events(&command)?
         };
         let target = self.arrive(&command)?;
+        let safe = if self.request.leading.is_some() {
+            routine(&command.verb, &target.effect) && self.desktop.in_named_app(&command, &target)
+        } else {
+            reversible(&command.verb, &target.effect)
+        };
         let deadline = self.confirm(
             window,
             Prompt::Action {
                 line,
                 target: &target,
             },
-            reversible(&command.verb, &target.effect),
+            safe,
         )?;
         window.status("executing");
         self.settle()?;

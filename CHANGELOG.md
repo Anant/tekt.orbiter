@@ -30,6 +30,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Changed
 
+- **Drive opens the app you name and works in it.** "Open Calculator and add 5 and 6" now opens the
+  app without asking the model, then does the rest. In that app, ordinary clicks, keys and typing run
+  after a 3-second countdown with Cancel and Now, instead of waiting for Approve each time. Opening
+  the app, sending, deleting, paying, installing, closing, signing in, password fields, excluded apps
+  and anything outside that app still wait for Approve. A request that names no app
+  works as before.
 - **Local speech keeps up with you** ([#334](https://github.com/Anant/tekt.orbiter/issues/334)).
   Orbiter hears where you start and pause, shows the first words about 0.45 s after you begin, and
   finishes each part of a long recording as you go. It used to read the last 8 seconds over and

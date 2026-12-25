@@ -3,13 +3,14 @@ use crate::assist::{
     drive::{
         inline::{Controls, Inline},
         safety::{PreviewSafety, Safety},
-        stage::{app_only, Hands, NoHands, Stage},
+        sight,
+        stage::{leading_open, Eyes, Hands, NoHands, Opening, Stage},
         Drive, Scene, Stop, Window,
     },
-    Mode, NamedApp, OfferedModel, PlanRequest, PlannerModel,
+    Leading, Mode, NamedApp, OfferedModel, PlanRequest, PlannerModel,
 };
 use crate::model_clients;
-use crate::os::{a11y_tree, launcher, platform, switcher};
+use crate::os::{a11y_tree, launcher, platform, switcher, CaptureTarget, PermittedCapture};
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
@@ -51,24 +52,124 @@ pub async fn drive_start(
     if window.label() != "main" {
         return Err("Drive is available in the companion only.".into());
     }
-    let request = request.trim();
-    if request.is_empty() {
+    let request = DriveRequest {
+        text: request,
+        leading_app: None,
+        task: None,
+        origin: Origin::Panel,
+    };
+    Ok(drive(&app, request).await?)
+}
+
+/// Where a request came from. It changes nothing about consent, risk or what Drive may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Voice and Typed are for callers of `start_drive`.
+pub(crate) enum Origin {
+    Voice,
+    Typed,
+    Panel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DriveRequest {
+    /// The full utterance or typed text, trimmed.
+    pub(crate) text: String,
+    /// App the user asked to open/switch to, if the router resolved one.
+    pub(crate) leading_app: Option<String>,
+    /// What to do inside that app; None or empty means "just open/switch".
+    pub(crate) task: Option<String>,
+    #[allow(dead_code)]
+    pub(crate) origin: Origin,
+}
+
+#[derive(Debug)]
+pub(crate) enum DriveError {
+    Message(String),
+}
+
+impl From<DriveError> for String {
+    fn from(e: DriveError) -> String {
+        match e {
+            DriveError::Message(m) => m,
+        }
+    }
+}
+
+impl From<String> for DriveError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for DriveError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.into())
+    }
+}
+
+/// Runs Drive for a request. Same engine, consent, Stop and Esc-Esc behaviour as the
+/// Drive panel's Start Drive button. Emits `drive:action` exactly as today.
+#[allow(dead_code)] // The panel needs the report this drops, so it calls `drive` itself.
+pub(crate) async fn start_drive(
+    app: &tauri::AppHandle,
+    req: DriveRequest,
+) -> Result<(), DriveError> {
+    drive(app, req).await.map(drop)
+}
+
+/// The request as Drive reads it, before anything on this computer is looked up.
+#[derive(Debug, PartialEq, Eq)]
+struct Asked {
+    text: String,
+    opening: Option<Opening>,
+    /// The router already found this app, so it is not looked up again to see whether it is one.
+    routed: bool,
+}
+
+fn asked(req: DriveRequest) -> Result<Asked, DriveError> {
+    let text = req.text.trim();
+    if text.is_empty() {
         return Err("Tell Drive what to do first.".into());
     }
-    if request.chars().count() > MAX_REQUEST_CHARS {
-        return Err(format!(
-            "Keep the request under {MAX_REQUEST_CHARS} characters."
-        ));
+    let task = req.task.as_deref().unwrap_or_default().trim();
+    if text.chars().count().max(task.chars().count()) > MAX_REQUEST_CHARS {
+        return Err(format!("Keep the request under {MAX_REQUEST_CHARS} characters.").into());
     }
+    let read = leading_open(text);
+    let named = req.leading_app.as_deref().unwrap_or_default().trim();
+    let routed = !named.is_empty();
+    let opening = if routed {
+        Some(Opening {
+            app: named.into(),
+            task: task.into(),
+            may_launch: read.is_none_or(|read| read.may_launch),
+        })
+    } else {
+        read
+    };
+    Ok(Asked {
+        text: text.into(),
+        opening,
+        routed,
+    })
+}
+
+/// Returns the report: which steps ran, whether or not the task finished.
+async fn drive(app: &tauri::AppHandle, req: DriveRequest) -> Result<String, DriveError> {
+    let Asked {
+        text,
+        opening,
+        routed,
+    } = asked(req)?;
     let safety: Arc<dyn Safety> = Arc::new(PreviewSafety::default());
-    let mut plan = PlanRequest::new(request);
+    let mut plan = PlanRequest::new(text);
     plan.mode = Mode::Drive;
     plan.platform = freefall_gate::Platform::host();
     plan.sensitive_targets = safety.sensitive().iter().map(|s| s.to_string()).collect();
-    if let Some((name, may_launch)) = app_only(request) {
+    if let Some(only) = opening.as_ref().filter(|opening| opening.task.is_empty()) {
         plan.open_only = true;
-        let desktop = stage(NoHands, safety, may_launch)?;
-        return run_inline(app, plan, desktop, NamedApp(name)).await;
+        let desktop = stage(NoHands, safety, only.may_launch)?;
+        return Ok(run_inline(app.clone(), plan, desktop, NamedApp(only.app.clone())).await?);
     }
     if !platform::READS_WINDOWS {
         return Err("On this computer the Drive preview can only open an app or switch to it. Try “open” or “switch to” and the app's name.".into());
@@ -78,6 +179,11 @@ pub async fn drive_start(
             .try_state::<crate::Database>()
             .ok_or("Settings are not ready yet.")?;
         let conn = db.0.lock().map_err(|e| e.to_string())?;
+        // Read now, because a picture of the app may be taken and this list is about pictures. An
+        // unreadable list leaves the one already loaded, and none loaded refuses every picture.
+        if let Ok(voice) = crate::voice_settings::load_voice(&conn) {
+            super::guide::exclude(&app.state::<super::VoiceHost>(), &voice);
+        }
         crate::voice_settings::load_models(&conn)?.guide
     }
     .ok_or("Choose a Guide & Drive model in Settings first.")?;
@@ -85,25 +191,61 @@ pub async fn drive_start(
     if selection.confirmed_recipient.as_deref() != Some(recipient.id.as_str()) {
         return Err("Confirm the Guide & Drive model in Settings first.".into());
     }
-    plan.disclosure = disclosure(&recipient);
-    let desktop = stage(platform::drive_hands(), safety, true)?;
-    run_inline(
-        app,
-        plan,
-        desktop,
-        OfferedModel::new(super::live_edges(), selection),
-    )
-    .await
+    let model = OfferedModel::for_drive(super::live_edges(), selection);
+    let sees = model.sees().is_some();
+    plan.disclosure = disclosure(&recipient, sees);
+    let mut launches = true;
+    if let Some(opening) = opening {
+        let known = routed || {
+            let looking = stage(NoHands, safety.clone(), opening.may_launch)?;
+            let name = opening.app.clone();
+            tauri::async_runtime::spawn_blocking(move || looking.knows(&name))
+                .await
+                .map_err(|_| "Drive could not look up the app. Try again.")?
+        };
+        // Not an app: the model reads the whole request, and every step asks.
+        if known {
+            launches = opening.may_launch;
+            plan.leading = Some(Leading {
+                app: opening.app,
+                task: opening.task,
+            });
+        }
+    }
+    let eyes = sees.then(|| Eyes {
+        target: pinned,
+        frame: sight::frame_if_thin,
+        exclusions: app.state::<super::VoiceHost>().guide_excluded.clone(),
+    });
+    let desktop = stage(platform::drive_hands(), safety, launches)?.with_eyes(eyes);
+    Ok(run_inline(app.clone(), plan, desktop, model).await?)
 }
 
-fn disclosure(recipient: &model_clients::Recipient) -> String {
+/// The capture that shows this window, from the metadata Guide uses. It is known only for the app
+/// window nearest the front, so a window behind another gets no picture.
+fn pinned(window: u64) -> Option<PermittedCapture> {
+    platform::guide_target()
+        .ok()
+        .flatten()
+        .filter(|front| front.target == CaptureTarget::Window(window))
+}
+
+fn disclosure(recipient: &model_clients::Recipient, pictures: bool) -> String {
     let mut text = format!(
         "Before each step, {} ({}) receives your request, the names of open apps, and the names, positions and text of the controls in the app being driven. Password fields and excluded apps are left out. {}",
         recipient.name, recipient.destination, recipient.billing_note
     );
+    if pictures {
+        text.push_str(" When an app lists too few controls to work from, that step also sends one picture of the app's window, with everything visible in it. The apps Guide never looks at are never pictured, and the picture is not saved on this computer.");
+    }
     if recipient.billing != model_clients::Billing::Local {
+        let shown = if pictures {
+            "this screen text and any picture"
+        } else {
+            "this screen text"
+        };
         text.push_str(&format!(
-            " {} may retain your request and this screen text under its own retention policy. Orbiter cannot delete it there.",
+            " {} may retain your request and {shown} under its own retention policy. Orbiter cannot delete it there.",
             recipient.name
         ));
     }
@@ -281,7 +423,7 @@ mod tests {
             confirmed_recipient: None,
         };
         let recipient = model_clients::recipient(&selection).unwrap();
-        let text = disclosure(&recipient);
+        let text = disclosure(&recipient, false);
         for part in [
             &recipient.name,
             &recipient.destination,
@@ -305,12 +447,118 @@ mod tests {
         .unwrap();
         for billing in [Billing::OwnApiKey, Billing::Subscription] {
             recipient.billing = billing;
-            assert!(disclosure(&recipient).contains(&format!(
+            assert!(disclosure(&recipient, false).contains(&format!(
                 "{} may retain your request and this screen text",
                 recipient.name
             )));
         }
         recipient.billing = Billing::Local;
-        assert!(!disclosure(&recipient).contains("retain"));
+        assert!(!disclosure(&recipient, false).contains("retain"));
+    }
+
+    fn request(text: &str, app: Option<&str>, task: Option<&str>, origin: Origin) -> DriveRequest {
+        DriveRequest {
+            text: text.into(),
+            leading_app: app.map(Into::into),
+            task: task.map(Into::into),
+            origin,
+        }
+    }
+
+    #[test]
+    fn plain_text_and_a_routed_request_ask_for_the_same_thing_from_every_origin() {
+        for origin in [Origin::Panel, Origin::Voice, Origin::Typed] {
+            let text = " open Paint and draw a circle ";
+            let read = asked(request(text, None, None, origin)).unwrap();
+            let routed =
+                asked(request(text, Some("Paint"), Some("draw a circle"), origin)).unwrap();
+            assert_eq!(read.text, "open Paint and draw a circle");
+            assert_eq!(
+                read.opening,
+                Some(Opening {
+                    app: "Paint".into(),
+                    task: "draw a circle".into(),
+                    may_launch: true,
+                })
+            );
+            assert_eq!((&read.text, &read.opening), (&routed.text, &routed.opening));
+            assert!(routed.routed && !read.routed);
+            // An empty name or task is a missing one.
+            let blank = asked(request(text, Some(" "), Some(""), origin)).unwrap();
+            assert_eq!(blank, read);
+            let bare = asked(request("bring up Slack", Some("Slack"), None, origin)).unwrap();
+            assert_eq!(bare.opening.unwrap().task, "");
+            let switch = asked(request("switch to Slack", Some("Slack"), None, origin)).unwrap();
+            assert!(!switch.opening.unwrap().may_launch);
+            assert_eq!(
+                asked(request("click Save", None, None, origin))
+                    .unwrap()
+                    .opening,
+                None
+            );
+            assert!(asked(request("  ", Some("Slack"), None, origin)).is_err());
+            let long = "x".repeat(MAX_REQUEST_CHARS + 1);
+            assert!(asked(request(&long, None, None, origin)).is_err());
+            assert!(asked(request("open Slack", Some("Slack"), Some(&long), origin)).is_err());
+        }
+    }
+
+    #[test]
+    fn the_entry_points_keep_their_signatures() {
+        use std::future::Future;
+        fn command<F: Future<Output = Result<String, String>>>(
+            _: fn(tauri::WebviewWindow, tauri::AppHandle, String) -> F,
+        ) {
+        }
+        fn internal<'a, F: Future<Output = Result<(), DriveError>> + 'a>(
+            _: fn(&'a tauri::AppHandle, DriveRequest) -> F,
+        ) {
+        }
+        command(drive_start);
+        internal(start_drive);
+        assert_eq!(String::from(DriveError::Message("why".into())), "why");
+    }
+
+    #[test]
+    fn the_consent_mentions_a_picture_only_when_one_could_be_sent() {
+        let recipient = model_clients::recipient(&Selection {
+            path: ModelPath::OwnKey {
+                vendor: KeyVendor::Anthropic,
+                model: "claude-sonnet-5-6".into(),
+            },
+            billing: Billing::OwnApiKey,
+            confirmed_recipient: None,
+        })
+        .unwrap();
+        assert!(!disclosure(&recipient, false).contains("picture"));
+        let text = disclosure(&recipient, true);
+        assert!(text.contains("sends one picture of the app's window"));
+        assert!(text.contains("this screen text and any picture"));
+    }
+
+    #[test]
+    fn only_a_drive_model_that_takes_pictures_is_offered_one() {
+        let own = Selection {
+            path: ModelPath::OwnKey {
+                vendor: KeyVendor::Anthropic,
+                model: "claude-sonnet-5-6".into(),
+            },
+            billing: Billing::OwnApiKey,
+            confirmed_recipient: None,
+        };
+        let text_only = Selection {
+            path: ModelPath::OwnKey {
+                vendor: KeyVendor::DeepseekChat,
+                model: "any".into(),
+            },
+            ..own.clone()
+        };
+        let edges = crate::voice_host::live_edges;
+        assert!(OfferedModel::for_drive(edges(), own.clone())
+            .sees()
+            .is_some());
+        assert!(OfferedModel::for_drive(edges(), text_only).sees().is_none());
+        // Guide's model would answer a Drive step with a pointer.
+        assert!(OfferedModel::new(edges(), own).sees().is_none());
     }
 }
