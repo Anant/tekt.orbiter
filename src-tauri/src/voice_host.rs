@@ -1233,8 +1233,7 @@ fn publish_routed(app: &AppHandle, routed: crate::voice::route::Routed) -> Resul
     }
 }
 
-/// On the main thread, where the rail is docked: a show from here could overlap it, and put back the
-/// place the window was just moved from.
+/// On the main thread, where the rail is docked, so that the show and the docking cannot overlap.
 fn reveal_for_voice(app: &AppHandle) {
     let handle = app.clone();
     let shown = app.run_on_main_thread(move || {

@@ -309,13 +309,6 @@ mod tests {
     /// foreground window and the harness runs tests side by side.
     #[test]
     fn listening_leaves_the_foreground_window_and_orbiters_place_alone() {
-        // Temporary (#377): the failure came and went, so once proves nothing.
-        for _ in 0..150 {
-            once();
-        }
-    }
-
-    fn once() {
         let editor = Editor::new();
         let orbiter = Real::new(700, 120, 431, 377);
         let unchanged = |state: &str, before: RECT| {

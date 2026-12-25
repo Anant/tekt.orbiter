@@ -27,7 +27,6 @@ The GitHub issue is the report. This file is the reading used while fixing it.
 - **Settings.** Raising Orbiter also ran `make_room`, which can move Orbiter over.
 - **Hidden windows.** tao is not told about a window shown with a raw `ShowWindow`. Its next flag
   change hid that window again, and its own `hide` would then do nothing.
-
 - **On top, but not.** Once the window was no longer activated, `HWND_TOPMOST` stopped working. Windows
   places a window that is behind the one in use just behind it instead, and `SetWindowPos` still
   reports success. The Windows CI runner showed it: `WM_WINDOWPOSCHANGING` arrives with the
@@ -53,8 +52,7 @@ whoever raised it.
 - The window ignores a focus while the microphone is open, unless voice is what brought it up.
 - The target is read before the microphone opens. `os/windows/foreground.rs` remembers the last
   window in front that was not Orbiter's; the keyboard goes back there when the words are ready.
-- Voice shows the window on the main thread, where the rail is docked. From its own thread the show
-  could overlap the docking and put back the place the window was just moved from.
+- Voice shows the window on the main thread, where the rail is docked, so the two cannot overlap.
 - A lost target puts the words on the clipboard (`os::clipboard`, all platforms but Wayland).
 
 ## Ruled out
@@ -70,15 +68,18 @@ whoever raised it.
   when that was. There was no clipboard code to build on. The message says that it was copied.
 - **Copying from a password field, or after a stop.** One is a refusal, the other a cancel.
 - **Growing the robot's window for the voice row.** It is a move and a resize on every press.
-
 - **Clearing the active window** with `SetActiveWindow` or `SetFocus` of nothing. Neither does.
 - **A tap of Alt to be allowed the foreground, in the test.** It opens the window's own menu, whose
   loop its thread then never leaves. A mouse input that moves nothing gives the same permission.
+- **Checking the window order as soon as the other app is the foreground window, in the test.** That app
+  raises itself from its own loop some milliseconds later, over Orbiter: eleven times in 300 rounds.
+  The test waits for its loop to come round.
 - **Trusting `SetWindowPos`.** It says yes and does something else. `set_topmost` reads the style back.
 
 ## Done when
 
-- `quiet::tests` passes on the Windows CI job: real windows, no change of foreground or frame.
+- `quiet::tests` passes on the Windows CI job: real windows, no change of foreground or frame. It passed
+  150 times in a row there.
 - The manual check below passes on a real desktop.
 
 ## Manual Windows check
