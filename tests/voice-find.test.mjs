@@ -5,6 +5,8 @@ import { chosenRows, findRequest, retyped, spokenFind } from '../src/voice-find.
 import { parseCommand } from '../src/voice-routing.mjs';
 import { searchItems } from '../src/providers.mjs';
 
+const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+
 const row = (id, type, title, tags) => ({ id, type, title, provider: 'chatgpt', url: '', note: '', pinned: false, updated: 1, ...(tags && { tags }) });
 const items = [
   row('b1', 'project', 'Go To Market GPT', ['bot']), row('b2', 'project', 'Go To Market GPT', ['bot']),
@@ -39,6 +41,15 @@ test('a prompt outlives a miss while the name is corrected', () => {
   assert.equal(retyped({ ...missed, prompt: null }), null, 'so does a discarded prompt');
 });
 
+test('a named browser is kept for the matches it was said about, and no longer', () => {
+  const tied = spokenFind({ ids: ['b1', 'b2'], scope: 'bot', browser: 'Firefox' });
+  assert.equal(tied.browser, 'Firefox');
+  assert.deepEqual(ids(chosenRows(items, tied, 'all', 'bot')), ['b1', 'b2']);
+  assert.equal(retyped(tied), null);
+  assert.equal(retyped({ ...tied, prompt: 'plan' }).browser, '', 'typing keeps the prompt and drops the browser');
+  assert.equal(spokenFind({}).browser, '');
+});
+
 test('a miss is searched in the kind that was asked for', () => {
   assert.deepEqual(ids(searchItems(items, 'Apollo')), ['a']);
   assert.deepEqual(searchItems(items, 'Apollo', 'all', 'project'), []);
@@ -51,8 +62,8 @@ test('a spoken prompt keeps a leading minus sign', () => {
 });
 
 test('App hands every part of a spoken search over apart', () => {
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  assert.ok(app.includes("payload.scope||'all',payload.prompt,payload.ids)"), 'voice-find drops the scope, the prompt or the ids');
+  const app = appSource;
+  assert.ok(app.includes("payload.scope||'all',payload.prompt,payload.ids,payload.browser||'')"), 'voice-find drops the scope, the prompt, the ids or the browser');
   const show = app.slice(app.indexOf('const showFound='), app.indexOf('const drawer=useVoiceDrawer'));
   assert.ok(show.includes('setScope(target)'), 'a spoken search leaves the previous scope tab selected');
   assert.ok(app.includes('findRequest(query,spoken)') && app.includes('chosenRows(data.items,spoken,filter,scope)'));
@@ -60,9 +71,9 @@ test('App hands every part of a spoken search over apart', () => {
 });
 
 test('a spoken prompt is handed to Orbiter Link like a typed one, and it is the spoken one', () => {
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = appSource;
   const voice = app.slice(app.indexOf('onVoice.current={'), app.indexOf('const showAdd='));
-  assert.ok(voice.includes("decision.mode==='handoff'?handOff(decision.url,provider,prompt,go)"), 'voice-open drops the prompt when typing into a chat is on');
+  assert.ok(voice.includes("decision.mode==='handoff'?handOff(decision.url,provider,prompt,go,say)"), 'voice-open drops the prompt when typing into a chat is on');
   const launch = app.slice(app.indexOf('const launchPrimed='), app.indexOf('onVoice.current={'));
   assert.ok(launch.includes('handOff(decision.url,provider.id,prompt,open)'), 'a spoken new chat hands over the typed box instead');
 });

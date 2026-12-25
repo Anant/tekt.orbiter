@@ -1198,20 +1198,21 @@ mod bridge {
                         .map_err(|_| 503u16)?;
                     use crate::session::Outcome;
                     match worker.join(Duration::from_secs(2)) {
-                        Outcome::Done(Some(intent::Outcome::Open { hit })) => {
+                        Outcome::Done(Some(intent::Outcome::Open { hit, browser: None })) => {
                             Payload::Open { url: hit.url }
                         }
-                        Outcome::Done(Some(intent::Outcome::Search { hits, prompt, .. }))
-                            if prompt.is_empty() =>
-                        {
-                            Payload::ShowResults {
-                                ids: hits
-                                    .into_iter()
-                                    .take(intent::HIT_LIMIT)
-                                    .map(|hit| hit.id)
-                                    .collect(),
-                            }
-                        }
+                        Outcome::Done(Some(intent::Outcome::Search {
+                            hits,
+                            prompt,
+                            browser: None,
+                            ..
+                        })) if prompt.is_empty() => Payload::ShowResults {
+                            ids: hits
+                                .into_iter()
+                                .take(intent::HIT_LIMIT)
+                                .map(|hit| hit.id)
+                                .collect(),
+                        },
                         Outcome::Done(Some(
                             intent::Outcome::ZeroHits { .. } | intent::Outcome::NoSavedChats { .. },
                         )) => Payload::ShowResults { ids: vec![] },
@@ -1222,7 +1223,8 @@ mod bridge {
                             return Err(503)
                         }
                         // Anything with a prompt lands here too. The queue carries no text, and
-                        // opening the page without the prompt would look like it was typed.
+                        // opening the page without the prompt would look like it was typed. So does
+                        // a named browser: whichever browser claims the command opens it.
                         _ => return Err(422),
                     }
                 }

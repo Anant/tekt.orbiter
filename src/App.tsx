@@ -26,8 +26,8 @@ import { menuActions, menuBox, menuPosition, nextMenuIndex, rowMenu, tabNeighbor
 import { countIndex, itemsAfterResync, writeClipboard } from './preference-groups.mjs';
 import { firstRunCue } from './first-run.mjs';
 import './first-run.css';
-import { defaultBrowserOptions, keptDefaultBrowser, launchStatus, openFailure, openingBrowser, withProviderBrowser } from './default-browser.mjs';
-import { sourceMap } from './source-browser.mjs';
+import { defaultBrowserOptions, keptDefaultBrowser, launchStatus, openFailure, openingBrowser, openingStatus, withProviderBrowser } from './default-browser.mjs';
+import { sourceMap, spokenBrowser } from './source-browser.mjs';
 import BrowserMark from './browser-mark';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, watchWorkspace, type Data } from './storage';
 import Preferences from './Preferences';
@@ -157,7 +157,7 @@ export default function App() {
   /** Entries deleted here since the last successful save; everything else in storage is kept. */
   const removedIds=useRef<string[]>([]);
   const dataRef=useRef(data); dataRef.current=data;
-  const onVoice=useRef({open:(_id:string,_url:string,_prompt:string)=>{},newChat:(_provider:string,_prompt:string)=>{}});
+  const onVoice=useRef({open:(_id:string,_url:string,_prompt:string,_browser:string)=>{},newChat:(_provider:string,_prompt:string)=>{}});
   const capsRef=useRef(caps); capsRef.current=caps;
   const hostOs=()=>capsRef.current?.os??(mac?'macos':/Win/i.test(navigator.platform||'')?'windows':'linux');
   const readyRef=useRef(ready); readyRef.current=ready;
@@ -245,10 +245,10 @@ export default function App() {
   uiRef.current={modal,remove,project,query,expanded,view,pillHeld,pillHidden};
   // Set while the window is up only because the microphone came on.
   const cameForVoice=useRef(false);
-  const showFound=(words:string,provider:string,target:typeof scope,prompt='',ids:string[]=[])=>{
+  const showFound=(words:string,provider:string,target:typeof scope,prompt='',ids:string[]=[],browser='')=>{
     cameForVoice.current=false;
     voiceProvider.current=provider;
-    setSpoken(spokenFind({provider,scope:target,prompt,ids}));
+    setSpoken(spokenFind({provider,scope:target,prompt,ids,browser}));
     setQuery(words);setFilter(provider);setScope(target);
     setProject(null);setView(target==='project'?'projects':'find');setExpanded(true);
   };
@@ -717,13 +717,14 @@ export default function App() {
   useEffect(()=>{
     if(!native)return;
     const subscription=listen('open-launcher',()=>{onSummon.current();setExpanded(true);setView('find');setScope('all');setProject(null);setTimeout(()=>focusFilter(searchRef.current),60);});
-    const found=listen<{query?:string;provider?:string|null;scope?:typeof scope;prompt?:string;ids?:string[]}>('voice-find',({payload})=>{
+    const found=listen<{query?:string;provider?:string|null;scope?:typeof scope;prompt?:string;ids?:string[];browser?:string|null}>('voice-find',({payload})=>{
       drawer.close();
-      showFound(payload.query||'',payload.provider||'all',payload.scope||'all',payload.prompt,payload.ids);
+      showFound(payload.query||'',payload.provider||'all',payload.scope||'all',payload.prompt,payload.ids,payload.browser||'');
+      if(payload.browser)setNotice(`Nothing is open yet. Choose the one to open in ${payload.browser}.`);
       setTimeout(()=>focusFilter(searchRef.current),60);
     });
-    const opened=listen<{id?:string;url?:string;prompt?:string}>('voice-open',({payload})=>{
-      if(payload.url)onVoice.current.open(payload.id||'',payload.url,payload.prompt||'');
+    const opened=listen<{id?:string;url?:string;prompt?:string;browser?:string|null}>('voice-open',({payload})=>{
+      if(payload.url)onVoice.current.open(payload.id||'',payload.url,payload.prompt||'',payload.browser||'');
     });
     const started=listen<{provider?:string|null;prompt?:string}>('voice-new-chat',({payload})=>onVoice.current.newChat(payload.provider||'',payload.prompt||''));
     const placed=listen<{report?:string}>('prime-result',event=>{if(event.payload.report)setNotice(event.payload.report);});
@@ -1000,33 +1001,36 @@ export default function App() {
     }
     filterSeen.current=visible;
   },[filter,data.settings,data.items]);
-  const openChosen=async(url:string,browser:string)=>{
+  // `plain` says what the launcher did, not what is paired: the browser came from speech or from Link.
+  const openChosen=async(url:string,browser:string,say:(text:string)=>void=setNotice,plain=false)=>{
     // The saved name is launched every time. Detection runs then, so a browser
     // installed after startup is not skipped because an older list lacked it.
     // The preview has no launcher. A named choice would otherwise open here and look like it worked.
     if(!native&&browser){
-      setNotice(`${browser} opens from the desktop app, so this preview opens in this browser.`);
-      try{await openDestination(url,'');return true;}catch(error){setNotice(openFailure(error));return false;}
+      say(`${browser} opens from the desktop app, so this preview opens in this browser.`);
+      try{await openDestination(url,'');return true;}catch(error){say(openFailure(error));return false;}
     }
     try{
       const opened=await openDestination(url,browser);
-      const status=launchStatus(browser,service?.paired??[],opened);
-      if(status)setNotice(status);
+      const status=plain?openingStatus({status:''},opened):launchStatus(browser,service?.paired??[],opened);
+      if(status)say(status);
       return true;
-    }catch(error){setNotice(openFailure(error));return false;}
+    }catch(error){say(openFailure(error));return false;}
   };
   const tryOpen=async(url:string,provider='')=>{
     await openChosen(url,openingBrowser(data.settings,provider));
   };
-  const openLink=async(raw:string,provider:string,explicit?:string)=>{
+  const openLink=async(raw:string,provider:string,explicit?:string,say:(text:string)=>void=setNotice,plain=false)=>{
     const url=validateChatUrl(raw,provider);
-    if(!url){setNotice('This link does not match its service.');return false;}
+    if(!url){say('This link does not match its service.');return false;}
     const browser=explicit===undefined?openingBrowser(data.settings,provider):keptDefaultBrowser(explicit);
-    return openChosen(url,browser);
+    return openChosen(url,browser,say,plain);
   };
-  const handOff=(url:string,provider:string,prompt:string,open:(url:string)=>Promise<boolean>)=>handOffPrime({url,provider,prompt,native,open,notice:setNotice,queue:request=>invoke<{id:string;url:string}>('prime_handoff',request),withdraw:id=>invoke<string>('prime_withdraw',{id})});
+  const handOff=(url:string,provider:string,prompt:string,open:(url:string)=>Promise<boolean>,say:(text:string)=>void=setNotice)=>handOffPrime({url,provider,prompt,native,open,notice:say,queue:request=>invoke<{id:string;url:string}>('prime_handoff',request),withdraw:id=>invoke<string>('prime_withdraw',{id})});
   const openItem=async(item:Item, promptText='')=>{
     const prompt=promptText;
+    // Choosing a match finishes what was said, so it opens as it would have on its own.
+    if(spoken&&item.url&&(prompt||spoken.browser)){onVoice.current.open(item.id,item.url,prompt,spoken.browser);return;}
     if(item.type==='project'){
       if(prompt)setNotice('Projects do not have a composer, so the prompt was not placed. Nothing was sent.');
       setProject(item);
@@ -1055,18 +1059,23 @@ export default function App() {
   // A spoken prompt is placed where that is known to be safe and never sent. Otherwise it stays
   // on screen, because it was only ever said once.
   onVoice.current={
-    open:(id,url,prompt)=>{
+    open:(id,url,prompt,named)=>{
       drawer.close();
       const item=data.items.find(row=>row.id===id)??data.items.find(row=>row.url===url);
       const provider=item?.provider||'';
       const decision=decidePrime({provider,url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
+      setSpoken(current=>current&&{...current,browser:''});
       if(prompt&&decision.mode!=='prefill')showFound(item?.title||'','all','all',prompt,item?[item.id]:[]);
       if(!decision.open){setNotice(decision.report);return;}
-      const go=(next:string)=>openLink(next,provider);
-      void (decision.mode==='handoff'?handOff(decision.url,provider,prompt,go):go(decision.url)).then(opened=>{
+      const browser=spokenBrowser(named,sources[item?.id||id]);
+      // "Firefox is not installed" stays in front of whatever is said about the prompt.
+      let launched='';
+      const say=(text:string)=>setNotice([launched,text].filter(Boolean).join(' '));
+      const go=(next:string)=>openLink(next,provider,browser,text=>{launched=text;setNotice(text);},browser!==undefined);
+      void (decision.mode==='handoff'?handOff(decision.url,provider,prompt,go,say):go(decision.url)).then(opened=>{
         if(!opened)return;
         if(item&&item.type!=='project')updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
-        if(decision.report)setNotice(decision.report);
+        if(decision.report)say(decision.report);
       });
     },
     newChat:(id,prompt)=>{

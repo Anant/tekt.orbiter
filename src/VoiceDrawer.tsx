@@ -79,8 +79,9 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
       close();
       find(route.scope, route.query, route.provider, !clarify && saysOnlyAName(text), !!route.strict);
     } else if (route.kind === 'run') {
-      close();
-      void invoke('voice_run', {text}).catch(reason => say(String(reason)));
+      // True: nothing saved has that name, and Drive is open for "open Gmail in Chrome".
+      void invoke<boolean>('voice_run', {text}).then(drives => drives ? show('Drive', text) : close(),
+        reason => { close(); say(String(reason)); });
     } else if (route.kind === 'blocked') {
       setClarify(false);
       say(route.message);
