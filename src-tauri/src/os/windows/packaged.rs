@@ -140,9 +140,12 @@ impl Frame {
 }
 
 /// Windows writes a frame's title as `what is open - app name`. Only the app's part is kept: the
-/// rest can be the name of a message or a document.
+/// rest can be the name of a message or a document. A title without that part names no app, since
+/// it can be a document's name alone, and the names of open apps reach the model before the user
+/// has chosen any of them.
 fn titled(title: &str) -> Option<String> {
-    let name = title.rsplit(" - ").next().unwrap_or_default().trim();
+    let (_, name) = title.rsplit_once(" - ")?;
+    let name = name.trim();
     (!name.is_empty()).then(|| name.to_string())
 }
 
@@ -345,6 +348,19 @@ mod tests {
             assert!(!is_frame_host(&app.app_id));
         }
         assert_eq!(frame("Anything", None, None).app(&shown), None);
+    }
+
+    #[test]
+    fn a_title_names_an_app_only_by_its_app_part() {
+        let unlisted = Some("Fabrikam.Unlisted_1!App");
+        for title in ["Salary review.docx", "Re: your offer", " - ", ""] {
+            let app = frame(title, unlisted, Some((25, "Writer.exe")));
+            assert_eq!(app.app(&shown).unwrap().app_name, "Writer", "{title}");
+            let app = frame(title, unlisted, None).app(&shown).unwrap();
+            assert_eq!(app.app_name, app.app_id, "{title}");
+        }
+        let app = frame("Salary - review.docx - Ink Pad", unlisted, None);
+        assert_eq!(app.app(&shown).unwrap().app_name, "Ink Pad");
     }
 
     /// Minimising takes the hosted window out of the frame. The window must still be the same one.
