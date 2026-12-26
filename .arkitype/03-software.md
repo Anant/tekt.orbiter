@@ -135,6 +135,8 @@ commands:
   model_key_delete: { args: { vendor } }
   voice_settings_get: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 returns VoiceSettings." }
   voice_settings_save: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 persists VoiceSettings." }
+  microphones:       { returns: "[{ id, name, is_default }]", behaviour: "names and ids only. Opens no stream, so no system asks for permission. On ALSA, one row per card." }
+  setup_dismiss:     { behaviour: "keeps the settings row setupDismissed, which settings_snapshot returns as setup_dismissed. A workspace save does not name it." }
   voice_consent_set: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 records voice consent." }
   model_list: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 lists model paths and key presence." }
   model_test: { returns: "{ code: unsupported, message }", purpose: "L0 stub. One short request on the chosen path; never a fallback." }
@@ -143,7 +145,7 @@ commands:
   stt_model_download: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Download only after explicit consent." }
   stt_model_cancel: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Cancel an in-flight model download." }
   stt_model_remove: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Remove a downloaded local model." }
-  voice_status:     { returns: "consent, listening, phase, kill_switch, snapshot", purpose: "what the voice session is doing" }
+  voice_status:     { returns: "consent, listening, phase, kill_switch, notice, snapshot", purpose: "what the voice session is doing" }
   voice_stop:       { behaviour: "cancels every worker of the live session and returns at once. Does not wait on STT, search or a model." }
   set_microphone_consent: { args: { granted }, behaviour: "records the user's microphone consent. The mic stays closed until granted. Turning it off stops any live session except Guide's, which does not listen." }
   voice_ptt:        { args: { pressed }, behaviour: "push-to-talk. Refused until microphone consent is granted. A missing adapter is a named error." }
@@ -160,8 +162,9 @@ commands:
 
 voice_settings_contract:
   defaults: "enabled false, engine none, intent none, guide none. Zero model calls on a fresh install."
-  voice: "{ enabled, consent: { version, at } | null, dictation, guide, guide_excluded: string[], stt: { engine: none|local|openai, local_model, language, confirmed_recipient } }"
+  voice: "{ enabled, consent: { version, at } | null, dictation, guide, guide_excluded: string[], microphone: { id, name } | null, stt: { engine: none|local|openai, local_model, language, confirmed_recipient } }"
   consent: "for the microphone only. Refusing it leaves guide and guide_excluded as they are."
+  microphone: "null is the system default. A save without the field keeps the stored one. If it is gone when a capture opens, the default is used and voice_status.notice says so. A refused permission or a busy device is an error, not a fallback."
   guide_excluded: "added to the built-in list. An entry that names no app is refused. A save without the field keeps the stored list; a stored list that cannot be read turns guide off."
   models: "{ intent: Selection | null, guide: Selection | null } using model_clients::Selection as-is"
   keys: "OS keychain service orbiter.model-key. *_API_KEY environment variables are never read."

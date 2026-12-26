@@ -11,6 +11,7 @@ use crate::model_clients::{
     MultimodalRequest, OsKeychain, ReqwestHttp, Selection, SystemCli, TextRequest, TEST_MAX_TOKENS,
 };
 use crate::stt::{select_hosted, HostedStt};
+use crate::voice::cpal_audio::{self, CpalAudio, ListedInput};
 use crate::voice_settings::{self, ModelSettings, SttEngine, VoiceSettings, STT_OPENAI_RECIPIENT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -85,6 +86,15 @@ pub fn voice_consent_set(
         }
     }
     Ok(saved)
+}
+
+/// The microphones Settings can offer. Listing opens none of them (principle 8).
+#[tauri::command]
+pub async fn microphones() -> Result<Vec<ListedInput>, String> {
+    tauri::async_runtime::spawn_blocking(CpalAudio::pickable)
+        .await
+        .map_err(|e| format!("The microphones could not be listed: {e}"))?
+        .map_err(|e| cpal_audio::message(&e))
 }
 
 #[derive(Serialize, Debug)]
@@ -667,6 +677,7 @@ mod tests {
             dictation: false,
             guide: false,
             guide_excluded: Vec::new(),
+            microphone: None,
             stt: SttSettings {
                 engine: SttEngine::OpenAi,
                 confirmed_recipient: Some(STT_OPENAI_RECIPIENT.into()),

@@ -142,7 +142,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
       <div className="voice-path"><RobotGlyph size={20}/><b>In Orbiter</b> → <b className={mode === 'Drive' ? 'amber' : ''}>{label}</b></div>
       <div className="scope-switch">{(['Guide','Drive'] as const).map(tab =>
         <button key={tab} disabled={busy} aria-pressed={tab === mode} className={tab === mode ? 'active' : ''} onClick={() => { if (tab !== mode) guide.reset(); setMode(tab); }}>{tab} Preview</button>)}</div>
-      <p className="spoken" aria-live="polite">{partial || request.text || 'Tell Orbiter what you want to do.'}</p>
+      <p className="spoken" aria-live="polite">{partial || request.text || 'Listening…'}</p>
       <div className="eyebrow">{mode === 'Guide' ? 'POINTS AND EXPLAINS ONLY' : 'ACTION LOG'}</div>
       {mode === 'Guide' ? <>{guide.panel}<p>To search, say “Orbiter, find GTM in Claude”. To open a saved chat, say “Orbiter, open GTM”.</p></>
         : entry ? <DriveLog log={log}/> : handoff ?

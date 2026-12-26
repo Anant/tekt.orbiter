@@ -52,7 +52,7 @@ export function firstRunCue(count, ready = true) {
   };
 }
 
-export const wizardSteps = ['OpenRouter Key', 'OpenAI Key (optional)', 'Mic & Voice', 'Pair Browser'];
+export const wizardSteps = ['OpenRouter Key (optional)', 'OpenAI Key (optional)', 'Mic & Voice (optional)', 'Pair Browser (optional)'];
 export const keyPages = {
   openrouter: 'https://openrouter.ai/keys',
   openai: 'https://platform.openai.com/api-keys',

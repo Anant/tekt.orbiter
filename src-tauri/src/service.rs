@@ -3560,6 +3560,52 @@ mod tests {
         assert_eq!(workspace["items"].as_array().unwrap().len(), 14);
     }
 
+    /// What automatic import posts: one page from the signed-in account, and no sweep (#327).
+    #[test]
+    fn a_page_from_one_account_adds_its_new_chat_and_leaves_another_accounts_rows() {
+        let row = |id: &str, account: &str| {
+            serde_json::json!({
+                "id": format!("chatgpt-{id}"),
+                "type": "chat",
+                "title": id,
+                "provider": "chatgpt",
+                "url": format!("https://chatgpt.com/c/{id}"),
+                "updated": 1_000,
+                "accountId": account,
+            })
+        };
+        let mut workspace = serde_json::json!({ "items": [], "settings": {} });
+        merge_chats(
+            &mut workspace,
+            &[row("shared", "acct-b"), row("b", "acct-b")],
+        );
+
+        let page = [row("new", "acct-a"), row("shared", "acct-a")];
+        let merged = merge_chats(&mut workspace, &page);
+        assert_eq!((merged.added.len(), merged.skipped), (1, 1));
+        let accounts: Vec<_> = workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["id"].as_str().unwrap(),
+                    item["accountId"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            accounts,
+            [
+                ("chatgpt-shared", "acct-b"),
+                ("chatgpt-b", "acct-b"),
+                ("chatgpt-new", "acct-a")
+            ]
+        );
+        // The same page again: nothing new, which is what tells Orbiter Link to stop.
+        assert!(merge_chats(&mut workspace, &page).added.is_empty());
+    }
+
     #[test]
     fn importing_one_account_does_not_sweep_another_accounts_chats() {
         let mut workspace = serde_json::json!({ "items": [], "settings": {} });

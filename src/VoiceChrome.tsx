@@ -1,5 +1,5 @@
 import { preview, pushToTalk } from './settings/voice-preview';
-import { nextTranscript, type Transcript } from './live-events';
+import { livePartialText, nextTranscript, voiceBarLine, type Transcript } from './live-events';
 import { useEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -13,6 +13,7 @@ import {
   DEFAULT_TALK_HINT,
   ERROR_HOLD_MS,
   freshEscapeState,
+  firstPress,
   freshVoice,
   keptConsent,
   levelOf,
@@ -39,6 +40,7 @@ type VoiceStatus = {
   listening: boolean;
   phase: string | null;
   error: string | null;
+  notice?: string | null;
   session?: number | null;
   locked?: boolean;
   transcript?: string | null;
@@ -83,6 +85,12 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
   };
   const failed = (error: unknown) => dispatch({ type: 'status', status: { consent: keptRef.current, phase: null, error: String(error) }, at: now(), settled: true });
 
+  // The chord works while the window is hidden, and the question cannot be answered there.
+  const askForMicrophone = () => {
+    setAskAgain(true);
+    void invoke('reveal_pill').catch(failed);
+  };
+
   useEffect(() => {
     if (!native) return;
     const updateSettings = () => {
@@ -92,12 +100,16 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
     updateSettings();
     const unsubscribe = preview.subscribe(updateSettings);
     void invoke<VoiceStatus>('voice_status').then(next => status(next)).catch(() => {});
-    const statuses = listen<VoiceStatus>('voice-status', event => status(event.payload));
+    const statuses = listen<VoiceStatus>('voice-status', event => {
+      status(event.payload);
+      if (firstPress(event.payload)) askForMicrophone();
+    });
     const transcripts = listen<Transcript>('voice:partial-transcript', ({ payload }) => {
       const live = stateRef.current;
-      if (live.phase === 'listening' || live.phase === 'transcribing') {
-        setPartial(previous => nextTranscript(previous, payload, live.session ?? null));
-      }
+      // A partial can arrive before voice-status, including from the chord while the window is idle.
+      if (payload.session_id <= live.ended && live.phase !== 'listening' && live.phase !== 'transcribing') return;
+      if (live.phase === 'ready' || live.phase === 'error' || live.phase === 'stopped' || live.phase === 'denied') return;
+      setPartial(previous => nextTranscript(previous, payload, live.phase === 'listening' || live.phase === 'transcribing' ? live.session ?? null : null));
     });
     const levels = listen<{ session: number; dbfs: number }>('voice-level', event => {
       const live = stateRef.current;
@@ -234,13 +246,12 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
   };
 
   useEffect(() => {
-    if (state.phase !== 'listening' && state.phase !== 'transcribing') setPartial(null);
+    if (state.phase !== 'arming' && state.phase !== 'listening' && state.phase !== 'transcribing') setPartial(null);
   }, [state.phase]);
-  const liveText = partial && partial.session_id === state.session && (state.phase === 'listening' || state.phase === 'transcribing') ? partial.text : '';
-  // Keep the newest words visible as the rolling preview grows.
-  const previewWords = Array.from(liveText);
-  const previewLine = previewWords.length > 86 ? '…' + previewWords.slice(-86).join('') : liveText;
-  const line = previewNote ? PREVIEW_MIC : previewLine || view.line || (view.phase === 'idle' ? disclosure : '');
+  const liveText = livePartialText(partial, state.phase, state.session, state.ended);
+  // The bar wraps and scrolls; cutting the preview hid the words the speaker was checking.
+  const previewLine = liveText;
+  const line = previewNote ? PREVIEW_MIC : voiceBarLine({ phase: view.phase, liveText, line: view.line }) || (view.phase === 'idle' ? disclosure : '');
   const Icon = view.phase === 'ready' ? Check : Mic;
   const mic = <button
     type="button"
@@ -266,7 +277,7 @@ export function useVoice({ consent, onConsent }: { consent: Consent; onConsent: 
 
   const voiceLine = <span className={`voice-line${line && view.phase !== 'idle' || previewNote ? ' shown' : ''}`} role="status" aria-live="polite" title={view.title}>{line || view.hint}</span>;
 
-  const consentDialog = (kept === 'unset' || askAgain) ? <section className="voice-consent" role="dialog" aria-modal="false" aria-labelledby="voice-consent-title">
+  const consentDialog = askAgain ? <section className="voice-consent" role="dialog" aria-modal="false" aria-labelledby="voice-consent-title">
     <h2 id="voice-consent-title">{CONSENT_TITLE}</h2>
     <p>{CONSENT_BODY}</p>
     <div className="voice-consent-actions">

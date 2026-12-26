@@ -5,6 +5,7 @@ import Dropdown from './settings/Dropdown';
 import { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from './browser-name.mjs';
 import { ago, connectedBrowserName, assistantFromReport, controlEnabled, copiedValue, countIndex, indexLine, lastSyncLine, otherClientGuidance, pairingLine, RESTORE_WARNING, restoreConfirm, resyncNotice, shownPairOrigin, writeClipboard } from './preference-groups.mjs';
 import { BUNDLED_EXTENSION_VERSION, channelLabel, releaseChannel, releaseChannelLabel, updateChannel } from './updates.mjs';
@@ -72,7 +73,7 @@ export default function Preferences({
   onBrowser: (browser: string) => void;
   onProviderBrowser: (provider: string, browser: string) => void;
   onApps: (change: { ok: boolean; reason: string; apps: Settings['apps']; defaultApp: Settings['defaultApp']; grok: boolean }) => void;
-  onExport: () => void;
+  onExport: (format: 'markdown' | 'csv' | 'json') => void;
   onImport: (file: File) => void;
   onOpen: (url: string, provider?: string) => void;
   onNotice: (message: string) => void;
@@ -92,10 +93,12 @@ export default function Preferences({
   const [reading, setReading] = useState(false);
   const [assistant, setAssistant] = useState('unchecked');
   const [repairing, setRepairing] = useState(false);
-  const [page,setPage] = useState(()=>typeof localStorage !== 'undefined' && localStorage.getItem('orbiter.wizard.done') ? 1 : 0);
+  const {setupDismissed,dismissSetup} = usePreview();
+  // Until a page is picked, the one shown follows what is saved, which can arrive after this mounts.
+  const [picked,setPage] = useState<number|null>(null);
+  const page = picked ?? (setupDismissed?1:0);
   const [step,setStep] = useState(0);
   const [zoom,setZoom] = useState(()=>typeof localStorage === 'undefined'?100:scale());
-  usePreview();
   const browser = page===3 || (page===0 && step===3);
   useEffect(()=>{
     const change=()=>setZoom(scale());
@@ -318,7 +321,7 @@ export default function Preferences({
       }} />
       <p className="pref-status" aria-live="polite">{native && indexError && !index ? 'The index could not be read.' : indexLine(counted)}</p>
       {!(native && indexError && !index) && <p className="pref-status">{native && indexError ? `${lastSyncLine(counted.last_import, now)} The latest read failed, so this may be stale.` : lastSyncLine(counted.last_import, now)}</p>}
-      <p className="pref-note">Re-sync reads the index on this computer again. A new import from Claude, ChatGPT, Grok, Gemini, or Copilot runs in Orbiter Link.</p>
+      <p className="pref-note">Re-sync reads the index on this computer again. A new import from Claude, ChatGPT, Grok, Gemini, or Copilot runs in Orbiter Link. Export writes titles, links, notes, tags, pins and accounts. Message text stays out. Restore reads an Orbiter JSON backup.</p>
       <div className="pref-actions" onKeyDown={event => {
         if (!restoreArmed || event.key !== 'Escape') return;
         event.preventDefault();
@@ -326,7 +329,9 @@ export default function Preferences({
         chooseRestore('cancel');
       }}>
         <button type="button" className="outline-button" disabled={!enabled('resync') || reading} aria-busy={reading} onClick={() => void resync()}>{reading ? 'Reading…' : 'Re-sync now'}</button>
-        <button type="button" className="outline-button" onClick={onExport}>Backup</button>
+        <button type="button" className="outline-button" disabled={!enabled('export-markdown')} onClick={() => onExport('markdown')}>Export Markdown</button>
+        <button type="button" className="outline-button" disabled={!enabled('export-csv')} onClick={() => onExport('csv')}>Export CSV</button>
+        <button type="button" className="outline-button" disabled={!enabled('export-json')} onClick={() => onExport('json')}>Export JSON</button>
         {restoreArmed ? <>
           <button ref={confirmRestoreRef} type="button" className="outline-button" aria-describedby="restore-warning" disabled={!enabled('restore')} onClick={() => chooseRestore('confirm')}>Confirm restore</button>
           <button type="button" className="outline-button" onClick={() => chooseRestore('cancel')}>Cancel</button>
@@ -403,16 +408,29 @@ export default function Preferences({
       </ul>
     </>;
   };
+  // Any way past setup answers it: a skip, a finish, another page, or closing Settings.
+  const dismiss = useRef(()=>{});
+  dismiss.current = () => {
+    if(!setupDismissed) void dismissSetup().catch(error=>onNotice(`Could not save that setup is done: ${String(error)}`));
+  };
+  useEffect(()=>{
+    if(!native||page!==0) return;
+    const hidden=listen('settings-hidden',()=>dismiss.current());
+    return ()=>void hidden.then(stop=>stop());
+  },[native,page]);
+  function open(next:number) {
+    if(page===0 && next!==0) dismiss.current();
+    setPage(next);
+  }
   function go(next:number) {
-    if(next<4) {setStep(next);return;}
-    localStorage.setItem('orbiter.wizard.done','true');
-    setPage(1);
-    setStep(0);
+    if(next>step) dismiss.current();
+    setPage(next<4?0:1);
+    setStep(next%4);
   }
   return <div className="preferences">
     <nav aria-label="Settings">
       {pages.map(({name},i)=><button key={name} type="button" aria-current={i===page?'page':undefined}
-        onClick={()=>setPage(i)}>{name}{i===0 && <small>{step+1} of 4</small>}</button>)}
+        onClick={()=>open(i)}>{name}{i===0 && (page===0||!setupDismissed) && <small>{step+1} of 4</small>}</button>)}
     </nav>
     <main key={page} tabIndex={0} aria-label={pages[page].name}>
       <h2>{page===0?'Welcome to Orbiter':pages[page].name}</h2>
