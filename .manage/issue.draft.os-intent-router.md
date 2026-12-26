@@ -59,3 +59,11 @@ Tests cover the rule, the matching, the model's answers and the order of the sea
 with dictation on and off, "open <app> and <task>" for two different apps, "switch to <app>", a
 sentence that only starts with "start the", a saved chat named like an app, and Esc-Esc while
 recognition is still working.
+
+## Where it stands (2026-12-26)
+
+Merged to `dev` in #387, reconciled with #342: an installed app goes straight to Drive, and an
+`open` that names nothing saved goes back to the window for its Drive panel. Review fixes went in
+with it: a Stop pressed before Drive has a session is kept for it, "open Notepad, please" stays
+model-free, and "Roadmap in Claude" counts as saved the way the window searches it. The hand check
+on Windows above has not been done.

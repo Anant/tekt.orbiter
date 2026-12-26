@@ -72,3 +72,11 @@ has to add the picture to that text first (principle 8).
 4. "Open" an app that has a Start Menu shortcut and an App Paths entry: no tie is reported.
 5. Time "open" on a PC with a full Start menu. The AppsFolder is read again for each request.
 6. Exclusions: a password manager from the Store is not listed, opened or read.
+
+## Where it stands (2026-12-26)
+
+Merged to `dev` in #390 with four review fixes made and run on Windows Server 2022: a title with no
+app part names no app, COM is left as it was found, a name with `&` or `and` opens without a model,
+and a capital dotted I matches. `leading_open` now takes the same lookup, so lanes 2 and 3 read
+"open Films & TV" alike. Windows CI passes. The manual check on a Windows 11 desktop has not been
+done.

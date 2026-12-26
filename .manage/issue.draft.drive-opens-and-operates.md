@@ -57,3 +57,10 @@ only thing in the way.
 
 On Windows, an "open <app> and <task>" request in two unrelated apps opens the app, counts down
 through routine steps, and still asks at Clear, Delete, Send and Close.
+
+## Where it stands (2026-12-26)
+
+Merged to `dev` in #388. Review fixes went in with it: a key or the wheel during a countdown pauses
+Drive, the controls are read again before a click the countdown let through, and "switch to" an
+installed app that is not open says so instead of asking the model. That last one has no test. The
+Windows check above has not been done. Open: `issue.draft.drive-countdown-click-takeover.md`.

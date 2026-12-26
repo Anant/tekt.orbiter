@@ -20,10 +20,11 @@ Never archived. Sequence and dependencies; the detail is in the issue file each 
 - [x] The extension is Orbit Link, attached to every release as a zip — `.archive/issue.0028`
 - [x] The robot stays where it is put. It used to walk up the screen, 64px at a time, after any
       move — `.archive/issue.draft.the-robot-walks-up-the-screen.md`
+- [x] An end-to-end harness for Windows OS operations and Orbiter Link, run by `e2e.yml` and kept
+      off CI Gate — `.archive/issue.draft.e2e-test-harness.md`
 
 ## In progress
 
-- [ ] `issue.draft.e2e-test-harness.md` — Windows OS and Chrome Link end-to-end harness, kept off CI Gate
 - [ ] `issue.draft.find-results-above-the-fold.md` — Find and Projects open on five rows at the default size
 - [ ] `issue.0150.widget-resize-pair-settings.md` — resize grips, a Pair bubble when unpaired, apps under the list, setup-first settings that borrow a larger frame
 - [ ] `issue.0087.preferences-groups.md`, `issue.0088.copyable-mcp-link.md` — Preferences

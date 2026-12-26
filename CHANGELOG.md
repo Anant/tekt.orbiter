@@ -37,6 +37,18 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Stop is kept when it beats Drive.** A Stop pressed after the panel shows it and before Drive has
+  started is applied as soon as Drive starts, instead of being lost.
+- **A key or the wheel during a countdown pauses Drive.** Typing or scrolling while a routine step
+  counts down is you taking over. A click is not seen yet, because Cancel and Now are clicks.
+- **Drive looks again before a click the countdown let through.** If the button around a control
+  changed while it counted down, Drive stops and says the screen changed.
+- **"Switch to" an app that is not open says so.** It used to go to the model, which could start it.
+- **Exports are plain text to a spreadsheet and a Markdown reader**
+  ([#326](https://github.com/Anant/tekt.orbiter/issues/326)). A title that opens like a formula is
+  written so a spreadsheet shows it, and Markdown no longer passes HTML through. Restore fills the
+  chat with the backup's own id when two share a link, and a backup taken after a failed save holds
+  the changes that did not save.
 - **Linux API keys survive a reboot** ([#340](https://github.com/Anant/tekt.orbiter/issues/340)).
   Saved keys now go to the Secret Service (gnome-keyring, KWallet) instead of the kernel keyring,
   which the kernel forgets at reboot. The UI already said "Saved in OS keychain". If no Secret

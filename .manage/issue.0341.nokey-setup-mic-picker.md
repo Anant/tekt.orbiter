@@ -52,3 +52,8 @@ GitHub issue 341 is the request. This file is the reading used while building it
 - Setup finishes with no key, no microphone and no account, and stays away afterwards.
 - A microphone can be picked in Settings, and the next capture uses it.
 - Nothing at launch or in setup asks for the microphone.
+
+## Where it stands (2026-12-26)
+
+Merged to `dev` in #382. The three lines above are covered by tests. None has been walked through
+by hand on a fresh install.
