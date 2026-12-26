@@ -165,7 +165,11 @@ pub fn spoken_name(shown: &str) -> String {
 pub fn normalize_name(raw: &str) -> String {
     raw.chars()
         .map(|c| {
-            if c.is_alphanumeric() || SUFFIXES.contains(&c) {
+            // Lowercased alone it keeps its dot as a second, combining character that no `i`
+            // written in lowercase has.
+            if c == '\u{130}' {
+                'i'
+            } else if c.is_alphanumeric() || SUFFIXES.contains(&c) {
                 c
             } else {
                 ' '
@@ -854,6 +858,23 @@ mod tests {
             app_info("c", "Météo"),
         ];
         for (query, id) in [("калькулятор", "a"), ("電卓", "b"), ("météo", "c")] {
+            assert_eq!(resolve_app(query, &apps).unwrap().id, id, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_turkish_name_is_found_in_either_case() {
+        let apps = [
+            app_info("a", "Hesap Makinesi"),
+            app_info("b", "İnternet Radyosu"),
+        ];
+        for (query, id) in [
+            ("HESAP MAKİNESİ", "a"),
+            ("hesap makinesi", "a"),
+            ("Hesap Makinesi", "a"),
+            ("İNTERNET RADYOSU", "b"),
+            ("internet radyosu", "b"),
+        ] {
             assert_eq!(resolve_app(query, &apps).unwrap().id, id, "{query}");
         }
     }
