@@ -76,6 +76,17 @@ pub struct PlanRequest {
     pub disclosure: String,
     /// Drive may open or switch to one app and stop. No model is asked.
     pub open_only: bool,
+    /// The app to open before the first model call. `None` keeps an approval on every step.
+    pub leading: Option<Leading>,
+}
+
+/// The user named this app to work in. Drive opens it without a model, and routine steps count
+/// down instead of asking only while they land in the window that opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leading {
+    pub app: String,
+    /// What the model is asked to do once the app is open. Never empty: that is `open_only`.
+    pub task: String,
 }
 
 impl PlanRequest {
@@ -90,6 +101,7 @@ impl PlanRequest {
             bounds: None,
             disclosure: String::new(),
             open_only: false,
+            leading: None,
         }
     }
 }
@@ -141,6 +153,10 @@ impl std::fmt::Display for PlanError {
 /// [`ClientsModel`], which calls `model_clients::complete_text`.
 pub trait PlannerModel: Send + Sync {
     fn complete(&self, user: &str, cancel: &CancelToken) -> Result<String, PlanError>;
+    /// The same model, when it can also read a picture of the app. `None` means none is taken.
+    fn sees(&self) -> Option<&dyn MultimodalPlannerModel> {
+        None
+    }
 }
 
 /// Multimodal planner seam for Phase 1B Guide mode (#226). Tests substitute a fake;
@@ -234,6 +250,7 @@ pub struct OfferedModel {
     edges: Edges<'static>,
     selection: Selection,
     offered: AtomicBool,
+    drives: bool,
 }
 
 impl OfferedModel {
@@ -242,6 +259,15 @@ impl OfferedModel {
             edges,
             selection,
             offered: AtomicBool::new(false),
+            drives: false,
+        }
+    }
+
+    /// A picture sent through this one asks for the next Drive step, not for Guide's pointers.
+    pub fn for_drive(edges: Edges<'static>, selection: Selection) -> Self {
+        Self {
+            drives: true,
+            ..Self::new(edges, selection)
         }
     }
 
@@ -270,7 +296,11 @@ impl MultimodalPlannerModel for OfferedModel {
         screen: &PermittedScreenContext,
         cancel: &CancelToken,
     ) -> Result<String, PlanError> {
-        let request = MultimodalRequest::guide(user, screen.clone());
+        let request = if self.drives {
+            MultimodalRequest::drive(user, screen.clone())
+        } else {
+            MultimodalRequest::guide(user, screen.clone())
+        };
         run_with_cancel(cancel, |model_cancel| {
             block_on(async {
                 self.still_offered(request.timeout(), model_cancel).await?;
@@ -299,9 +329,14 @@ impl PlannerModel for OfferedModel {
             .map(|r| r.text)
         })
     }
+
+    fn sees(&self) -> Option<&dyn MultimodalPlannerModel> {
+        let able = self.drives && model_clients::check_guide(&self.selection).is_ok();
+        able.then_some(self as &dyn MultimodalPlannerModel)
+    }
 }
 
-/// The planner for `open_only`: the user already named the app, so nothing is sent anywhere.
+/// The planner for an app the user already named, so nothing is sent anywhere.
 pub struct NamedApp(pub String);
 
 impl PlannerModel for NamedApp {

@@ -313,8 +313,9 @@ fn never_sends(step: &Step<'_>, named: &str) -> Result<(), Stop> {
 }
 
 /// The preview's stand-in for the production classifier: word lists over control names. Apart from
-/// what it refuses outright it only ever raises the risk of a step; every click, key and typed
-/// text is approved by hand regardless.
+/// what it refuses outright it only ever raises the risk of a step. In an app the user named,
+/// `Other` is also what lets a step count down instead of asking, so a risky name missing from
+/// these lists, or in another language, runs unless the user presses Cancel.
 pub struct PreviewSafety(Exclusions);
 
 impl Default for PreviewSafety {

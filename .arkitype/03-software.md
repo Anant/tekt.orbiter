@@ -109,7 +109,12 @@ commands:
       `voice_host::guide` connects it (#337); see `guide_look`.
       Phase 1B Drive (#227) starts only through an explicit Drive::begin with a native window
       prompt and a live takeover monitor. Drive::run_turn rechecks planner gates, asks once per
-      action and compares live target identity and parameters before each tagged event. The
+      action and compares live target identity and parameters before each tagged event. When the
+      request names an app (`stage::leading_open`, or `DriveRequest.leading_app`), Drive opens it
+      without a model call, and a click, double click, key, typed text, move or scroll classified
+      `Other` inside that window runs after the 3-second countdown instead of asking. Everything
+      else asks, and without a named app every step but a move or scroll asks. A window with too
+      few controls may be planned from one in-memory picture (`drive::sight::frame_if_thin`). The
       Windows adapter requires a pinned foreground window and live application parameters.
       Consent, approvals and input state stay in memory and end with the session.
   guide_look:
