@@ -1,5 +1,6 @@
 //! Only public settings and presence bits cross the IPC boundary.
 use crate::model_clients::{model_key_present, KeyVendor};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -34,10 +35,10 @@ impl Cache {
     ) -> Result<(), String> {
         let _writer = self.writer.lock().map_err(|e| e.to_string())?;
         let (voice, models) = crate::model_commands::load_pair(db)?;
+        let setup = setup_dismissed(&*db.0.lock().map_err(|e| e.to_string())?)?;
         let lines = crate::disclosure::lines(&voice, &models).unwrap_or_default();
         let (catalog, ptt) = extras();
-        self.data.lock().map_err(|e| e.to_string())?.settings =
-            json!({"voice":voice,"models":models,"lines":lines,"catalog":catalog,"ptt":ptt});
+        self.data.lock().map_err(|e| e.to_string())?.settings = json!({"voice":voice,"models":models,"lines":lines,"catalog":catalog,"ptt":ptt,"setup_dismissed":setup});
         Ok(())
     }
 
@@ -62,6 +63,34 @@ impl Cache {
             .keys
             .insert(vendor.id().into(), json!(present));
     }
+}
+
+/// Its own row, which the window's workspace save never names and so never puts back.
+const SETUP_KEY: &str = "setupDismissed";
+
+fn setup_dismissed(conn: &Connection) -> Result<bool, String> {
+    let settings = crate::store::load_settings(conn)?;
+    Ok(settings.get(SETUP_KEY) == Some(&Value::Bool(true)))
+}
+
+fn dismiss_setup(conn: &Connection) -> Result<(), String> {
+    crate::store::migrate(conn)?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, 'true')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [SETUP_KEY],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Setup was skipped or finished. Kept in the database, because the webview's own storage is
+/// flushed late and is lost with its profile.
+#[tauri::command]
+pub fn setup_dismiss(app: AppHandle, db: State<crate::Database>) -> Result<(), String> {
+    dismiss_setup(&*db.0.lock().map_err(|e| e.to_string())?)?;
+    refresh(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -135,6 +164,24 @@ mod tests {
         assert_eq!(cache.read()["keys"]["openai"], true);
         cache.set_key(KeyVendor::Openai, false);
         assert_eq!(cache.read()["keys"]["openai"], false);
+    }
+
+    #[test]
+    fn dismissed_setup_stays_dismissed_after_a_restart_and_a_workspace_save() {
+        let db = database();
+        let setup = || {
+            // A new cache is what a restart starts from.
+            let cache = Cache::default();
+            cache.update(&db, || (Value::Null, Value::Null)).unwrap();
+            cache.read()["setup_dismissed"].clone()
+        };
+        assert_eq!(setup(), false);
+        dismiss_setup(&db.0.lock().unwrap()).unwrap();
+        assert_eq!(setup(), true);
+        let window = json!({ "items": [], "settings": { "robot": false } });
+        crate::store::save_window(&db.0.lock().unwrap(), &window, &[]).unwrap();
+        dismiss_setup(&db.0.lock().unwrap()).unwrap();
+        assert_eq!(setup(), true);
     }
 
     #[test]

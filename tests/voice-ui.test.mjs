@@ -6,6 +6,7 @@ import {
   CONSENT_ALLOW,
   CONSENT_DENY,
   CONSENT_UNSET,
+  firstPress,
   freshEscapeState,
   keptConsent,
   microphoneOn,
@@ -25,6 +26,17 @@ test('the microphone is off until consent is granted', () => {
   assert.equal(sanitizeData({ settings: { microphoneConsent: 'granted' } }).settings.microphoneConsent, 'granted');
   assert.equal(microphoneOn(emptyData.settings), false);
   assert.equal(keptConsent('yes'), CONSENT_UNSET);
+});
+
+test('the microphone is asked for at the first press, in the words the native side refuses with', () => {
+  const consent = read('../src-tauri/src/voice/consent.rs');
+  const refusal = consent.match(/MicConsent::Unset => \{\s*Some\("([^"]+)"\)/)[1];
+  assert.equal(firstPress({ consent: 'unset', error: refusal }), true);
+  assert.equal(firstPress({ consent: 'unset', error: null }), false);
+  assert.equal(firstPress({ consent: 'denied', error: refusal }), false);
+  assert.equal(firstPress({ consent: 'granted', error: refusal }), false);
+  assert.equal(firstPress(undefined), false);
+  assert.match(read('../src-tauri/Info.plist'), /<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
 });
 
 test('the overlay shows consent first, then a live indicator only while listening', () => {

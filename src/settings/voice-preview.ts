@@ -1,9 +1,10 @@
 import { useSyncExternalStore } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import type { Listed } from './microphones';
 import {
   validModel, createVoiceContractMock, recipientId, sanitizeModelSettings, sanitizeSelection, sanitizeVoiceSettings,
-  type KeyVendor, type LocalSttModel, type ModelSettings, type Selection,
+  type KeyVendor, type LocalSttModel, type Microphone, type ModelSettings, type Selection,
   type VoiceCommand, type VoiceContractMock, type VoiceSettings,
 } from './voice-contract';
 
@@ -50,7 +51,6 @@ export const catalog: Record<LocalSttModel, { name: string; size: string; licens
   'moonshine-tiny-en': { name: 'Moonshine tiny (English)', size: '≈ 30 MB', license: 'MIT' },
   'parakeet-tdt-0.6b': { name: 'Parakeet TDT 0.6b · Multilingual', size: '≈ 600 MB', license: 'CC BY 4.0' },
 };
-export const devices = ['System default', 'Built-in microphone', 'USB microphone'];
 export type Task = keyof ModelSettings;
 
 export function retentionNotice(task: Task, choice: Choice | null) {
@@ -256,6 +256,9 @@ function confirmed(choice: Choice): Selection | null {
   return sanitizeSelection({ ...choice.selection, confirmed_recipient: id });
 }
 
+const SETUP_DONE = 'orbiter.wizard.done';
+const store = () => typeof localStorage === 'undefined' ? null : localStorage;
+
 export type VoiceApi = ReturnType<typeof createMockPreview>;
 
 function createMockPreview(mock: VoiceContractMock) {
@@ -265,7 +268,9 @@ function createMockPreview(mock: VoiceContractMock) {
   const progress = new Map<LocalSttModel, number>();
   const timers = new Map<LocalSttModel, ReturnType<typeof setInterval>>();
   const selected: Record<Task, Choice | null> = { intent: null, guide: null };
-  let input = { microphone: devices[0], push: false, shortcut: 'Ctrl + Alt + Space · Hold' };
+  let input = { push: false, shortcut: 'Ctrl + Alt + Space · Hold' };
+  let microphones: Listed = null;
+  let setupDismissed = !!store()?.getItem(SETUP_DONE);
   let keyRevision = 0;
   let revision = 0;
   function publish() {
@@ -297,6 +302,15 @@ function createMockPreview(mock: VoiceContractMock) {
     if (patch.enabled && !mock.voice.consent) return;
     if (patch.guide && !guideReady()) return;
     await mock.invoke('voice_settings_save', { settings: { ...mock.voice, ...patch } });
+    publish();
+  }
+  async function listMicrophones() {
+    microphones = await mock.invoke('microphones') as Microphone[];
+    publish();
+  }
+  async function dismissSetup() {
+    store()?.setItem(SETUP_DONE, 'true');
+    setupDismissed = true;
     publish();
   }
   function guideReady() {
@@ -363,6 +377,9 @@ function createMockPreview(mock: VoiceContractMock) {
     get voice() { return mock.voice; },
     get models() { return mock.models; },
     get input() { return input; },
+    get microphones() { return microphones; },
+    get setupDismissed() { return setupDismissed; },
+    listMicrophones, dismissSetup,
     setInput(patch: Partial<typeof input>) { input = { ...input, ...patch }; publish(); },
     selected, keys, progress, consent, save, select, guideReady, download, discard, setKey,
     disclosure_lines, model_test,
@@ -376,7 +393,7 @@ export type PushToTalkView = { hint?: string; enabled: boolean; chord: string; m
 type Snapshot = {
   voice: VoiceSettings; models: ModelSettings; lines: DisclosureRow[];
   catalog?: { models: { id: string; installed: boolean }[] };
-  keys: Record<KeyVendor,boolean|null>; ptt?: PushToTalkView;
+  keys: Record<KeyVendor,boolean|null>; setup_dismissed?: boolean; ptt?: PushToTalkView;
 };
 export let pushToTalk: PushToTalkView | undefined;
 function createNativePreview() {
@@ -388,7 +405,10 @@ function createNativePreview() {
   let voice = sanitizeVoiceSettings(undefined);
   let models = sanitizeModelSettings(undefined);
   let lines: string[] = [];
-  let input = { microphone: devices[0], push: false, shortcut: 'Ctrl + Alt + Space · Hold' };
+  let input = { push: false, shortcut: 'Ctrl + Alt + Space · Hold' };
+  let microphones: Listed = null;
+  // The webview's copy answers at once. The database's outlives the webview's profile.
+  let setupDismissed = !!store()?.getItem(SETUP_DONE);
   let keyRevision = 0;
   let revision = 0;
   let hydrated = false;
@@ -435,20 +455,34 @@ function createNativePreview() {
         tools.invalidateKey(vendor);
       }
     }
+    if (snapshot.setup_dismissed) setupDismissed = true;
     pushToTalk = snapshot.ptt;
     if (pushToTalk) input = { ...input, push: pushToTalk.enabled, shortcut: pushToTalk.chord };
     hydrated = true;
     publish();
+    // Setup was finished in a version that kept that only here.
+    if (snapshot.setup_dismissed === false && setupDismissed) void dismissSetup().catch(() => {});
     void tools.list_ollama().then(() => {
       rememberModels(models);
       publish();
     });
   }
   function disclosure_lines() { return [...lines, ...retentionLines(selected)]; }
-  /** Rust keeps the excluded apps it has when they are not sent, so only an edit of them sends them. */
-  function row(settings: VoiceSettings, edited = false) {
-    const { guide_excluded, ...rest } = settings;
-    return edited ? { ...rest, guide_excluded } : rest;
+  /** Rust keeps the excluded apps and the microphone it has when they are not sent, so only an
+   *  edit of them sends them. */
+  function row(settings: VoiceSettings, edited: Partial<VoiceSettings> = {}) {
+    const { guide_excluded, microphone, ...rest } = settings;
+    return { ...rest, ...(edited.guide_excluded && { guide_excluded }), ...(edited.microphone !== undefined && { microphone }) };
+  }
+  async function listMicrophones() {
+    microphones = await invoke<Microphone[]>('microphones');
+    publish();
+  }
+  async function dismissSetup() {
+    store()?.setItem(SETUP_DONE, 'true');
+    setupDismissed = true;
+    publish();
+    await invoke('setup_dismiss');
   }
   let writes = Promise.resolve();
   function enqueue<T>(work: () => Promise<T>) {
@@ -461,7 +495,7 @@ function createNativePreview() {
       const next = sanitizeVoiceSettings({ ...voice, ...patch, consent: voice.consent });
       if (patch.enabled && !voice.consent) return;
       if (patch.guide && !guideReady()) return;
-      const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: row(next, !!patch.guide_excluded) }));
+      const saved = sanitizeVoiceSettings(await invoke('voice_settings_save', { settings: row(next, patch) }));
       voice = saved;
       lines = await reloadLines();
       commit();
@@ -604,6 +638,9 @@ function createNativePreview() {
     get voice() { return voice; },
     get models() { return models; },
     get input() { return input; },
+    get microphones() { return microphones; },
+    get setupDismissed() { return setupDismissed; },
+    listMicrophones, dismissSetup,
     setInput, selected, keys, progress, consent, save, select, guideReady, download, discard, setKey,
     disclosure_lines, note,
   };

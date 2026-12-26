@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nextTranscript, updateLog } from '../src/live-events.ts';
+import { readSource } from './_source.mjs';
+import { livePartialText, nextTranscript, updateLog, voiceBarLine } from '../src/live-events.ts';
 
 test('live text rejects stale sessions, reordered previews and updates after final', () => {
   const first = { session_id: 3, seq: 1, text: 'one', is_final: false, elapsed_ms: 500 };
@@ -10,6 +11,37 @@ test('live text rejects stale sessions, reordered previews and updates after fin
   assert.equal(nextTranscript(first, { ...first, seq: 0 }, 3), first);
   assert.equal(nextTranscript(first, final, 3), final);
   assert.equal(nextTranscript(final, { ...first, seq: 3 }, 3), final);
+});
+
+test('a partial that arrives before the session is named is kept', () => {
+  const first = { session_id: 4, seq: 1, text: 'find the robot', is_final: false, elapsed_ms: 420 };
+  assert.equal(nextTranscript(null, first, null), first);
+  const previous = { session_id: 3, seq: 2, text: 'old', is_final: true, elapsed_ms: 900 };
+  assert.equal(nextTranscript(previous, first, null), first);
+  assert.equal(livePartialText(first, 'arming', 3, 3), 'find the robot');
+  assert.equal(livePartialText(first, 'listening', 4, 3), 'find the robot');
+  assert.equal(livePartialText(first, 'listening', 5, 3), '');
+  assert.equal(livePartialText(first, 'ready', 4, 4), '');
+});
+
+test('the Voice bar keeps the full live line, even when the Guide drawer is open', () => {
+  const words = 'find the saved conversation about the docked rail and open it in Claude';
+  assert.equal(voiceBarLine({ phase: 'listening', liveText: words, drawerMode: true, drawerStatus: 'Guide Preview', line: 'Listening · release to send' }), words);
+  assert.equal(voiceBarLine({ phase: 'transcribing', liveText: words, line: 'Transcribing…' }), words);
+  assert.equal(voiceBarLine({ phase: 'listening', liveText: '', line: 'Listening · release to send' }), 'Listening · release to send');
+  assert.equal(voiceBarLine({ phase: 'transcribing', liveText: '', line: 'Transcribing…' }), 'Transcribing…');
+  assert.equal(voiceBarLine({ phase: 'listening', liveText: '', drawerMode: true, drawerStatus: 'Guide Preview', line: 'Listening · release to send' }), 'Listening · release to send');
+  assert.equal(voiceBarLine({ phase: 'transcribing', liveText: '', drawerMode: true, drawerStatus: 'Guide Preview', line: 'Transcribing…' }), 'Transcribing…');
+  assert.equal(voiceBarLine({ phase: 'idle', drawerMode: true, drawerStatus: 'Guide Preview' }), 'Guide Preview');
+  const chrome = readSource(new URL('../src/VoiceChrome.tsx', import.meta.url));
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
+  assert.equal(chrome.includes('previewWords.length > 86'), false);
+  assert.match(app, /voiceBarLine\(\{phase:voice\.view\.phase,liveText:voice\.liveText/);
+  assert.match(app, /rowHeight=capturing\|\|drawer\.clarify\?52/);
+  assert.match(readSource(new URL('../src/voice-ui.css', import.meta.url)), /white-space: pre-wrap/);
+  const main = readSource(new URL('../src-tauri/src/main.rs', import.meta.url));
+  assert.equal(main.match(/set_always_on_top\(/g).length, 1);
+  assert.match(main, /#\[cfg\(windows\)\]\s*return quiet\(window\)\?\.set_topmost\(on\);/);
 });
 
 test('Drive updates the current step, ignores late replies and resets session history', () => {

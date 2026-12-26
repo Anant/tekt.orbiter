@@ -1,5 +1,7 @@
 # Orbiter — working conventions
 
+Read the True North mission at the top of `.knowledge/orbit.principles.md` before starting any task so every change serves Orbiter's core mission.
+
 A Tauri 2 desktop companion that launches AI chat sites and keeps a local, searchable index of
 saved conversations and projects. React/TypeScript in `src/`, Rust in `src-tauri/`, an MV3 browser
 extension in `browser-extension/`.
