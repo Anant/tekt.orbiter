@@ -12,7 +12,7 @@ use crate::os::launcher::{self, AppLauncher};
 use crate::os::switcher::{self, WindowInfo};
 use crate::os::{Capture, CaptureTarget};
 use crate::session::CancelToken;
-use freefall_lines::Command;
+use freefall_lines::{parse_line, Command, Parsed};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -203,10 +203,21 @@ fn type_text(window: &WindowInfo, text: &str) {
             Ok((Effect::Other, "e2e".into()))
         },
     };
+    // The production path: resolve the focused element once, then hand that target to every
+    // keystroke so a focus change stops the rest instead of typing into another window.
+    let command = match parse_line(&format!("type {text:?}"), None, None, 0, None, true) {
+        Some(Parsed::Command(command)) => command,
+        other => panic!("Drive could not parse the typing command: {other:?}"),
+    };
+    let target = desktop
+        .resolve(&command, false)
+        .unwrap_or_else(|e| panic!("Drive could not resolve {}: {e}", window.app_name));
     for ch in text.chars() {
         desktop
-            .post(&Event::Type(ch), EVENT_TAG, None)
-            .unwrap_or_else(|e: Stop| panic!("Drive SendInput refused {ch:?}: {e}"));
+            .post(&Event::Type(ch), EVENT_TAG, Some(&target))
+            .unwrap_or_else(|e: Stop| {
+                panic!("Drive stopped typing {ch:?} into {}: {e}", window.app_name)
+            });
         thread::sleep(Duration::from_millis(15));
     }
 }
@@ -297,6 +308,30 @@ fn windows_os_adapters_answer_without_opening_an_app() {
     };
     let png = encode_png(&frame).expect("synthetic PNG");
     assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+}
+
+#[test]
+fn typing_stops_when_the_target_window_is_not_in_front() {
+    // No window here is both owned by pid 4 and in front, so a checked keystroke must stop
+    // before SendInput. An unchecked one (`None`) would have gone to whatever is in front.
+    let mut desktop = WindowsDesktop {
+        pid: 4,
+        window: 1,
+        parameters: |_command: &Command| -> Result<(Effect, String), Stop> {
+            Ok((Effect::Other, "e2e".into()))
+        },
+    };
+    let target = crate::assist::drive::Target {
+        app: "System (4)".into(),
+        window: "1".into(),
+        element: String::new(),
+        parameters: "e2e".into(),
+        effect: Effect::Other,
+    };
+    assert_eq!(
+        desktop.post(&Event::Type('x'), EVENT_TAG, Some(&target)),
+        Err(Stop::Changed)
+    );
 }
 
 #[test]
