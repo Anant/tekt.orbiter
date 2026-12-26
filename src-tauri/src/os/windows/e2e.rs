@@ -3,6 +3,7 @@
 //! deterministic path so a headless or unfocused runner cannot flake CI.
 
 use super::drive::WindowsDesktop;
+use super::{native, packaged, shell};
 use crate::assist::drive::input::{Event, EVENT_TAG};
 use crate::assist::drive::{Desktop, Effect, Stop};
 use crate::assist::frame_encode::encode_png;
@@ -18,7 +19,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE, WM_CLOSE,
+    EnumWindows, GetForegroundWindow, IsWindow, PostMessageW, SetForegroundWindow, ShowWindow,
+    SW_RESTORE, WM_CLOSE,
 };
 
 const MARKER: &str = "orbiter-e2e-notepad";
@@ -312,18 +314,38 @@ fn windows_os_adapters_answer_without_opening_an_app() {
 
 #[test]
 fn typing_stops_when_the_target_window_is_not_in_front() {
-    // No window here is both owned by pid 4 and in front, so a checked keystroke must stop
-    // before SendInput. An unchecked one (`None`) would have gone to whatever is in front.
+    // A real window of another process with a readable executable, so the identity lookup passes
+    // and the refusal can only come from the front-window comparison. Pid 4 has no image path and
+    // stops as `Stale` before that comparison is reached.
+    let front = unsafe { GetForegroundWindow() };
+    let mut hwnds: Vec<HWND> = Vec::new();
+    unsafe {
+        EnumWindows(
+            Some(shell::collect),
+            LPARAM(&mut hwnds as *mut Vec<HWND> as isize),
+        )
+    }
+    .expect("EnumWindows");
+    let win = hwnds
+        .into_iter()
+        .filter(|&h| h != front)
+        .map(shell::win)
+        .find(|w| {
+            w.pid != 0
+                && w.pid != std::process::id()
+                && native::process_image_name(w.pid).is_ok_and(|i| !packaged::is_frame_host(&i))
+        })
+        .expect("no window of another process with a readable executable to pin");
     let mut desktop = WindowsDesktop {
-        pid: 4,
-        window: 1,
+        pid: win.pid,
+        window: win.window,
         parameters: |_command: &Command| -> Result<(Effect, String), Stop> {
             Ok((Effect::Other, "e2e".into()))
         },
     };
     let target = crate::assist::drive::Target {
-        app: "System (4)".into(),
-        window: "1".into(),
+        app: format!("pid {}", win.pid),
+        window: win.window.to_string(),
         element: String::new(),
         parameters: "e2e".into(),
         effect: Effect::Other,
