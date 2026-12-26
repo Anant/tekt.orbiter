@@ -29,6 +29,11 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Linux API keys survive a reboot** ([#340](https://github.com/Anant/tekt.orbiter/issues/340)).
+  Saved keys now go to the Secret Service (gnome-keyring, KWallet) instead of the kernel keyring,
+  which the kernel forgets at reboot. The UI already said "Saved in OS keychain". If no Secret
+  Service daemon is running, saving or reading a key fails and says so; the key is not written
+  anywhere else.
 - **The Voice bar shows what you are saying.** Local speech appears in that bar as it is recognised, in full, with Stop still on the row. The words used to be cut short, dropped if they arrived before the session was named, or left only in the Guide drawer. Hosted speech still finishes after you stop, and the bar keeps Listening and Transcribing in view until then.
 - **The voice shortcut leaves your windows alone** ([#377](https://github.com/Anant/tekt.orbiter/issues/377)).
   On Windows it no longer takes the keyboard from the app you are dictating into, and Orbiter keeps
@@ -40,6 +45,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Changed
 
+- **Drive opens the app you name and works in it.** "Open Calculator and add 5 and 6" now opens the
+  app without asking the model, then does the rest. In that app, ordinary clicks, keys and typing run
+  after a 3-second countdown with Cancel and Now, instead of waiting for Approve each time. Opening
+  the app, sending, deleting, paying, installing, closing, signing in, password fields, excluded apps
+  and anything outside that app still wait for Approve. A request that names no app
+  works as before.
 - **Local speech keeps up with you** ([#334](https://github.com/Anant/tekt.orbiter/issues/334)).
   Orbiter hears where you start and pause, shows the first words about 0.45 s after you begin, and
   finishes each part of a long recording as you go. It used to read the last 8 seconds over and

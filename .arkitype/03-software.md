@@ -109,7 +109,12 @@ commands:
       `voice_host::guide` connects it (#337); see `guide_look`.
       Phase 1B Drive (#227) starts only through an explicit Drive::begin with a native window
       prompt and a live takeover monitor. Drive::run_turn rechecks planner gates, asks once per
-      action and compares live target identity and parameters before each tagged event. The
+      action and compares live target identity and parameters before each tagged event. When the
+      request names an app (`stage::leading_open`, or `DriveRequest.leading_app`), Drive opens it
+      without a model call, and a click, double click, key, typed text, move or scroll classified
+      `Other` inside that window runs after the 3-second countdown instead of asking. Everything
+      else asks, and without a named app every step but a move or scroll asks. A window with too
+      few controls may be planned from one in-memory picture (`drive::sight::frame_if_thin`). The
       Windows adapter requires a pinned foreground window and live application parameters.
       Consent, approvals and input state stay in memory and end with the session.
   guide_look:
@@ -194,8 +199,14 @@ voice_intent_routing:
     reads that way itself (#342). With no model chosen, speech no
     verb claims is refused with NOT_A_COMMAND rather than dropped (#363).
   host: "{ memory: Option<Arc<dyn MemoryIndex>>, drive }; memory None answers 'No saved chats yet', never Drive"
-  screen_verbs: refused unless the Drive panel is open
-  intents: [search, open, focus]
+  screen_verbs: refused unless the Drive panel is open, or the words ask for an app
+  os_requests: >
+    voice/os_intent.rs. "open <app> [to|and|then <task>]" and "switch to <app>" start Drive through
+    drive_start, before dictation, before the window and in voice_run. The app has to be installed
+    or open (launcher and switcher traits, no list here), and an exact saved name wins. Other
+    phrasing goes through the opt-in model, whose answer is held to the same two checks. Dictation
+    on is never sent to the model unless it was addressed to Orbiter and nothing saved matches.
+  intents: [search, open, focus, launch_app, drive_app, switch_app]
   urls: copied from an index hit; never taken from the utterance or the model
 
 events_emitted:
@@ -209,6 +220,8 @@ events_emitted:
   source-browsers-changed: Link stored a source browser for at least one indexed item
   voice-status:  the voice session started, stopped or changed phase
   voice-command: speech for the window's own panels (Guide, Drive), or addressed to Orbiter
+  drive:asked:   Rust started Drive on a request it heard. Carries the request, so the panel shows it running
+  drive:ended:   "how that Drive ended: { ok, message }, the same text Start Drive gets back"
   guide:pointer: "the Guide pointer came down; carries the answer's id and why"
   voice-find:    show matches; carries query, provider, scope, the prompt apart from the query, and
                  ids when a bot's alias chose the rows, since no index holds an alias. browser is

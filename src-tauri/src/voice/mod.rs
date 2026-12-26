@@ -22,6 +22,7 @@ pub mod intent;
 pub mod live;
 pub mod memory;
 pub mod os;
+pub mod os_intent;
 pub mod partial;
 pub mod route;
 
