@@ -1454,9 +1454,10 @@ fn desktop() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let live = app.path().app_data_dir()?;
-            let lives: Vec<_> = std::iter::once(live.clone())
+            let mut lives: Vec<_> = std::iter::once(live.clone())
                 .chain(paths::os_data_dir().ok())
                 .collect();
+            lives.dedup();
             let e2e = paths::e2e_workspace(
                 std::env::var("ORBITER_E2E_PAIR").ok().as_deref(),
                 std::env::var_os("ORBIT_DATA_DIR").as_deref(),

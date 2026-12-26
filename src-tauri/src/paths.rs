@@ -81,7 +81,8 @@ pub fn e2e_workspace(
         .join(" or ");
     let Some(dir) = dir.filter(|dir| !dir.is_empty()).map(PathBuf::from) else {
         return Err(format!(
-            "ORBITER_E2E_PAIR=1 opens pairing without approval, so it needs ORBIT_DATA_DIR set to a              throwaway folder the E2E harness created. Refusing to open the live workspace at {named}."
+            "ORBITER_E2E_PAIR=1 opens pairing without approval, so it needs ORBIT_DATA_DIR set to a \
+                throwaway folder the E2E harness created. Refusing to open the live workspace at {named}."
         ));
     };
     let real = |path: &std::path::Path| dunce::canonicalize(path).unwrap_or(path.to_path_buf());
@@ -91,14 +92,16 @@ pub fn e2e_workspace(
         throwaway.starts_with(&live) || live.starts_with(&throwaway)
     }) {
         return Err(format!(
-            "ORBITER_E2E_PAIR=1 with ORBIT_DATA_DIR={} would pair against the live workspace at {}.              Refusing to start.",
+            "ORBITER_E2E_PAIR=1 with ORBIT_DATA_DIR={} would pair against the live workspace at {}. \
+                Refusing to start.",
             dir.display(),
             hit.display()
         ));
     }
     if !throwaway.join(E2E_MARKER).is_file() {
         return Err(format!(
-            "ORBITER_E2E_PAIR=1 with ORBIT_DATA_DIR={} has no {E2E_MARKER} file, so it is not a              workspace the E2E harness created. Refusing to pair against it.",
+            "ORBITER_E2E_PAIR=1 with ORBIT_DATA_DIR={} has no {E2E_MARKER} file, so it is not a \
+                workspace the E2E harness created. Refusing to pair against it.",
             dir.display()
         ));
     }
@@ -150,6 +153,7 @@ mod tests {
         for dir in [None, Some(std::ffi::OsStr::new(""))] {
             let error = e2e_workspace(Some("1"), dir, &live).unwrap_err();
             assert!(error.contains(&live[0].display().to_string()), "{error}");
+            assert!(!error.contains("  "), "{error}");
         }
     }
 
