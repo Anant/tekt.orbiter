@@ -8,7 +8,7 @@ system is constituted) or `.manage/` (what we intend to do about it).
 
 | Note | What it holds |
 | --- | --- |
-| [orbit.principles.md](orbit.principles.md) | The rules Orbiter is not allowed to break, and why each exists |
+| [orbit.principles.md](orbit.principles.md) | Opens with **True North**, the mission every change serves; then the rules Orbiter is not allowed to break, and why each exists |
 | [content.indexing.md](content.indexing.md) | The #62 decision: L0 in Phase 1; L1/L2 deferred to v0.6 as opt-in (#205, #206, #211) |
 | [accounts.sync.md](accounts.sync.md) | The #229 decision: optional Orbiter account; local-only stays complete; sync to user-owned storage (#230, #231, #232) |
 | [provider.web.endpoints.md](provider.web.endpoints.md) | What is known about Claude's and ChatGPT's own list endpoints, how it was learned, and what remains a guess |

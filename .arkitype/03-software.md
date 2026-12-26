@@ -135,6 +135,8 @@ commands:
   model_key_delete: { args: { vendor } }
   voice_settings_get: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 returns VoiceSettings." }
   voice_settings_save: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 persists VoiceSettings." }
+  microphones:       { returns: "[{ id, name, is_default }]", behaviour: "names and ids only. Opens no stream, so no system asks for permission. On ALSA, one row per card." }
+  setup_dismiss:     { behaviour: "keeps the settings row setupDismissed, which settings_snapshot returns as setup_dismissed. A workspace save does not name it." }
   voice_consent_set: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 records voice consent." }
   model_list: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Lane C1 lists model paths and key presence." }
   model_test: { returns: "{ code: unsupported, message }", purpose: "L0 stub. One short request on the chosen path; never a fallback." }
@@ -143,7 +145,7 @@ commands:
   stt_model_download: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Download only after explicit consent." }
   stt_model_cancel: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Cancel an in-flight model download." }
   stt_model_remove: { returns: "{ code: unsupported, message }", purpose: "L0 stub. Remove a downloaded local model." }
-  voice_status:     { returns: "consent, listening, phase, kill_switch, snapshot", purpose: "what the voice session is doing" }
+  voice_status:     { returns: "consent, listening, phase, kill_switch, notice, snapshot", purpose: "what the voice session is doing" }
   voice_stop:       { behaviour: "cancels every worker of the live session and returns at once. Does not wait on STT, search or a model." }
   set_microphone_consent: { args: { granted }, behaviour: "records the user's microphone consent. The mic stays closed until granted. Turning it off stops any live session except Guide's, which does not listen." }
   voice_ptt:        { args: { pressed }, behaviour: "push-to-talk. Refused until microphone consent is granted. A missing adapter is a named error." }
@@ -160,8 +162,9 @@ commands:
 
 voice_settings_contract:
   defaults: "enabled false, engine none, intent none, guide none. Zero model calls on a fresh install."
-  voice: "{ enabled, consent: { version, at } | null, dictation, guide, guide_excluded: string[], stt: { engine: none|local|openai, local_model, language, confirmed_recipient } }"
+  voice: "{ enabled, consent: { version, at } | null, dictation, guide, guide_excluded: string[], microphone: { id, name } | null, stt: { engine: none|local|openai, local_model, language, confirmed_recipient } }"
   consent: "for the microphone only. Refusing it leaves guide and guide_excluded as they are."
+  microphone: "null is the system default. A save without the field keeps the stored one. If it is gone when a capture opens, the default is used and voice_status.notice says so. A refused permission or a busy device is an error, not a fallback."
   guide_excluded: "added to the built-in list. An entry that names no app is refused. A save without the field keeps the stored list; a stored list that cannot be read turns guide off."
   models: "{ intent: Selection | null, guide: Selection | null } using model_clients::Selection as-is"
   keys: "OS keychain service orbiter.model-key. *_API_KEY environment variables are never read."
@@ -186,7 +189,9 @@ voice_intent_routing:
     search. A failed path is a clear error, never retried on another billing source. Session
     cancel aborts inference (#234). Grammar is voice/intent.rs (#217, #331):
     parse is pure, execute takes the Host. src/voice-routing.mjs mirrors it, held to it by
-    tests/fixtures/voice-grammar.json, which both suites run. With no model chosen, speech no
+    tests/fixtures/voice-grammar.json, which both suites run. "open <item> in <browser>" names a
+    browser only at the end, only from the fixed list in OPEN_IN, and only when no saved title
+    reads that way itself (#342). With no model chosen, speech no
     verb claims is refused with NOT_A_COMMAND rather than dropped (#363).
   host: "{ memory: Option<Arc<dyn MemoryIndex>>, drive }; memory None answers 'No saved chats yet', never Drive"
   screen_verbs: refused unless the Drive panel is open
@@ -206,8 +211,11 @@ events_emitted:
   voice-command: speech for the window's own panels (Guide, Drive), or addressed to Orbiter
   guide:pointer: "the Guide pointer came down; carries the answer's id and why"
   voice-find:    show matches; carries query, provider, scope, the prompt apart from the query, and
-                 ids when a bot's alias chose the rows, since no index holds an alias
-  voice-open:    open one saved link; carries a prompt when one was spoken, which is never sent
+                 ids when a bot's alias chose the rows, since no index holds an alias. browser is
+                 the one that was named: the row the person chooses opens there
+  voice-open:    open one saved link; carries a prompt when one was spoken, which is never sent, and
+                 browser when one was named. Without it the window uses the source browser Link
+                 recorded, and without that the default-browser settings
   voice-new-chat: start a chat with a provider; the prompt is placed, never sent
 ```
 

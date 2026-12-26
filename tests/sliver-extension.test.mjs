@@ -54,7 +54,7 @@ test('the content script\'s copies are the originals', () => {
 
 test('it asks for nothing the extension did not already ask for', () => {
   const manifest = JSON.parse(readSource('browser-extension/manifest.json'));
-  assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'sidePanel', 'storage']);
+  assert.deepEqual(manifest.permissions, ['activeTab', 'alarms', 'scripting', 'sidePanel', 'storage']);
   assert.equal(manifest.content_scripts, undefined, 'a script named in the manifest would run before anyone turned it on');
   for (const site of SLIVER_SITES) assert.ok(manifest.optional_host_permissions.includes(site), site);
 });

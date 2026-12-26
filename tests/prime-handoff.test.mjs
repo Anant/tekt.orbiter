@@ -229,6 +229,10 @@ test('the check inside the page agrees with the one outside it', async () => {
     ['https://grok.com/project/p1?chat=b', grok, false],
     ['https://grok.com/project/p1', grok, false],
     ['https://accounts.example/chat/abc', CHAT, false],
+    ['https://chatgpt.com/g/g-p-1/project', 'https://chatgpt.com/g/g-p-1/project', true],
+    ['https://chatgpt.com/g/g-p-1-apollo/project', 'https://chatgpt.com/g/g-p-1/project', true],
+    ['https://chatgpt.com/g/g-p-2/project', 'https://chatgpt.com/g/g-p-1/project', false],
+    ['https://chatgpt.com/g/g-p-12/project', 'https://chatgpt.com/g/g-p-1/project', false],
     [undefined, CHAT, false],
   ]) {
     let typed = false;
