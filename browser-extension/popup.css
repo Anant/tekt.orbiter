@@ -64,6 +64,9 @@ footer div { flex: 1; min-width: 0 }
 #options { display: grid; gap: 7px; max-height: 175px; overflow: auto }
 #find-tools { display: flex; flex-wrap: wrap; gap: 3px }
 #options hr { display: none }
+#auto-import-choice { display: grid; gap: 4px }
+#auto-import-choice label { display: flex; align-items: center; gap: 6px }
+#auto-import { width: auto; margin: 0; accent-color: var(--accent) }
 
 #voice-text { display: block; width: 100%; border: 1px solid currentColor; resize: vertical }
 body.disclosing > :not(#disclosure) { display: none !important }

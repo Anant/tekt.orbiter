@@ -45,7 +45,9 @@ export const groups = [
     title: 'Sync',
     controls: [
       { id: 'resync', label: 'Re-sync now' },
-      { id: 'backup', label: 'Backup' },
+      { id: 'export-markdown', label: 'Export Markdown' },
+      { id: 'export-csv', label: 'Export CSV' },
+      { id: 'export-json', label: 'Export JSON' },
       { id: 'restore', label: 'Restore' },
     ],
   },
@@ -153,6 +155,9 @@ export function controlEnabled(id, state = {}) {
     case 'connect-claude':
       return native;
     case 'backup':
+    case 'export-markdown':
+    case 'export-csv':
+    case 'export-json':
       return true;
     case 'restore':
     case 'resync':
@@ -519,7 +524,7 @@ export function setupMark(step) {
 
 /** Restore asks in the panel. The pinned Wry WKWebView does not implement
  *  window.confirm and always returns false, so a native confirm never opens the picker. */
-export const RESTORE_WARNING = 'This replaces local data with the backup you choose.';
+export const RESTORE_WARNING = 'Restore adds missing rows and fills empty notes, tags, pins and accounts from the backup. Entries the backup does not mention stay.';
 
 export function restoreConfirm(armed, action) {
   if (action === 'arm') return { armed: true, open: false };
