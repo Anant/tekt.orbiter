@@ -3,10 +3,10 @@
 // /health, /pair, /search, /chats and /proof routes, including the #373 proof.
 import { createHmac, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
 
 export const COMPANION_PORTS = [41479, 41480, 41481, 41482, 41483];
 export const WORKSPACE_PORTS = [41489, 41490, 41491, 41492, 41493];
@@ -207,6 +207,76 @@ function binaryPath(root) {
   return null;
 }
 
+/** A refusal to go near a real workspace. Never answered by falling back to the stand-in. */
+export class UnsafeWorkspace extends Error {}
+
+export const E2E_MARKER = 'orbiter-e2e-workspace';
+export const E2E_READY = 'orbiter-e2e-ready.json';
+
+/** Where an ordinary launch keeps the index. Tauri's folder for `md.tekt.orbit`, as `paths.rs` says. */
+export function liveWorkspace({ platform = process.platform, env = process.env, home = homedir() } = {}) {
+  if (platform === 'win32') return join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'md.tekt.orbit');
+  if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'md.tekt.orbit');
+  return join(env.XDG_DATA_HOME || join(home, '.local', 'share'), 'md.tekt.orbit');
+}
+
+/** A folder made for this run alone, marked so the desktop will agree to pair against it. */
+export function throwawayWorkspace(live = liveWorkspace()) {
+  const dir = mkdtempSync(join(tmpdir(), 'orbiter-e2e-data-'));
+  const real = realpathSync.native(dir);
+  const home = existsSync(live) ? realpathSync.native(live) : resolve(live);
+  if (real === home || real.startsWith(`${home}${sep}`) || home.startsWith(`${real}${sep}`)) {
+    rmSync(dir, { recursive: true, force: true });
+    throw new UnsafeWorkspace(`the throwaway folder ${real} overlaps the live workspace at ${live}`);
+  }
+  writeFileSync(join(dir, E2E_MARKER), 'Made by tests/e2e/companion.mjs for one run. Safe to delete.\n');
+  return dir;
+}
+
+/** What the desktop wrote into the throwaway folder, or null before it has. */
+export function readReady(data) {
+  const path = join(data, E2E_READY);
+  if (!existsSync(path)) return null;
+  const ready = JSON.parse(readFileSync(path, 'utf8'));
+  if (!ready.workspace || realpathSync.native(ready.workspace) !== realpathSync.native(data)) {
+    throw new UnsafeWorkspace(`orbit reported its workspace as ${ready.workspace}, not the throwaway ${data}`);
+  }
+  if (!Number.isInteger(ready.companion) || !Number.isInteger(ready.api)) {
+    throw new UnsafeWorkspace(`${path} names no ports: ${JSON.stringify(ready)}`);
+  }
+  return ready;
+}
+
+/** Size and modification time of every file in the live index, so a run can prove it left them alone. */
+export function fingerprint(live) {
+  return ['orbit.sqlite', 'orbit.sqlite-wal', 'orbit.sqlite-shm']
+    .map(name => join(live, name))
+    .map(path => {
+      if (!existsSync(path)) return `${path} absent`;
+      const { size, mtimeMs } = statSync(path);
+      return `${path} ${size} ${mtimeMs}`;
+    })
+    .join('\n');
+}
+
+export function assertUntouched(live, before) {
+  const after = fingerprint(live);
+  if (after !== before) {
+    throw new UnsafeWorkspace(`the E2E run changed the live workspace at ${live}:\nbefore\n${before}\nafter\n${after}`);
+  }
+}
+
+/** Refuses while any Orbiter answers on its ports: a second launch would only focus that one. */
+export async function refuseRunningOrbiter(live, find = { findCompanion, findWorkspace }) {
+  const port = (await find.findCompanion()) ?? (await find.findWorkspace());
+  if (port) {
+    throw new UnsafeWorkspace(
+      `an Orbiter is already answering on 127.0.0.1:${port}, most likely on the live workspace at ${live}. ` +
+        'Quit it first: the E2E harness only pairs with an Orbiter it started on a folder it created.',
+    );
+  }
+}
+
 export async function startRealCompanion(root) {
   const binary = process.env.ORBIT_BIN || binaryPath(root);
   if (!binary) {
@@ -215,14 +285,11 @@ export async function startRealCompanion(root) {
     }
     return null;
   }
-  const data = mkdtempSync(join(tmpdir(), 'orbiter-e2e-data-'));
-  const env = {
-    ...process.env,
-    ORBITER_E2E_PAIR: '1',
-    ORBIT_DATA_DIR: data,
-    XDG_DATA_HOME: data,
-    APPDATA: data,
-  };
+  const live = liveWorkspace();
+  await refuseRunningOrbiter(live);
+  const before = fingerprint(live);
+  const data = throwawayWorkspace(live);
+  const env = { ...process.env, ORBITER_E2E_PAIR: '1', ORBIT_DATA_DIR: data };
   const child = spawn(binary, [], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   const take = chunk => {
@@ -232,43 +299,65 @@ export async function startRealCompanion(root) {
   // Drain both pipes. A full stdout buffer stalls Tauri before /health binds.
   child.stdout.on('data', take);
   child.stderr.on('data', take);
+  const exited = new Promise(done => child.once('exit', done));
+  const stop = async () => {
+    if (child.exitCode == null) {
+      child.kill('SIGTERM');
+      await Promise.race([exited, sleep(3000)]);
+      if (child.exitCode == null) child.kill('SIGKILL');
+      await Promise.race([exited, sleep(3000)]);
+    }
+    rmSync(data, { recursive: true, force: true });
+    assertUntouched(live, before);
+  };
+  const fail = async (Kind, message) => {
+    await stop().catch(error => {
+      message += `\n${error.message}`;
+    });
+    throw new Kind(`${message}\n${output.slice(-800)}`);
+  };
   const started = Date.now();
+  let answeredAt = null;
   while (Date.now() - started < 90_000) {
     if (child.exitCode != null) {
-      rmSync(data, { recursive: true, force: true });
-      throw Error(`orbit exited ${child.exitCode} before /health answered: ${output.slice(-800)}`);
+      const Kind = /Refusing/.test(output) ? UnsafeWorkspace : Error;
+      return fail(Kind, `orbit exited ${child.exitCode} before it was ready`);
     }
-    const companionPort = await findCompanion();
-    const workspacePort = await findWorkspace();
-    if (companionPort && workspacePort) {
-      const pair = await fetch(`http://127.0.0.1:${companionPort}/pair`, {
-        headers: { Origin: 'chrome-extension://e2eprobe' },
-        signal: AbortSignal.timeout(2000),
-      });
-      const body = await pair.json().catch(() => ({}));
-      if (!pair.ok || typeof body.token !== 'string') {
-        child.kill('SIGTERM');
-        rmSync(data, { recursive: true, force: true });
-        throw Error(`real Orbiter opened /health but /pair answered ${pair.status}: ${body.error ?? ''} ${output.slice(-400)}`);
+    let ready;
+    try {
+      ready = readReady(data);
+    } catch (error) {
+      return fail(UnsafeWorkspace, error.message);
+    }
+    if (ready) {
+      const healthy = (await probe(ready.companion, '/health'))?.orbit === true
+        && (await probe(ready.api, '/health'))?.workspace === true;
+      if (healthy) {
+        const pair = await fetch(`http://127.0.0.1:${ready.companion}/pair`, {
+          headers: { Origin: 'chrome-extension://e2eprobe' },
+          signal: AbortSignal.timeout(2000),
+        });
+        const body = await pair.json().catch(() => ({}));
+        if (!pair.ok || typeof body.token !== 'string') {
+          return fail(Error, `real Orbiter is ready but /pair answered ${pair.status}: ${body.error ?? ''}`);
+        }
+        return { kind: 'real', pairing: body.token, companionPort: ready.companion, workspacePort: ready.api, stop };
       }
-      return {
-        kind: 'real',
-        pairing: body.token,
-        companionPort,
-        workspacePort,
-        async stop() {
-          child.kill('SIGTERM');
-          await sleep(300);
-          if (child.exitCode == null) child.kill('SIGKILL');
-          rmSync(data, { recursive: true, force: true });
-        },
-      };
+    } else if (await findCompanion()) {
+      // The ready file is written as soon as both services listen. An Orbiter that answers
+      // without writing it is a build that ignores ORBIT_DATA_DIR and is on the live workspace.
+      answeredAt ??= Date.now();
+      if (Date.now() - answeredAt > 5000) {
+        return fail(
+          UnsafeWorkspace,
+          `orbit answered /health but never wrote ${E2E_READY} into ${data}, so it is not using that folder ` +
+            `and is probably on the live workspace at ${live}. Stopped it before pairing. Rebuild it: cargo build --manifest-path src-tauri/Cargo.toml`,
+        );
+      }
     }
     await sleep(200);
   }
-  child.kill('SIGTERM');
-  rmSync(data, { recursive: true, force: true });
-  throw Error(`orbit did not open /health in time: ${output.slice(-800)}`);
+  return fail(Error, 'orbit did not become ready in 90 s');
 }
 
 export async function startCompanion(root) {
@@ -277,7 +366,7 @@ export async function startCompanion(root) {
     const real = await startRealCompanion(root);
     if (real) return real;
   } catch (error) {
-    if (process.env.ORBITER_E2E_REQUIRE_BINARY === '1') throw error;
+    if (error instanceof UnsafeWorkspace || process.env.ORBITER_E2E_REQUIRE_BINARY === '1') throw error;
     console.error(`Real Orbiter did not start (${error.message}); using the loopback stand-in.`);
   }
   return startMockCompanion();

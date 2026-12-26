@@ -1453,7 +1453,20 @@ fn desktop() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-            let data_path = app.path().app_data_dir()?;
+            let live = app.path().app_data_dir()?;
+            let lives: Vec<_> = std::iter::once(live.clone())
+                .chain(paths::os_data_dir().ok())
+                .collect();
+            let e2e = paths::e2e_workspace(
+                std::env::var("ORBITER_E2E_PAIR").ok().as_deref(),
+                std::env::var_os("ORBIT_DATA_DIR").as_deref(),
+                &lives,
+            )
+            .unwrap_or_else(|error| {
+                eprintln!("{error}");
+                std::process::exit(2)
+            });
+            let data_path = e2e.clone().unwrap_or(live);
             std::fs::create_dir_all(&data_path)?;
             let db = Connection::open(data_path.join("orbit.sqlite"))?;
             db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")?;
@@ -1492,23 +1505,28 @@ fn desktop() {
                 }
             };
             app.manage(service);
-            // Ordinary launches leave pairing closed until Preferences asks. The E2E harness
-            // cannot click that control, so this flag is the only other way in.
-            if std::env::var("ORBITER_E2E_PAIR").ok().as_deref() == Some("1") {
-                if let Some(service) = app
-                    .state::<Option<Arc<service::Service>>>()
-                    .inner()
-                    .as_ref()
-                {
-                    service::open_pairing(service);
-                }
-            }
 
             // A separate listener from the companion service. A failure here must not stop the
             // window; the desktop falls back to the direct connection.
             let workspace = workspace_api::start(&app.handle().clone())
                 .inspect_err(|error| eprintln!("Workspace service unavailable: {error}"))
                 .ok();
+            // Ordinary launches leave pairing closed until Preferences asks. The E2E harness
+            // cannot click that control, so a launch on its throwaway folder is the only other
+            // way in. The ready file is written there, so the harness pairs only with a process
+            // that is provably using the folder it made, never one that fell back to the live one.
+            if let Some(dir) = &e2e {
+                let companion = app.state::<Option<Arc<service::Service>>>();
+                if let (Some(service), Some(api)) = (companion.inner().as_ref(), &workspace) {
+                    service::open_pairing(service);
+                    let ready = serde_json::json!({
+                        "workspace": dir,
+                        "companion": service.port,
+                        "api": api.port(),
+                    });
+                    std::fs::write(dir.join(paths::E2E_READY), ready.to_string())?;
+                }
+            }
             app.manage(workspace);
 
             let mut caps = base_capabilities();

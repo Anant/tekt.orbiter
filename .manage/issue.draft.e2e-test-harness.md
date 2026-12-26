@@ -57,6 +57,15 @@ without notice. A silent unit-test pass is how those breaks stay hidden
 - Writing captured frames to disk, logs or the workspace (principle 2).
 - Opening the pairing window on a normal launch. `ORBITER_E2E_PAIR=1` is the
   only way the harness opens it without a click.
+- `ORBITER_E2E_PAIR=1` on any folder but a marked throwaway one. It opens
+  pairing with nobody to approve it, and the first version did so on the live
+  workspace on macOS and Windows: Tauri's data folder ignores `APPDATA` and
+  `XDG_DATA_HOME` there, so the run left a synthetic chat and a pairing in the
+  developer's own index. The desktop now refuses, naming the path, and the
+  harness pairs only with a process that wrote back the folder it was given.
+- Typing test keystrokes without the target check. Drive's `post` with no
+  target skips the foreground test, so a focus change sent the rest of the
+  fixture to whatever window was in front.
 - Converting the desktop crate into a library solely so an integration test
   can import private modules. The OS suite stays inside the crate; the cargo
   test target checks the gate, the sources and the flag.

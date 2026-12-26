@@ -21,7 +21,9 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   a chat it saved. On Windows, `ORBITER_E2E_OS=1` launches Notepad and Calculator, reads
   the live UI Automation tree, captures a WGC frame, types through Drive, and closes the
   windows. Ordinary CI stays on a deterministic check that opens no app. The E2E workflow
-  is separate from CI Gate. See [docs/e2e.md](docs/e2e.md).
+  is separate from CI Gate. See [docs/e2e.md](docs/e2e.md). The harness runs only against a
+  throwaway workspace it created; the desktop refuses harness pairing anywhere else and names
+  the path.
 
 ### Security
 

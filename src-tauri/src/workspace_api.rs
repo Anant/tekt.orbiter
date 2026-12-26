@@ -129,6 +129,12 @@ pub fn start(app: &AppHandle) -> Result<Arc<Api>, String> {
     Ok(api)
 }
 
+impl Api {
+    pub fn port(&self) -> u16 {
+        self.launch.port
+    }
+}
+
 /// SQLite seeds its PRNG from the OS, as it does for the pairing token.
 fn new_token() -> Result<String, String> {
     rusqlite::Connection::open_in_memory()

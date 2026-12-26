@@ -28,6 +28,22 @@ saves a chat, and searches for it.
 The desktop opens its pairing window at launch only when `ORBITER_E2E_PAIR=1`.
 A normal launch still waits for Preferences.
 
+The harness only ever runs against a throwaway workspace it created, on every OS.
+It makes a temporary folder with an `orbiter-e2e-workspace` marker and passes
+it as `ORBIT_DATA_DIR`. With `ORBITER_E2E_PAIR=1` the desktop refuses to start,
+naming the path, unless that folder carries the marker and is not the live
+workspace (`%APPDATA%\md.tekt.orbit`, `~/Library/Application Support/md.tekt.orbit`
+or `$XDG_DATA_HOME/md.tekt.orbit`). Once both services listen it writes
+`orbiter-e2e-ready.json` back into that folder, and the harness pairs only with
+the ports named there. The run also stops, naming the path, when:
+
+- an Orbiter is already answering on its ports — quit it first;
+- the binary answers `/health` without writing the ready file, which is an
+  older build on the live workspace — rebuild it;
+- the live `orbit.sqlite` changed during the run.
+
+None of these fall back to the loopback stand-in.
+
 ## Windows OS operations
 
 On a Windows desktop:
