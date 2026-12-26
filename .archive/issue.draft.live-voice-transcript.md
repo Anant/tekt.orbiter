@@ -1,9 +1,9 @@
 ---
 issue: draft
 title: Live voice transcript stays in the Voice bar while speaking
-state: in-progress
+state: done
 opened: 2026-12-25
-closed:
+closed: 2026-12-26
 github:
 owner: file
 arkitype: [03, 04]

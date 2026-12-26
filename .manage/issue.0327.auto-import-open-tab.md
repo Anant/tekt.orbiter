@@ -58,3 +58,8 @@ reading used while building it.
 
 - A chat started in an open tab is in Find within 15 minutes, on a real account.
 - A release has shipped with the switch off. Then decide whether it goes on by default.
+
+## Where it stands (2026-12-26)
+
+Merged to `dev` in #383, switch off by default. Both lines above are still open: it has not been
+timed on a real account, and no release has shipped with it.

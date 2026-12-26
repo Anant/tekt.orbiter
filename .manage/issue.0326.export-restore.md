@@ -41,3 +41,10 @@ does not put notes, tags, pins and accounts back without treating two accounts a
 - Export then restore reproduces every row, note, tag, pin and account on a clean machine.
 - The SQLite schema is documented.
 - Restore does not clobber or duplicate rows across accounts.
+
+## Where it stands (2026-12-26)
+
+Merged to `dev` in #389. Review fixes went in with it: formula cells are inert in CSV, Markdown
+escapes `<` and encodes `(` in links, restore matches the backup's own id before link and account,
+and a backup taken after a failed save is written from the window. Not yet done by hand: export on
+one machine and restore on a clean one. Open: `issue.draft.preview-restore-drops-tags.md`.
