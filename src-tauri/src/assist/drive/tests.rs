@@ -35,6 +35,8 @@ pub(super) struct Fake {
     stop_opening: Option<Result<(), Stop>>,
     arrived: usize,
     pub(super) in_named_app: bool,
+    /// The page changes the button around the control after this many looks.
+    routine_for_looks: Option<usize>,
     picture: Option<PermittedScreenContext>,
 }
 impl Scene for Fake {
@@ -42,7 +44,11 @@ impl Scene for Fake {
         self.arrived += 1;
     }
     fn in_named_app(&self, _: &freefall_lines::Command, _: &Target) -> bool {
-        self.arrived > 0 && self.in_named_app
+        self.arrived > 0
+            && self.in_named_app
+            && self
+                .routine_for_looks
+                .is_none_or(|looks| self.looks <= looks)
     }
     fn sight(&mut self) -> Option<Sight> {
         self.picture.take().map(|screen| Sight {
@@ -129,6 +135,7 @@ pub(super) fn fixture(effect: Effect) -> (PlanRequest, Fake) {
             stop_opening: None,
             arrived: 0,
             in_named_app: true,
+            routine_for_looks: None,
             picture: None,
         },
     )
@@ -618,6 +625,21 @@ fn shown(effect: Effect, inside: bool, lines: &[&'static str]) -> Vec<(String, b
 }
 
 #[test]
+fn a_button_that_changed_during_the_countdown_is_not_clicked() {
+    let (request, mut desktop) = leading(Effect::Other, "Paint", "draw");
+    desktop.routine_for_looks = Some(1);
+    let mut window = Shown::default();
+    let mut d = Drive::begin(Controller::new(1), request, desktop, &mut window).unwrap();
+    let ended = d.run_turn(&Script::new(&["click 1 2", "done"]), &mut window);
+    assert_eq!(ended, Err(Stop::Changed));
+    // The countdown was shown as safe on the first look. The second look is the one that counts.
+    assert_eq!(window.0.last(), Some(&("click 1 2".to_string(), true)));
+    assert_eq!(d.desktop.looks, 2);
+    assert!(d.desktop.posted.is_empty());
+    assert_eq!(d.ran, ["open \"Paint\""]);
+}
+
+#[test]
 fn the_named_app_opens_without_the_model_which_then_gets_only_the_task() {
     for (app, task) in [("Paint", "draw a circle"), ("Slack", "type hello")] {
         let (request, desktop) = leading(Effect::Other, app, task);
@@ -627,7 +649,8 @@ fn the_named_app_opens_without_the_model_which_then_gets_only_the_task() {
         d.run_turn(&model, &mut window).unwrap();
         let open = format!("open \"{app}\"");
         assert_eq!(d.desktop.opened, [open.clone()]);
-        assert_eq!((d.desktop.arrived, d.desktop.looks), (1, 2));
+        // One look for each plan, and one more before the click the countdown let through.
+        assert_eq!((d.desktop.arrived, d.desktop.looks), (1, 3));
         assert_eq!(d.ran, [open.as_str(), "click 1 2"]);
         let shown = model.shown();
         assert_eq!(shown.len(), 2);

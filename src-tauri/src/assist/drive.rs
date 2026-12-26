@@ -573,7 +573,24 @@ impl<D: Scene> Drive<D> {
         )?;
         window.status("executing");
         self.settle()?;
-        if !opens && self.arrive(&command)? != target {
+        // A countdown stood in for an approval, on a tree read before the model answered. A page
+        // can change the button around a control and leave the control as it was, so the tree is
+        // read again and the click must still be routine in it.
+        let counted = safe
+            && self.request.leading.is_some()
+            && matches!(command.verb.as_str(), "click" | "double");
+        if counted {
+            self.desktop.look(&self.session.token)?;
+        }
+        let now = if opens {
+            None
+        } else {
+            Some(self.arrive(&command)?)
+        };
+        if now.as_ref().is_some_and(|now| *now != target) {
+            return Err(Stop::Changed);
+        }
+        if counted && !self.desktop.in_named_app(&command, &target) {
             return Err(Stop::Changed);
         }
         self.watch();
