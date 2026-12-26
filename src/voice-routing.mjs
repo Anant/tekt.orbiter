@@ -17,6 +17,14 @@ const PROVIDERS = {
 const PROVIDER_WORDS = 4;
 const FIND_VERBS = ['look for', 'look up', 'show me', 'show', 'find', 'search'];
 const BROWSERS = ['chrome', 'safari', 'firefox', 'edge', 'browser'];
+/** What a saved item can be opened in: as it is said, and as `browsers.rs` names it. */
+const OPEN_IN = {
+  chrome: 'Chrome', 'google chrome': 'Chrome', firefox: 'Firefox', 'fire fox': 'Firefox', 'mozilla firefox': 'Firefox',
+  edge: 'Edge', 'microsoft edge': 'Edge', safari: 'Safari', brave: 'Brave', chromium: 'Chromium', opera: 'Opera',
+  vivaldi: 'Vivaldi', arc: 'Arc', librewolf: 'LibreWolf', 'libre wolf': 'LibreWolf', waterfox: 'Waterfox',
+  browser: '',
+};
+const BROWSER_WORDS = 3;
 const SCREEN_VERBS = ['switch to', 'launch', 'export', 'send', 'click', 'delete', 'pay', 'type', 'download',
   'upload', 'scroll', 'press', 'paste', 'copy', 'save', 'print'];
 const SCOPES = { chat: 'chat', chats: 'chat', project: 'project', projects: 'project', bot: 'bot', bots: 'bot' };
@@ -194,13 +202,29 @@ const hasSecondStep = text => [...text.matchAll(/ /g)].some(({ index }) => {
     || [...FIND_VERBS, 'open', 'drive', 'do it in'].some(verb => stripPhrase(step, verb) !== null));
 });
 
-function opensBrowser(target) {
+/** "open Chrome" is the browser itself. "open edge cases" is a title. */
+function isBrowser(target) {
   const before = plain(target).split(' ');
   const browser = before.pop();
   if (!BROWSERS.includes(browser)) return false;
   if (browser === 'chrome' && before.at(-1) === 'google') before.pop();
   else if (['my', 'the', 'a'].includes(before.at(-1))) before.pop();
-  return !before.length || ['in', 'using', 'with'].includes(before.at(-1));
+  return !before.length;
+}
+
+/** The browser named by the last words, "in Firefox" or "with the Brave browser", which are then
+ *  removed. Null when there is none, and '' for "in my browser", which names none. */
+function takeBrowserSuffix(words) {
+  for (let n = Math.min(BROWSER_WORDS, words.length); n > 0; n--) {
+    let at = words.length - n;
+    const spoken = plain(words.slice(at).join(' ')).replace(/ browser$/, '');
+    if (!Object.hasOwn(OPEN_IN, spoken)) continue;
+    if (['my', 'the', 'a'].includes(bare(words[at - 1]))) at--;
+    if (!['in', 'using', 'with'].includes(bare(words[at - 1]))) continue;
+    words.length = at - 1;
+    return OPEN_IN[spoken];
+  }
+  return null;
 }
 
 /** What was asked, without the wake word and the "please" that no command depends on. */
@@ -219,7 +243,7 @@ export function guideQuestion(said) {
 /**
  * The same command `voice/intent.rs` parses, in the same shape.
  * @returns {{intent: string, query?: string, target?: string, request?: string, provider?: string | null,
- *   scope?: string, strict?: boolean, prompt?: string, verb?: string, spoken?: string}}
+ *   scope?: string, strict?: boolean, browser?: string, prompt?: string, verb?: string, spoken?: string}}
  */
 export function parseCommand(utterance) {
   const addressed = address(utterance);
@@ -235,9 +259,13 @@ export function parseCommand(utterance) {
   if (isScreenCommand(text) || hasSecondStep(text)) return { intent: 'screen' };
   const opened = stripWord(text, 'open');
   if (opened !== null) {
-    if (opensBrowser(opened)) return { intent: 'drive' };
-    const { name, ...rest } = subject(opened);
-    return name || rest.provider ? { intent: 'open', target: name, ...rest } : { intent: 'empty', verb: 'open' };
+    if (isBrowser(opened)) return { intent: 'drive' };
+    const words = toWords(opened);
+    const browser = takeBrowserSuffix(words);
+    const { name, ...rest } = subject(words.join(' '));
+    // A service's page, or whatever "it" is, has no saved title to look up.
+    if (browser !== null && (!name || ['it', 'this', 'that'].includes(bare(name)))) return { intent: 'drive' };
+    return name || rest.provider ? { intent: 'open', target: name, ...rest, ...(browser && { browser }) } : { intent: 'empty', verb: 'open' };
   }
   for (const verb of FIND_VERBS) {
     const rest = stripPhrase(text, verb);

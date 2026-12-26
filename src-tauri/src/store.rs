@@ -436,16 +436,15 @@ fn project_is_live(conn: &Connection, id: &str) -> Result<bool, String> {
     Ok(kind.as_deref() == Some("project"))
 }
 
-/// What an import is allowed to change on a row that already exists: the provider's title, and a
-/// project link the row does not have yet. A pin, a note and a folder belong to the person.
+/// What an import is allowed to change on a row that already exists: the provider's title, a
+/// project link the row does not have yet, and a newer activity time. A pin, a note and a folder
+/// belong to the person.
 fn write_import_item(conn: &Connection, item: &Value) -> Result<bool, String> {
     let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
         return Ok(false);
     };
-    let updated = item["updated"]
-        .as_i64()
-        .filter(|value| *value > 0)
-        .unwrap_or_else(now_ms);
+    let sent = item["updated"].as_i64().filter(|value| *value > 0);
+    let updated = sent.unwrap_or_else(now_ms);
     if tombstone_at(conn, id)?.is_some_and(|deleted| deleted > updated) {
         return Ok(false);
     }
@@ -505,10 +504,10 @@ fn write_import_item(conn: &Connection, item: &Value) -> Result<bool, String> {
     } else {
         stored_project.clone()
     };
-    let updated = stored_updated.max(updated);
-    let changed =
-        title != stored_title || project_id != stored_project || account_id != stored_account;
-    if !changed {
+    let retitled = title != stored_title;
+    // An entry that names no time has not said it is newer, so on its own it moves nothing.
+    let newer = sent.is_some_and(|sent| sent > stored_updated);
+    if !retitled && !newer && project_id == stored_project && account_id == stored_account {
         return Ok(false);
     }
     conn.execute(
@@ -516,7 +515,10 @@ fn write_import_item(conn: &Connection, item: &Value) -> Result<bool, String> {
         params![title, project_id, updated, account_id, id],
     )
     .map_err(|e| e.to_string())?;
-    crate::index::sync_item(conn, id)?;
+    // Search does not index the time, the project or the account.
+    if retitled {
+        crate::index::sync_item(conn, id)?;
+    }
     Ok(true)
 }
 
@@ -958,6 +960,78 @@ mod tests {
         assert_eq!(item["projectId"], "claude-project-1");
         assert_eq!(item["pinned"], true);
         assert_eq!(item["note"], "keep me");
+    }
+
+    #[test]
+    fn a_newer_import_moves_an_unchanged_row_up_and_an_older_one_does_not_move_it_back() {
+        let (_dir, conn) = db();
+        let mut active = entry("active", "chat", "", 10);
+        active["pinned"] = json!(true);
+        active["note"] = json!("keep me");
+        active["folder"] = json!("Work");
+        save_window(
+            &conn,
+            &json!({ "items": [active, entry("quiet", "chat", "", 20)] }),
+            &[],
+        )
+        .unwrap();
+        let order = || -> Vec<(String, i64)> {
+            let mut statement = conn
+                .prepare("SELECT id, updated FROM items ORDER BY updated DESC, id")
+                .unwrap();
+            let rows = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        assert_eq!(order(), [("quiet".into(), 20), ("active".into(), 10)]);
+
+        let newer = entry("active", "chat", "", 30);
+        assert_eq!(save_import(&conn, &[newer], &[]).unwrap().len(), 1);
+        assert_eq!(order(), [("active".into(), 30), ("quiet".into(), 20)]);
+
+        for updated in [30, 5] {
+            let again = entry("active", "chat", "", updated);
+            assert!(save_import(&conn, &[again], &[]).unwrap().is_empty());
+        }
+        let mut untimed = entry("active", "chat", "", 0);
+        untimed.as_object_mut().unwrap().remove("updated");
+        assert!(save_import(&conn, &[untimed], &[]).unwrap().is_empty());
+        assert_eq!(order(), [("active".into(), 30), ("quiet".into(), 20)]);
+
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(loaded["items"][0]["pinned"], true);
+        assert_eq!(loaded["items"][0]["note"], "keep me");
+        assert_eq!(loaded["items"][0]["folder"], "Work");
+    }
+
+    #[test]
+    fn an_import_keeps_a_title_edited_here_and_still_refreshes_its_time() {
+        let (_dir, conn) = db();
+        let mut edited = entry("a", "chat", "", 10);
+        edited["title"] = json!("Mine");
+        edited["titleEditedByUser"] = json!(true);
+        save_window(&conn, &json!({ "items": [edited] }), &[]).unwrap();
+        let mut imported = entry("a", "chat", "", 20);
+        imported["title"] = json!("Renamed upstream");
+        save_import(&conn, &[imported], &[]).unwrap();
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(loaded["items"][0]["title"], "Mine");
+        assert_eq!(loaded["items"][0]["updated"], 20);
+    }
+
+    #[test]
+    fn newer_activity_older_than_the_deletion_does_not_bring_a_chat_back() {
+        let (_dir, conn) = db();
+        save_import(&conn, &[entry("a", "chat", "", 10)], &[]).unwrap();
+        save_window(&conn, &json!({ "items": [] }), &["a".into()]).unwrap();
+        assert!(save_import(&conn, &[entry("a", "chat", "", 20)], &[])
+            .unwrap()
+            .is_empty());
+        assert!(load_value(&conn).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

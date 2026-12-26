@@ -1208,20 +1208,21 @@ mod bridge {
                         .map_err(|_| 503u16)?;
                     use crate::session::Outcome;
                     match worker.join(Duration::from_secs(2)) {
-                        Outcome::Done(Some(intent::Outcome::Open { hit })) => {
+                        Outcome::Done(Some(intent::Outcome::Open { hit, browser: None })) => {
                             Payload::Open { url: hit.url }
                         }
-                        Outcome::Done(Some(intent::Outcome::Search { hits, prompt, .. }))
-                            if prompt.is_empty() =>
-                        {
-                            Payload::ShowResults {
-                                ids: hits
-                                    .into_iter()
-                                    .take(intent::HIT_LIMIT)
-                                    .map(|hit| hit.id)
-                                    .collect(),
-                            }
-                        }
+                        Outcome::Done(Some(intent::Outcome::Search {
+                            hits,
+                            prompt,
+                            browser: None,
+                            ..
+                        })) if prompt.is_empty() => Payload::ShowResults {
+                            ids: hits
+                                .into_iter()
+                                .take(intent::HIT_LIMIT)
+                                .map(|hit| hit.id)
+                                .collect(),
+                        },
                         Outcome::Done(Some(
                             intent::Outcome::ZeroHits { .. } | intent::Outcome::NoSavedChats { .. },
                         )) => Payload::ShowResults { ids: vec![] },
@@ -1232,7 +1233,8 @@ mod bridge {
                             return Err(503)
                         }
                         // Anything with a prompt lands here too. The queue carries no text, and
-                        // opening the page without the prompt would look like it was typed.
+                        // opening the page without the prompt would look like it was typed. So does
+                        // a named browser: whichever browser claims the command opens it.
                         _ => return Err(422),
                     }
                 }
@@ -2304,6 +2306,22 @@ pub struct Merged {
     pub placed: Vec<(String, String)>,
     /// Rows that only gained an account key. The title and project link did not move.
     pub stamped: Vec<serde_json::Value>,
+    /// Rows whose activity time moved forward and nothing else. Still counted in `skipped`.
+    pub refreshed: Vec<serde_json::Value>,
+}
+
+impl Merged {
+    /// Every row the store has to write.
+    fn changed(&self) -> Vec<serde_json::Value> {
+        self.added
+            .iter()
+            .chain(self.linked.iter())
+            .chain(self.renamed.iter())
+            .chain(self.stamped.iter())
+            .chain(self.refreshed.iter())
+            .cloned()
+            .collect()
+    }
 }
 
 /// Merges posted conversations and projects into the workspace, keeping the dedupe rule the
@@ -2321,6 +2339,7 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
         rejected: Vec::new(),
         placed: Vec::new(),
         stamped: Vec::new(),
+        refreshed: Vec::new(),
     };
     for raw in incoming {
         match workspace_item(raw) {
@@ -2359,8 +2378,10 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                             .unwrap_or_default()
                             .is_empty();
                     // Orbiter shows what is there now, not what was there: a title the provider has
-                    // changed is the provider's to change, so the stored one follows it.
-                    let renamed = items[at]["title"] != item["title"];
+                    // changed is the provider's to change, so the stored one follows it. One the
+                    // person typed here is theirs.
+                    let edited = items[at]["titleEditedByUser"].as_bool().unwrap_or(false);
+                    let renamed = !edited && items[at]["title"] != item["title"];
                     let incoming_updated = item["updated"].as_i64().unwrap_or(0);
                     let stored_updated = items[at]["updated"].as_i64().unwrap_or(0);
                     // A read older than the row is not a new title. Opening a saved chat stamps
@@ -2380,7 +2401,13 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                         if !stale && !incoming_id.is_empty() && !stored_id.is_empty() {
                             merged.placed.push((incoming_id, stored_id));
                         }
-                        if stamped_account {
+                        // `workspace_item` fills a missing time with now. That is not activity,
+                        // and would lift the row to the top on every import.
+                        let timed = raw["updated"].as_i64().is_some_and(|value| value > 0);
+                        if timed && incoming_updated > stored_updated {
+                            items[at]["updated"] = serde_json::json!(incoming_updated);
+                            merged.refreshed.push(items[at].clone());
+                        } else if stamped_account {
                             merged.stamped.push(items[at].clone());
                         }
                         merged.skipped += 1;
@@ -2757,14 +2784,7 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
             Err(reason) => refused = Some(reason),
         }
     }
-    let changed: Vec<serde_json::Value> = merged
-        .added
-        .iter()
-        .chain(merged.linked.iter())
-        .chain(merged.renamed.iter())
-        .chain(merged.stamped.iter())
-        .cloned()
-        .collect();
+    let changed = merged.changed();
     let removed_ids: Vec<String> = removed
         .iter()
         .filter_map(|item| item["id"].as_str().map(str::to_string))
@@ -3234,6 +3254,114 @@ mod tests {
             }],
         );
         assert_eq!((merged.renamed.len(), merged.skipped), (0, 1));
+    }
+
+    /// What `save_chats` does with a posted batch, without the window.
+    fn import(conn: &Connection, incoming: &[serde_json::Value]) -> Merged {
+        let mut workspace = crate::store::load_value(conn).unwrap();
+        let merged = merge_chats(&mut workspace, incoming);
+        crate::store::save_import(conn, &merged.changed(), &[]).unwrap();
+        merged
+    }
+
+    fn index_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        conn
+    }
+
+    fn at(id: &str, updated: i64) -> serde_json::Value {
+        let mut item = chat(id, &format!("https://claude.ai/chat/{id}"));
+        item["updated"] = serde_json::json!(updated);
+        item
+    }
+
+    fn rows(conn: &Connection) -> Vec<(String, i64)> {
+        crate::store::load_value(conn).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["id"].as_str().unwrap().to_string(),
+                    item["updated"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reimport_with_newer_activity_moves_an_unchanged_chat_up() {
+        let conn = index_db();
+        import(&conn, &[at("active", 10), at("quiet", 20)]);
+        assert_eq!(rows(&conn), [("quiet".into(), 20), ("active".into(), 10)]);
+
+        let merged = import(&conn, &[at("active", 30), at("quiet", 20)]);
+        assert_eq!(rows(&conn), [("active".into(), 30), ("quiet".into(), 20)]);
+        // The report still says these were already saved.
+        assert_eq!((merged.renamed.len(), merged.linked.len()), (0, 0));
+        assert_eq!((merged.refreshed.len(), merged.skipped), (1, 2));
+
+        let merged = import(&conn, &[at("active", 5)]);
+        assert!(merged.changed().is_empty());
+        assert_eq!(rows(&conn), [("active".into(), 30), ("quiet".into(), 20)]);
+    }
+
+    #[test]
+    fn a_reimport_without_a_time_does_not_move_a_chat() {
+        let conn = index_db();
+        import(&conn, &[at("untimed", 10), at("quiet", 20)]);
+        let again = chat("untimed", "https://claude.ai/chat/untimed");
+        assert!(import(&conn, &[again]).changed().is_empty());
+        assert_eq!(rows(&conn), [("quiet".into(), 20), ("untimed".into(), 10)]);
+    }
+
+    #[test]
+    fn a_reimport_refreshes_a_row_without_moving_it_to_another_account() {
+        let conn = index_db();
+        let mut first = at("shared", 10);
+        first["accountId"] = serde_json::json!("acct-a");
+        import(&conn, &[first]);
+        let mut other = at("shared", 30);
+        other["accountId"] = serde_json::json!("acct-b");
+        import(&conn, &[other]);
+        let item = crate::store::load_value(&conn).unwrap()["items"][0].clone();
+        assert_eq!(item["updated"], 30);
+        assert_eq!(item["accountId"], "acct-a");
+    }
+
+    #[test]
+    fn a_provider_rename_reaches_search_and_a_title_edited_here_does_not_change() {
+        let conn = index_db();
+        let mut edited = at("mine", 10);
+        edited["title"] = serde_json::json!("Mine");
+        edited["titleEditedByUser"] = serde_json::json!(true);
+        crate::store::save_window(&conn, &serde_json::json!({ "items": [edited] }), &[]).unwrap();
+        let mut before = at("theirs", 10);
+        before["title"] = serde_json::json!("Budget");
+        import(&conn, &[before]);
+
+        let renamed = |id: &str| {
+            let mut item = at(id, 20);
+            item["title"] = serde_json::json!("Forecast");
+            item
+        };
+        let merged = import(&conn, &[renamed("theirs"), renamed("mine")]);
+        // An edited title is not counted as renamed, and still moves with its activity.
+        assert_eq!((merged.renamed.len(), merged.refreshed.len()), (1, 1));
+        assert_eq!(merged.refreshed[0]["title"], "Mine");
+        let found = |text: &str| -> Vec<String> {
+            index::find(&conn, text, None, None, 30)
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(found("Forecast"), ["theirs"]);
+        assert!(found("Budget").is_empty());
+        assert_eq!(found("Mine"), ["mine"]);
+        assert!(rows(&conn).iter().all(|(_, updated)| *updated == 20));
     }
 
     #[test]

@@ -86,13 +86,14 @@ export function withoutHandoff(raw) {
  * Whether a tab is on the chat it was opened for. Providers move the front of the path:
  * chatgpt.com/c/<id> becomes /g/<project>/c/<id>, and Gemini adds /u/1. The last part is the
  * chat, and a sign-in page or another chat does not share it. A Grok chat inside a project is
- * /project/<id>?chat=<id>, so that part has to match as well.
+ * /project/<id>?chat=<id>, so that part has to match as well. Every ChatGPT project ends in
+ * /project, after an id that may gain the project's name: /g/g-p-<id>-<name>/project.
  */
 export function landedOn(at, wanted) {
   try {
     const a = new URL(at);
     const b = new URL(wanted);
-    const last = url => url.pathname.replace(/\/$/, '').split('/').pop();
+    const last = url => /\/(g-p-[^/-]+)[^/]*\/project\/?$/.exec(url.pathname)?.[1] ?? url.pathname.replace(/\/$/, '').split('/').pop();
     const chat = b.searchParams.get('chat');
     return a.origin === b.origin && last(a) === last(b) && (!chat || a.searchParams.get('chat') === chat);
   } catch {
@@ -287,7 +288,7 @@ export async function primeComposer(doc, options = {}) {
     try {
       const a = new URL(at);
       const b = new URL(wanted);
-      const last = url => url.pathname.replace(/\/$/, '').split('/').pop();
+      const last = url => /\/(g-p-[^/-]+)[^/]*\/project\/?$/.exec(url.pathname)?.[1] ?? url.pathname.replace(/\/$/, '').split('/').pop();
       const chat = b.searchParams.get('chat');
       return a.origin === b.origin && last(a) === last(b) && (!chat || a.searchParams.get('chat') === chat);
     } catch {

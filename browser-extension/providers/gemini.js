@@ -76,8 +76,7 @@ function geminiStored(prefix, raw) {
 
 function geminiTime(value) {
   if (Array.isArray(value)) return toMillis(value[0]);
-  if (typeof value === 'number') return toMillis(value);
-  return Date.now();
+  return typeof value === 'number' ? toMillis(value) : undefined;
 }
 
 async function geminiSession(ask, context) {
@@ -128,7 +127,6 @@ function geminiGem(row) {
     provider: 'gemini',
     title: title(meta[0], 'Gem'),
     url: `https://gemini.google.com/gem/${raw}`,
-    updated: Date.now(),
     tags: ['bot'],
   };
 }

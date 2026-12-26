@@ -478,12 +478,14 @@ export function restoreContext(context, saved) {
 }
 
 /** Accepts an ISO string or epoch seconds, which the two services use interchangeably. */
+/** Undefined when the provider gave no time. Now is not activity: Orbiter moves a chat up when its
+ *  time is newer, so a made-up one would lift the row to the top on every import. */
 export function toMillis(value) {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return Math.round(value > 1e12 ? value : value * 1000);
   }
   const parsed = Date.parse(value ?? '');
-  return Number.isFinite(parsed) ? parsed : Date.now();
+  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 export function title(value, fallback) {

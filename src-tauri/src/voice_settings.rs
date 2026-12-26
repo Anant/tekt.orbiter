@@ -91,6 +91,13 @@ impl Default for SttSettings {
     }
 }
 
+/// The input the user picked. The name is kept so it can be named while it is unplugged.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Microphone {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct VoiceSettings {
     pub enabled: bool,
@@ -100,6 +107,9 @@ pub struct VoiceSettings {
     /// Apps the user never lets Guide look at. The built-in list applies whatever is here.
     #[serde(default)]
     pub guide_excluded: Vec<String>,
+    /// `None` is the system default.
+    #[serde(default)]
+    pub microphone: Option<Microphone>,
     pub stt: SttSettings,
 }
 
@@ -111,6 +121,7 @@ impl Default for VoiceSettings {
             dictation: false,
             guide: false,
             guide_excluded: Vec::new(),
+            microphone: None,
             stt: SttSettings::default(),
         }
     }
@@ -234,6 +245,13 @@ fn guide_excluded(raw: Option<&Value>) -> Result<Vec<String>, String> {
     Ok(kept)
 }
 
+fn sanitize_microphone(raw: Option<&Value>) -> Option<Microphone> {
+    let obj = as_object(raw)?;
+    let id = kept_text(obj.get("id"), 512)?;
+    let name = kept_text(obj.get("name"), 512).unwrap_or_else(|| id.clone());
+    Some(Microphone { id, name })
+}
+
 pub fn sanitize_voice(raw: Option<&Value>) -> VoiceSettings {
     let obj = as_object(raw);
     let excluded = guide_excluded(obj.and_then(|o| o.get("guide_excluded")));
@@ -244,6 +262,7 @@ pub fn sanitize_voice(raw: Option<&Value>) -> VoiceSettings {
         // A list that cannot be read turns Guide off. It does not become an empty list.
         guide: excluded.is_ok() && flag(obj.and_then(|o| o.get("guide"))),
         guide_excluded: excluded.unwrap_or_default(),
+        microphone: sanitize_microphone(obj.and_then(|o| o.get("microphone"))),
         stt: sanitize_stt(obj.and_then(|o| o.get("stt"))),
     }
 }
@@ -397,6 +416,13 @@ pub fn save_voice(conn: &Connection, raw: &Value) -> Result<VoiceSettings, Strin
     next.guide_excluded = match raw.get("guide_excluded") {
         Some(list) => guide_excluded(Some(list))?,
         None => current.guide_excluded.clone(),
+    };
+    next.microphone = match raw.get("microphone") {
+        Some(Value::Null) => None,
+        Some(picked) => {
+            Some(sanitize_microphone(Some(picked)).ok_or("That microphone could not be saved.")?)
+        }
+        None => current.microphone.clone(),
     };
     if features_need_consent(&next) && !consent_is_current(&next.consent) {
         return Err("Voice needs your consent before it can be turned on.".into());
@@ -742,6 +768,27 @@ mod tests {
         assert_eq!(load_voice(&conn).unwrap().guide_excluded.len(), 2);
         save_voice(&conn, &json!({ "guide_excluded": [] })).unwrap();
         assert!(load_voice(&conn).unwrap().guide_excluded.is_empty());
+    }
+
+    #[test]
+    fn a_picked_microphone_needs_no_consent_and_is_kept_until_another_is_picked() {
+        let conn = memory();
+        let usb = json!({ "id": "wasapi:{0.0.1}.{usb}", "name": "USB microphone" });
+        let saved = save_voice(&conn, &json!({ "microphone": usb })).unwrap();
+        assert!(saved.consent.is_none() && !saved.enabled);
+        // A window that has not seen the choice, and a revoked consent, both leave it alone.
+        save_voice(&conn, &json!({ "dictation": false })).unwrap();
+        set_consent(&conn, false, 1).unwrap();
+        assert_eq!(
+            serde_json::to_value(load_voice(&conn).unwrap().microphone).unwrap(),
+            usb
+        );
+        for bad in [json!("usb"), json!({}), json!({ "id": " " }), json!(7)] {
+            assert!(save_voice(&conn, &json!({ "microphone": bad })).is_err());
+        }
+        assert!(load_voice(&conn).unwrap().microphone.is_some());
+        save_voice(&conn, &json!({ "microphone": null })).unwrap();
+        assert!(load_voice(&conn).unwrap().microphone.is_none());
     }
 
     #[test]

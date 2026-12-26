@@ -10,6 +10,11 @@ pub fn default_audio() -> Box<dyn Audio> {
     Box::new(CpalAudio::new())
 }
 
+/// The microphone with this cpal id, or the system default. Opens nothing.
+pub fn chosen_audio(id: Option<String>) -> Box<dyn Audio> {
+    Box::new(CpalAudio::with_device(id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

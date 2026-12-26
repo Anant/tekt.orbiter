@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readSource } from './_source.mjs';
 import test from 'node:test';
-import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, otherClientGuidance, pairingLine, requiredOpenIds, RESTORE_WARNING, restoreConfirm, resyncNotice, settingsSectionOrder, settingsTabKey, setupSection, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeDismissed } from '../src/preference-groups.mjs';
+import { ago, ASSISTANT_STATUSES, assistantDetail, assistantFromReport, assistantMark, checklistKey, checklistVisible, connectedBrowserName, controlEnabled, copiedValue, countIndex, defaultSettingsFocus, focusSettings, groups, indexLine, itemsAfterResync, lastSyncLine, newlyFiled, otherClientGuidance, pairingLine, requiredOpenIds, RESTORE_WARNING, restoreConfirm, resyncNotice, settingsSectionOrder, settingsTabKey, setupSection, settingsTabs, settledDismissal, setupLine, setupMark, setupSteps, shownPairOrigin, writeDismissed } from '../src/preference-groups.mjs';
 import { APP_VERSION, channelLabel, explicitUpdateFailure, updateChannel, updateFailure, withTimeout } from '../src/updates.mjs';
 
 const token = 'ab'.repeat(32);
@@ -154,6 +154,17 @@ test('re-sync drops a row the database no longer has and keeps a newer local edi
   assert.equal(itemsAfterResync(local, stored).find(item => item.id === 'a').title, 'edited');
   assert.deepEqual(itemsAfterResync(local, stored, ['a']).map(item => item.id), ['d']);
   assert.deepEqual(itemsAfterResync([], [{ id: 'only', updated: 1 }]).map(item => item.id), ['only']);
+});
+
+test('an import that only moved or renamed a chat is not reported as filed', () => {
+  const local = [{ id: 'moved', projectId: 'p' }, { id: 'loose' }, { id: 'filed', projectId: '' }];
+  const arriving = [
+    { id: 'moved', projectId: 'p', updated: 9 },
+    { id: 'loose', projectId: '', title: 'Renamed' },
+    { id: 'filed', projectId: 'p' },
+    { id: 'new', projectId: 'p' },
+  ];
+  assert.deepEqual(newlyFiled(local, arriving).map(item => item.id), ['filed']);
 });
 
 test('the URL copy has no token and the connection copy is the only one that does', () => {

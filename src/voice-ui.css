@@ -302,7 +302,7 @@
   line-height: 15px;
   border-bottom: 1px solid #ffffff19;
 }
-.voice-row div { flex: 1; min-width: 0; max-height: 45px; overflow: auto; overflow-wrap: anywhere; }
+.voice-row div { flex: 1; min-width: 0; max-height: 45px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; color: #e8eeef; font-size: 12px; line-height: 16px; }
 .voice-bars {
   display: flex;
   align-items: center;

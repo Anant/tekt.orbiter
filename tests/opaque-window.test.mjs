@@ -80,5 +80,5 @@ test('the measures Rust judges the microphone indicator by are the ones the wind
   assert.match(rust, /const HEADER: f64 = 44\.;/);
   assert.match(read('../browser-extension/rail.css'), /\.rail-header \{[^}]*height: 44px/);
   assert.match(rust, /const VOICE_ROW: f64 = 52\.;/);
-  assert.match(read('../src/App.tsx'), /const rowHeight=drawer\.mode\?32:capturing\|\|drawer\.clarify\?52:0;/);
+  assert.match(read('../src/App.tsx'), /const rowHeight=capturing\|\|drawer\.clarify\?52:drawer\.mode\?32:0;/);
 });
