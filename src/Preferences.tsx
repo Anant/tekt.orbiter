@@ -73,7 +73,7 @@ export default function Preferences({
   onBrowser: (browser: string) => void;
   onProviderBrowser: (provider: string, browser: string) => void;
   onApps: (change: { ok: boolean; reason: string; apps: Settings['apps']; defaultApp: Settings['defaultApp']; grok: boolean }) => void;
-  onExport: () => void;
+  onExport: (format: 'markdown' | 'csv' | 'json') => void;
   onImport: (file: File) => void;
   onOpen: (url: string, provider?: string) => void;
   onNotice: (message: string) => void;
@@ -321,7 +321,7 @@ export default function Preferences({
       }} />
       <p className="pref-status" aria-live="polite">{native && indexError && !index ? 'The index could not be read.' : indexLine(counted)}</p>
       {!(native && indexError && !index) && <p className="pref-status">{native && indexError ? `${lastSyncLine(counted.last_import, now)} The latest read failed, so this may be stale.` : lastSyncLine(counted.last_import, now)}</p>}
-      <p className="pref-note">Re-sync reads the index on this computer again. A new import from Claude, ChatGPT, Grok, Gemini, or Copilot runs in Orbiter Link.</p>
+      <p className="pref-note">Re-sync reads the index on this computer again. A new import from Claude, ChatGPT, Grok, Gemini, or Copilot runs in Orbiter Link. Export writes titles, links, notes, tags, pins and accounts. Message text stays out. Restore reads an Orbiter JSON backup.</p>
       <div className="pref-actions" onKeyDown={event => {
         if (!restoreArmed || event.key !== 'Escape') return;
         event.preventDefault();
@@ -329,7 +329,9 @@ export default function Preferences({
         chooseRestore('cancel');
       }}>
         <button type="button" className="outline-button" disabled={!enabled('resync') || reading} aria-busy={reading} onClick={() => void resync()}>{reading ? 'Reading…' : 'Re-sync now'}</button>
-        <button type="button" className="outline-button" onClick={onExport}>Backup</button>
+        <button type="button" className="outline-button" disabled={!enabled('export-markdown')} onClick={() => onExport('markdown')}>Export Markdown</button>
+        <button type="button" className="outline-button" disabled={!enabled('export-csv')} onClick={() => onExport('csv')}>Export CSV</button>
+        <button type="button" className="outline-button" disabled={!enabled('export-json')} onClick={() => onExport('json')}>Export JSON</button>
         {restoreArmed ? <>
           <button ref={confirmRestoreRef} type="button" className="outline-button" aria-describedby="restore-warning" disabled={!enabled('restore')} onClick={() => chooseRestore('confirm')}>Confirm restore</button>
           <button type="button" className="outline-button" onClick={() => chooseRestore('cancel')}>Cancel</button>

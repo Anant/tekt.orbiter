@@ -5,6 +5,7 @@
 // not the only thing that starts an import: the catch-up after an update has no window at all.
 import { api, stored } from '../orbit.js';
 import { cancelError } from '../providers/shared.js';
+import { setAutoImport } from './auto-import-state.js';
 
 /** Raise this when a line below changes what is read, kept or sent. Everyone is asked again. */
 export const DISCLOSURE_VERSION = 1;
@@ -58,8 +59,10 @@ export function agreeToImport() {
   return api.storage.local.set({ importConsent: { version: DISCLOSURE_VERSION, at: Date.now() } });
 }
 
-export function turnImportOff() {
-  return api.storage.local.remove('importConsent');
+/** The automatic switch goes too. Agreeing again later is a yes to importing, not to reading unasked. */
+export async function turnImportOff() {
+  await api.storage.local.remove('importConsent');
+  await setAutoImport(false);
 }
 
 export const TURNED_OFF = 'import was turned off. What was already sent stays in Orbiter.';

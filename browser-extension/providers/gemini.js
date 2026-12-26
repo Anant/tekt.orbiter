@@ -1,6 +1,6 @@
 // gemini.google.com: gems and chats, through batchexecute.
 
-import { accountKey, annotate, describe, markIncomplete, markThrottled, newContext, pause, rethrowCancel, SAFETY_PAGES, slowed, stampAccount, title, toMillis } from './shared.js';
+import { accountKey, annotate, describe, markIncomplete, markThrottled, newContext, pageIsKnown, pause, rethrowCancel, SAFETY_PAGES, slowed, stampAccount, title, toMillis } from './shared.js';
 
 /**
  * gemini.google.com lists chats and gems through batchexecute (`MaZiqc`, `CNgdBe`). The ids,
@@ -159,16 +159,20 @@ export async function geminiGems(ask, onProgress, context = newContext()) {
       }
       const parsed = geminiRows(inner);
       if (!parsed) throw Error(`could not find a list in that response (it held: ${describe(inner)}).`);
-      if (parsed.cursor) cursorLeft = true;
+      if (parsed.cursor && !context.savePage) cursorLeft = true;
+      const listed = [];
       for (const row of parsed.rows) {
         if (Array.isArray(row) && typeof row[0] === 'string' && !geminiStored('gemini-gem', row[0].trim())) skipped += 1;
         const item = stampGemini(geminiGem(row), session);
+        if (item) listed.push(item);
         if (!item || seen.has(item.id)) continue;
         seen.add(item.id);
         found.push(item);
         context.geminiGems.add(row[0].trim());
       }
       onProgress(found.length);
+      await pageIsKnown(context, listed);
+      if (context.savePage) break;
     } catch (error) {
       rethrowCancel(error);
       failure = error;
@@ -234,15 +238,17 @@ async function geminiChatPages(ask, session, payload, gems, onProgress, found, s
   const inner = await geminiRpc(ask, session, GEMINI_CHAT_RPC, payload);
   const parsed = geminiRows(inner);
   if (!parsed) throw Error(`could not find a list in that response (it held: ${describe(inner)}).`);
+  const listed = [];
   for (const row of parsed.rows) {
     if (Array.isArray(row) && typeof row[0] === 'string' && row[0].trim() && !geminiChat(row, gems)) skipped.count += 1;
     const item = stampGemini(geminiChat(row, gems), session);
+    if (item) listed.push(item);
     if (!item || seen.has(item.id)) continue;
     seen.add(item.id);
     found.push(item);
   }
   onProgress(found.length);
-  return parsed;
+  return { ...parsed, listed };
 }
 
 /** One MaZiqc category. `[0, null, 1]` is the regular list. `[1, null, 1]` is pinned.
@@ -253,7 +259,7 @@ async function geminiChatPages(ask, session, payload, gems, onProgress, found, s
 const GEMINI_SIDEBAR_PAGE = 29;
 const GEMINI_SIDEBAR = [null, null, 1, null, null, null, null, null, null, 1];
 
-async function geminiChatCategory(ask, session, category, allowBare, gems, onProgress, found, seen, skipped) {
+async function geminiChatCategory(ask, session, category, allowBare, gems, onProgress, found, seen, skipped, context) {
   const used = new Set();
   let cursor = null;
   let more = false;
@@ -305,6 +311,10 @@ async function geminiChatCategory(ask, session, category, allowBare, gems, onPro
       shape = 'bare';
       continue;
     }
+    if (await pageIsKnown(context, parsed.listed)) {
+      hitCap = false;
+      break;
+    }
     const next = parsed.cursor;
     if (!next) {
       const cap = shape === 'bare' ? 200 : shape === 'sidebar' ? GEMINI_SIDEBAR_PAGE : GEMINI_PAGE;
@@ -333,9 +343,9 @@ export async function geminiChats(ask, onProgress, context = newContext()) {
   const found = [];
   const seen = new Set();
   const skipped = { count: 0 };
-  const regular = await geminiChatCategory(ask, session, [0, null, 1], true, gems, onProgress, found, seen, skipped);
+  const regular = await geminiChatCategory(ask, session, [0, null, 1], true, gems, onProgress, found, seen, skipped, context);
   // A throttle stops the walk. Any other outcome still reads pinned chats, which are a separate list.
-  const pinned = slowed(regular.failure)
+  const pinned = slowed(regular.failure) || context.savePage
     ? { more: false, failure: null }
     : await geminiChatCategory(ask, session, [1, null, 1], false, gems, onProgress, found, seen, skipped);
   const failure = slowed(regular.failure) ? regular.failure : (pinned.failure || regular.failure);
