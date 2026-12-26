@@ -37,6 +37,11 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Linux API keys survive a reboot** ([#340](https://github.com/Anant/tekt.orbiter/issues/340)).
+  Saved keys now go to the Secret Service (gnome-keyring, KWallet) instead of the kernel keyring,
+  which the kernel forgets at reboot. The UI already said "Saved in OS keychain". If no Secret
+  Service daemon is running, saving or reading a key fails and says so; the key is not written
+  anywhere else.
 - **The Voice bar shows what you are saying.** Local speech appears in that bar as it is recognised, in full, with Stop still on the row. The words used to be cut short, dropped if they arrived before the session was named, or left only in the Guide drawer. Hosted speech still finishes after you stop, and the bar keeps Listening and Transcribing in view until then.
 - **The voice shortcut leaves your windows alone** ([#377](https://github.com/Anant/tekt.orbiter/issues/377)).
   On Windows it no longer takes the keyboard from the app you are dictating into, and Orbiter keeps
