@@ -1,11 +1,14 @@
 //! Windows UI Automation reader. Walks the control view under a deadline and node/depth caps.
 //! Password fields are marked here; `a11y_tree::bound_tree` strips their values before return.
+//! A packaged app's controls are read from its own window inside the frame (`tree_walk`).
 
 #![cfg(target_os = "windows")]
 
+use super::tree_walk::{read_window, Element};
+use super::{packaged, shell};
 use crate::os::a11y_tree::{
-    bound_tree, check_exclusions, deadline_exceeded, owner, A11yError, BoundingBox, TreeLimits,
-    UiNode, UiTree, UiTreeReader,
+    bound_tree, check_exclusions, owner, A11yError, BoundingBox, TreeLimits, UiNode, UiTree,
+    UiTreeReader,
 };
 use crate::os::capture::Exclusions;
 use std::ffi::OsString;
@@ -13,9 +16,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::time::Instant;
 use windows::Win32::Foundation::{CloseHandle, HWND, MAX_PATH, RECT};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -53,31 +54,48 @@ impl WindowsUiTreeReader {
     fn read_hwnd(&self, hwnd: HWND, limits: TreeLimits) -> Result<UiTree, A11yError> {
         let start = Instant::now();
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let _com = shell::Com::new();
             let uia: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
                     .map_err(|e| A11yError::Backend(format!("CUIAutomation failed: {e}")))?;
             let root = uia
                 .ElementFromHandle(hwnd)
                 .map_err(|e| A11yError::Backend(format!("ElementFromHandle failed: {e}")))?;
-            let pid = root.CurrentProcessId().unwrap_or(0) as u32;
-            let app_id = process_image_name(pid).unwrap_or_else(|_| "unknown".into());
-            check_exclusions(&self.exclusions, &owner(&app_id, pid))?;
+            // The window's process, as the switcher reads it: the two are compared.
+            let win = shell::win(hwnd);
+            let image = process_image_name(win.pid).unwrap_or_else(|_| "unknown".into());
+            check_exclusions(&self.exclusions, &owner(&image, win.pid))?;
+            let (app_id, hosted) = if packaged::is_frame_host(&image) {
+                let frame = shell::frame(win, &|pid| process_image_name(pid).ok());
+                let app = shell::app_in(&frame);
+                for owner in frame.owners(win.pid, app.as_ref()) {
+                    check_exclusions(&self.exclusions, &owner)?;
+                }
+                (app.map_or(image, |app| app.app_id), shell::hosted(win))
+            } else {
+                (image, Vec::new())
+            };
             let walker = uia
                 .ControlViewWalker()
                 .map_err(|e| A11yError::Backend(format!("ControlViewWalker failed: {e}")))?;
-            let mut count = 0usize;
-            let mut truncated = false;
-            let node = walk(&walker, &root, 0, limits, start, &mut count, &mut truncated)?;
-            if deadline_exceeded(start, limits) && count == 0 {
-                return Err(A11yError::Timeout);
-            }
+            let control = |element| Control {
+                walker: &walker,
+                element,
+            };
+            let hosted: Vec<_> = hosted
+                .into_iter()
+                .filter_map(|app| {
+                    let element = uia.ElementFromHandle(HWND(app.window as *mut _)).ok()?;
+                    Some((app.window, control(element)))
+                })
+                .collect();
+            let (root, truncated) = read_window(&control(root), &hosted, limits, start)?;
             bound_tree(
                 UiTree {
                     app_id,
-                    pid,
-                    truncated: truncated || deadline_exceeded(start, limits),
-                    root: node,
+                    pid: win.pid,
+                    truncated,
+                    root,
                 },
                 limits,
             )
@@ -85,95 +103,75 @@ impl WindowsUiTreeReader {
     }
 }
 
-unsafe fn walk(
-    walker: &IUIAutomationTreeWalker,
-    element: &IUIAutomationElement,
-    depth: u32,
-    limits: TreeLimits,
-    start: Instant,
-    count: &mut usize,
-    truncated: &mut bool,
-) -> Result<UiNode, A11yError> {
-    if deadline_exceeded(start, limits) {
-        *truncated = true;
-        return Err(A11yError::Timeout);
-    }
-    if *count >= limits.max_nodes {
-        *truncated = true;
-        return Ok(UiNode {
-            role: "Element".into(),
-            name: String::new(),
-            value: None,
-            bounds: None,
-            password: false,
-            children: vec![],
-        });
-    }
-    *count += 1;
-    let password = element
-        .CurrentIsPassword()
-        .map(|b| b.as_bool())
-        .unwrap_or(false);
-    let role = element
-        .CurrentLocalizedControlType()
-        .map(|s| s.to_string())
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            role_from_control_type(
+struct Control<'a> {
+    walker: &'a IUIAutomationTreeWalker,
+    element: IUIAutomationElement,
+}
+
+impl Element for Control<'_> {
+    fn read(&self) -> UiNode {
+        let element = &self.element;
+        unsafe {
+            let password = element
+                .CurrentIsPassword()
+                .map(|b| b.as_bool())
+                .unwrap_or(false);
+            let role = element
+                .CurrentLocalizedControlType()
+                .map(|s| s.to_string())
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    role_from_control_type(
+                        element
+                            .CurrentControlType()
+                            .unwrap_or(UIA_CONTROLTYPE_ID(0)),
+                    )
+                });
+            let name = element
+                .CurrentName()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let value = if password {
+                None
+            } else {
                 element
-                    .CurrentControlType()
-                    .unwrap_or(UIA_CONTROLTYPE_ID(0)),
-            )
-        });
-    let name = element
-        .CurrentName()
-        .map(|s| s.to_string())
-        .unwrap_or_default();
-    let value = if password {
-        None
-    } else {
-        element
-            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-            .ok()
-            .and_then(|p| p.CurrentValue().ok())
-            .map(|s| s.to_string())
-            .filter(|s| !s.is_empty())
-    };
-    let bounds = element.CurrentBoundingRectangle().ok().map(rect_box);
-    let mut children = Vec::new();
-    if depth < limits.max_depth {
-        if let Ok(mut child) = walker.GetFirstChildElement(element) {
-            loop {
-                if *count >= limits.max_nodes || deadline_exceeded(start, limits) {
-                    *truncated = true;
-                    break;
-                }
-                match walk(walker, &child, depth + 1, limits, start, count, truncated) {
-                    Ok(node) => children.push(node),
-                    Err(A11yError::Timeout) => {
-                        *truncated = true;
-                        break;
-                    }
-                    Err(_) => {}
-                }
-                match walker.GetNextSiblingElement(&child) {
-                    Ok(next) => child = next,
-                    Err(_) => break,
-                }
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .ok()
+                    .and_then(|p| p.CurrentValue().ok())
+                    .map(|s| s.to_string())
+                    .filter(|s| !s.is_empty())
+            };
+            UiNode {
+                role,
+                name,
+                value,
+                bounds: element.CurrentBoundingRectangle().ok().map(rect_box),
+                password,
+                children: Vec::new(),
             }
         }
-    } else if walker.GetFirstChildElement(element).is_ok() {
-        *truncated = true;
     }
-    Ok(UiNode {
-        role,
-        name,
-        value,
-        bounds,
-        password,
-        children,
-    })
+
+    fn window(&self) -> u64 {
+        unsafe { self.element.CurrentNativeWindowHandle() }.map_or(0, |hwnd| hwnd.0 as u64)
+    }
+
+    fn first_child(&self) -> Option<Self> {
+        let element = unsafe { self.walker.GetFirstChildElement(&self.element) }.ok()?;
+        Some(Control {
+            element,
+            walker: self.walker,
+        })
+    }
+
+    fn next_sibling(&self) -> Option<Self> {
+        let element = unsafe { self.walker.GetNextSiblingElement(&self.element) }.ok()?;
+        Some(Control {
+            element,
+            walker: self.walker,
+        })
+    }
 }
 
 fn rect_box(r: RECT) -> BoundingBox {
@@ -251,5 +249,28 @@ fn process_image_name(pid: u32) -> Result<String, A11yError> {
             .map(|n| n.to_string_lossy().into_owned())
             .filter(|n| !n.is_empty())
             .ok_or_else(|| A11yError::Backend("the process has no executable file name".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::S_OK;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+    /// Drive reads on reused worker threads: a read, whatever it found, leaves COM as it found it.
+    #[test]
+    fn a_read_leaves_the_thread_without_com() {
+        std::thread::spawn(|| {
+            let reader = WindowsUiTreeReader::new(Exclusions::default());
+            for _ in 0..3 {
+                let _ = reader.read_window(0, TreeLimits::default());
+                let _ = reader.read_focused(TreeLimits::default());
+            }
+            assert_eq!(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }, S_OK);
+            unsafe { CoUninitialize() };
+        })
+        .join()
+        .unwrap();
     }
 }
