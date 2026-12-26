@@ -192,6 +192,10 @@ pnpm dev            # browser-only preview at http://127.0.0.1:1420
 pnpm build && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
+End-to-end runs against a real Chrome and, on Windows, a real desktop are separate from that
+suite. See [docs/e2e.md](docs/e2e.md): `pnpm test:e2e:chrome`, `pnpm test:e2e:os`, and
+`ORBITER_E2E_OS=1` for the interactive Windows path.
+
 The browser preview keeps its own copy of the workspace. To read and save the one in a running
 Orbiter, open `http://127.0.0.1:1420/#token=<pairing token>` in a new tab. The token is in the JSON that
 **Settings → Browser & MCP → Copy connection JSON** copies.

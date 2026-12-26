@@ -16,6 +16,14 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   backup, and merges by id and by account. A row the backup does not mention stays, and the
   same link on two accounts stays two rows. Message text is left out. The SQLite schema is
   in `docs/schema.md`.
+- **End-to-end harness for Windows and Orbiter Link.** `pnpm test:e2e:chrome` loads the
+  built extension in a real Chrome, pairs through `/pair`, checks `/proof`, and searches
+  a chat it saved. On Windows, `ORBITER_E2E_OS=1` launches Notepad and Calculator, reads
+  the live UI Automation tree, captures a WGC frame, types through Drive, and closes the
+  windows. Ordinary CI stays on a deterministic check that opens no app. The E2E workflow
+  is separate from CI Gate. See [docs/e2e.md](docs/e2e.md). The harness runs only against a
+  throwaway workspace it created; the desktop refuses harness pairing anywhere else and names
+  the path.
 
 ### Security
 

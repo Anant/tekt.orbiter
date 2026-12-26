@@ -11,7 +11,7 @@ test('shared UI depends only on local components and the standalone extension da
   for (const file of [...readdirSync(ui, { recursive: true }), ...shared]) {
     if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
     const path = resolve(ui, file);
-    const source = readFileSync(path, 'utf8');
+    const source = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
     for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) {
       const target = resolve(path, '..', fileName);
       assert.ok(shared.includes(target) || (fileName.startsWith('.') && !relative(ui, target).startsWith('..')),

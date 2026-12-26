@@ -187,7 +187,7 @@ test('docs and the release workflow do not say Orbit Link', () => {
     join(repo, '.knowledge', 'provider.web.endpoints.md'),
   ];
   for (const file of files) {
-    const text = readFileSync(file, 'utf8');
+    const text = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
     assert.equal(text.includes('Orbit Link'), false, file);
     assert.equal(bare.test(text), false, file);
   }

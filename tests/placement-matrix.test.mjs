@@ -323,7 +323,7 @@ test('a monitor with a negative origin keeps the window on that screen', () => {
 });
 
 function codeOf(url) {
-  return readFileSync(url, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  return readFileSync(url, 'utf8').replace(/\r\n/g, '\n').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 }
 
 test('tauri.conf.json stays resizable, and nothing polls outerSize until it matches', () => {
