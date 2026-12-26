@@ -29,6 +29,8 @@ pub struct Monitor {
     controller: Controller,
     session: Session,
     pub(super) prompting: Arc<AtomicBool>,
+    /// The prompt will answer itself when its countdown ends.
+    pub(super) counting: Arc<AtomicBool>,
     escape: Option<Instant>,
     moves: [Option<Instant>; 2],
     signal: Signal,
@@ -47,6 +49,7 @@ impl Monitor {
             controller,
             session,
             prompting: Arc::default(),
+            counting: Arc::default(),
             escape: None,
             moves: [None; 2],
             signal: Signal::Continue,
@@ -70,8 +73,14 @@ impl Monitor {
                 return self.signal;
             }
         } else if self.prompting.load(Ordering::Acquire) {
-            self.moves = [None; 2];
-            return self.signal;
+            // A countdown answers itself, so a key or the wheel during it is the user taking over.
+            // A click cannot be told from one on Cancel or Now, so it is still left alone.
+            let takes_over = self.counting.load(Ordering::Acquire)
+                && matches!(event, Physical::KeyDown | Physical::Scroll);
+            if !takes_over {
+                self.moves = [None; 2];
+                return self.signal;
+            }
         }
         let pause = match event {
             Physical::KeyUp | Physical::MouseUp => false,

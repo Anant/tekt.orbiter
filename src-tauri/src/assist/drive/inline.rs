@@ -322,6 +322,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_key_during_a_countdown_takes_over_and_a_click_does_not() {
+        use input::{Physical, Signal};
+        let monitor = |counting: bool| {
+            let controller = Controller::default();
+            let session = controller.begin(SessionKind::Drive).unwrap();
+            let monitor = Monitor::new(controller, session.clone());
+            monitor.prompting.store(true, Ordering::Release);
+            monitor.counting.store(counting, Ordering::Release);
+            (monitor, session)
+        };
+        // An approval waits for a hand, and that hand may type or click to give it.
+        let (mut asking, session) = monitor(false);
+        for event in [Physical::KeyDown, Physical::MouseDown, Physical::Scroll] {
+            assert_eq!(asking.observe(event, 0), Signal::Continue);
+        }
+        assert!(!session.token.is_cancelled());
+        // Cancel and Now are clicks, so a click is left alone. Nothing in the countdown needs a key.
+        for takeover in [Physical::KeyDown, Physical::Scroll] {
+            let (mut counting, session) = monitor(true);
+            assert_eq!(counting.observe(Physical::MouseDown, 0), Signal::Continue);
+            assert_eq!(counting.observe(Physical::KeyUp, 0), Signal::Continue);
+            assert_eq!(counting.observe(takeover, 0), Signal::Pause);
+            assert!(session.token.is_cancelled());
+        }
+    }
+
+    #[test]
     fn double_escape_interrupts_both_wait_modes() {
         use input::{Physical, Signal};
         for safe in [true, false] {

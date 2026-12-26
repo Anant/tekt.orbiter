@@ -266,6 +266,7 @@ pub struct Drive<D: Scene> {
     request: PlanRequest,
     desktop: D,
     prompting: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    counting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     _guard: D::Guard,
     rules: Rules,
     ran: Vec<String>,
@@ -291,6 +292,7 @@ impl<D: Scene> Drive<D> {
         controller.set_phase(&session, Phase::Working);
         let monitor = Monitor::new(controller.clone(), session.clone());
         let prompting = monitor.prompting.clone();
+        let counting = monitor.counting.clone();
         let guard = desktop.observe(monitor).inspect_err(|_| {
             controller.end(
                 &session,
@@ -304,6 +306,7 @@ impl<D: Scene> Drive<D> {
             request,
             desktop,
             prompting,
+            counting,
             _guard: guard,
             ran: Vec::new(),
             partial: None,
@@ -465,6 +468,8 @@ impl<D: Scene> Drive<D> {
 
     /// From here a key, a click or a steady movement is the user taking over.
     fn watch(&self) {
+        self.counting
+            .store(false, std::sync::atomic::Ordering::Release);
         self.prompting
             .store(false, std::sync::atomic::Ordering::Release);
     }
@@ -480,6 +485,8 @@ impl<D: Scene> Drive<D> {
         let deadline = Instant::now() + Duration::from_secs(30);
         let (tx, rx) = mpsc::channel();
         self.session.token.check().map_err(|_| Stop::Interrupted)?;
+        self.counting
+            .store(safe, std::sync::atomic::Ordering::Release);
         self.prompting
             .store(true, std::sync::atomic::Ordering::Release);
         window.ask(&self.session, prompt, safe, tx);
