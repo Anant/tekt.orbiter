@@ -428,6 +428,8 @@ fn only_a_bare_app_name_skips_the_model() {
         ("drive open Slack", "Slack", true),
         ("switch to Slack", "Slack", false),
         ("focus Chrome", "Chrome", false),
+        ("open Notepad, please", "Notepad", true),
+        ("Open Notepad please.", "Notepad", true),
     ] {
         assert_eq!(app_only(request), Some((app.into(), launch)), "{request}");
     }
@@ -437,6 +439,8 @@ fn only_a_bare_app_name_skips_the_model() {
         "open Notepad and type hello",
         "open Claude in Chrome",
         "open Notepad, type hello",
+        "open please",
+        "open Notepad, type hello please",
         "click Save",
         "start a new document with today's date on top",
     ] {
