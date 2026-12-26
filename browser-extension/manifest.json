@@ -5,6 +5,7 @@
   "description": "Pairs this browser with the Orbiter desktop app and catalogs chat titles and links. No message content. Stays on this computer.",
   "permissions": [
     "activeTab",
+    "alarms",
     "scripting",
     "sidePanel",
     "storage"

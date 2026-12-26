@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { chatBody } from '../browser-extension/orbit.js';
-import { browserMark, indexedBrowser, sourceMap } from '../src/source-browser.mjs';
+import { browserMark, indexedBrowser, sourceMap, spokenBrowser } from '../src/source-browser.mjs';
 
 test('a recorded browser is a name, and a missing row is not a guess', () => {
   assert.equal(indexedBrowser(null), null);
@@ -31,6 +31,17 @@ test('each known browser has its own mark, and an unnamed row has none', () => {
   assert.deepEqual(mapped['chatgpt-1'], { name: 'Firefox', profile: '', label: 'Firefox' });
   assert.equal(mapped['chatgpt-2'], undefined);
   assert.equal(Object.keys(mapped).length, 1);
+});
+
+test('speech opens in the named browser, then the recorded one, and otherwise decides nothing', () => {
+  const recorded = { name: 'Firefox', profile: '', label: 'Firefox' };
+  assert.equal(spokenBrowser('Edge', recorded), 'Edge');
+  assert.equal(spokenBrowser('', recorded), 'Firefox');
+  assert.equal(spokenBrowser(null, { name: 'Google Chrome' }), 'Chrome');
+  // Unknown: the default-browser settings decide, as they do for a click.
+  for (const unknown of [undefined, null, { name: '' }, { name: 'Chrome or Edge' }, { name: 'A browser' }]) {
+    assert.equal(spokenBrowser('', unknown), undefined);
+  }
 });
 
 test('an import names the browser Link reported, and nothing else', () => {

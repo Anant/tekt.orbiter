@@ -4,5 +4,7 @@
 <dict>
   <key>LSUIElement</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Orbiter listens only while you use Voice, to turn what you say into text.</string>
 </dict>
 </plist>

@@ -65,6 +65,11 @@
   <small id="progress" class="hint" role="status" hidden></small>
   <button id="report" class="secondary" hidden>Copy import report</button>
   <textarea id="diagnostics" hidden readonly rows="6" aria-label="Import report"></textarea>
+  <div id="auto-import-choice" hidden>
+    <label><input id="auto-import" type="checkbox" aria-describedby="auto-import-hint"> Import new chats automatically</label>
+    <small id="auto-import-hint" class="hint">While a chat site is open in a tab, reads the newest titles and links on its lists about every 15 minutes. It never removes anything.</small>
+    <small id="auto-import-status" class="hint" role="status" hidden></small>
+  </div>
   <button id="import-privacy" class="secondary" hidden>What import reads, and turning it off</button>
   <small class="hint">Imports titles and links for the apps that are on, including a ChatGPT custom bot the project list already names. Message content is never read.</small>
 </section>

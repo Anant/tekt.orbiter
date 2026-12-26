@@ -31,6 +31,8 @@ function drive(report) {
       looking = { answer: () => done({ id, text: ['Use the File menu.'], cues: ['File menu', 'Save as'], notes: ['Guide only points and explains.'], escape: true }), reject };
     }),
     guide_hide: () => { if (looking) looking.reject('Guide mode was cancelled.'); else emit('guide:pointer', { id: looks, why: 'The pointer is hidden.' }); looking = null; return null; },
+    // Nothing is saved here, so Rust leaves "open Gmail in Chrome" to the open Drive panel.
+    voice_run: () => true,
     guide_show: ({ cue }) => { shown.push(cue); return null; },
     voice_stop: () => {
       if (!worker) return null;

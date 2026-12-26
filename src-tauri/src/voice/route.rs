@@ -277,6 +277,7 @@ fn from_outcome(outcome: intent::Outcome, via: Via) -> Routed {
             provider,
             scope,
             prompt,
+            browser: None,
             by_name,
             hits,
         } if prompt.is_empty() => Routed::Search {
@@ -287,7 +288,7 @@ fn from_outcome(outcome: intent::Outcome, via: Via) -> Routed {
             hits,
             via,
         },
-        Outcome::Open { hit } => Routed::Open { hit, via },
+        Outcome::Open { hit, browser: None } => Routed::Open { hit, via },
         Outcome::ZeroHits {
             query,
             provider,
@@ -329,6 +330,7 @@ fn execute_model(intent: ModelIntent, query: String, host: &Host, via: Via) -> R
             provider: None,
             scope: Scope::All,
             strict: false,
+            browser: None,
         },
     };
     match from_outcome(intent::execute(command, &query, host), via) {
@@ -690,6 +692,25 @@ mod tests {
             other => panic!("grammar provider search missed: {other:?}"),
         }
         assert_eq!(model.calls(), 0, "a grammar intent invoked the model");
+    }
+
+    /// `Routed::Open` and `Routed::Search` have no browser to carry, so a named one is not lost there.
+    #[test]
+    fn a_named_browser_is_kept_through_routing() {
+        let index = sample();
+        let run = |said| route(said, &RoutingSettings::default(), &index, None, &cancel());
+        for said in [
+            "open lens choice in Firefox",
+            "open robot camera in Firefox",
+        ] {
+            match run(said) {
+                Routed::Command(
+                    intent::Outcome::Open { browser, .. } | intent::Outcome::Search { browser, .. },
+                ) => assert_eq!(browser.as_deref(), Some("Firefox"), "{said}"),
+                other => panic!("{said}: {other:?}"),
+            }
+        }
+        assert!(matches!(run("open lens choice"), Routed::Open { .. }));
     }
 
     #[test]
