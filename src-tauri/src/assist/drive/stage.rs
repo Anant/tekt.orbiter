@@ -10,7 +10,9 @@ use crate::model_clients::PermittedScreenContext;
 use crate::os::{
     a11y_tree::{find_at, TreeLimits, UiNode, UiTree, UiTreeReader, MAX_TIMEOUT},
     capture::{AppIdentity, Exclusions},
-    launcher::{score_app, AppInfo, AppLauncher, LaunchError, LAUNCH_TIMEOUT},
+    launcher::{
+        canonical_query, score_app, spoken_name, AppInfo, AppLauncher, LaunchError, LAUNCH_TIMEOUT,
+    },
     switcher::{resolve_window, SwitchError, WindowInfo, WindowSwitcher},
     CaptureTarget, PermittedCapture,
 };
@@ -608,7 +610,10 @@ fn control(node: &UiNode, tree: &UiTree, (left, top): (i32, i32)) -> Option<Stri
 
 /// `open X`, `launch X` or `switch to X` with nothing after it needs no model, so nothing is sent.
 /// Returns the app and whether it may be launched.
-pub fn app_only(request: &str) -> Option<(String, bool)> {
+/// `known` says whether a whole name is an app's. It is asked only for a name with `and` or `&` in
+/// it, which otherwise joins two steps: "open Films & TV" is one app, "open Notepad and type hello"
+/// is not.
+pub fn app_only(request: &str, known: &dyn Fn(&str) -> bool) -> Option<(String, bool)> {
     let mut request = request.trim().trim_end_matches(['.', '!', '?']).trim_end();
     // "open Notepad, please" is still only the app.
     if let Some(head) = request
@@ -638,13 +643,31 @@ pub fn app_only(request: &str) -> Option<(String, bool)> {
     let rest = &lower[skip..];
     if rest.is_empty()
         || rest.len() > 5
-        || rest.iter().any(|w| {
-            ["and", "then", "in", "on", "with", "to"].contains(w) || w.contains([',', '"', ':'])
-        })
+        || rest
+            .iter()
+            .any(|w| ["then", "in", "on", "with", "to"].contains(w) || w.contains([',', '"', ':']))
     {
         return None;
     }
-    Some((words[skip..].join(" "), launch))
+    let name = words[skip..].join(" ");
+    if !rest.iter().any(|w| *w == "and" || w.contains('&')) {
+        return Some((name, launch));
+    }
+    let name = spoken_name(&name);
+    known(&name).then_some((name, launch))
+}
+
+/// Whether `name` is all of an installed app's name or an open one's. A name that only begins with
+/// one is not it: "Notepad and type hello" is not Notepad.
+pub fn names_an_app(name: &str, launcher: &dyn AppLauncher, switcher: &dyn WindowSwitcher) -> bool {
+    let name = canonical_query(name);
+    let same = |other: &str| !name.is_empty() && canonical_query(&spoken_name(other)) == name;
+    launcher
+        .list()
+        .is_ok_and(|apps| apps.iter().any(|app| same(&app.name)))
+        || switcher
+            .list()
+            .is_ok_and(|windows| windows.iter().any(|w| same(&w.app_name)))
 }
 
 /// An app the user named, and what to do in it. `task` is empty when opening it is the whole
@@ -659,9 +682,9 @@ pub struct Opening {
 
 /// `open X to Y`, `launch X and Y` or `switch to X then Y`: the first step needs no model. It reads
 /// words only; whether `X` is an app is for [`Stage::knows`]. A name that holds one of the joining
-/// words is cut at it.
-pub fn leading_open(request: &str) -> Option<Opening> {
-    if let Some((app, may_launch)) = app_only(request) {
+/// words is cut at it, unless `known` says the whole of it is an app's name: see [`app_only`].
+pub fn leading_open(request: &str, known: &dyn Fn(&str) -> bool) -> Option<Opening> {
+    if let Some((app, may_launch)) = app_only(request, known) {
         return Some(Opening {
             app,
             task: String::new(),
@@ -677,7 +700,7 @@ pub fn leading_open(request: &str) -> Option<Opening> {
         if !joins(words[i]) {
             return None;
         }
-        let (app, may_launch) = app_only(words[..i].join(" ").trim_end_matches(','))?;
+        let (app, may_launch) = app_only(words[..i].join(" ").trim_end_matches(','), known)?;
         // Cut from the request itself: spacing inside text to type is the user's.
         let task = words[i..].iter().find(|word| !joins(word))?;
         let at = task.as_ptr() as usize - request.as_ptr() as usize;

@@ -431,7 +431,11 @@ fn only_a_bare_app_name_skips_the_model() {
         ("open Notepad, please", "Notepad", true),
         ("Open Notepad please.", "Notepad", true),
     ] {
-        assert_eq!(app_only(request), Some((app.into(), launch)), "{request}");
+        assert_eq!(
+            app_only(request, &|_| panic!("{request} has no and")),
+            Some((app.into(), launch)),
+            "{request}"
+        );
     }
     for request in [
         "open",
@@ -444,7 +448,40 @@ fn only_a_bare_app_name_skips_the_model() {
         "click Save",
         "start a new document with today's date on top",
     ] {
-        assert_eq!(app_only(request), None, "{request}");
+        assert_eq!(app_only(request, &|_| false), None, "{request}");
+    }
+}
+
+#[test]
+fn an_app_with_and_in_its_name_skips_the_model() {
+    let launcher = crate::os::launcher::FakeAppLauncher::from_names(&[
+        ("video", "Films & TV"),
+        ("rd", "R&D"),
+        ("notepad", "Notepad"),
+    ]);
+    let switcher = crate::os::switcher::FakeWindowSwitcher::with_defaults();
+    let known = |name: &str| names_an_app(name, &launcher, &switcher);
+    for (request, app, launch) in [
+        ("open Films & TV", "Films and TV", true),
+        ("open films and tv", "films and tv", true),
+        ("Please start the Films&TV.", "Films and TV", true),
+        ("switch to Films & TV", "Films and TV", false),
+        ("open R&D", "R and D", true),
+    ] {
+        assert_eq!(
+            app_only(request, &known),
+            Some((app.into(), launch)),
+            "{request}"
+        );
+    }
+    for request in [
+        "open Notepad and type hello",
+        "open Notepad & type hello",
+        "open Notepad and Slack",
+        "open Films and TV and play",
+        "open Films & TV in Chrome",
+    ] {
+        assert_eq!(app_only(request, &known), None, "{request}");
     }
 }
 
@@ -486,7 +523,11 @@ fn a_named_app_and_its_task_are_split_for_any_app() {
             task: task.into(),
             may_launch,
         };
-        assert_eq!(leading_open(request), Some(opening), "{request}");
+        assert_eq!(
+            leading_open(request, &|_| false),
+            Some(opening),
+            "{request}"
+        );
     }
     for request in [
         "",
@@ -499,7 +540,7 @@ fn a_named_app_and_its_task_are_split_for_any_app() {
         "click Save",
         "start a new document with today's date on top",
     ] {
-        assert_eq!(leading_open(request), None, "{request}");
+        assert_eq!(leading_open(request, &|_| false), None, "{request}");
     }
 }
 
@@ -804,4 +845,18 @@ fn a_picture_is_taken_only_of_the_pinned_window_and_never_of_a_secret() {
     assert!(sees(at, frame, Some(&["app.exe"]), tree()).is_none());
     assert!(sees(at, frame, None, tree()).is_none());
     assert!(sees(at, frame, none, row(&[("Edit", "Card number")])).is_none());
+}
+
+#[test]
+fn an_app_with_and_in_its_name_is_still_the_whole_opening() {
+    for request in ["open Films & TV", "Open Films & TV, please."] {
+        let opening = leading_open(request, &|_| true).unwrap();
+        assert!(opening.task.is_empty() && opening.may_launch, "{request}");
+    }
+    // Where no such app is installed, the same words are an app and a task.
+    let split = leading_open("open Notepad and type hello", &|_| false).unwrap();
+    assert_eq!(
+        (split.app.as_str(), split.task.as_str()),
+        ("Notepad", "type hello")
+    );
 }

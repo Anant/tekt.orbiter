@@ -4,7 +4,7 @@ use crate::assist::{
         inline::{Controls, Inline},
         safety::{PreviewSafety, Safety},
         sight,
-        stage::{leading_open, Eyes, Hands, NoHands, Opening, Stage},
+        stage::{leading_open, names_an_app, Eyes, Hands, NoHands, Opening, Stage},
         Drive, Scene, Stop, Window,
     },
     Leading, Mode, NamedApp, OfferedModel, PlanRequest, PlannerModel,
@@ -127,7 +127,8 @@ struct Asked {
     routed: bool,
 }
 
-fn asked(req: DriveRequest) -> Result<Asked, DriveError> {
+/// `known` says whether a name with "and" or "&" in it is all of one app's name.
+fn asked(req: DriveRequest, known: &dyn Fn(&str) -> bool) -> Result<Asked, DriveError> {
     let text = req.text.trim();
     if text.is_empty() {
         return Err("Tell Drive what to do first.".into());
@@ -136,7 +137,7 @@ fn asked(req: DriveRequest) -> Result<Asked, DriveError> {
     if text.chars().count().max(task.chars().count()) > MAX_REQUEST_CHARS {
         return Err(format!("Keep the request under {MAX_REQUEST_CHARS} characters.").into());
     }
-    let read = leading_open(text);
+    let read = leading_open(text, known);
     let named = req.leading_app.as_deref().unwrap_or_default().trim();
     let routed = !named.is_empty();
     let opening = if routed {
@@ -157,11 +158,22 @@ fn asked(req: DriveRequest) -> Result<Asked, DriveError> {
 
 /// Returns the report: which steps ran, whether or not the task finished.
 async fn drive(app: &tauri::AppHandle, req: DriveRequest) -> Result<String, DriveError> {
+    // A name with "and" in it is looked up in the catalog, which can take seconds.
     let Asked {
         text,
         opening,
         routed,
-    } = asked(req)?;
+    } = tauri::async_runtime::spawn_blocking(move || {
+        asked(
+            req,
+            &|name| match (launcher::native(), switcher::native()) {
+                (Some(apps), Some(windows)) => names_an_app(name, &*apps, &*windows),
+                _ => false,
+            },
+        )
+    })
+    .await
+    .map_err(|_| "Drive ended unexpectedly. Check the app before you continue.".to_string())??;
     let safety: Arc<dyn Safety> = Arc::new(PreviewSafety::default());
     let mut plan = PlanRequest::new(text);
     plan.mode = Mode::Drive;
@@ -476,6 +488,11 @@ mod tests {
         }
         recipient.billing = Billing::Local;
         assert!(!disclosure(&recipient, false).contains("retain"));
+    }
+
+    /// On a computer where no name with "and" in it is an app's.
+    fn asked(req: DriveRequest) -> Result<Asked, DriveError> {
+        super::asked(req, &|_| false)
     }
 
     fn request(text: &str, app: Option<&str>, task: Option<&str>, origin: Origin) -> DriveRequest {
