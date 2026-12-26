@@ -8,7 +8,7 @@ use super::{
 };
 use crate::os::{
     a11y_tree::{find_at, TreeLimits, UiNode, UiTree, UiTreeReader, MAX_TIMEOUT},
-    launcher::{score_app, AppInfo, AppLauncher, LAUNCH_TIMEOUT},
+    launcher::{canonical_query, score_app, spoken_name, AppInfo, AppLauncher, LAUNCH_TIMEOUT},
     switcher::{resolve_window, SwitchError, WindowInfo, WindowSwitcher},
 };
 use crate::session::CancelToken;
@@ -423,7 +423,10 @@ fn control(node: &UiNode, tree: &UiTree) -> Option<String> {
 
 /// `open X`, `launch X` or `switch to X` with nothing after it needs no model, so nothing is sent.
 /// Returns the app and whether it may be launched.
-pub fn app_only(request: &str) -> Option<(String, bool)> {
+/// `known` says whether a whole name is an app's. It is asked only for a name with `and` or `&` in
+/// it, which otherwise joins two steps: "open Films & TV" is one app, "open Notepad and type hello"
+/// is not.
+pub fn app_only(request: &str, known: &dyn Fn(&str) -> bool) -> Option<(String, bool)> {
     let mut words: Vec<&str> = request
         .trim()
         .trim_end_matches(['.', '!', '?'])
@@ -446,13 +449,31 @@ pub fn app_only(request: &str) -> Option<(String, bool)> {
     let rest = &lower[skip..];
     if rest.is_empty()
         || rest.len() > 5
-        || rest.iter().any(|w| {
-            ["and", "then", "in", "on", "with", "to"].contains(w) || w.contains([',', '"', ':'])
-        })
+        || rest
+            .iter()
+            .any(|w| ["then", "in", "on", "with", "to"].contains(w) || w.contains([',', '"', ':']))
     {
         return None;
     }
-    Some((words[skip..].join(" "), launch))
+    let name = words[skip..].join(" ");
+    if !rest.iter().any(|w| *w == "and" || w.contains('&')) {
+        return Some((name, launch));
+    }
+    let name = spoken_name(&name);
+    known(&name).then_some((name, launch))
+}
+
+/// Whether `name` is all of an installed app's name or an open one's. A name that only begins with
+/// one is not it: "Notepad and type hello" is not Notepad.
+pub fn names_an_app(name: &str, launcher: &dyn AppLauncher, switcher: &dyn WindowSwitcher) -> bool {
+    let name = canonical_query(name);
+    let same = |other: &str| !name.is_empty() && canonical_query(&spoken_name(other)) == name;
+    launcher
+        .list()
+        .is_ok_and(|apps| apps.iter().any(|app| same(&app.name)))
+        || switcher
+            .list()
+            .is_ok_and(|windows| windows.iter().any(|w| same(&w.app_name)))
 }
 
 #[cfg(test)]

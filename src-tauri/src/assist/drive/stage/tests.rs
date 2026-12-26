@@ -429,7 +429,11 @@ fn only_a_bare_app_name_skips_the_model() {
         ("switch to Slack", "Slack", false),
         ("focus Chrome", "Chrome", false),
     ] {
-        assert_eq!(app_only(request), Some((app.into(), launch)), "{request}");
+        assert_eq!(
+            app_only(request, &|_| panic!("{request} has no and")),
+            Some((app.into(), launch)),
+            "{request}"
+        );
     }
     for request in [
         "open",
@@ -440,6 +444,39 @@ fn only_a_bare_app_name_skips_the_model() {
         "click Save",
         "start a new document with today's date on top",
     ] {
-        assert_eq!(app_only(request), None, "{request}");
+        assert_eq!(app_only(request, &|_| false), None, "{request}");
+    }
+}
+
+#[test]
+fn an_app_with_and_in_its_name_skips_the_model() {
+    let launcher = crate::os::launcher::FakeAppLauncher::from_names(&[
+        ("video", "Films & TV"),
+        ("rd", "R&D"),
+        ("notepad", "Notepad"),
+    ]);
+    let switcher = crate::os::switcher::FakeWindowSwitcher::with_defaults();
+    let known = |name: &str| names_an_app(name, &launcher, &switcher);
+    for (request, app, launch) in [
+        ("open Films & TV", "Films and TV", true),
+        ("open films and tv", "films and tv", true),
+        ("Please start the Films&TV.", "Films and TV", true),
+        ("switch to Films & TV", "Films and TV", false),
+        ("open R&D", "R and D", true),
+    ] {
+        assert_eq!(
+            app_only(request, &known),
+            Some((app.into(), launch)),
+            "{request}"
+        );
+    }
+    for request in [
+        "open Notepad and type hello",
+        "open Notepad & type hello",
+        "open Notepad and Slack",
+        "open Films and TV and play",
+        "open Films & TV in Chrome",
+    ] {
+        assert_eq!(app_only(request, &known), None, "{request}");
     }
 }

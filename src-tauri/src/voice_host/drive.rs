@@ -3,7 +3,7 @@ use crate::assist::{
     drive::{
         inline::{Controls, Inline},
         safety::{PreviewSafety, Safety},
-        stage::{app_only, Hands, NoHands, Stage},
+        stage::{app_only, names_an_app, Hands, NoHands, Stage},
         Drive, Scene, Stop, Window,
     },
     Mode, NamedApp, OfferedModel, PlanRequest, PlannerModel,
@@ -65,7 +65,22 @@ pub async fn drive_start(
     plan.mode = Mode::Drive;
     plan.platform = freefall_gate::Platform::host();
     plan.sensitive_targets = safety.sensitive().iter().map(|s| s.to_string()).collect();
-    if let Some((name, may_launch)) = app_only(request) {
+    let named = {
+        let request = request.to_string();
+        // A name with "and" in it is looked up in the catalog, which can take seconds.
+        tauri::async_runtime::spawn_blocking(move || {
+            app_only(
+                &request,
+                &|name| match (launcher::native(), switcher::native()) {
+                    (Some(apps), Some(windows)) => names_an_app(name, &*apps, &*windows),
+                    _ => false,
+                },
+            )
+        })
+        .await
+        .map_err(|_| "Drive ended unexpectedly. Check the app before you continue.".to_string())?
+    };
+    if let Some((name, may_launch)) = named {
         plan.open_only = true;
         let desktop = stage(NoHands, safety, may_launch)?;
         return run_inline(app, plan, desktop, NamedApp(name)).await;
