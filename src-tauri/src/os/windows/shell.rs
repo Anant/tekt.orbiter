@@ -13,7 +13,9 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
@@ -29,9 +31,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// not kept: an app can be installed in the meantime.
 static NAMES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
-fn com() {
-    // Joins the apartment this thread already has, if any. The shell works from either kind.
-    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+/// COM on this thread until dropped. Drive reuses its worker threads, so every initialisation that
+/// succeeded is undone, `S_FALSE` for an apartment the thread already had included; one refused for
+/// the other apartment kind took nothing, and the shell works from either. Made before the
+/// interfaces it serves, so it is dropped after them.
+pub struct Com(bool);
+
+impl Com {
+    pub fn new() -> Self {
+        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
 }
 
 fn text(item: &IShellItem, form: SIGDN) -> Option<String> {
@@ -47,7 +64,7 @@ fn text(item: &IShellItem, form: SIGDN) -> Option<String> {
 /// folder was read to its end within `limit`.
 pub fn apps_folder(limit: Duration) -> windows::core::Result<(Vec<ShellApp>, bool)> {
     let start = Instant::now();
-    com();
+    let _com = Com::new();
     let mut found = Vec::new();
     unsafe {
         let folder: IShellItem =
@@ -88,7 +105,7 @@ pub fn shown_name(app_user_model_id: &str) -> Option<String> {
     if known.is_some() {
         return known;
     }
-    com();
+    let _com = Com::new();
     let path = HSTRING::from(packaged::launch_target(app_user_model_id));
     let item: IShellItem = unsafe { SHCreateItemFromParsingName(&path, None) }.ok()?;
     let name = text(&item, SIGDN_NORMALDISPLAY)?;
@@ -112,7 +129,7 @@ pub fn process_app_id(pid: u32) -> Option<String> {
 }
 
 fn window_app_id(hwnd: HWND) -> Option<String> {
-    com();
+    let _com = Com::new();
     unsafe {
         let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
         let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
@@ -201,7 +218,9 @@ pub fn app_in(frame: &Frame) -> Option<AppName> {
 mod tests {
     use super::*;
     use windows::core::w;
+    use windows::Win32::Foundation::S_OK;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::System::Com::COINIT_MULTITHREADED;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_POPUP,
     };
@@ -219,9 +238,33 @@ mod tests {
         assert!(shown_name("Orbiter.NoSuchApp_0000000000000!App").is_none());
     }
 
+    /// Drive reuses its worker threads. A thread that only looked something up is left in no
+    /// apartment, so the other kind can still be had on it; one the caller had stays the caller's.
+    #[test]
+    fn a_lookup_leaves_com_on_the_thread_as_it_found_it() {
+        let look = || {
+            let _ = apps_folder(Duration::from_secs(30));
+            assert!(shown_name("Orbiter.NoSuchApp_0000000000000!App").is_none());
+            assert_eq!(window_app_id(HWND(std::ptr::null_mut())), None);
+        };
+        std::thread::spawn(move || {
+            look();
+            assert_eq!(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }, S_OK);
+            unsafe { CoUninitialize() };
+            let caller = Com::new();
+            assert!(caller.0);
+            look();
+            drop(caller);
+            assert_eq!(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }, S_OK);
+            unsafe { CoUninitialize() };
+        })
+        .join()
+        .unwrap();
+    }
+
     #[test]
     fn an_app_id_is_read_back_from_the_window_it_was_put_on() {
-        com();
+        let _com = Com::new();
         let hwnd = unsafe {
             CreateWindowExW(
                 // `quiet`'s test is watching the foreground window at the same time.

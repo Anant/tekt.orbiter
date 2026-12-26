@@ -16,9 +16,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::time::Instant;
 use windows::Win32::Foundation::{CloseHandle, HWND, MAX_PATH, RECT};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -56,7 +54,7 @@ impl WindowsUiTreeReader {
     fn read_hwnd(&self, hwnd: HWND, limits: TreeLimits) -> Result<UiTree, A11yError> {
         let start = Instant::now();
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let _com = shell::Com::new();
             let uia: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
                     .map_err(|e| A11yError::Backend(format!("CUIAutomation failed: {e}")))?;
@@ -251,5 +249,28 @@ fn process_image_name(pid: u32) -> Result<String, A11yError> {
             .map(|n| n.to_string_lossy().into_owned())
             .filter(|n| !n.is_empty())
             .ok_or_else(|| A11yError::Backend("the process has no executable file name".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::S_OK;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+    /// Drive reads on reused worker threads: a read, whatever it found, leaves COM as it found it.
+    #[test]
+    fn a_read_leaves_the_thread_without_com() {
+        std::thread::spawn(|| {
+            let reader = WindowsUiTreeReader::new(Exclusions::default());
+            for _ in 0..3 {
+                let _ = reader.read_window(0, TreeLimits::default());
+                let _ = reader.read_focused(TreeLimits::default());
+            }
+            assert_eq!(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }, S_OK);
+            unsafe { CoUninitialize() };
+        })
+        .join()
+        .unwrap();
     }
 }
