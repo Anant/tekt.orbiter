@@ -210,6 +210,20 @@ async fn drive(app: &tauri::AppHandle, req: DriveRequest) -> Result<String, Driv
                 app: opening.app,
                 task: opening.task,
             });
+        } else if !opening.may_launch {
+            // Installed and not open. "Switch to" never starts an app, and the model could.
+            let looking = stage(NoHands, safety.clone(), true)?;
+            let name = opening.app.clone();
+            let installed = tauri::async_runtime::spawn_blocking(move || looking.knows(&name))
+                .await
+                .map_err(|_| "Drive could not look up the app. Try again.")?;
+            if installed {
+                return Err(format!(
+                    "{0} is not open, so there is nothing to switch to. Say “open {0}” to start it.",
+                    opening.app
+                )
+                .into());
+            }
         }
     }
     let eyes = sees.then(|| Eyes {
