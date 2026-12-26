@@ -609,11 +609,18 @@ fn control(node: &UiNode, tree: &UiTree, (left, top): (i32, i32)) -> Option<Stri
 /// `open X`, `launch X` or `switch to X` with nothing after it needs no model, so nothing is sent.
 /// Returns the app and whether it may be launched.
 pub fn app_only(request: &str) -> Option<(String, bool)> {
-    let mut words: Vec<&str> = request
-        .trim()
-        .trim_end_matches(['.', '!', '?'])
-        .split_whitespace()
-        .collect();
+    let mut request = request.trim().trim_end_matches(['.', '!', '?']).trim_end();
+    // "open Notepad, please" is still only the app.
+    if let Some(head) = request
+        .len()
+        .checked_sub(6)
+        .filter(|&at| request.is_char_boundary(at) && request[at..].eq_ignore_ascii_case("please"))
+        .map(|at| &request[..at])
+        .filter(|head| head.ends_with([' ', ',']))
+    {
+        request = head.trim_end_matches([' ', ',']);
+    }
+    let mut words: Vec<&str> = request.split_whitespace().collect();
     while words.first().is_some_and(|w| {
         ["please", "drive"].contains(&w.trim_end_matches(',').to_lowercase().as_str())
     }) {

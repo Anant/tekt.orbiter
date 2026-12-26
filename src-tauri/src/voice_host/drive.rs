@@ -11,6 +11,7 @@ use crate::assist::{
 };
 use crate::model_clients;
 use crate::os::{a11y_tree, launcher, platform, switcher, CaptureTarget, PermittedCapture};
+use crate::session::StopReason;
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
@@ -308,8 +309,15 @@ where
         let mut window = Inline::new(controls, escape.armed, move |entry| {
             emitter.emit_to("main", "drive:action", entry).is_ok()
         });
-        let mut drive =
-            Drive::begin(controller, request, desktop, &mut window).map_err(|e| e.to_string())?;
+        let mut drive = Drive::begin(controller.clone(), request, desktop, &mut window)
+            .map_err(|e| e.to_string())?;
+        // Voice showed Stop before this session existed. A Stop pressed then found nothing to cancel.
+        if app
+            .state::<crate::voice_host::VoiceHost>()
+            .handoff_stopped()
+        {
+            controller.stop(StopReason::Indicator);
+        }
         let result = drive.run_turn(&model, &mut window);
         window.status(if result.is_ok() { "done" } else { "stopped" });
         let report = drive.report(&result);
