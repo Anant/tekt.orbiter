@@ -24,6 +24,14 @@ yanked = "deny"
 # Flag unmaintained workspace dependencies; do not fail the graph on
 # transitive gtk crates until Tauri moves off them.
 unmaintained = "workspace"
+# zbus 5.19 stops reading the bus on an unknown header field, so another program in the same Linux
+# session can cut Orbiter off from D-Bus: the single-instance check and portal file dialogs stop.
+# The fix is zbus 6.9. tauri-plugin-single-instance 2.x and rfd 0.15 (through ashpd 0.11) still pin
+# zbus 5, and neither has a stable release on 6. Accepted by the owner on 2026-12-27. Remove this
+# when either moves: .manage/issue.draft.zbus-advisory-ignore.md.
+ignore = [
+  { id = "RUSTSEC-2026-0724", reason = "No stable tauri-plugin-single-instance or rfd on zbus 6.9 yet; Linux session-local denial of service" },
+]
 
 [licenses]
 version = 2
