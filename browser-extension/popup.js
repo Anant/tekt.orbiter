@@ -13,7 +13,7 @@ import { splitFindPrompt, withoutHandoff } from './prime.js';
 import { drainSaves, holdSave } from './queue.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
-import { PANEL_REFRESH_MS, createRail, draftKey, fieldForTab, isDraftKey, tellSliver, watchBrowser } from './panel.js';
+import { PANEL_REFRESH_MS, SETUP_KEY, createRail, draftKey, fieldForTab, isDraftKey, tellSliver, watchBrowser } from './panel.js';
 import { wireSliver } from './sliver-settings.js';
 
 const el = id => document.querySelector(`#${id}`);
@@ -60,6 +60,34 @@ function conversation(tab) {
 function setStatus(text, state) {
   dot.title = statusText.textContent = text;
   dot.className = `dot ${state}`;
+  paintSetup();
+}
+
+// The panel's Settings repeats every setup step. The toolbar opens the panel by default, so there
+// is no popup to send a new person to, and a step that lived only in the popup was a dead end (#394).
+const setup = Object.fromEntries(['state', 'connect', 'pair', 'pair-how', 'retry', 'grant', 'voice'].map(id => [id, el(`set-${id}`)]));
+let setupOpened = false;
+let setupDismissed = false;
+
+function paintSetup() {
+  if (!setup.state) return;
+  setup.state.textContent = statusText.textContent;
+  // `hidden` is only ever set to false to show one of these, so anything else is hidden.
+  for (const [copy, source] of [[setup.connect, connectButton], [setup.pair, pairButton], [setup.retry, retryButton], [setup.grant, grantProvidersButton]]) {
+    copy.hidden = source?.hidden !== false;
+    copy.disabled = source?.disabled === true;
+    if (source?.textContent) copy.textContent = source.textContent;
+  }
+  setup['pair-how'].hidden = setup.pair.hidden;
+  const needed = !setup.connect.hidden || !setup.pair.hidden;
+  // Opened for the person once, and closed again only if this is what opened it.
+  if (needed && !setupOpened && !setupDismissed && el('options').hidden !== false) {
+    setupOpened = true;
+    showOptions(true);
+  } else if (!needed && setupOpened && port && token) {
+    setupOpened = false;
+    showOptions(false);
+  }
 }
 
 function showQueue(count) {
@@ -173,6 +201,7 @@ function paintLinkState() {
     if (signInButton) signInButton.hidden = true;
     // The rail's status line is one short row, and this is the first thing a new person has to read.
     if (rail) findHint.textContent = statusText.textContent;
+    paintSetup();
     return { kind: 'permission' };
   }
   const state = linkSurfaceState({ port, token, signedOut: port && token ? signedOut : null });
@@ -190,6 +219,7 @@ function paintLinkState() {
   }
   if (state.kind === 'unpaired') pairButton.hidden = false;
   if (state.kind === 'offline') pairButton.hidden = true;
+  paintSetup();
   return state;
 }
 
@@ -202,6 +232,7 @@ function applyShell(partial) {
   else if (partial.statusState) dot.className = `dot ${partial.statusState}`;
   if (partial.showConnect != null) connectButton.hidden = !partial.showConnect;
   if (partial.showPair != null) pairButton.hidden = !partial.showPair;
+  paintSetup();
   if (partial.showImport != null) {
     importButton.hidden = !partial.showImport;
     if (partial.showImport) void refreshProviderPermissions();
@@ -341,6 +372,7 @@ pairButton.addEventListener('click', async () => {
       : (failure.message || 'Could not pair with Orbiter.');
   } finally {
     pairButton.disabled = false;
+    paintSetup();
   }
 });
 
@@ -355,6 +387,7 @@ async function refreshProviderPermissions() {
   if (missingOrigins.length) {
     grantProvidersButton.textContent = grantProvidersLabel(missingOrigins);
   }
+  paintSetup();
 }
 
 grantProvidersButton?.addEventListener('click', async () => {
@@ -652,7 +685,12 @@ function showOptions(open) {
   el('settings').setAttribute('aria-expanded', String(open));
 }
 
-el('settings').addEventListener('click', () => showOptions(el('options').hidden));
+el('settings').addEventListener('click', () => {
+  // The person has taken it from here: pairing no longer closes what they opened or reopens what they shut.
+  setupOpened = false;
+  setupDismissed = true;
+  showOptions(el('options').hidden);
+});
 
 void wireSliver(el, api, text => { message.textContent = text; });
 
@@ -963,7 +1001,20 @@ async function takeDraft() {
   else useDraft(draft);
 }
 
+/** A page asked for Settings, because pairing is here and it could not do it (#394). */
+async function takeSetup() {
+  if (!(await api.storage.session.get(SETUP_KEY))[SETUP_KEY]) return;
+  await api.storage.session.remove(SETUP_KEY);
+  // Opened to pair, so pairing closes it. Opened on a browser that is paired, it is left open.
+  if (!(port && token)) setupOpened = true;
+  showOptions(true);
+}
+
 if (rail) {
+  void takeSetup();
+  for (const [copy, source] of [[setup.connect, connectButton], [setup.pair, pairButton], [setup.retry, retryButton], [setup.grant, grantProvidersButton], [setup.voice, el('voice-pair')]]) {
+    copy.addEventListener('click', () => source.click());
+  }
   el('draft-use').addEventListener('click', () => useDraft(offered));
   el('draft-keep').addEventListener('click', () => offerDraft(''));
   void takeDraft();
@@ -975,6 +1026,7 @@ if (rail) {
     },
     stored: (changes, area) => {
       if (area === 'session' && Object.keys(changes).some(key => isDraftKey(key) && changes[key].newValue)) void takeDraft();
+      if (area === 'session' && changes[SETUP_KEY]?.newValue) void takeSetup();
       if (area !== 'local') return;
       if (changes[SURFACE_KEY]) surfaceChoice.value = changes[SURFACE_KEY].newValue === 'popup' ? 'popup' : 'panel';
       if (changes.queue) showQueue(changes.queue.newValue?.length ?? 0);
@@ -1059,6 +1111,8 @@ for (const type of ['voice-pair', 'voice-insert']) {
     el('voice-status').textContent = ok
       ? (insert ? 'Inserted. Review the chat before sending.' : 'Voice paired.')
       : 'Check desktop pairing, site access and the focused chat field.';
+    // Settings covers the Voice view, and the same button is pressed from there.
+    if (!insert && el('options').hidden === false) message.textContent = el('voice-status').textContent;
     button.disabled = false;
   });
 }

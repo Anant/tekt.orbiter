@@ -9,6 +9,8 @@ export const PANEL_REFRESH_MS = 15000;
 /** Session storage is shared by every window, so a draft is addressed to the one it was typed in. */
 const DRAFT = 'panelDraft:';
 export const draftKey = windowId => `${DRAFT}${windowId}`;
+/** Set by a page that cannot pair by itself, so the panel it opens shows Settings (#394). */
+export const SETUP_KEY = 'panelSetup';
 export const isDraftKey = key => key.startsWith(DRAFT);
 
 const VIEWS = {

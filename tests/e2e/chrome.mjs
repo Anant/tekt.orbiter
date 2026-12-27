@@ -45,9 +45,11 @@ async function extensionId(context) {
 }
 
 async function pairFromPanel(page) {
-  const connect = page.locator('#connect');
+  // An unpaired panel opens Settings by itself, and the whole of setup is there (#394).
+  await page.locator('#options').waitFor({ state: 'visible', timeout: 10_000 });
+  const connect = page.locator('#set-connect');
   if (await connect.isVisible().catch(() => false)) await connect.click();
-  const pair = page.locator('#pair');
+  const pair = page.locator('#set-pair');
   await pair.waitFor({ state: 'visible', timeout: 10_000 });
   await pair.click();
   await page.waitForFunction(() => {
@@ -59,6 +61,8 @@ async function pairFromPanel(page) {
     const message = await page.locator('#message').innerText().catch(() => '');
     throw Error(`pairing did not complete: ${status} ${message}`);
   });
+  // Settings opened for pairing, so it closes once that is done and the chats show.
+  await page.locator('#options').waitFor({ state: 'hidden', timeout: 10_000 });
 }
 
 export async function runChromeE2e() {

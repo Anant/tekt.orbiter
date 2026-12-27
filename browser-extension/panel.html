@@ -54,6 +54,16 @@
 </main>
 <section id="options" hidden>
   <h2>Settings</h2>
+  <div id="setup">
+    <strong>Connection</strong>
+    <small id="set-state" class="hint" role="status"></small>
+    <button id="set-connect" hidden>Allow Orbiter access</button>
+    <small id="set-pair-how" class="hint" hidden>In the Orbiter app, open Settings and press Pair a browser. Then press the button below while its timer runs.</small>
+    <button id="set-pair" hidden>Pair this browser</button>
+    <button id="set-retry" class="secondary" hidden>Retry</button>
+    <button id="set-grant" class="secondary" hidden>Allow access to all chat sites</button>
+    <button id="set-voice" class="secondary">Pair voice commands</button>
+  </div>
   <label id="surface-choice" hidden>Toolbar icon opens
     <select id="toolbar-surface"><option value="panel">Side panel</option><option value="popup">Popup</option></select>
   </label>
