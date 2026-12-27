@@ -43,6 +43,34 @@ export function searchItems(items, query, provider = 'all', type = 'all', sort =
     .sort((a, b) => (b.pinned - a.pinned) || order(a, b));
 }
 
+/**
+ * The accounts a provider's rows came from (#31), only when there are two or more to tell apart.
+ * The key is what the import stored: an organization or account id, never an email. No provider
+ * name for it is read yet, so the label is the end of the id: stable, and the same on every run.
+ * Rows saved before the import recorded an account are listed last as "not recorded".
+ */
+export function accountsOf(items, provider) {
+  const counts = new Map();
+  for (const item of items) {
+    if (item.provider !== provider) continue;
+    const id = typeof item.accountId === 'string' ? item.accountId : '';
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const known = [...counts.keys()].filter(Boolean).sort();
+  if (known.length < 2) return [];
+  return [...known, ...(counts.has('') ? [''] : [])]
+    .map(id => ({ id, label: accountLabel(id), count: counts.get(id) }));
+}
+
+export function accountLabel(id) {
+  return id ? `Account …${id.slice(-4)}` : 'Account not recorded';
+}
+
+/** `account` is `all`, an account id, or `''` for rows with none recorded. */
+export function inAccount(item, account) {
+  return account === 'all' || (typeof item.accountId === 'string' ? item.accountId : '') === account;
+}
+
 export const LAUNCH_IDS = ['claude', 'chatgpt', 'grok', 'gemini', 'copilot'];
 
 function tagsOf(item) {

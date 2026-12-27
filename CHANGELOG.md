@@ -10,6 +10,9 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Filter by account** ([#31](https://github.com/Anant/tekt.orbiter/issues/31)). When a provider has two or
+  more accounts in the index, choosing it offers a chip per account, and its rows say which
+  account they came from.
 - **Export to Markdown, CSV and JSON, and restore** ([#326](https://github.com/Anant/tekt.orbiter/issues/326)).
   Settings writes the index as Markdown, CSV or a versioned JSON backup, with titles, links,
   notes, tags, pins, accounts and timestamps. Restore reads that JSON, including an older
