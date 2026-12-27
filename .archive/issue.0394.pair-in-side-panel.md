@@ -1,9 +1,9 @@
 ---
 issue: 394
 title: Pair a browser needs to be in side panel
-state: in-progress
+state: done
 opened: 2026-12-27
-closed:
+closed: 2026-12-27
 github: https://github.com/Anant/tekt.orbiter/issues/394
 owner: github
 arkitype: [04]

@@ -39,16 +39,18 @@ is complete without them.
 
 Nothing here is new work. It is the checking the merged work still owes.
 
-1. **Cut a release from `dev`.** Not an issue. `main` and the last tagged release are from
-   10 December; everything since is only in `dev-latest`. #327's auto-import and the closed issues
-   below are not in anyone's hands until this happens.
+1. **Cut a release from `dev`.** `main` was promoted on 27 December (#407, 132 commits since
+   alpha.6) and passed on Linux, Windows and macOS Apple Silicon. Owed: the `v0.3.0-alpha.7` tag
+   on `4b8e168`, which starts the four release builds including macOS Intel. The first Mac run
+   since #397 failed in the installer test; fixed in #408.
 2. #333 app launcher and window switcher — connected on Windows by #387, #388 and #390. Owed: the
    hand check, and the 700 ms end-of-speech-to-action line.
 3. #367 shared docked rail — both halves merged (#369, #376). Owed: confirm desktop and side panel
    match, then close.
 4. #11 prime the composer — merged across #359 and #381. Owed: the signed-in check on both
    providers, in a tab that was open and one that was not.
-5. #275 outer border — check whether #370's opaque window already removed it.
+5. #275 outer border — #370 removed the transparent halo. What can still draw a line is the
+   rail's own edge or the Windows 11 border round an undecorated window. Owed: a look on Windows.
 6. #348 housekeeping — 78 finished issue files archived and the `manage` path corrected with this
    change. The root `ROADMAP.md` still lags.
 
@@ -59,10 +61,8 @@ checks in `issue.draft.os-intent-router.md`, `issue.draft.drive-opens-and-operat
 
 ### Stage 1 — Install it, pair it, trust it
 
-1. #393 one pasted line to install Orbiter and Orbiter Link, and a README that shows the current
-   app — in review as #397.
-2. #394 pairing inside the side panel. The side panel is the default surface and the popup is
-   off, so pairing dead-ends today. Until it is fixed nobody new gets past setup.
+1. #393 one pasted line to install — done (#397), closed.
+2. #394 pairing inside the side panel — done (#400), closed. Owed: a look in Edge and Firefox.
 3. #102 decide desktop distribution: stores, signed direct downloads, or both. Short, and #161,
    #162 and #223 follow from it.
 4. #161 Microsoft Artifact Signing, then #223 the signed Windows release.
@@ -78,8 +78,9 @@ D-U-N-S number (#162), and the distribution decision (#102).
 
 Extension:
 
-1. #396 a Bots filter in Orbiter Link. The desktop has it.
-2. #395 the full-page search as a real results page with facets, and as the home page.
+1. #396 a Bots filter in Orbiter Link — merged (#402). Owed: a look in a real browser.
+2. #395 the full-page search — filters with counts merged (#404). Left: the home page / new tab
+   half, which is the owner's call, and a visual pass.
 3. #268 settings behind the gear, advanced filters, and the Chrome, Edge and Firefox pass. It
    overlaps #394, #395 and #396, so it goes last and closes #263.
 4. #368 what is left of the edge handle: the browser sliver and Windows AppBar reservation.
@@ -87,8 +88,8 @@ Extension:
 Index:
 
 5. #96 an import that says what it could not read, per provider and account.
-6. #31 accounts are on rows now. Left: the account filter in Find and Projects, and an honest
-   `kind`.
+6. #31 accounts are on rows, and Find and Projects filter by them (#405). Left: a display name,
+   the same filter in Orbiter Link, and an honest `kind`.
 7. #34 virtual projects by shared name, which needs #31's account to say which sources a combined
    row came from.
 8. #35 start a chat inside a project from its row. Stands alone until #34, then has to ask which
@@ -119,7 +120,8 @@ account once.
 1. #338 Drive safety: observe, act one step, observe again; a production risk classifier,
    sensitive targets and exclusions. Drive is wired as a preview ahead of this by decision, so
    this is the debt. `issue.draft.drive-countdown-click-takeover.md` belongs with it.
-2. #332 hold-to-talk on macOS and X11. The adapters exist; `main.rs` asks for the Windows one.
+2. #332 hold-to-talk on macOS and X11 — connected (#406). Owed: holding the key on a Mac and on
+   an X11 session.
 3. #336 the accessibility-tree reader on macOS and AT-SPI. Windows is merged.
 4. #237 macOS capture and input. After #162, or permissions reset on every build.
 5. #335 cloud streaming transcription with the user's own key.

@@ -1,9 +1,9 @@
 ---
 issue: 393
 title: Install instructions using Powershell / Bash for quick install / downlload of orbiter and orbiter link
-state: in-progress
+state: done
 opened: 2026-12-27
-closed:
+closed: 2026-12-27
 github: https://github.com/Anant/tekt.orbiter/issues/393
 owner: github
 arkitype: [01, 04]
