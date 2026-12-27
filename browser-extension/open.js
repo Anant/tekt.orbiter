@@ -6,6 +6,45 @@
 
 export const PAINT_BUDGET_MS = 200;
 
+/**
+ * Returns the provider origins not yet granted. Checked one by one so a single
+ * already-granted host (such as grok.com on Firefox) does not hide missing ones.
+ */
+export async function missingHostOrigins(origins, hasOrigin) {
+  const missing = [];
+  for (const origin of origins ?? []) {
+    try {
+      if (!(await hasOrigin(origin))) missing.push(origin);
+    } catch {
+      missing.push(origin);
+    }
+  }
+  return missing;
+}
+
+const ORIGIN_NAMES = [
+  ['claude.ai', 'Claude'],
+  ['chatgpt.com', 'ChatGPT'],
+  ['grok.com', 'Grok'],
+  ['gemini.google.com', 'Gemini'],
+  ['copilot.microsoft.com', 'Copilot'],
+  ['copilot.com', 'Copilot'],
+  ['m365.cloud.microsoft', 'M365 Copilot'],
+];
+
+/** Concise one-click label for granting missing provider host permissions. */
+export function grantProvidersLabel(missing) {
+  if (!Array.isArray(missing) || !missing.length) return '';
+  const names = [];
+  for (const [host, label] of ORIGIN_NAMES) {
+    if (missing.some(origin => origin.includes(host)) && !names.includes(label)) {
+      names.push(label);
+    }
+  }
+  if (!names.length || names.length >= 4) return 'Allow access to all chat sites';
+  return `Allow access to ${names.join(', ')}`;
+}
+
 /** "Loading 1,240 chats…" — the count is the whole index, not the thirty rows on screen. */
 export function loadingLabel(total) {
   const count = Number(total) || 0;
@@ -52,6 +91,7 @@ export function shellFromCache(saved) {
   const matches = Array.isArray(cache.matches) ? cache.matches : [];
   const total = Number(cache.total) || 0;
   return {
+    trayOpen: saved?.trayOpen === true,
     token: saved?.token ?? null,
     // The stored port is only a hint for the probe. Something else may be listening there now,
     // and Save would send the pairing token to it.
@@ -76,7 +116,7 @@ export function shellFromCache(saved) {
  */
 export async function openPopup(env) {
   const started = env.now();
-  const saved = await env.stored(['token', 'queue', 'port', 'findCache', 'import']);
+  const saved = await env.stored(['token', 'queue', 'port', 'findCache', 'import', 'trayOpen']);
   const shell = shellFromCache(saved);
   env.paint(shell);
   const timings = { paintMs: Math.round((env.now() - started) * 10) / 10 };
@@ -230,4 +270,22 @@ export async function refreshBridge(env, shell, paint) {
     flushPromise.catch(() => null),
   ]);
   return timings;
+}
+
+/** Put the configured default first, falling back to the first enabled provider. */
+export function launchList(providers, appState) {
+  const apps = appState?.apps;
+  const list = providers.filter(provider => !apps || apps[provider.id] !== false);
+  const index = list.findIndex(app => app.id === appState?.defaultApp);
+  if (index > 0) list.unshift(...list.splice(index, 1));
+  return list;
+}
+
+// Only a confirmed insertion consumes the submitted draft. The user can keep
+// typing while the worker waits for the companion and the target tab.
+export async function sendVoiceRequest(runtime, type, port, field) {
+  const text = type === 'voice-insert' ? field.value : undefined;
+  const ok = await runtime.sendMessage({ type, port, text }).catch(() => false);
+  if (ok && type === 'voice-insert' && field.value === text) field.value = '';
+  return ok;
 }

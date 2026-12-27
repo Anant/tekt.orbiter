@@ -1,0 +1,15 @@
+.message-text-confirm { flex-basis: 100%; }
+#settings-message-text form { display: flex; gap: 8px; }
+#settings-message-text input {
+  flex: 1; min-width: 0; padding: 8px 10px; font-size: 12px; color: inherit;
+  background: transparent; border: 1px solid var(--line); border-radius: 8px;
+}
+.recall-answer ul { margin: 12px 0 20px; padding: 0; list-style: none; }
+.recall-answer li { padding: 10px 0; border-top: 1px solid var(--line); }
+.recall-answer small { display: block; margin-top: 2px; font-size: 10px; color: #81979f; }
+.recall-answer blockquote {
+  margin: 8px 0 0; padding-left: 10px; border-left: 2px solid var(--line);
+  font-size: 12px; line-height: 1.5;
+}
+/* Codex and Claude Code have no mark. Their names still line up with the rest. */
+#settings-message-text .app-name > span:only-child { margin-left: 30px; }

@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Orbiter",
   "mainBinaryName": "orbit",
-  "version": "0.3.0-alpha.3",
+  "version": "0.3.0-alpha.6.dev",
   "identifier": "md.tekt.orbit",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -15,21 +15,47 @@
       {
         "label": "main",
         "title": "Orbiter",
-        "width": 510,
-        "height": 270,
+        "width": 620,
+        "height": 540,
         "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
+        "transparent": false,
+        "backgroundColor": "#10171c",
+        "alwaysOnTop": false,
+        "visible": false,
+        "focus": false,
         "resizable": true,
         "minWidth": 300,
         "minHeight": 180,
         "shadow": false,
         "skipTaskbar": true,
         "acceptFirstMouse": true
+      },
+      { "label": "settings", "title": "Orbiter Settings", "width": 780, "height": 560, "visible": false, "resizable": true, "focus": false, "backgroundColor": "#10171c" },
+      {
+        "label": "sliver",
+        "create": false,
+        "url": "sliver.html",
+        "title": "Orbiter",
+        "width": 24,
+        "height": 48,
+        "minWidth": 4,
+        "minHeight": 4,
+        "decorations": false,
+        "transparent": false,
+        "backgroundColor": "#182126",
+        "alwaysOnTop": true,
+        "visible": false,
+        "focus": false,
+        "focusable": false,
+        "resizable": false,
+        "shadow": false,
+        "skipTaskbar": true,
+        "visibleOnAllWorkspaces": true,
+        "acceptFirstMouse": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420 http://127.0.0.1:41489 http://127.0.0.1:41490 http://127.0.0.1:41491 http://127.0.0.1:41492 http://127.0.0.1:41493 https://github.com https://release-assets.githubusercontent.com; object-src 'none'; base-uri 'self'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420 http://127.0.0.1:41489 http://127.0.0.1:41490 http://127.0.0.1:41491 http://127.0.0.1:41492 http://127.0.0.1:41493 https://github.com https://api.github.com https://release-assets.githubusercontent.com; object-src 'none'; base-uri 'self'"
     },
     "macOSPrivateApi": true
   },
@@ -40,7 +66,7 @@
     "category": "Productivity",
     "publisher": "Tekt",
     "shortDescription": "A small desktop robot for starting and finding your AI chats and projects.",
-    "longDescription": "Orbiter is a local desktop companion that opens Claude, ChatGPT, Codex and Claude Code with your own subscriptions, keeps saved conversation links searchable, and reopens project folders. It never asks for API keys.",
+    "longDescription": "Orbiter is a local desktop companion that opens Claude, ChatGPT, Codex and Claude Code with your own subscriptions, keeps saved conversation links searchable, and reopens project folders. A default install asks for no API key. Optional AI and Voice features can use a local model or your own key.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -48,6 +74,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../NOTICE": "NOTICE",
+      "../THIRD_PARTY_LICENSES/": "THIRD_PARTY_LICENSES/"
+    },
     "macOS": {
       "minimumSystemVersion": "11.0"
     },
@@ -60,7 +91,7 @@
         "installerHooks": "windows/installer-hooks.nsh"
       },
       "wix": {
-        "version": "0.3.0.3",
+        "version": "0.3.0.6",
         "upgradeCode": "e565e6a7-7e49-592e-a3b5-ba31cc409281"
       }
     },
@@ -84,7 +115,7 @@
       ],
       "requireSignedVersion": true,
       "windows": {
-        "installMode": "passive"
+        "installMode": "quiet"
       }
     }
   }

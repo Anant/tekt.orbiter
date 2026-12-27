@@ -1,14 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { digest, issueBody, planSync, setFrontTitle, stripFooter } from '../scripts/manage-sync.mjs';
 
 const run = promisify(execFile);
+// Windows finds System32ash.exe (WSL) before PATH, and WSL cannot read this checkout's path or
+// run the stub `gh`. Git for Windows ships the bash `manage` is written for.
+const bash = process.platform === 'win32'
+  ? join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '..', '..', '..', 'bin', 'bash.exe')
+  : 'bash';
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const manage = join(repo, '.manage', 'manage');
 const footer = (body, name = 'issue.0010.sample.md') => issueBody(name, '10', body);
@@ -71,7 +76,7 @@ exit 1
     MANAGE_ROOT: root,
     GH_LOG: log,
     GH_VIEW: view,
-    PATH: `${bin}:${process.env.PATH}`,
+    PATH: `${bin}${delimiter}${process.env.PATH}`,
   };
   return { root, file, view, log, env };
 }
@@ -81,7 +86,7 @@ function calls(log) {
 }
 
 async function sync(env, args = []) {
-  return run('bash', [manage, 'sync', ...args], { env, cwd: repo });
+  return run(bash, [manage, 'sync', ...args], { env, cwd: repo });
 }
 
 test('the footer manage adds is not part of the compared body', () => {

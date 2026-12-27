@@ -10,6 +10,7 @@
 //! Preferences. Firefox's extension requests often arrive with no `Origin`; the token is what
 //! authorises them, which is also how Claude Desktop's HTTP client is authorised.
 
+use crate::handoff::{Handoffs, Placed, Queued};
 use crate::index;
 use crate::install_page;
 use crate::providers;
@@ -38,14 +39,17 @@ pub struct Service {
     pub port: u16,
     token: Mutex<String>,
     pair_until: Mutex<Option<Instant>>,
+    voice: bridge::Bridge,
+    handoffs: Handoffs,
 }
 
 #[derive(Serialize, Clone)]
 pub struct PairedClient {
     origin: String,
     label: String,
-    /// The browser family detected at pairing. A rename changes `label` only, so the install
-    /// page can still tell Chrome from Firefox after the person names the row.
+    /// The browser Orbiter Link reported (`{ "name" }` on the `browser` query).
+    /// A rename changes `label` only. Before a report arrives this is the coarse
+    /// name pairing used (`Chrome or Edge`, or a user-agent guess).
     kind: String,
     paired_at: i64,
     /// The last extension call from this browser, or the pairing time when none has followed.
@@ -160,14 +164,147 @@ pub fn start(app: &AppHandle, token: String) -> Result<Arc<Service>, String> {
         port,
         token: Mutex::new(token),
         pair_until: Mutex::new(None),
+        voice: Default::default(),
+        handoffs: Default::default(),
     });
     let handle = app.clone();
     let shared = service.clone();
+    serve(
+        Arc::new(server),
+        service.clone(),
+        move |request, generation| respond(&handle, &shared, request, generation),
+    )?;
+    Ok(service)
+}
+
+const LANE_CAPACITY: usize = 32;
+
+const RESPONSE_WORKERS: usize = 4;
+const RESPONSE_CAPACITY: usize = 8;
+
+struct ResponseWorker {
+    tx: std::sync::mpsc::SyncSender<(Request, Reply)>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
+    peer: Option<std::net::SocketAddr>,
+}
+
+/// Keep stop and overload writes separate. A pipelined connection should wait
+/// on only one writer, leaving other writers free for independent clients.
+struct Responders(Vec<ResponseWorker>);
+
+impl Responders {
+    fn start(name: &str) -> Result<Self, String> {
+        let mut workers = Vec::new();
+        for i in 0..RESPONSE_WORKERS {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(Request, Reply)>(RESPONSE_CAPACITY);
+            let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let outstanding = pending.clone();
+            std::thread::Builder::new()
+                .name(format!("{name}-{i}"))
+                .spawn(move || {
+                    for (request, reply) in rx {
+                        let _ = request.respond(reply);
+                        outstanding.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            workers.push(ResponseWorker {
+                tx,
+                pending,
+                peer: None,
+            });
+        }
+        Ok(Self(workers))
+    }
+
+    fn submit(&mut self, request: Request, reply: Reply) {
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::mpsc::TrySendError::{Disconnected, Full};
+        let peer = request.remote_addr().copied();
+        let worker = self
+            .0
+            .iter_mut()
+            .min_by_key(|worker| {
+                let n = worker.pending.load(Relaxed);
+                if n > 0 && worker.peer == peer {
+                    0
+                } else {
+                    n + 1
+                }
+            })
+            .expect("fixed response pool");
+        worker.peer = peer;
+        worker.pending.fetch_add(1, Relaxed);
+        if let Err(Full((request, _)) | Disconnected((request, _))) =
+            worker.tx.try_send((request, reply))
+        {
+            worker.pending.fetch_sub(1, Relaxed);
+            // Preserve the request's position in the HTTP/1.1 pipeline. Dropping
+            // the writer would let the next reply masquerade as this one.
+            // tiny_http filters Connection from Response::add_header, so write
+            // the terminal response directly, only at the pool's hard limit.
+            use std::io::Write;
+            let mut writer = request.into_writer();
+            let _ = writer.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n",
+            ).and_then(|()| writer.flush());
+        }
+    }
+}
+
+fn serve(
+    server: Arc<Server>,
+    service: Arc<Service>,
+    respond: impl Fn(&mut Request, u64) -> Reply + Send + Clone + 'static,
+) -> Result<(), String> {
+    // Keep body reads, native dialogs and index work off the accept and stop paths.
+    let lane = |name: &str, mut writers: Option<Responders>| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(LANE_CAPACITY);
+        let respond = respond.clone();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                for (mut request, generation) in rx {
+                    let reply = respond(&mut request, generation);
+                    if let Some(pool) = &mut writers {
+                        pool.submit(request, reply);
+                    } else {
+                        let _ = request.respond(reply);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(tx)
+    };
+    let ordinary = lane("orbit-index", None)?;
+    let pairing = lane("orbit-pair", None)?;
+    let voice = lane("orbit-voice", None)?;
+    let stop = lane("orbit-stop", Some(Responders::start("orbit-stop-write")?))?;
+    let mut reject = Responders::start("orbit-reject")?;
     std::thread::Builder::new()
         .name("orbit-service".into())
         .spawn(move || loop {
             match server.recv() {
-                Ok(request) => respond(&handle, &shared, request),
+                Ok(request) => {
+                    let path = request.url().split('?').next().unwrap_or_default();
+                    let lane = match path {
+                        "/pair" => &pairing,
+                        "/voice/stop"
+                            if matches!(request.method(), Method::Post | Method::Options) =>
+                        {
+                            &stop
+                        }
+                        p if p.starts_with("/voice/") => &voice,
+                        _ => &ordinary,
+                    };
+                    // A queued listen or intent must not restart a stopped session.
+                    let generation = service.voice.generation();
+                    if let Err(failure) = lane.try_send((request, generation)) {
+                        use std::sync::mpsc::TrySendError::{Disconnected, Full};
+                        let (Full((request, _)) | Disconnected((request, _))) = failure;
+                        reject.submit(request, error(503, "Service busy.", None));
+                    }
+                }
                 Err(error) => {
                     eprintln!("Companion service stopped: {error}");
                     break;
@@ -175,15 +312,27 @@ pub fn start(app: &AppHandle, token: String) -> Result<Arc<Service>, String> {
             }
         })
         .map_err(|e| e.to_string())?;
-    Ok(service)
+    Ok(())
+}
+
+fn pairing_window() -> Duration {
+    // The E2E harness opens pairing at launch and then starts Chrome. Sixty seconds is
+    // the user-facing window; the harness is allowed a longer one so a slow runner
+    // does not close pairing before Link asks.
+    if std::env::var("ORBITER_E2E_PAIR").ok().as_deref() == Some("1") {
+        Duration::from_secs(300)
+    } else {
+        PAIRING_WINDOW
+    }
 }
 
 pub fn open_pairing(service: &Service) -> u64 {
+    let window = pairing_window();
     *service
         .pair_until
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + PAIRING_WINDOW);
-    PAIRING_WINDOW.as_secs()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + window);
+    window.as_secs()
 }
 
 pub fn close_pairing(service: &Service) {
@@ -320,6 +469,10 @@ pub fn rotate_token(app: &AppHandle) -> Result<(), String> {
     drop(db);
     if let Some(guard) = token_guard.as_mut() {
         **guard = token;
+        if let Some(service) = service.as_ref() {
+            service.voice.revoke(app);
+            service.handoffs.clear();
+        }
     }
     Ok(())
 }
@@ -433,7 +586,12 @@ fn now_ms() -> i64 {
         .unwrap_or_default()
 }
 
-fn respond(app: &AppHandle, service: &Service, mut request: Request) {
+fn respond(
+    app: &AppHandle,
+    service: &Arc<Service>,
+    request: &mut Request,
+    generation: u64,
+) -> Reply {
     let method = request.method().clone();
     let raw_url = request.url().to_string();
     let (path, query) = match raw_url.split_once('?') {
@@ -454,7 +612,12 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
     let allowed = caller.cors().map(str::to_string);
     let origin = allowed.as_deref();
 
-    let reply = if method == Method::Options {
+    if method == Method::Options
+        && path.starts_with("/voice/")
+        && !service.voice.preflight(request, service.port)
+    {
+        error(403, "Voice pairing required.", None)
+    } else if method == Method::Options {
         Response::from_string(String::new())
             .with_status_code(204)
             .with_header(header(
@@ -464,17 +627,32 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
             .with_header(header("Access-Control-Allow-Methods", "GET, POST, OPTIONS"))
             .with_header(header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, Accept",
+                "Authorization, Content-Type, Accept, X-Orbiter-Nonce",
             ))
             .with_header(header("Access-Control-Max-Age", "600"))
             .with_header(header("Vary", "Origin"))
     } else {
         let route = route_for(&method, &path);
         if extension_route(&route) && authorized(service, authorization.as_deref()) {
-            match &caller {
-                Caller::Extension(origin) => note_seen(app, Some(origin), None),
-                Caller::Headless => note_seen(app, None, agent.as_deref()),
-                Caller::Web => {}
+            // `authorized` releases the token lock. Forget pairing takes that lock,
+            // then the database, and deletes every paired row. The sighting below
+            // holds the database across a fresh token read and the write, so a
+            // forget that already committed does not have its row put back.
+            let noted = match &caller {
+                Caller::Extension(origin) => {
+                    note_seen(app, Some(origin), None, &query, authorization.as_deref())
+                }
+                Caller::Headless => note_seen(
+                    app,
+                    None,
+                    agent.as_deref(),
+                    &query,
+                    authorization.as_deref(),
+                ),
+                Caller::Web => Ok(()),
+            };
+            if let Err(fail) = noted {
+                return error(fail.status, &fail.message, origin);
             }
         }
         match route {
@@ -496,6 +674,10 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                     .to_string(),
                 origin,
             ),
+            Route::Pair if form_value(&query, "voice") == "1" => {
+                bridge::pair(app, service, request, &caller, agent.as_deref(), &query)
+            }
+            Route::Pair if method == Method::Post => error(400, "Voice pairing required.", origin),
             Route::Pair => match caller {
                 Caller::Web => error(403, "A web page cannot pair with Orbiter.", None),
                 _ if pairing_seconds(service) == 0 => error(
@@ -516,12 +698,14 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                             origin,
                         )
                     } else {
-                        remember_paired(app, caller, agent.as_deref());
-                        json(
-                            200,
-                            serde_json::json!({ "token": token.clone() }).to_string(),
-                            origin,
-                        )
+                        match remember_paired(app, caller, agent.as_deref(), &query) {
+                            Err(fail) => error(fail.status, &fail.message, origin),
+                            Ok(()) => json(
+                                200,
+                                serde_json::json!({ "token": token.clone() }).to_string(),
+                                origin,
+                            ),
+                        }
                     }
                 }
             },
@@ -538,6 +722,9 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                     }
                 }
             }
+            Route::VoiceStatus | Route::VoiceStop | Route::Voice(_) => {
+                bridge::reply(app, service, route, request, generation)
+            }
             Route::Apps => {
                 if !loopback_host(host.as_deref()) {
                     error(403, "Orbiter only answers on 127.0.0.1.", None)
@@ -551,18 +738,28 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                     }
                 }
             }
+            Route::Handle => match gate(
+                &caller,
+                service,
+                authorization.as_deref(),
+                host.as_deref(),
+                origin,
+            ) {
+                Err(reply) => reply,
+                Ok(()) => browser_handle(app, request, &query, origin),
+            },
             Route::Chats => match caller {
                 Caller::Web => error(403, "A web page cannot save to Orbiter.", None),
                 _ if !authorized(service, authorization.as_deref()) => {
                     error(401, "Pair this browser with Orbiter first.", origin)
                 }
-                _ => save_chats(app, &mut request, origin),
+                _ => save_chats(app, request, origin),
             },
             Route::McpGet | Route::McpPost => {
                 let state: State<Database> = app.state();
                 // Auth takes the token lock. Rotation takes that lock and then the database,
                 // so the database is acquired only after auth has released the token.
-                respond_mcp(service, &state.0, &mut request)
+                respond_mcp(service, &state.0, request)
             }
             Route::Renames => match gate(
                 &caller,
@@ -582,7 +779,7 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                 origin,
             ) {
                 Err(reply) => reply,
-                Ok(()) => claim_rename(app, &mut request, origin),
+                Ok(()) => claim_rename(app, request, origin),
             },
             Route::RenamesResult => match gate(
                 &caller,
@@ -592,12 +789,775 @@ fn respond(app: &AppHandle, service: &Service, mut request: Request) {
                 origin,
             ) {
                 Err(reply) => reply,
-                Ok(()) => report_rename(app, &mut request, origin),
+                Ok(()) => report_rename(app, request, origin),
             },
+            Route::PrimesClaim | Route::PrimesResult => {
+                let (reply, placed) = respond_prime(
+                    service,
+                    matches!(route, Route::PrimesClaim),
+                    &caller,
+                    authorization.as_deref(),
+                    host.as_deref(),
+                    request,
+                );
+                if let Some(placed) = placed {
+                    let _ = app.emit("prime-result", &placed);
+                }
+                reply
+            }
             Route::Missing => error(404, "Not found.", origin),
         }
-    };
-    let _ = request.respond(reply);
+    }
+}
+
+mod bridge {
+    use super::*;
+    use crate::session::{Controller, Phase, Session, SessionKind, StopReason};
+    use crate::voice::intent::{self, Hit, MemoryIndex, SearchQuery};
+    use crate::voice_host::{window_link, VoiceHost};
+    use serde::Deserialize;
+    use serde_json::{json, Value};
+
+    // v1 uses one command per session. GET /voice/commands is a snapshot.
+    // Claim with {version, session_id, command_id} before acting, then POST
+    // the same fields plus ok to /result. A lost response is never retried.
+    const TTL: Duration = Duration::from_secs(10);
+    const GRACE: Duration = Duration::from_millis(800);
+    const LISTEN: Duration = Duration::from_secs(15);
+
+    pub(super) enum Action {
+        Intent,
+        Listen,
+        Events,
+        Commands,
+        Claim,
+        Result,
+    }
+
+    #[derive(Default)]
+    pub(super) struct Bridge {
+        state: Mutex<StateData>,
+        // Acquire before state. Only desktop dispatch, stop and revocation use
+        // this gate, so polling, inference and the listener never wait on launch.
+        launch: Mutex<()>,
+    }
+
+    struct Grant {
+        origin: String,
+        bearer: String,
+        response_key: String,
+    }
+
+    #[derive(Default)]
+    struct StateData {
+        grant: Option<Grant>,
+        generation: u64,
+        command: Option<Command>,
+        listening: Option<u64>,
+    }
+
+    impl Bridge {
+        pub(super) fn preflight(&self, request: &Request, port: u16) -> bool {
+            identity(request, port).is_some_and(|origin| {
+                self.lock()
+                    .grant
+                    .as_ref()
+                    .is_some_and(|grant| grant.origin == origin)
+            })
+        }
+        pub(super) fn generation(&self) -> u64 {
+            self.lock().generation
+        }
+        fn lock(&self) -> std::sync::MutexGuard<'_, StateData> {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+        fn launch_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+            self.launch.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        pub(super) fn revoke(&self, app: &AppHandle) {
+            let _launch = self.launch_guard();
+            let mut state = self.lock();
+            state.grant = None;
+            state.generation += 1;
+            if let Some(host) = app.try_state::<VoiceHost>() {
+                if let Some(cmd) = state.command.take() {
+                    host.controller.end(&cmd.session, StopReason::UserInput);
+                }
+                if state
+                    .listening
+                    .take()
+                    .is_some_and(|id| listening(&host, id))
+                {
+                    host.stop(StopReason::UserInput);
+                }
+            }
+        }
+    }
+
+    /// The window's own connection. Refuses rather than waiting on a save in progress.
+    struct WindowIndex(AppHandle);
+
+    impl WindowIndex {
+        fn with<T>(
+            &self,
+            read: impl FnOnce(&Connection) -> Result<T, String>,
+        ) -> Result<T, String> {
+            let db = self.0.state::<Database>();
+            let conn = db.0.try_lock().map_err(|_| "The index is busy.")?;
+            read(&conn)
+        }
+    }
+
+    impl MemoryIndex for WindowIndex {
+        fn search(&self, query: &SearchQuery) -> Result<Vec<Hit>, String> {
+            self.with(|conn| crate::voice::memory::search(conn, query))
+        }
+
+        fn lookup_url(&self, url: &str) -> Result<Vec<Hit>, String> {
+            self.with(|conn| crate::voice::memory::lookup_url(conn, url))
+        }
+    }
+
+    fn confirm(message: String) -> bool {
+        rfd::MessageDialog::new()
+            .set_title("Orbiter voice")
+            .set_description(message)
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes
+    }
+
+    fn unique<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
+        let mut values = request.headers().iter().filter(|h| h.field.equiv(name));
+        let value = values.next()?.value.as_str();
+        values.next().is_none().then_some(value)
+    }
+
+    fn identity(request: &Request, port: u16) -> Option<&str> {
+        let origin = unique(request, "Origin")?;
+        (is_extension_origin(origin)
+            && unique(request, "Host") == Some(format!("{BIND_HOST}:{port}").as_str())
+            && request.remote_addr()?.ip().is_loopback())
+        .then_some(origin)
+    }
+
+    // POST /pair?voice=1 (legacy GET), only inside the native pairing window. The voice bearer is
+    // process-local, bound to one extension and independent of the shared index token.
+    pub(super) fn pair(
+        app: &AppHandle,
+        service: &Service,
+        request: &Request,
+        caller: &Caller,
+        agent: Option<&str>,
+        query: &str,
+    ) -> Reply {
+        let Some(origin) = identity(request, service.port) else {
+            return error(403, "Extension required.", None);
+        };
+        let prompt = format!(
+            "Allow {origin} to control voice, search and receive browser commands? \
+             Orbiter may open unclaimed service links on the desktop after 800 ms. \
+             This replaces any previous voice pairing. Listening requires separate approval."
+        );
+        if pairing_seconds(service) == 0 || !confirm(prompt) {
+            return error(403, "Voice pairing denied.", Some(origin));
+        }
+        let token = service.token.lock().unwrap_or_else(PoisonError::into_inner);
+        if pairing_seconds(service) == 0 {
+            return error(403, "Pairing closed.", Some(origin));
+        }
+        if let Err(fail) = remember_paired(app, caller, agent, query) {
+            return error(fail.status, &fail.message, Some(origin));
+        }
+        let Ok((secret, response_key)) = Connection::open_in_memory().and_then(|db| {
+            db.query_row(
+                "SELECT lower(hex(randomblob(32))), lower(hex(randomblob(32)))",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+        }) else {
+            return error(503, "Voice pairing unavailable.", Some(origin));
+        };
+        service.voice.revoke(app);
+        service.voice.lock().grant = Some(Grant {
+            origin: origin.to_owned(),
+            bearer: secret.clone(),
+            response_key: response_key.clone(),
+        });
+        json(
+            200,
+            json!({"token":*token,"voice_token":secret,"response_key":response_key,"version":1})
+                .to_string(),
+            Some(origin),
+        )
+    }
+
+    #[derive(Serialize, Deserialize, Clone)]
+    #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+    enum Payload {
+        #[serde(rename = "open_item", alias = "open")]
+        Open {
+            url: String,
+        },
+        #[serde(rename = "focus_item", alias = "focus")]
+        Focus {
+            url: String,
+        },
+        ShowResults {
+            ids: Vec<String>,
+        },
+        // The requesting extension retains the text under this opaque reference.
+        // Neither a transcript nor a submit flag can enter the queue.
+        InsertText {
+            ref_id: u64,
+        },
+    }
+
+    impl Payload {
+        fn desktop_url(&self) -> Option<&str> {
+            match self {
+                Self::Open { url } | Self::Focus { url } => Some(url),
+                Self::InsertText { .. } | Self::ShowResults { .. } => None,
+            }
+        }
+        fn valid(&self) -> bool {
+            if let Self::ShowResults { ids } = self {
+                return ids.len() <= intent::HIT_LIMIT
+                    && ids.iter().all(|id| {
+                        !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)
+                    });
+            }
+            self.desktop_url().is_none_or(|url| {
+                url.len() <= 2048
+                    && url.trim() == url
+                    && !url.chars().any(char::is_control)
+                    && providers::validate_official_url(url).is_ok()
+            })
+        }
+    }
+
+    #[derive(PartialEq, Eq, Debug, Clone, Copy)]
+    enum Owner {
+        Extension,
+        Desktop,
+    }
+
+    struct Command {
+        session: Session,
+        created: Instant,
+        payload: Payload,
+        owner: Option<Owner>,
+    }
+
+    impl Command {
+        fn live(&self, id: u64, now: Instant) -> bool {
+            self.session.id.0 == id
+                && !self.session.token.is_cancelled()
+                && now.duration_since(self.created) < TTL
+        }
+        fn wire(&self) -> Value {
+            let id = self.session.id.0;
+            json!({
+                "version":1, "session_id":id, "command_id":id,
+                "payload":self.payload, "submit":false,
+                "expires_in_ms":TTL.saturating_sub(self.created.elapsed()).as_millis()
+            })
+        }
+        // Called only under Bridge's lock. Ownership is terminal even on lost replies.
+        fn claim(&mut self, id: u64, owner: Owner, now: Instant) -> bool {
+            if !self.live(id, now) || self.owner.is_some() {
+                return false;
+            }
+            if owner == Owner::Desktop
+                && (now.duration_since(self.created) < GRACE
+                    || self.payload.desktop_url().is_none())
+            {
+                return false;
+            }
+            self.owner = Some(owner);
+            true
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Receipt {
+        version: u8,
+        session_id: u64,
+        command_id: u64,
+        ok: Option<bool>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Intent {
+        version: u8,
+        text: Option<String>,
+        command: Option<Payload>,
+    }
+
+    fn body<T: serde::de::DeserializeOwned>(request: &mut Request) -> Option<T> {
+        let len = request.body_length().filter(|n| *n > 0 && *n <= 8192)?;
+        let mut bytes = vec![0; len];
+        request.as_reader().read_exact(&mut bytes).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    // If stop wins, the command is gone. If launch wins, stop cannot acknowledge
+    // cancellation until the OS dispatch has returned. Never hold state across I/O.
+    fn launch_desktop(
+        bridge: &Bridge,
+        id: u64,
+        open: impl FnOnce(String) -> Result<(), String>,
+    ) -> Option<StopReason> {
+        let _launch = bridge.launch_guard();
+        let url = {
+            let mut state = bridge.lock();
+            let cmd = state.command.as_mut()?;
+            if !cmd.claim(id, Owner::Desktop, Instant::now()) {
+                return None;
+            }
+            cmd.payload.desktop_url()?.to_owned()
+        };
+        Some(match open(url) {
+            Ok(()) => StopReason::Finished,
+            Err(_) => StopReason::Failed("Desktop open failed.".into()),
+        })
+    }
+
+    fn enqueue(
+        service: Arc<Service>,
+        controller: Controller,
+        session: Session,
+        payload: Payload,
+        generation: u64,
+    ) -> Result<Value, u16> {
+        if !payload.valid() {
+            return Err(400);
+        }
+        let cmd = Command {
+            session: session.clone(),
+            created: Instant::now(),
+            payload,
+            owner: None,
+        };
+        let id = session.id.0;
+        let mut state = service.voice.lock();
+        if state.generation != generation || !controller.is_live(&session) {
+            return Err(410);
+        }
+        state.command = Some(cmd);
+        drop(state);
+        let worker_controller = controller.clone();
+        let current = session.clone();
+        controller
+            .spawn(&session, move |cancel| {
+                if cancel.wait(GRACE).is_err() {
+                    return;
+                }
+                let reason =
+                    if let Some(reason) = launch_desktop(&service.voice, id, crate::open_url) {
+                        reason
+                    } else {
+                        let remaining = {
+                            let state = service.voice.lock();
+                            let Some(cmd) = state.command.as_ref().filter(|c| c.session.id.0 == id)
+                            else {
+                                return;
+                            };
+                            TTL.saturating_sub(cmd.created.elapsed())
+                        };
+                        if cancel.wait(remaining).is_err() {
+                            return;
+                        }
+                        StopReason::Failed("Command expired.".into())
+                    };
+                let mut state = service.voice.lock();
+                if state.command.as_ref().is_some_and(|c| c.session.id.0 == id) {
+                    state.command = None;
+                    worker_controller.end(&current, reason);
+                }
+            })
+            .map_err(|_| 503u16)?;
+        Ok(json!({"version":1,"session_id":id,"command_id":id}))
+    }
+
+    fn intent_reply(
+        app: &AppHandle,
+        service: &Arc<Service>,
+        controller: &Controller,
+        generation: u64,
+        input: Intent,
+    ) -> Result<(u16, Value), u16> {
+        let kind = match &input.command {
+            Some(Payload::InsertText { .. }) => SessionKind::Dictation,
+            _ => SessionKind::VoiceSearch,
+        };
+        let session = {
+            let state = service.voice.lock();
+            if state.generation != generation {
+                return Err(410);
+            }
+            controller.begin(kind).map_err(|_| 409u16)?
+        };
+        controller.set_phase(&session, Phase::Working);
+        let resolve = || {
+            let payload = match (input.command, input.text) {
+                (Some(command), None) => command,
+                (None, Some(text)) if text.len() <= 2048 && !text.trim().is_empty() => {
+                    let handle = app.clone();
+                    let worker = controller
+                        .spawn(&session, move |cancel| {
+                            cancel.check().ok()?;
+                            // The paired browser cannot open Drive, so it never unlocks the screen.
+                            let host = intent::Host {
+                                memory: Some(Arc::new(WindowIndex(handle))),
+                                drive: false,
+                            };
+                            Some(intent::resolve(&text, &host))
+                        })
+                        .map_err(|_| 503u16)?;
+                    use crate::session::Outcome;
+                    match worker.join(Duration::from_secs(2)) {
+                        Outcome::Done(Some(intent::Outcome::Open { hit, browser: None })) => {
+                            Payload::Open { url: hit.url }
+                        }
+                        Outcome::Done(Some(intent::Outcome::Search {
+                            hits,
+                            prompt,
+                            browser: None,
+                            ..
+                        })) if prompt.is_empty() => Payload::ShowResults {
+                            ids: hits
+                                .into_iter()
+                                .take(intent::HIT_LIMIT)
+                                .map(|hit| hit.id)
+                                .collect(),
+                        },
+                        Outcome::Done(Some(
+                            intent::Outcome::ZeroHits { .. } | intent::Outcome::NoSavedChats { .. },
+                        )) => Payload::ShowResults { ids: vec![] },
+                        Outcome::Cancelled => return Err(410),
+                        Outcome::Pending
+                        | Outcome::Done(None)
+                        | Outcome::Done(Some(intent::Outcome::IndexError { .. })) => {
+                            return Err(503)
+                        }
+                        // Anything with a prompt lands here too. The queue carries no text, and
+                        // opening the page without the prompt would look like it was typed. So does
+                        // a named browser: whichever browser claims the command opens it.
+                        _ => return Err(422),
+                    }
+                }
+                _ => return Err(400),
+            };
+            enqueue(
+                service.clone(),
+                controller.clone(),
+                session.clone(),
+                payload,
+                generation,
+            )
+            .map(|value| (202, value))
+        };
+        let result = resolve();
+        if result.is_err() {
+            controller.end(&session, StopReason::Failed("Voice intent failed.".into()));
+        }
+        result
+    }
+
+    fn authorize_listen(
+        bridge: &Bridge,
+        host: &VoiceHost,
+        generation: u64,
+        confirm: impl FnOnce() -> bool,
+    ) -> Result<(), u16> {
+        if host.controller.snapshot().active.is_some() {
+            return Err(409);
+        }
+        if !host.consent().allows_mic() || !confirm() || !host.consent().allows_mic() {
+            return Err(403);
+        }
+        // A native prompt can outlive the pairing or a concurrent stop.
+        if bridge.generation() != generation {
+            return Err(410);
+        }
+        if host.controller.snapshot().active.is_some() {
+            return Err(409);
+        }
+        Ok(())
+    }
+
+    fn listen(
+        app: &AppHandle,
+        service: &Arc<Service>,
+        host: &VoiceHost,
+        origin: &str,
+        generation: u64,
+    ) -> Result<(u16, Value), u16> {
+        authorize_listen(&service.voice, host, generation, || {
+            confirm(format!(
+                "Allow {origin} to start the microphone now for up to 15 seconds?"
+            ))
+        })?;
+        let link = window_link(app);
+        let start = Instant::now();
+        let status = host.edge(crate::os::Edge::Pressed, &link).map_err(|_| {
+            if host.controller.snapshot().active.is_some() {
+                409u16
+            } else {
+                503u16
+            }
+        })?;
+        let id = status.session.filter(|_| status.listening).ok_or(410u16)?;
+        {
+            let mut state = service.voice.lock();
+            if state.generation != generation {
+                if listening(host, id) {
+                    host.stop(StopReason::UserInput);
+                }
+                return Err(410);
+            }
+            state.listening = Some(id);
+        }
+        let handle = app.clone();
+        let shared = service.clone();
+        if std::thread::Builder::new()
+            .name("orbit-listen-cap".into())
+            .spawn(move || {
+                let host = handle.state::<VoiceHost>();
+                while listening(&host, id) && start.elapsed() < LISTEN {
+                    std::thread::sleep(
+                        Duration::from_millis(50).min(LISTEN.saturating_sub(start.elapsed())),
+                    );
+                }
+                let mut state = shared.voice.lock();
+                if state.listening == Some(id) {
+                    state.listening = None;
+                    if listening(&host, id) {
+                        host.stop(StopReason::Indicator);
+                        drop(state);
+                        window_link(&handle).status(host.status());
+                    }
+                }
+            })
+            .is_err()
+        {
+            if listening(host, id) {
+                host.stop(StopReason::Indicator);
+            }
+            return Err(503);
+        }
+        link.status(host.status());
+        Ok((202, json!({"version":1,"session_id":id})))
+    }
+
+    fn listening(host: &VoiceHost, id: u64) -> bool {
+        matches!(host.controller.snapshot().active,Some((sid,_,Phase::Listening)) if sid.0==id)
+    }
+
+    fn authenticate(bridge: &Bridge, request: &Request, port: u16) -> Result<(u64, String), u16> {
+        let origin = identity(request, port).ok_or(403u16)?;
+        let bearer = presented_bearer(unique(request, "Authorization")).ok_or(401u16)?;
+        let state = bridge.lock();
+        let grant = state
+            .grant
+            .as_ref()
+            .filter(|g| g.origin == origin)
+            .ok_or(403u16)?;
+        if !token_matches(grant.bearer.as_bytes(), bearer.as_bytes()) {
+            return Err(401);
+        }
+        Ok((state.generation, grant.response_key.clone()))
+    }
+
+    // The bearer goes over loopback on every request. Only the pairing response
+    // shares this independent key. Bind the exact JSON to a fresh client challenge.
+    fn response_proof(key: &str, path: &str, nonce: &str, body: &str) -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use ring::hmac;
+        let key = hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes());
+        let message = format!("{path}\n{nonce}\n{body}");
+        STANDARD.encode(hmac::sign(&key, message.as_bytes()).as_ref())
+    }
+
+    fn stop(bridge: &Bridge, host: &VoiceHost, generation: u64) -> Result<(u16, Value), u16> {
+        let _launch = bridge.launch_guard();
+        let mut state = bridge.lock();
+        if state.generation != generation {
+            return Err(410);
+        }
+        state.generation += 1;
+        state.command = None;
+        state.listening = None;
+        let id = host.stop(StopReason::Hotkey);
+        Ok((200, json!({"version":1,"stopped":true,"session_id":id})))
+    }
+
+    fn receipt(
+        bridge: &Bridge,
+        controller: &Controller,
+        generation: u64,
+        input: Receipt,
+        claim: bool,
+    ) -> Result<(u16, Value), u16> {
+        if input.version != 1 || input.session_id != input.command_id || claim == input.ok.is_some()
+        {
+            return Err(400);
+        }
+        let mut state = bridge.lock();
+        if state.generation != generation {
+            return Err(410);
+        }
+        let cmd = state.command.as_mut().ok_or(410u16)?;
+        let now = Instant::now();
+        if claim {
+            if !cmd.claim(input.session_id, Owner::Extension, now) {
+                return Err(410);
+            }
+            return Ok((200, cmd.wire()));
+        }
+        if !cmd.live(input.session_id, now) || cmd.owner != Some(Owner::Extension) {
+            return Err(410);
+        }
+        let reason = if input.ok == Some(true) {
+            StopReason::Finished
+        } else {
+            StopReason::Failed("Browser command failed.".into())
+        };
+        controller.end(&cmd.session, reason);
+        state.command = None;
+        Ok((200, json!({"ok":true})))
+    }
+
+    #[cfg(test)]
+    mod tests;
+
+    fn dispatch(
+        app: &AppHandle,
+        service: &Arc<Service>,
+        route: Route,
+        request: &mut Request,
+        origin: &str,
+        generation: u64,
+    ) -> Result<(u16, Value), u16> {
+        let host = app.try_state::<VoiceHost>().ok_or(503u16)?;
+        match route {
+            Route::VoiceStop => {
+                let stopped = stop(&service.voice, &host, generation)?;
+                if let Some(models) = app.try_state::<crate::model_clients::InFlight>() {
+                    models.cancel_all();
+                }
+                window_link(app).status(host.status());
+                Ok(stopped)
+            }
+            Route::VoiceStatus => {
+                let status = crate::voice_host::without_speech(host.status());
+                let mut value = serde_json::to_value(status).map_err(|_| 503u16)?;
+                value["version"] = json!(1);
+                value["session_id"] = value["session"].clone();
+                Ok((200, value))
+            }
+            Route::Voice(Action::Events) => {
+                let snapshot = crate::voice_host::without_speech(host.status()).snapshot;
+                let event = json!({
+                    "version":1,
+                    "session_id":snapshot.active.map(|a|a.0),
+                    "phase":snapshot.active.map(|a|a.2),
+                    "listening":snapshot.active.is_some_and(|a|a.2==Phase::Listening),
+                    "last_session_id":snapshot.last_stop.as_ref().map(|a|a.0),
+                    "last_stop":snapshot.last_stop.map(|(_,reason)|reason),
+                });
+                Ok((200, json!({"version":1,"events":[event]})))
+            }
+            Route::Voice(Action::Listen) => listen(app, service, &host, origin, generation),
+            Route::Voice(Action::Intent) => {
+                let input: Intent = body(request).ok_or(400u16)?;
+                if input.version != 1 {
+                    return Err(400);
+                }
+                intent_reply(app, service, &host.controller, generation, input)
+            }
+            Route::Voice(Action::Commands) => {
+                let state = service.voice.lock();
+                if state.generation != generation {
+                    return Err(410);
+                }
+                let commands: Vec<_> = state
+                    .command
+                    .iter()
+                    .filter(|c| c.live(c.session.id.0, Instant::now()) && c.owner.is_none())
+                    .map(Command::wire)
+                    .collect();
+                Ok((200, json!({"version":1,"commands":commands})))
+            }
+            Route::Voice(Action::Claim | Action::Result) => {
+                let input: Receipt = body(request).ok_or(400u16)?;
+                receipt(
+                    &service.voice,
+                    &host.controller,
+                    generation,
+                    input,
+                    matches!(route, Route::Voice(Action::Claim)),
+                )
+            }
+            _ => Err(404),
+        }
+    }
+
+    pub(super) fn reply(
+        app: &AppHandle,
+        service: &Arc<Service>,
+        route: Route,
+        request: &mut Request,
+        queued: u64,
+    ) -> Reply {
+        let origin = identity(request, service.port).map(str::to_owned);
+        let origin = origin.as_deref();
+        let result =
+            authenticate(&service.voice, request, service.port).and_then(|(generation, key)| {
+                if queued != generation && !matches!(route, Route::VoiceStop) {
+                    return Err(410);
+                }
+                dispatch(
+                    app,
+                    service,
+                    route,
+                    request,
+                    origin.unwrap_or_default(),
+                    generation,
+                )
+                .map(|(status, value)| (status, value, key))
+            });
+        match result {
+            Ok((status, value, key)) => {
+                let body = value.to_string();
+                let Some(nonce) = unique(request, "X-Orbiter-Nonce") else {
+                    return json(status, body, origin);
+                };
+                let path = request.url().split('?').next().unwrap_or_default();
+                let proof = response_proof(&key, path, nonce, &body);
+                json(status, body, origin)
+                    .with_header(header("X-Orbiter-Proof", &proof))
+                    .with_header(header("Access-Control-Expose-Headers", "X-Orbiter-Proof"))
+            }
+            Err(status) => error(
+                status,
+                match status {
+                    400 => "Invalid voice v1 request.",
+                    401 => "Voice bearer required.",
+                    403 => "Voice permission denied.",
+                    409 => "Voice is busy.",
+                    410 => "Voice session or command no longer available.",
+                    422 => "Unresolved voice intent.",
+                    _ => "Voice service unavailable.",
+                },
+                origin,
+            ),
+        }
+    }
 }
 
 enum Route {
@@ -607,11 +1567,17 @@ enum Route {
     Chats,
     Search,
     Apps,
+    Handle,
     McpGet,
     McpPost,
     Renames,
     RenamesClaim,
     RenamesResult,
+    PrimesClaim,
+    PrimesResult,
+    VoiceStatus,
+    VoiceStop,
+    Voice(bridge::Action),
     Missing,
 }
 
@@ -619,15 +1585,26 @@ fn route_for(method: &Method, path: &str) -> Route {
     match (method, path) {
         (Method::Get, "/") | (Method::Get, "") => Route::Page,
         (Method::Get, "/health") => Route::Health,
-        (Method::Get, "/pair") => Route::Pair,
+        (Method::Get | Method::Post, "/pair") => Route::Pair,
         (Method::Post, "/chats") => Route::Chats,
         (Method::Get, "/search") => Route::Search,
         (Method::Get, "/apps") => Route::Apps,
+        (Method::Post, "/handle") => Route::Handle,
         (Method::Get, "/mcp") => Route::McpGet,
         (Method::Post, "/mcp") => Route::McpPost,
         (Method::Get, "/renames") => Route::Renames,
         (Method::Post, "/renames/claim") => Route::RenamesClaim,
         (Method::Post, "/renames/result") => Route::RenamesResult,
+        (Method::Post, "/primes/claim") => Route::PrimesClaim,
+        (Method::Post, "/primes/result") => Route::PrimesResult,
+        (Method::Get, "/voice/status") => Route::VoiceStatus,
+        (Method::Post, "/voice/stop") => Route::VoiceStop,
+        (Method::Post, "/voice/intent") => Route::Voice(bridge::Action::Intent),
+        (Method::Post, "/voice/listen") => Route::Voice(bridge::Action::Listen),
+        (Method::Get, "/voice/events") => Route::Voice(bridge::Action::Events),
+        (Method::Get | Method::Post, "/voice/commands") => Route::Voice(bridge::Action::Commands),
+        (Method::Post, "/voice/commands/claim") => Route::Voice(bridge::Action::Claim),
+        (Method::Post, "/voice/commands/result") => Route::Voice(bridge::Action::Result),
         _ => Route::Missing,
     }
 }
@@ -963,14 +1940,96 @@ fn report_rename(app: &AppHandle, request: &mut Request, origin: Option<&str>) -
     )
 }
 
-fn authorized(service: &Service, authorization: Option<&str>) -> bool {
-    let presented = match authorization.and_then(|value| value.strip_prefix("Bearer ")) {
-        Some(value) => value.trim().as_bytes(),
-        None => return false,
+/// Holds a prompt for Orbiter Link and returns the link that names it. With no paired browser
+/// nobody could claim it, so the window is told that instead of waiting.
+pub fn hand_off(
+    app: &AppHandle,
+    service: &Service,
+    provider: &str,
+    url: &str,
+    prompt: &str,
+) -> Result<Queued, String> {
+    if paired_clients(app).is_empty() {
+        return Err("No browser is paired with Orbiter.".into());
+    }
+    let id: String = {
+        let state: State<Database> = app.state();
+        let db = state.0.lock().map_err(|e| e.to_string())?;
+        db.query_row("SELECT 'ph-' || lower(hex(randomblob(16)))", [], |row| {
+            row.get(0)
+        })
+        .map_err(|e| e.to_string())?
     };
-    let expected = service.token.lock().unwrap_or_else(PoisonError::into_inner);
-    let expected = expected.as_bytes();
-    // Compared without an early exit so a wrong token leaks nothing through timing.
+    service
+        .handoffs
+        .queue(id, provider, url, prompt, Instant::now())
+}
+
+pub fn withdraw_hand_off(service: &Service, id: &str) -> &'static str {
+    service.handoffs.withdraw(id, Instant::now())
+}
+
+fn respond_prime(
+    service: &Service,
+    claim: bool,
+    caller: &Caller,
+    authorization: Option<&str>,
+    host: Option<&str>,
+    request: &mut Request,
+) -> (Reply, Option<Placed>) {
+    let origin = caller.cors();
+    let refused = |status, message: &str, origin| (error(status, message, origin), None);
+    if !loopback_host(host) {
+        return refused(403, "Orbiter only hands over a prompt on 127.0.0.1.", None);
+    }
+    if matches!(caller, Caller::Web) {
+        return refused(403, "A web page cannot read a prompt from Orbiter.", None);
+    }
+    if !authorized(service, authorization) {
+        return refused(401, "Pair this browser with Orbiter first.", origin);
+    }
+    let body = match read_json(request, origin) {
+        Ok(body) => body,
+        Err(reply) => return (reply, None),
+    };
+    let Some(id) = body["id"].as_str().filter(|id| !id.is_empty()) else {
+        return refused(400, "A prompt handoff needs its id.", origin);
+    };
+    let now = Instant::now();
+    if claim {
+        return match service.handoffs.claim(id, now) {
+            Some(prime) => (
+                json(
+                    200,
+                    serde_json::json!({ "prime": prime }).to_string(),
+                    origin,
+                ),
+                None,
+            ),
+            None => refused(404, "That prompt is no longer waiting.", origin),
+        };
+    }
+    let (Some(ok), Some(report)) = (
+        body["ok"].as_bool(),
+        body["report"].as_str().filter(|text| !text.is_empty()),
+    ) else {
+        return refused(400, "A prompt result needs ok and a report.", origin);
+    };
+    match service.handoffs.report(id, ok, report, now) {
+        Some(placed) => (json(200, "{}".into(), origin), Some(placed)),
+        None => refused(409, "Claim that prompt before reporting on it.", origin),
+    }
+}
+
+fn presented_bearer(authorization: Option<&str>) -> Option<&str> {
+    authorization
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// Compared without an early exit so a wrong token leaks nothing through timing.
+fn token_matches(expected: &[u8], presented: &[u8]) -> bool {
     presented.len() == expected.len()
         && presented
             .iter()
@@ -979,9 +2038,61 @@ fn authorized(service: &Service, authorization: Option<&str>) -> bool {
             == 0
 }
 
-fn remember_paired(app: &AppHandle, caller: &Caller, agent: Option<&str>) {
-    // Firefox sends no origin, so the browser is named from its user agent instead. That name is
-    // cosmetic: the token, not this row, is what grants access.
+fn authorized(service: &Service, authorization: Option<&str>) -> bool {
+    let Some(presented) = presented_bearer(authorization) else {
+        return false;
+    };
+    let expected = service.token.lock().unwrap_or_else(PoisonError::into_inner);
+    token_matches(expected.as_bytes(), presented.as_bytes())
+}
+
+/// A missing header, or an empty expected token, matches nothing.
+pub(crate) fn bearer_matches(expected: &str, authorization: Option<&str>) -> bool {
+    !expected.is_empty()
+        && presented_bearer(authorization)
+            .is_some_and(|presented| token_matches(expected.as_bytes(), presented.as_bytes()))
+}
+
+fn stored_token_matches(db: &Connection, authorization: Option<&str>) -> Result<bool, String> {
+    if presented_bearer(authorization).is_none() {
+        return Ok(false);
+    }
+    Ok(bearer_matches(&stored_token(db)?, authorization))
+}
+
+pub(crate) fn stored_token(db: &Connection) -> Result<String, String> {
+    db.query_row("SELECT token FROM service WHERE id = 1", [], |row| {
+        row.get(0)
+    })
+    .map_err(|error| format!("Could not read the pairing token: {error}"))
+}
+
+fn link_note(error: crate::link_browser::ReportError) -> crate::source_browser::NoteError {
+    crate::source_browser::NoteError {
+        status: error.status,
+        message: error.message,
+    }
+}
+
+fn storage_note(message: String) -> crate::source_browser::NoteError {
+    crate::source_browser::NoteError {
+        status: 500,
+        message,
+    }
+}
+
+fn remember_paired(
+    app: &AppHandle,
+    caller: &Caller,
+    agent: Option<&str>,
+    query: &str,
+) -> Result<(), crate::source_browser::NoteError> {
+    // Firefox sends no origin, so without a Link report the browser is named from its user
+    // agent. That name is cosmetic: the token, not this row, is what grants access.
+    // `browser` is the report Link sends for itself. `sourceBrowser` is a different field
+    // and is not inferred: a missing one leaves indexed items unknown.
+    let reported = crate::link_browser::parse_query(query).map_err(link_note)?;
+    let source = crate::source_browser::pairing_source(query)?;
     let (origin, label) = match caller {
         Caller::Extension(origin) => (origin.clone(), label_for(origin)),
         _ => {
@@ -989,21 +2100,65 @@ fn remember_paired(app: &AppHandle, caller: &Caller, agent: Option<&str>) {
             (format!("browser:{}", label.to_lowercase()), label)
         }
     };
-    let origin = origin.as_str();
     let state: State<Database> = app.state();
     let locked = state.0.lock();
-    if let Ok(db) = locked {
+    let Ok(db) = locked else {
+        return if source.is_some() || reported.is_some() {
+            Err(storage_note(
+                "Orbiter could not record which browser paired.".into(),
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    let stored_origin = if let Some(name) = reported.as_deref() {
+        let extension_origin = match caller {
+            Caller::Extension(origin) => Some(origin.as_str()),
+            _ => None,
+        };
+        crate::link_browser::record(&db, extension_origin, name, now_ms(), true)
+            .map_err(storage_note)?
+    } else {
         let _ = db.execute(
             "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES (?1, ?2, ?2, ?3, ?3)
              ON CONFLICT(origin) DO UPDATE SET paired_at = excluded.paired_at, last_seen = excluded.last_seen",
             rusqlite::params![origin, label, now_ms()],
         );
+        origin
+    };
+    if let Some((name, profile)) = source {
+        crate::source_browser::remember(&db, &format!("paired:{stored_origin}"), &name, &profile)?;
     }
+    Ok(())
 }
 
 /// A Chromium extension sends its origin. Firefox does not, and neither does an MCP client.
 /// Only the extension's own routes move `last_seen`, so a copied MCP connection is not a
 /// sighting of the paired browser.
+/// Orbiter Link has its own edge handle in sight in this tab, or no longer does (#368). The desktop's
+/// stands down while that browser is in front. A tab number means nothing outside its browser, and the
+/// page is not named.
+fn browser_handle(
+    app: &AppHandle,
+    request: &mut Request,
+    query: &str,
+    origin: Option<&str>,
+) -> Reply {
+    let browser = match crate::link_browser::parse_query(query) {
+        Ok(browser) => browser.unwrap_or_default(),
+        Err(fail) => return error(fail.status, &fail.message, origin),
+    };
+    let body = match read_json(request, origin) {
+        Ok(body) => body,
+        Err(reply) => return reply,
+    };
+    let (Some(tab), Some(up)) = (body["tab"].as_i64(), body["up"].as_bool()) else {
+        return error(400, "Say which tab, and whether its handle is up.", origin);
+    };
+    crate::sliver::browser_handle(app, &browser, tab, up);
+    json(200, "{}".into(), origin)
+}
+
 fn extension_route(route: &Route) -> bool {
     matches!(
         route,
@@ -1013,6 +2168,8 @@ fn extension_route(route: &Route) -> bool {
             | Route::Renames
             | Route::RenamesClaim
             | Route::RenamesResult
+            | Route::PrimesClaim
+            | Route::PrimesResult
     )
 }
 
@@ -1032,15 +2189,50 @@ pub fn touch_headless(db: &Connection, agent: Option<&str>) -> Result<(), String
     touch_seen(db, &origin)
 }
 
-fn note_seen(app: &AppHandle, origin: Option<&str>, agent: Option<&str>) {
+fn note_seen(
+    app: &AppHandle,
+    origin: Option<&str>,
+    agent: Option<&str>,
+    query: &str,
+    authorization: Option<&str>,
+) -> Result<(), crate::source_browser::NoteError> {
+    let reported = crate::link_browser::parse_query(query).map_err(link_note)?;
     let state: State<Database> = app.state();
     let Ok(db) = state.0.lock() else {
-        return;
+        return if reported.is_some() {
+            Err(storage_note(
+                "Orbiter could not record which browser connected.".into(),
+            ))
+        } else {
+            Ok(())
+        };
     };
-    let _ = match origin {
-        Some(origin) => touch_seen(&db, origin),
-        None => touch_headless(&db, agent),
-    };
+    // The lock is the one `rotate_token` takes after the token lock. The row
+    // write below sees the token Forget pairing stored, not the one `authorized`
+    // checked before it released that lock.
+    record_sighting(&db, authorization, origin, agent, reported)
+}
+
+fn record_sighting(
+    db: &Connection,
+    authorization: Option<&str>,
+    origin: Option<&str>,
+    agent: Option<&str>,
+    reported: Option<String>,
+) -> Result<(), crate::source_browser::NoteError> {
+    let current = stored_token_matches(db, authorization).map_err(storage_note)?;
+    if !current {
+        return Ok(());
+    }
+    if let Some(name) = reported {
+        crate::link_browser::record(db, origin, &name, now_ms(), false).map_err(storage_note)?;
+    } else {
+        let _ = match origin {
+            Some(origin) => touch_seen(db, origin),
+            None => touch_headless(db, agent),
+        };
+    }
+    Ok(())
 }
 
 /// Normalises one posted conversation or project into a workspace item, rejecting anything the
@@ -1077,6 +2269,7 @@ fn workspace_item(raw: &serde_json::Value) -> Result<serde_json::Value, String> 
         "projectId": project_id,
         "pinned": false,
         "updated": updated.unwrap_or_else(now_ms),
+        "accountId": crate::store::account_key(&raw["accountId"]),
     });
     // The only tag a browser may set. A custom bot is a project carrying `bot`; anything else
     // would let an import invent labels the person did not ask for.
@@ -1119,6 +2312,28 @@ pub struct Merged {
     pub renamed: Vec<serde_json::Value>,
     pub skipped: usize,
     pub rejected: Vec<String>,
+    /// `(incoming id, stored id)` for a row this merge kept. A URL match keeps the
+    /// stored id. A stale save and a rejected payload are absent, so their source
+    /// browser is not written onto a row the index did not keep.
+    pub placed: Vec<(String, String)>,
+    /// Rows that only gained an account key. The title and project link did not move.
+    pub stamped: Vec<serde_json::Value>,
+    /// Rows whose activity time moved forward and nothing else. Still counted in `skipped`.
+    pub refreshed: Vec<serde_json::Value>,
+}
+
+impl Merged {
+    /// Every row the store has to write.
+    fn changed(&self) -> Vec<serde_json::Value> {
+        self.added
+            .iter()
+            .chain(self.linked.iter())
+            .chain(self.renamed.iter())
+            .chain(self.stamped.iter())
+            .chain(self.refreshed.iter())
+            .cloned()
+            .collect()
+    }
 }
 
 /// Merges posted conversations and projects into the workspace, keeping the dedupe rule the
@@ -1134,11 +2349,15 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
         renamed: Vec::new(),
         skipped: 0,
         rejected: Vec::new(),
+        placed: Vec::new(),
+        stamped: Vec::new(),
+        refreshed: Vec::new(),
     };
     for raw in incoming {
         match workspace_item(raw) {
             Err(reason) => merged.rejected.push(reason),
             Ok(mut item) => {
+                let incoming_id = item["id"].as_str().unwrap_or("").to_string();
                 // A link is kept only when the project is really there — already saved, or arriving
                 // in this same batch, since each service's projects are read before its chats.
                 let project = item["projectId"].as_str().unwrap_or_default().to_string();
@@ -1154,6 +2373,13 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                         || (existing["type"] == item["type"] && existing["url"] == item["url"])
                 });
                 if let Some(at) = seen {
+                    let stored_id = items[at]["id"].as_str().unwrap_or("").to_string();
+                    let incoming_account = item["accountId"].as_str().unwrap_or("").to_string();
+                    let stored_account = items[at]["accountId"].as_str().unwrap_or("").to_string();
+                    let stamped_account = stored_account.is_empty() && !incoming_account.is_empty();
+                    if stamped_account {
+                        items[at]["accountId"] = serde_json::json!(incoming_account);
+                    }
                     // Already saved, so nothing is overwritten — except a project link it does not
                     // have yet. A chat saved before its project was imported would otherwise stay
                     // loose no matter how often the import ran.
@@ -1164,8 +2390,10 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                             .unwrap_or_default()
                             .is_empty();
                     // Orbiter shows what is there now, not what was there: a title the provider has
-                    // changed is the provider's to change, so the stored one follows it.
-                    let renamed = items[at]["title"] != item["title"];
+                    // changed is the provider's to change, so the stored one follows it. One the
+                    // person typed here is theirs.
+                    let edited = items[at]["titleEditedByUser"].as_bool().unwrap_or(false);
+                    let renamed = !edited && items[at]["title"] != item["title"];
                     let incoming_updated = item["updated"].as_i64().unwrap_or(0);
                     let stored_updated = items[at]["updated"].as_i64().unwrap_or(0);
                     // A read older than the row is not a new title. Opening a saved chat stamps
@@ -1173,12 +2401,32 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                     // also block filing the chat under a project it does not have yet.
                     let stale = incoming_updated < stored_updated;
                     if renamed && stale && !fills_a_gap {
+                        if stamped_account {
+                            merged.stamped.push(items[at].clone());
+                        }
                         merged.skipped += 1;
                         continue;
                     }
                     if !renamed && !fills_a_gap {
+                        // The same chat, saved again from this browser. The row keeps its id.
+                        // A stale copy does not move the browser: it is older than the row.
+                        if !stale && !incoming_id.is_empty() && !stored_id.is_empty() {
+                            merged.placed.push((incoming_id, stored_id));
+                        }
+                        // `workspace_item` fills a missing time with now. That is not activity,
+                        // and would lift the row to the top on every import.
+                        let timed = raw["updated"].as_i64().is_some_and(|value| value > 0);
+                        if timed && incoming_updated > stored_updated {
+                            items[at]["updated"] = serde_json::json!(incoming_updated);
+                            merged.refreshed.push(items[at].clone());
+                        } else if stamped_account {
+                            merged.stamped.push(items[at].clone());
+                        }
                         merged.skipped += 1;
                         continue;
+                    }
+                    if !incoming_id.is_empty() && !stored_id.is_empty() {
+                        merged.placed.push((incoming_id.clone(), stored_id));
                     }
                     if renamed && !stale {
                         items[at]["title"] = item["title"].clone();
@@ -1201,6 +2449,11 @@ pub fn merge_chats(workspace: &mut serde_json::Value, incoming: &[serde_json::Va
                     }
                     continue;
                 }
+                if !incoming_id.is_empty() {
+                    merged
+                        .placed
+                        .push((incoming_id, item["id"].as_str().unwrap_or("").to_string()));
+                }
                 items.push(item.clone());
                 merged.added.push(item);
             }
@@ -1222,25 +2475,57 @@ const SWEEP_FLOOR: usize = 8;
 /// provider just gave for that pair.
 ///
 /// Returns the removed entries, or a sentence naming why the sweep was refused.
+///
+/// A missing account key on the incoming list, or on a stored row, deletes nothing for that
+/// row. Two accounts of one provider otherwise look like one list, and the other account's
+/// chats read as deleted upstream. A pin or a note is the person's; a sweep does not take it.
 pub fn sweep_workspace(
     workspace: &mut serde_json::Value,
     provider: &str,
     kind: &str,
     present: &[String],
+    accounts: &[String],
+    urls: &[String],
 ) -> Result<Vec<serde_json::Value>, String> {
     let Some(items) = workspace["items"].as_array_mut() else {
         return Ok(Vec::new());
     };
+    let accounts: Vec<String> = accounts
+        .iter()
+        .map(|id| crate::store::account_key(&serde_json::json!(id)))
+        .filter(|id| !id.is_empty())
+        .collect();
+    // No verified account on the incoming list: deleting would treat every other account of
+    // this provider as gone.
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let account_of = |item: &serde_json::Value| crate::store::account_key(&item["accountId"]);
     // A project made in Orbiter has no provider link. The import never listed it, so its
-    // absence from this list is not a deletion.
+    // absence from this list is not a deletion. A row with no account key, a different
+    // account, a pin, or a note is kept.
     let listed = |item: &serde_json::Value| {
         item["provider"] == provider
             && item["type"] == kind
             && !(item["type"] == "project" && item["url"].as_str().unwrap_or("").is_empty())
+            && accounts.iter().any(|id| account_of(item) == *id)
+    };
+    // A manually saved chat keeps its local UUID when the import matches by URL.
+    // The scan lists the provider id, so the keep-set also names the URLs still upstream.
+    let listed_now = |item: &serde_json::Value| {
+        present.iter().any(|id| item["id"] == id.as_str())
+            || urls
+                .iter()
+                .any(|url| !url.is_empty() && item["url"] == url.as_str())
     };
     let doomed: Vec<serde_json::Value> = items
         .iter()
-        .filter(|item| listed(item) && !present.iter().any(|id| item["id"] == id.as_str()))
+        .filter(|item| {
+            listed(item)
+                && !listed_now(item)
+                && !item["pinned"].as_bool().unwrap_or(false)
+                && item["note"].as_str().unwrap_or("").trim().is_empty()
+        })
         .cloned()
         .collect();
     if doomed.is_empty() {
@@ -1269,6 +2554,62 @@ pub fn sweep_workspace(
         }
     }
     Ok(doomed)
+}
+
+/// Account keys and listed URLs on a sweep. `Map` indexing panics on a missing key, so
+/// every optional field is read with `get`. A current client sends `accountIds` and no
+/// `accountId`; an older client sends neither.
+fn sweep_accounts(request: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    let mut accounts: Vec<String> = request
+        .get("accountIds")
+        .and_then(serde_json::Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .map(crate::store::account_key)
+                .filter(|id| !id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(value) = request.get("accountId") {
+        let one = crate::store::account_key(value);
+        if !one.is_empty() && !accounts.iter().any(|id| id == &one) {
+            accounts.push(one);
+        }
+    }
+    accounts
+}
+
+fn sweep_strings(request: &serde_json::Map<String, serde_json::Value>, key: &str) -> Vec<String> {
+    request
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_sweep(
+    request: &serde_json::Map<String, serde_json::Value>,
+) -> (String, String, Vec<String>, Vec<String>, Vec<String>) {
+    (
+        request
+            .get("provider")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        request
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        sweep_strings(request, "ids"),
+        sweep_accounts(request),
+        sweep_strings(request, "urls"),
+    )
 }
 
 fn form_value(query: &str, name: &str) -> String {
@@ -1347,7 +2688,17 @@ fn search_chats(app: &AppHandle, query: &str, origin: Option<&str>) -> Reply {
         return error(500, "Orbiter could not reach its own storage.", origin);
     };
     match index::find(&db, &text, provider.as_deref(), kind.as_deref(), limit) {
-        Ok(matches) => {
+        Ok(mut matches) => {
+            // Link needs only the browser name. Keep profiles private and older rows unknown.
+            for item in &mut matches {
+                if let Some(id) = item["id"].as_str() {
+                    if let Ok(crate::source_browser::SourceRecord::Known { name, .. }) =
+                        crate::source_browser::read_item(&db, id)
+                    {
+                        item["sourceBrowser"] = serde_json::Value::String(name);
+                    }
+                }
+            }
             // `total` is the whole index, so the popup can say "Loading 1,240 chats…" without
             // waiting for those rows. A count that fails still returns the matches.
             let total = index::count(&db).unwrap_or(matches.len() as i64);
@@ -1381,29 +2732,17 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     };
     // A sweep arrives on its own, after the batches it belongs to: the complete set of ids one
     // provider just listed for one kind of entry, which is what lets Orbiter drop the rest.
-    let sweep = parsed["sweep"].as_object().map(|request| {
-        (
-            request["provider"].as_str().unwrap_or_default().to_string(),
-            request["type"].as_str().unwrap_or_default().to_string(),
-            request["ids"]
-                .as_array()
-                .map(|ids| {
-                    ids.iter()
-                        .filter_map(|id| id.as_str().map(str::to_string))
-                        .collect::<Vec<String>>()
-                })
-                .unwrap_or_default(),
-        )
-    });
+    let sweep = parsed["sweep"].as_object().map(parse_sweep);
     let incoming = match parsed["items"].as_array() {
         Some(items) => items.clone(),
         None if sweep.is_some() => Vec::new(),
-        None => vec![parsed],
+        // The body is still needed for sourceBrowser, so this arm copies it instead of taking it.
+        None => vec![parsed.clone()],
     };
     if incoming.is_empty() && sweep.is_none() {
         return error(400, "No conversation was included.", origin);
     }
-    if let Some((provider, kind, ids)) = sweep.as_ref() {
+    if let Some((provider, kind, ids, _, _)) = sweep.as_ref() {
         if !matches!(kind.as_str(), "chat" | "project")
             || provider.is_empty()
             || !providers::PROVIDER_HOSTS
@@ -1421,6 +2760,10 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
             );
         }
     }
+    let mut pending = match crate::source_browser::prepare_import(&parsed) {
+        Ok(pending) => pending,
+        Err(fail) => return error(fail.status, &fail.message, origin),
+    };
 
     let state: State<Database> = app.state();
     let Ok(db) = state.0.lock() else {
@@ -1431,22 +2774,29 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
         Err(reason) => return error(500, &reason, origin),
     };
 
+    let before_ids: std::collections::HashSet<String> = workspace["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let incoming_ids: std::collections::HashSet<String> = incoming
+        .iter()
+        .filter_map(|item| item["id"].as_str().map(str::to_string))
+        .collect();
     let merged = merge_chats(&mut workspace, &incoming);
     let mut removed = Vec::new();
     let mut refused: Option<String> = None;
-    if let Some((provider, kind, ids)) = sweep.as_ref() {
-        match sweep_workspace(&mut workspace, provider, kind, ids) {
+    if let Some((provider, kind, ids, accounts, urls)) = sweep.as_ref() {
+        match sweep_workspace(&mut workspace, provider, kind, ids, accounts, urls) {
             Ok(gone) => removed = gone,
             Err(reason) => refused = Some(reason),
         }
     }
-    let changed: Vec<serde_json::Value> = merged
-        .added
-        .iter()
-        .chain(merged.linked.iter())
-        .chain(merged.renamed.iter())
-        .cloned()
-        .collect();
+    let changed = merged.changed();
     let removed_ids: Vec<String> = removed
         .iter()
         .filter_map(|item| item["id"].as_str().map(str::to_string))
@@ -1460,6 +2810,24 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     } else {
         Vec::new()
     };
+    let persisted_ids: std::collections::HashSet<String> = persisted
+        .iter()
+        .filter_map(|item| item["id"].as_str().map(str::to_string))
+        .collect();
+    // The browser follows the row the index kept. A new id that only matched by URL
+    // is written on the stored id. A rejected payload, a stale copy, and a tombstone
+    // the store refused do not get a row.
+    pending.align(
+        &merged.placed,
+        &incoming_ids,
+        &workspace,
+        &before_ids,
+        &persisted_ids,
+    );
+    if let Err(fail) = crate::source_browser::store(&db, &pending) {
+        return error(fail.status, &fail.message, origin);
+    }
+    let sources_changed = !pending.is_empty();
     let kept = |item: &serde_json::Value| persisted.iter().any(|saved| saved["id"] == item["id"]);
     let added = merged.added.iter().filter(|item| kept(item)).count();
     let linked = merged.linked.iter().filter(|item| kept(item)).count();
@@ -1473,6 +2841,9 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
     };
     // Released before the window is told, so the UI's own read does not wait on this request.
     drop(db);
+    if sources_changed {
+        let _ = app.emit("source-browsers-changed", ());
+    }
 
     if !persisted.is_empty() {
         // Only rows the store kept. A tombstone can refuse a scan that merge_chats accepted.
@@ -1501,6 +2872,54 @@ fn save_chats(app: &AppHandle, request: &mut Request, origin: Option<&str>) -> R
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn a_forgotten_pairing_is_not_recreated_by_a_report_that_already_passed_auth() {
+        let db = Connection::open_in_memory().unwrap();
+        let token = prepare(&db).unwrap();
+        let origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+        db.execute(
+            "INSERT INTO paired (origin, label, kind, paired_at, last_seen) VALUES (?1, 'Brave', 'Brave', 1, 1)",
+            [origin],
+        )
+        .unwrap();
+        // Forget pairing: a new token, and every paired row is gone. The request
+        // still holds the token `authorized` accepted before that lock was released.
+        let next = "ab".repeat(32);
+        db.execute("UPDATE service SET token = ?1 WHERE id = 1", [&next])
+            .unwrap();
+        db.execute("DELETE FROM paired", []).unwrap();
+        let reported =
+            crate::link_browser::parse_query("browser=%7B%22name%22%3A%22Brave%22%7D").unwrap();
+        record_sighting(
+            &db,
+            Some(&format!("Bearer {token}")),
+            Some(origin),
+            None,
+            reported.clone(),
+        )
+        .unwrap();
+        let gone: i64 = db
+            .query_row("SELECT COUNT(*) FROM paired", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(gone, 0);
+        record_sighting(
+            &db,
+            Some(&format!("Bearer {next}")),
+            Some(origin),
+            None,
+            reported,
+        )
+        .unwrap();
+        let (label, kind): (String, String) = db
+            .query_row(
+                "SELECT label, kind FROM paired WHERE origin LIKE '%browser:Brave'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((label, kind), ("Brave".into(), "Brave".into()));
+    }
 
     #[test]
     fn a_renamed_browser_keeps_the_kind_pairing_was_detected_as() {
@@ -1711,6 +3130,8 @@ mod tests {
             port: 0,
             token: Mutex::new("a".repeat(64)),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
+            handoffs: Default::default(),
         };
         assert!(authorized(
             &service,
@@ -1735,6 +3156,8 @@ mod tests {
             port: 0,
             token: Mutex::new(String::new()),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
+            handoffs: Default::default(),
         };
         assert_eq!(pairing_seconds(&service), 0);
         assert_eq!(open_pairing(&service), PAIRING_WINDOW.as_secs());
@@ -1768,6 +3191,47 @@ mod tests {
         );
         assert_eq!((merged.added.len(), merged.skipped), (0, 2));
         assert_eq!(workspace["items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            merged.placed,
+            vec![("one".into(), "one".into()), ("three".into(), "one".into()),]
+        );
+    }
+
+    #[test]
+    fn a_new_title_from_another_id_stays_on_the_stored_row_and_a_stale_copy_does_not() {
+        let mut workspace = serde_json::json!({ "items": [], "settings": {} });
+        merge_chats(
+            &mut workspace,
+            &[chat("chatgpt-1", "https://chatgpt.com/c/abc")],
+        );
+        let stored_updated = workspace["items"][0]["updated"].as_i64().unwrap();
+        let mut again = chat(
+            "11111111-2222-3333-4444-555555555555",
+            "https://chatgpt.com/c/abc",
+        );
+        again["title"] = serde_json::json!("Updated budget");
+        again["updated"] = serde_json::json!(stored_updated + 10);
+        let merged = merge_chats(&mut workspace, &[again]);
+        assert_eq!(merged.renamed.len(), 1);
+        assert_eq!(
+            merged.placed,
+            vec![(
+                "11111111-2222-3333-4444-555555555555".into(),
+                "chatgpt-1".into()
+            )]
+        );
+        assert_eq!(workspace["items"][0]["id"], "chatgpt-1");
+        assert_eq!(workspace["items"][0]["title"], "Updated budget");
+
+        let mut older = chat(
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "https://chatgpt.com/c/abc",
+        );
+        older["title"] = serde_json::json!("Old title");
+        older["updated"] = serde_json::json!(1);
+        let stale = merge_chats(&mut workspace, &[older]);
+        assert!(stale.placed.is_empty());
+        assert_eq!(workspace["items"][0]["title"], "Updated budget");
     }
 
     #[test]
@@ -1802,6 +3266,114 @@ mod tests {
             }],
         );
         assert_eq!((merged.renamed.len(), merged.skipped), (0, 1));
+    }
+
+    /// What `save_chats` does with a posted batch, without the window.
+    fn import(conn: &Connection, incoming: &[serde_json::Value]) -> Merged {
+        let mut workspace = crate::store::load_value(conn).unwrap();
+        let merged = merge_chats(&mut workspace, incoming);
+        crate::store::save_import(conn, &merged.changed(), &[]).unwrap();
+        merged
+    }
+
+    fn index_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        conn
+    }
+
+    fn at(id: &str, updated: i64) -> serde_json::Value {
+        let mut item = chat(id, &format!("https://claude.ai/chat/{id}"));
+        item["updated"] = serde_json::json!(updated);
+        item
+    }
+
+    fn rows(conn: &Connection) -> Vec<(String, i64)> {
+        crate::store::load_value(conn).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["id"].as_str().unwrap().to_string(),
+                    item["updated"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reimport_with_newer_activity_moves_an_unchanged_chat_up() {
+        let conn = index_db();
+        import(&conn, &[at("active", 10), at("quiet", 20)]);
+        assert_eq!(rows(&conn), [("quiet".into(), 20), ("active".into(), 10)]);
+
+        let merged = import(&conn, &[at("active", 30), at("quiet", 20)]);
+        assert_eq!(rows(&conn), [("active".into(), 30), ("quiet".into(), 20)]);
+        // The report still says these were already saved.
+        assert_eq!((merged.renamed.len(), merged.linked.len()), (0, 0));
+        assert_eq!((merged.refreshed.len(), merged.skipped), (1, 2));
+
+        let merged = import(&conn, &[at("active", 5)]);
+        assert!(merged.changed().is_empty());
+        assert_eq!(rows(&conn), [("active".into(), 30), ("quiet".into(), 20)]);
+    }
+
+    #[test]
+    fn a_reimport_without_a_time_does_not_move_a_chat() {
+        let conn = index_db();
+        import(&conn, &[at("untimed", 10), at("quiet", 20)]);
+        let again = chat("untimed", "https://claude.ai/chat/untimed");
+        assert!(import(&conn, &[again]).changed().is_empty());
+        assert_eq!(rows(&conn), [("quiet".into(), 20), ("untimed".into(), 10)]);
+    }
+
+    #[test]
+    fn a_reimport_refreshes_a_row_without_moving_it_to_another_account() {
+        let conn = index_db();
+        let mut first = at("shared", 10);
+        first["accountId"] = serde_json::json!("acct-a");
+        import(&conn, &[first]);
+        let mut other = at("shared", 30);
+        other["accountId"] = serde_json::json!("acct-b");
+        import(&conn, &[other]);
+        let item = crate::store::load_value(&conn).unwrap()["items"][0].clone();
+        assert_eq!(item["updated"], 30);
+        assert_eq!(item["accountId"], "acct-a");
+    }
+
+    #[test]
+    fn a_provider_rename_reaches_search_and_a_title_edited_here_does_not_change() {
+        let conn = index_db();
+        let mut edited = at("mine", 10);
+        edited["title"] = serde_json::json!("Mine");
+        edited["titleEditedByUser"] = serde_json::json!(true);
+        crate::store::save_window(&conn, &serde_json::json!({ "items": [edited] }), &[]).unwrap();
+        let mut before = at("theirs", 10);
+        before["title"] = serde_json::json!("Budget");
+        import(&conn, &[before]);
+
+        let renamed = |id: &str| {
+            let mut item = at(id, 20);
+            item["title"] = serde_json::json!("Forecast");
+            item
+        };
+        let merged = import(&conn, &[renamed("theirs"), renamed("mine")]);
+        // An edited title is not counted as renamed, and still moves with its activity.
+        assert_eq!((merged.renamed.len(), merged.refreshed.len()), (1, 1));
+        assert_eq!(merged.refreshed[0]["title"], "Mine");
+        let found = |text: &str| -> Vec<String> {
+            index::find(&conn, text, None, None, 30)
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(found("Forecast"), ["theirs"]);
+        assert!(found("Budget").is_empty());
+        assert_eq!(found("Mine"), ["mine"]);
+        assert!(rows(&conn).iter().all(|(_, updated)| *updated == 20));
     }
 
     #[test]
@@ -1855,7 +3427,8 @@ mod tests {
         let projects: Vec<serde_json::Value> = (0..10)
             .map(|n| {
                 serde_json::json!({ "id": format!("p{n}"), "type": "project", "title": format!("P{n}"),
-                                    "provider": "claude", "url": format!("https://claude.ai/project/{n}") })
+                                    "provider": "claude", "url": format!("https://claude.ai/project/{n}"),
+                                    "accountId": "org-a" })
             })
             .collect();
         merge_chats(&mut workspace, &projects);
@@ -1864,7 +3437,15 @@ mod tests {
         merge_chats(&mut workspace, &[filed]);
 
         let present: Vec<String> = (0..9).map(|n| format!("p{n}")).collect();
-        let removed = sweep_workspace(&mut workspace, "claude", "project", &present).unwrap();
+        let removed = sweep_workspace(
+            &mut workspace,
+            "claude",
+            "project",
+            &present,
+            &["org-a".into()],
+            &[],
+        )
+        .unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0]["id"], "p9");
         let items = workspace["items"].as_array().unwrap();
@@ -1880,7 +3461,7 @@ mod tests {
         // provider link. The chat was opened, so its revision is newer than the provider's.
         let mut workspace = serde_json::json!({
             "items": [
-                { "id": "chatgpt-g-p-1", "type": "project", "title": "Upstream", "provider": "chatgpt", "url": "https://chatgpt.com/g/g-p-1/project" },
+                { "id": "chatgpt-g-p-1", "type": "project", "title": "Upstream", "provider": "chatgpt", "url": "https://chatgpt.com/g/g-p-1/project", "accountId": "acct-a" },
                 { "id": "local", "type": "project", "title": "Research", "provider": "chatgpt", "url": "" },
                 { "id": "chatgpt-c2", "type": "chat", "title": "A chat", "provider": "chatgpt", "url": "https://chatgpt.com/c/c2", "projectId": "", "updated": 9_000_000_000_000i64 }
             ],
@@ -1891,6 +3472,8 @@ mod tests {
             "chatgpt",
             "project",
             &["chatgpt-g-p-1".to_string()],
+            &["acct-a".into()],
+            &[],
         )
         .unwrap();
         assert!(removed.is_empty());
@@ -1921,15 +3504,22 @@ mod tests {
         merge_chats(
             &mut workspace,
             &[
-                serde_json::json!({ "id": "cp", "type": "project", "title": "C", "provider": "claude", "url": "https://claude.ai/project/cp" }),
+                serde_json::json!({ "id": "cp", "type": "project", "title": "C", "provider": "claude", "url": "https://claude.ai/project/cp", "accountId": "org-a" }),
                 serde_json::json!({ "id": "gp", "type": "project", "title": "G", "provider": "chatgpt", "url": "https://chatgpt.com/g/gp/project" }),
                 chat("cc", "https://claude.ai/chat/cc"),
             ],
         );
         // A sweep of Claude projects that lists none of them: only "cp" is in scope, and a list
         // this small is allowed to empty out.
-        let removed =
-            sweep_workspace(&mut workspace, "claude", "project", &["other".to_string()]).unwrap();
+        let removed = sweep_workspace(
+            &mut workspace,
+            "claude",
+            "project",
+            &["other".to_string()],
+            &["org-a".into()],
+            &[],
+        )
+        .unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0]["id"], "cp");
         let items = workspace["items"].as_array().unwrap();
@@ -1944,26 +3534,330 @@ mod tests {
         let projects: Vec<serde_json::Value> = (0..20)
             .map(|n| {
                 serde_json::json!({ "id": format!("p{n}"), "type": "project", "title": format!("P{n}"),
-                                    "provider": "claude", "url": format!("https://claude.ai/project/{n}") })
+                                    "provider": "claude", "url": format!("https://claude.ai/project/{n}"),
+                                    "accountId": "org-a" })
             })
             .collect();
         merge_chats(&mut workspace, &projects);
 
         // Half the list missing reads as a short response, not twenty deletions.
         let present: Vec<String> = (0..10).map(|n| format!("p{n}")).collect();
-        let refusal = sweep_workspace(&mut workspace, "claude", "project", &present).unwrap_err();
+        let refusal = sweep_workspace(
+            &mut workspace,
+            "claude",
+            "project",
+            &present,
+            &["org-a".into()],
+            &[],
+        )
+        .unwrap_err();
         assert!(refusal.contains("10 of your 20"), "{refusal}");
         assert_eq!(workspace["items"].as_array().unwrap().len(), 20);
 
         // A third of it is within reach, so that one does apply.
         let present: Vec<String> = (0..14).map(|n| format!("p{n}")).collect();
         assert_eq!(
-            sweep_workspace(&mut workspace, "claude", "project", &present)
-                .unwrap()
-                .len(),
+            sweep_workspace(
+                &mut workspace,
+                "claude",
+                "project",
+                &present,
+                &["org-a".into()],
+                &[],
+            )
+            .unwrap()
+            .len(),
             6
         );
         assert_eq!(workspace["items"].as_array().unwrap().len(), 14);
+    }
+
+    /// What automatic import posts: one page from the signed-in account, and no sweep (#327).
+    #[test]
+    fn a_page_from_one_account_adds_its_new_chat_and_leaves_another_accounts_rows() {
+        let row = |id: &str, account: &str| {
+            serde_json::json!({
+                "id": format!("chatgpt-{id}"),
+                "type": "chat",
+                "title": id,
+                "provider": "chatgpt",
+                "url": format!("https://chatgpt.com/c/{id}"),
+                "updated": 1_000,
+                "accountId": account,
+            })
+        };
+        let mut workspace = serde_json::json!({ "items": [], "settings": {} });
+        merge_chats(
+            &mut workspace,
+            &[row("shared", "acct-b"), row("b", "acct-b")],
+        );
+
+        let page = [row("new", "acct-a"), row("shared", "acct-a")];
+        let merged = merge_chats(&mut workspace, &page);
+        assert_eq!((merged.added.len(), merged.skipped), (1, 1));
+        let accounts: Vec<_> = workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["id"].as_str().unwrap(),
+                    item["accountId"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            accounts,
+            [
+                ("chatgpt-shared", "acct-b"),
+                ("chatgpt-b", "acct-b"),
+                ("chatgpt-new", "acct-a")
+            ]
+        );
+        // The same page again: nothing new, which is what tells Orbiter Link to stop.
+        assert!(merge_chats(&mut workspace, &page).added.is_empty());
+    }
+
+    #[test]
+    fn importing_one_account_does_not_sweep_another_accounts_chats() {
+        let mut workspace = serde_json::json!({ "items": [], "settings": {} });
+        let mut incoming = Vec::new();
+        for n in 0..500 {
+            incoming.push(serde_json::json!({
+                "id": format!("chatgpt-a-{n}"),
+                "type": "chat",
+                "title": format!("A {n}"),
+                "provider": "chatgpt",
+                "url": format!("https://chatgpt.com/c/a-{n}"),
+                "accountId": "acct-a",
+            }));
+        }
+        for n in 0..100 {
+            let mut row = serde_json::json!({
+                "id": format!("chatgpt-b-{n}"),
+                "type": "chat",
+                "title": format!("B {n}"),
+                "provider": "chatgpt",
+                "url": format!("https://chatgpt.com/c/b-{n}"),
+                "accountId": "acct-b",
+            });
+            if n == 0 {
+                row["pinned"] = serde_json::json!(true);
+            }
+            if n == 1 {
+                row["note"] = serde_json::json!("keep this");
+            }
+            incoming.push(row);
+        }
+        merge_chats(&mut workspace, &incoming);
+        // Pins and notes belong to the person. merge_chats writes the import defaults, so
+        // put them back the way the window would have saved them.
+        for item in workspace["items"].as_array_mut().unwrap() {
+            if item["id"] == "chatgpt-b-0" {
+                item["pinned"] = serde_json::json!(true);
+            }
+            if item["id"] == "chatgpt-b-1" {
+                item["note"] = serde_json::json!("keep this");
+            }
+        }
+        assert_eq!(workspace["items"].as_array().unwrap().len(), 600);
+
+        let present: Vec<String> = (0..500).map(|n| format!("chatgpt-a-{n}")).collect();
+        let removed = sweep_workspace(
+            &mut workspace,
+            "chatgpt",
+            "chat",
+            &present,
+            &["acct-a".into()],
+            &[],
+        )
+        .unwrap();
+        assert!(removed.is_empty(), "Account B must not look deleted");
+        let items = workspace["items"].as_array().unwrap();
+        assert_eq!(items.len(), 600);
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item["accountId"] == "acct-b")
+                .count(),
+            100
+        );
+        let pinned = items
+            .iter()
+            .find(|item| item["id"] == "chatgpt-b-0")
+            .unwrap();
+        assert_eq!(pinned["pinned"], true);
+        let noted = items
+            .iter()
+            .find(|item| item["id"] == "chatgpt-b-1")
+            .unwrap();
+        assert_eq!(noted["note"], "keep this");
+
+        // A missing account id on the incoming sweep deletes nothing, even of Account A.
+        let none = sweep_workspace(&mut workspace, "chatgpt", "chat", &present, &[], &[]).unwrap();
+        assert!(none.is_empty());
+        assert_eq!(workspace["items"].as_array().unwrap().len(), 600);
+
+        // A stored row with no account key is also left alone.
+        workspace["items"][0]["accountId"] = serde_json::json!("");
+        let present_without_first: Vec<String> =
+            (1..500).map(|n| format!("chatgpt-a-{n}")).collect();
+        let kept = sweep_workspace(
+            &mut workspace,
+            "chatgpt",
+            "chat",
+            &present_without_first,
+            &["acct-a".into()],
+            &[],
+        )
+        .unwrap();
+        assert!(kept.is_empty());
+        assert!(workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "chatgpt-a-0"));
+    }
+
+    #[test]
+    fn a_sweep_does_not_take_a_pinned_row_or_a_row_with_a_note() {
+        let mut workspace = serde_json::json!({ "items": [], "settings": {} });
+        merge_chats(
+            &mut workspace,
+            &[
+                serde_json::json!({ "id": "chatgpt-gone", "type": "chat", "title": "Gone", "provider": "chatgpt", "url": "https://chatgpt.com/c/gone", "accountId": "acct-a" }),
+                serde_json::json!({ "id": "chatgpt-pin", "type": "chat", "title": "Pin", "provider": "chatgpt", "url": "https://chatgpt.com/c/pin", "accountId": "acct-a" }),
+                serde_json::json!({ "id": "chatgpt-note", "type": "chat", "title": "Note", "provider": "chatgpt", "url": "https://chatgpt.com/c/note", "accountId": "acct-a" }),
+                serde_json::json!({ "id": "chatgpt-keep", "type": "chat", "title": "Keep", "provider": "chatgpt", "url": "https://chatgpt.com/c/keep", "accountId": "acct-a" }),
+            ],
+        );
+        for item in workspace["items"].as_array_mut().unwrap() {
+            if item["id"] == "chatgpt-pin" {
+                item["pinned"] = serde_json::json!(true);
+            }
+            if item["id"] == "chatgpt-note" {
+                item["note"] = serde_json::json!("mine");
+            }
+        }
+        let removed = sweep_workspace(
+            &mut workspace,
+            "chatgpt",
+            "chat",
+            &["chatgpt-keep".into()],
+            &["acct-a".into()],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0]["id"], "chatgpt-gone");
+        let ids: Vec<&str> = workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"chatgpt-pin"));
+        assert!(ids.contains(&"chatgpt-note"));
+        assert!(ids.contains(&"chatgpt-keep"));
+    }
+
+    #[test]
+    fn a_sweep_request_reads_account_keys_without_panicking() {
+        let plural = serde_json::json!({
+            "provider": "claude",
+            "type": "chat",
+            "ids": ["claude-a"],
+            "accountIds": ["org-a"]
+        });
+        let (_, _, _, accounts, _) = parse_sweep(plural.as_object().unwrap());
+        assert_eq!(accounts, vec!["org-a".to_string()]);
+
+        let singular = serde_json::json!({
+            "provider": "chatgpt",
+            "type": "chat",
+            "ids": ["chatgpt-a"],
+            "accountId": "acct-a"
+        });
+        let (_, _, _, accounts, _) = parse_sweep(singular.as_object().unwrap());
+        assert_eq!(accounts, vec!["acct-a".to_string()]);
+
+        let legacy = serde_json::json!({
+            "provider": "claude",
+            "type": "project",
+            "ids": ["p1"]
+        });
+        let (_, _, ids, accounts, urls) = parse_sweep(legacy.as_object().unwrap());
+        assert_eq!(ids, vec!["p1".to_string()]);
+        assert!(accounts.is_empty());
+        assert!(urls.is_empty());
+    }
+
+    #[test]
+    fn a_manually_saved_chat_survives_a_sweep_that_lists_its_url() {
+        let mut workspace = serde_json::json!({
+            "items": [{
+                "id": "11111111-2222-4333-8444-555555555555",
+                "type": "chat",
+                "title": "Saved by hand",
+                "provider": "chatgpt",
+                "url": "https://chatgpt.com/c/listed",
+                "note": "",
+                "pinned": false,
+                "updated": 1
+            }],
+            "settings": {}
+        });
+        merge_chats(
+            &mut workspace,
+            &[
+                serde_json::json!({
+                    "id": "chatgpt-listed",
+                    "type": "chat",
+                    "title": "Saved by hand",
+                    "provider": "chatgpt",
+                    "url": "https://chatgpt.com/c/listed",
+                    "accountId": "acct-a"
+                }),
+                serde_json::json!({
+                    "id": "chatgpt-new",
+                    "type": "chat",
+                    "title": "New upstream",
+                    "provider": "chatgpt",
+                    "url": "https://chatgpt.com/c/new",
+                    "accountId": "acct-a"
+                }),
+            ],
+        );
+        let stored = workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["url"] == "https://chatgpt.com/c/listed")
+            .unwrap();
+        assert_eq!(stored["id"], "11111111-2222-4333-8444-555555555555");
+        assert_eq!(stored["accountId"], "acct-a");
+
+        let removed = sweep_workspace(
+            &mut workspace,
+            "chatgpt",
+            "chat",
+            &["chatgpt-listed".into(), "chatgpt-new".into()],
+            &["acct-a".into()],
+            &[
+                "https://chatgpt.com/c/listed".into(),
+                "https://chatgpt.com/c/new".into(),
+            ],
+        )
+        .unwrap();
+        assert!(removed.is_empty());
+        let ids: Vec<&str> = workspace["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"11111111-2222-4333-8444-555555555555"));
+        assert!(ids.contains(&"chatgpt-new"));
     }
 
     #[test]
@@ -2197,6 +4091,8 @@ mod tests {
     fn mcp_and_the_rename_queue_have_routes_and_the_install_page_is_the_only_loopback_url() {
         assert!(matches!(route_for(&Method::Get, "/search"), Route::Search));
         assert!(matches!(route_for(&Method::Get, "/apps"), Route::Apps));
+        assert!(matches!(route_for(&Method::Post, "/handle"), Route::Handle));
+        assert!(matches!(route_for(&Method::Get, "/handle"), Route::Missing));
         assert!(matches!(route_for(&Method::Post, "/mcp"), Route::McpPost));
         assert!(matches!(route_for(&Method::Get, "/mcp"), Route::McpGet));
         assert!(matches!(
@@ -2213,6 +4109,28 @@ mod tests {
         ));
         assert!(matches!(
             route_for(&Method::Post, "/renames"),
+            Route::Missing
+        ));
+        assert!(matches!(
+            route_for(&Method::Post, "/primes/claim"),
+            Route::PrimesClaim
+        ));
+        assert!(matches!(
+            route_for(&Method::Post, "/primes/result"),
+            Route::PrimesResult
+        ));
+        // Nothing lists the waiting prompts. The id in the tab is the only way to one.
+        assert!(matches!(route_for(&Method::Get, "/primes"), Route::Missing));
+        assert!(matches!(
+            route_for(&Method::Get, "/voice/status"),
+            Route::VoiceStatus
+        ));
+        assert!(matches!(
+            route_for(&Method::Post, "/voice/stop"),
+            Route::VoiceStop
+        ));
+        assert!(matches!(
+            route_for(&Method::Get, "/voice/stop"),
             Route::Missing
         ));
         assert_eq!(BIND_HOST, "127.0.0.1");
@@ -2232,6 +4150,8 @@ mod tests {
             port: 0,
             token: Mutex::new("a".repeat(64)),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
+            handoffs: Default::default(),
         };
         let token = format!("Bearer {}", "a".repeat(64));
         assert!(gate(
@@ -2268,6 +4188,8 @@ mod tests {
             port: 41479,
             token: Mutex::new(token.clone()),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
+            handoffs: Default::default(),
         };
         let link = mcp_link(&service).expect("link");
         assert_eq!(link.url, "http://127.0.0.1:41479/mcp");
@@ -2285,6 +4207,8 @@ mod tests {
             port: 41479,
             token: Mutex::new("not-a-token".into()),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
+            handoffs: Default::default(),
         };
         assert!(mcp_link(&broken).is_err());
     }
@@ -2319,6 +4243,8 @@ mod tests {
             port: 41479,
             token: Mutex::new(token.clone()),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
+            handoffs: Default::default(),
         };
         let server = tiny_http::Server::http(format!("{BIND_HOST}:0")).expect("bind");
         let bound = server.server_addr().to_ip().expect("loopback address");
@@ -2508,6 +4434,8 @@ mod tests {
             port: 41479,
             token: Mutex::new(token.clone()),
             pair_until: Mutex::new(None),
+            voice: Default::default(),
+            handoffs: Default::default(),
         };
         let server = tiny_http::Server::http(format!("{BIND_HOST}:0")).expect("bind");
         let port = server.server_addr().to_ip().expect("loopback").port();
@@ -2547,6 +4475,103 @@ mod tests {
             database_free,
             "MCP held the database while waiting for the token lock rotation already holds"
         );
+    }
+
+    /// A prompt from desktop Find goes to the paired extension once, and only to it (#354).
+    #[test]
+    fn a_find_prompt_is_claimed_over_loopback_by_the_paired_browser_only() {
+        const LINK: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+        let token = "ab".repeat(32);
+        let service = Service {
+            port: 41479,
+            token: Mutex::new(token.clone()),
+            pair_until: Mutex::new(None),
+            voice: Default::default(),
+            handoffs: Default::default(),
+        };
+        let chat = "https://chatgpt.com/c/abc";
+        let link = service
+            .handoffs
+            .queue("ph-1".into(), "chatgpt", chat, "update", Instant::now())
+            .unwrap();
+        assert_eq!(link.url, format!("{chat}#orbiter-prime=ph-1"));
+
+        let server = tiny_http::Server::http(format!("{BIND_HOST}:0")).expect("bind");
+        let port = server.server_addr().to_ip().expect("loopback").port();
+        let call =
+            |path: &str, token: Option<&str>, origin: &str, host: Option<&str>, body: &str| {
+                std::thread::scope(|scope| {
+                    let served = scope.spawn(|| {
+                        let mut request = server
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("recv")
+                            .expect("request");
+                        let value = |name: &'static str| {
+                            request
+                                .headers()
+                                .iter()
+                                .find(|header| header.field.equiv(name))
+                                .map(|header| header.value.to_string())
+                        };
+                        let (auth, host) = (value("Authorization"), value("Host"));
+                        let caller = caller_of(value("Origin"));
+                        let claim = request.url() == "/primes/claim";
+                        let (reply, placed) = respond_prime(
+                            &service,
+                            claim,
+                            &caller,
+                            auth.as_deref(),
+                            host.as_deref(),
+                            &mut request,
+                        );
+                        let _ = request.respond(reply);
+                        placed
+                    });
+                    let (status, _, body) = exchange(
+                        port,
+                        "POST",
+                        path,
+                        token,
+                        Some(origin),
+                        host,
+                        None,
+                        None,
+                        Some(body),
+                    );
+                    (status, body, served.join().unwrap())
+                })
+            };
+
+        let id = r#"{"id":"ph-1"}"#;
+        let paired = Some(token.as_str());
+        for (token, origin, host, expected) in [
+            (None, LINK, None, 401),
+            (Some("wrong"), LINK, None, 401),
+            (paired, "https://chatgpt.com", None, 403),
+            (paired, LINK, Some("rebind.example"), 403),
+        ] {
+            let (status, body, _) = call("/primes/claim", token, origin, host, id);
+            assert_eq!(status, expected, "{body}");
+            assert!(!body.contains("update"), "{body}");
+        }
+
+        let done = r#"{"id":"ph-1","ok":true,"report":"The prompt is in the composer."}"#;
+        let early = call("/primes/result", paired, LINK, None, done);
+        assert_eq!((early.0, early.2), (409, None));
+        let (status, body, _) = call("/primes/claim", paired, LINK, None, id);
+        assert_eq!(status, 200, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["prime"]["prompt"], "update");
+        assert_eq!(body["prime"]["url"], chat);
+        assert_eq!(body["prime"]["provider"], "chatgpt");
+        assert_eq!(call("/primes/claim", paired, LINK, None, id).0, 404);
+        assert_eq!(call("/primes/result", paired, LINK, None, id).0, 400);
+
+        let (status, _, placed) = call("/primes/result", paired, LINK, None, done);
+        assert_eq!(status, 200);
+        let placed = placed.expect("the window is told");
+        assert!(placed.ok);
+        assert_eq!(placed.report, "The prompt is in the composer.");
     }
 
     fn exchange(
@@ -2668,6 +4693,7 @@ mod tests {
                 .iter()
                 .chain(merged.linked.iter())
                 .chain(merged.renamed.iter())
+                .chain(merged.stamped.iter())
                 .cloned()
                 .collect();
             assert_eq!(changed.len(), items.len(), "{key}");

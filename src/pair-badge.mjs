@@ -15,3 +15,8 @@ export function pairBadgeVisible({ known, clients }) {
 export const PAIR_BADGE_LABEL = 'Pair';
 /** Settings section the bubble opens. */
 export const PAIR_BADGE_SECTION = 'pairing';
+
+/** Clicking Pair expands the companion onto Settings, focused on Pairing. */
+export function pairBadgeTarget() {
+  return { view: 'settings', expanded: true, section: PAIR_BADGE_SECTION };
+}

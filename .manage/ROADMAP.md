@@ -20,9 +20,12 @@ Never archived. Sequence and dependencies; the detail is in the issue file each 
 - [x] The extension is Orbit Link, attached to every release as a zip — `.archive/issue.0028`
 - [x] The robot stays where it is put. It used to walk up the screen, 64px at a time, after any
       move — `.archive/issue.draft.the-robot-walks-up-the-screen.md`
+- [x] An end-to-end harness for Windows OS operations and Orbiter Link, run by `e2e.yml` and kept
+      off CI Gate — `.archive/issue.draft.e2e-test-harness.md`
 
 ## In progress
 
+- [ ] `issue.draft.find-results-above-the-fold.md` — Find and Projects open on five rows at the default size
 - [ ] `issue.0150.widget-resize-pair-settings.md` — resize grips, a Pair bubble when unpaired, apps under the list, setup-first settings that borrow a larger frame
 - [ ] `issue.0087.preferences-groups.md`, `issue.0088.copyable-mcp-link.md` — Preferences
       grouped into Connect Link, MCP, and Save, and a copyable loopback MCP URL.
@@ -132,6 +135,10 @@ has observed yet.
       already use: popup Find (#10) → optional new-tab search + frequent chats → provider-only
       side panel later. Sticky notes on links = Linkwarden in Konotree, not Orbit.
 
+- [ ] `2026.12.12.parity-roadmap.plan.md` — #158: parity across threads, projects, bots, message
+      counts and named artifacts; move chat as a scoped exception under #62. Fourteen proposals
+      (P-1…P-14) specced in `docs/issues/158-*.md`, awaiting triage before any is filed.
+
 ## Raised here, held for a decision
 
 - [ ] `issue.0036.local-area-scanning.md` — a Craigslist/Nextdoor scan list and crawler, already
@@ -145,8 +152,12 @@ has observed yet.
 
 ## Not planned, deliberately
 
-- Message content, ever. The index holds titles, links and the user's own notes —
-  `.knowledge/orbit.principles.md`, principle 2.
+- Message content in Phase 1. L0 holds titles, names, URLs, notes and tags.
+  L1/L2 are deferred to v0.6 as opt-in, not ruled out —
+  `.knowledge/orbit.principles.md` principle 2, `.knowledge/content.indexing.md`
+  (#62, #206). #211 FTS5 search indexes L0 only.
+- An Orbiter account as a requirement for local use. Local-only stays complete —
+  `.knowledge/orbit.principles.md` principles 3 and 4, `.knowledge/accounts.sync.md` (#229).
 - API keys, ever. Principle 1.
 - Submitting a prompt on the user's behalf. Principle 5.
 - Becoming a shared-memory / RAG vault for ChatGPT and Claude (Konotree's lane). See the

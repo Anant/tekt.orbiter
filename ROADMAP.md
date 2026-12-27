@@ -105,8 +105,35 @@ Owner-gated for external store submissions and signing certificates:
 ### Wave 6 — Orbits shared spaces, cloud sync & archive (v0.5 – v0.6)
 
 - **v0.5 Shared Spaces & Sync:** `#14`, `#16`, `#15`, `#39`, `#52`, `#53`, `#58`, `#59`, `#60`, `#61`, `#63` (all `clarify` — require `shared-vs-overlay` and server decisions before coding).
-- **v0.6 Archive:** `#62` (requires explicit reversal/consent ADR for Principle 2).
+- **v0.6 Archive:** `#62` (indexing decided in `.knowledge/content.indexing.md`: L0 in Phase 1; L1/L2 deferred to v0.6 as opt-in. Archive target and capture mechanism still open. #211 FTS5 search uses the L0 boundary).
 - **Parked / Deferred:** `#17` (declarative robot genome, after `#113`), `#36` (local area scanning), `#50` (Linkwarden sync).
+
+### Proposed — Wave P "Parity v2": threads, projects, bots, messages, named artifacts (#158)
+
+> **Proposed, not scheduled.** From the #158 competitive review (AI Chat Keeper, ContextWizard, AI Chat
+> Backup, MoveChat) and an open-source survey. Plan: [`docs/planning/158-phase1-parity-roadmap.md`](docs/planning/158-phase1-parity-roadmap.md);
+> landscape and specs: [`docs/planning/158-phase2-landscape-and-specs.md`](docs/planning/158-phase2-landscape-and-specs.md).
+> Messages and artifacts are split into T0 index / T1 counts / T2 content; T2 stays behind #62 (principle 2). Phase 1 indexes L0 only; L1/L2 are deferred to v0.6 — `.knowledge/content.indexing.md` (#206).
+
+| Proposal | Type | Track | Spec |
+| --- | --- | --- | --- |
+| P-1 Entity model v2 (thread/project/bot/artifact, parent, account) | CLARIFY | I/J | [`158-p01`](docs/issues/158-p01-entity-model-v2.md) |
+| P-2 Provider capability manifest + generated parity report | EXECUTE | B | [`158-p02`](docs/issues/158-p02-capability-manifest.md) |
+| P-3 Parity conformance fixtures + signed-in verify checklist | EXECUTE | B | [`158-p03`](docs/issues/158-p03-parity-fixtures.md) |
+| P-4 Named artifacts index (titles/links only; decision D1) | CLARIFY | B | [`158-p04`](docs/issues/158-p04-named-artifacts.md) |
+| P-5 Message activity counts (decision D2) | CLARIFY | B | [`158-p05`](docs/issues/158-p05-message-activity.md) |
+| P-6 Perplexity threads + Spaces (refreshes #19) | EXECUTE | B | [`158-p06`](docs/issues/158-p06-perplexity-threads-spaces.md) |
+| P-7 Official data-export import, titles only | EXECUTE | K (new) | [`158-p07`](docs/issues/158-p07-official-export-import.md) |
+| P-8 Move chat — transient cross-provider handoff (decision D3 under #62) | CLARIFY | L (new) | [`158-p08`](docs/issues/158-p08-move-chat.md) |
+| P-9 Continue elsewhere without content (after #11) | EXECUTE | L | [`158-p09`](docs/issues/158-p09-continue-elsewhere.md) |
+| P-10 More providers: feasibility + launch | CLARIFY | B | [`158-p10`](docs/issues/158-p10-more-providers.md) |
+| P-11 Auto-import while a provider tab is open | EXECUTE | B | [`158-p11`](docs/issues/158-p11-auto-import.md) |
+| P-12 Index export and restore | EXECUTE | K | [`158-p12`](docs/issues/158-p12-index-export.md) |
+| P-13 Saved prompts and handoff templates | CLARIFY | L | [`158-p13`](docs/issues/158-p13-saved-prompts.md) |
+| P-14 Cross-provider collections | CLARIFY | I/J + A | [`158-p14`](docs/issues/158-p14-collections.md) |
+
+Track B items serialize after #142 → #143 → #155. New tracks: **K — Import/Export** (`src-tauri/src/export*.rs`,
+`browser-extension/export-import.js`); **L — Composer & Handoff** (`browser-extension/handoff.js`, builds on #11).
 
 ## File-disjoint parallel track map
 
@@ -187,7 +214,7 @@ local index over MCP. Orbiter does not drive a bundled or remote browser.
 
 ## [v0.5](https://github.com/Anant/tekt.orbiter/milestone/4) — Orbits: shared spaces and sync
 
-Goal: a person's index syncs to storage they own, and people can join an orbit to share parts of it.
+Goal: a person's index syncs to storage they own, and people can join an orbit to share parts of it. Accounts and sync stay optional; local-only stays complete — `.knowledge/accounts.sync.md` (#229).
 
 | Item | Issue | Type | Notes |
 | --- | --- | --- | --- |
@@ -209,7 +236,7 @@ Goal: everything a person has organised can be archived to storage they control.
 
 | Item | Issue | Type | Notes |
 | --- | --- | --- | --- |
-| Content capture and archive: decision record | [#62](https://github.com/Anant/tekt.orbiter/issues/62) | CLARIFY | Reverses "never message content" in today's principles; needs an explicit decision, consent model and storage target. The browsable map of what has been captured is part of this decision, after the index is shared and synced |
+| Content capture and archive: decision record | [#62](https://github.com/Anant/tekt.orbiter/issues/62) | CLARIFY | Indexing is decided in `.knowledge/content.indexing.md` (#206): L0 in Phase 1; L1/L2 deferred to v0.6 as opt-in, not ruled out. Archive target, capture mechanism and the browsable map stay open on #62. #211 FTS5 search depends on the L0 boundary. |
 
 ## Parked / outside this repository
 

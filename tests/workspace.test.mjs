@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canonical, mergeWorkspace, previewCaption, sourceCaption, stickBackend, watchChanges } from '../src/workspace.mjs';
+import { canonical, isToken, mergeWorkspace, previewCaption, sourceCaption, stickBackend, tokenInHash, watchChanges } from '../src/workspace.mjs';
 
 const chat = (id, extra = {}) => ({
   id,
@@ -91,9 +91,11 @@ test('a new entry is sent, and a changed setting is the only setting sent', () =
 });
 
 test('the first backend sticks when the service later disappears or appears', () => {
-  const http = stickBackend(null, 41489, false);
+  const access = { port: 41489, token: 'ab'.repeat(32) };
+  const http = stickBackend(null, access, false);
+  assert.deepEqual(http, { kind: 'http', ...access });
   assert.deepEqual(stickBackend(http, null, false), http);
-  assert.deepEqual(stickBackend({ kind: 'browser' }, 41490, false), { kind: 'browser' });
+  assert.deepEqual(stickBackend({ kind: 'browser' }, access, false), { kind: 'browser' });
   assert.deepEqual(stickBackend(null, null, true), { kind: 'ipc' });
   assert.deepEqual(stickBackend(null, null, false), { kind: 'browser' });
 });
@@ -106,4 +108,16 @@ test('the preview says which store it is using, and leaves a caption someone els
   assert.equal(previewCaption('http', stock), sourceCaption('http'));
   assert.equal(previewCaption('browser', stock), sourceCaption('browser'));
   assert.equal(previewCaption('http', 'A different caption.'), 'A different caption.');
+});
+
+test('the preview says when Orbiter is running and it has no token', () => {
+  assert.match(sourceCaption('browser', true), /running but this page has no valid token/);
+  assert.equal(sourceCaption('http', true), sourceCaption('http'));
+});
+
+test('only a whole pairing token is read from the address', () => {
+  const token = 'ab'.repeat(32);
+  assert.equal(tokenInHash(`#token=${token}`), token);
+  for (const hash of ['', '#', '#token=', `#token=${token}ab`, `#${token}`, `#token=${'zz'.repeat(32)}`]) assert.equal(tokenInHash(hash), null, hash);
+  assert.equal(isToken(null), false);
 });

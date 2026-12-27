@@ -1,5 +1,6 @@
 // Uploads a verified latest.json. The versioned release always gets it. The standing
 // `updater` feed is what installed apps poll, so an older tag must not replace a newer one.
+// That release is never marked Latest: it hosts the feed, and Latest is the download page.
 // The feed is read again immediately before that upload: a concurrency group would cancel
 // a queued manifest job, and that job would never upload the versioned release.
 import { execFileSync } from 'node:child_process';
@@ -40,13 +41,14 @@ export function publishUpdaterFeed({ tag, manifestPath, gh }) {
   const candidate = JSON.parse(readFileSync(manifestPath, 'utf8')).version;
   gh(['release', 'upload', tag, manifestPath, '--clobber']);
   if (statusOf(gh, ['release', 'view', 'updater']) !== 0) {
-    gh(['release', 'create', 'updater', manifestPath, '--prerelease', '--title', UPDATER_TITLE, '--notes', UPDATER_NOTES]);
+    gh(['release', 'create', 'updater', manifestPath, '--prerelease', '--latest=false', '--title', UPDATER_TITLE, '--notes', UPDATER_NOTES]);
     console.error(`Publishing ${candidate} as the updater feed.`);
     return 'create';
   }
   // Created earlier as "Orbit update manifest". A later publish only replaced latest.json,
   // so the standing release kept the old title. Set it every time, including a keep.
-  gh(['release', 'edit', 'updater', '--title', UPDATER_TITLE, '--notes', UPDATER_NOTES]);
+  // --latest=false on every edit: a title refresh must not make this release the download page.
+  gh(['release', 'edit', 'updater', '--latest=false', '--title', UPDATER_TITLE, '--notes', UPDATER_NOTES]);
   const current = feedVersion(gh);
   if (updaterFeedAction(candidate, current) === 'keep') {
     console.error(`Leaving the updater feed at ${current}. ${candidate} is older.`);

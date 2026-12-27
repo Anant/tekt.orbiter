@@ -5,7 +5,9 @@
   "description": "Pairs this browser with the Orbiter desktop app and catalogs chat titles and links. No message content. Stays on this computer.",
   "permissions": [
     "activeTab",
+    "alarms",
     "scripting",
+    "sidePanel",
     "storage"
   ],
   "optional_host_permissions": [
@@ -15,7 +17,9 @@
     "https://grok.com/*",
     "wss://grok.com/*",
     "https://gemini.google.com/*",
-    "https://copilot.microsoft.com/*"
+    "https://copilot.microsoft.com/*",
+    "https://copilot.com/*",
+    "https://m365.cloud.microsoft/*"
   ],
   "background": {
     "service_worker": "background.js",
@@ -33,7 +37,15 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "orbit@anant.us",
-      "strict_min_version": "128.0"
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "browsingActivity",
+          "personallyIdentifyingInfo",
+          "searchTerms",
+          "websiteContent"
+        ]
+      }
     }
   },
   "action": {
@@ -44,6 +56,29 @@
       "32": "icons/32.png",
       "48": "icons/48.png",
       "128": "icons/128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "sidebar_action": {
+    "default_panel": "panel.html",
+    "default_title": "Orbiter Link",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    },
+    "open_at_install": false
+  },
+  "options_ui": {
+    "page": "panel.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+O"
+      }
     }
   }
 }

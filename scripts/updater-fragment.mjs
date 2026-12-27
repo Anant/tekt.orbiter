@@ -8,7 +8,9 @@ const out = process.argv[3] ?? 'updater-fragment.json';
 // A dispatch republishes from the .sig files already on the release. Those names are the
 // uploaded assets. A tag build walks the bundle output, whose Mac archive has no architecture.
 const root = process.argv[4] ?? 'src-tauri/target';
-if (!tag?.startsWith('v')) throw Error('Pass the release tag, for example v0.3.0-alpha.3.');
+if (tag !== 'dev-latest' && !tag?.startsWith('v')) {
+  throw Error('Pass the release tag, for example v0.3.0-alpha.3 or dev-latest.');
+}
 
 function walk(dir, found = []) {
   let names;

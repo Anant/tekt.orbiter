@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 
 concurrency:
@@ -11,8 +11,73 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-22.04
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Detect build or code changes
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "workflow_dispatch always runs Rust/Tauri CI"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+            if [ "$base" = "0000000000000000000000000000000000000000" ]; then
+              echo "push has no previous commit; running Rust/Tauri CI"
+              echo "code=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          git fetch --no-tags origin "$base"
+          mapfile -t files < <(git diff --name-only "$base...HEAD")
+          echo "changed files:"
+          printf '  %s\n' "${files[@]+"${files[@]}"}"
+
+          code=false
+          for path in "${files[@]+"${files[@]}"}"; do
+            case "$path" in
+              src-tauri/*|src/*|tests/*|browser-extension/*|scripts/*) code=true ;;
+              index.html|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|tsconfig.json|vite.config.ts|vite.extension.config.ts|deny.toml) code=true ;;
+              .github/workflows/ci.yml) code=true ;;
+            esac
+            if [ "$code" = true ]; then
+              echo "code path changed: $path"
+              break
+            fi
+          done
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  deny:
+    name: cargo-deny
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny --manifest-path src-tauri/Cargo.toml check
+
   build:
     name: ${{ matrix.name }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -23,30 +88,24 @@ jobs:
           - name: Windows x64
             os: windows-latest
             bundles: nsis,msi
-          - name: macOS Apple Silicon
-            os: macos-latest
-            target: aarch64-apple-darwin
-            bundles: dmg
-          - name: macOS Intel
-            # Native Intel. Both Mac jobs used to sit on the arm64 queue, and the one that
-            # never got a runner was cancelled before it started.
-            os: macos-15-intel
-            target: x86_64-apple-darwin
-            bundles: dmg
+          # PR CI skips macOS Intel. Tagged releases still build x86_64-apple-darwin.
+          # macOS Apple Silicon is a separate job so a no-runner cancel cannot hide a
+          # cancelled Linux or Windows build. Off main, that job is skipped; main still
+          # requires it.
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 11
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -59,8 +118,28 @@ jobs:
           workspaces: src-tauri -> target
           key: ${{ matrix.target }}
 
+      - name: Keep sherpa-onnx native libraries usable after a partial Rust cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          prebuilt="src-tauri/target/sherpa-onnx-prebuilt"
+          mkdir -p "$prebuilt"
+          # A lockfile change is a partial cache match. rust-cache then prunes files
+          # under target/ that are not Cargo profile artifacts, including the
+          # sherpa-onnx .a/.lib files, but leaves the empty lib directory.
+          # sherpa-onnx-sys sees that directory, skips the download, and the link
+          # fails with "could not find native static library sherpa-onnx-c-api".
+          if ! find "$prebuilt" \( -name 'libsherpa-onnx-c-api.a' -o -name 'sherpa-onnx-c-api.lib' -o -name 'libsherpa-onnx-c-api.dylib' \) -print -quit | grep -q .; then
+            echo "sherpa-onnx native libraries are missing after the Rust cache restore; the build script will download them again"
+            find "$prebuilt" -mindepth 1 -maxdepth 1 ! -name CACHEDIR.TAG -exec rm -rf {} +
+          fi
+          # rust-cache skips a directory that contains CACHEDIR.TAG, so the next
+          # save keeps the extracted libraries.
+          printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$prebuilt/CACHEDIR.TAG"
+
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm build:extension
       - run: pnpm test
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --manifest-path src-tauri/Cargo.toml
@@ -82,12 +161,7 @@ jobs:
               pnpm tauri build --bundles ${{ matrix.bundles }}
             fi
           }
-          # hdiutil on the hosted Mac images can fail after the binary has already compiled.
-          if [ "$(uname)" = Darwin ]; then
-            build || build
-          else
-            build
-          fi
+          build
 
       - name: Package the Linux tarball
         if: runner.os == 'Linux'
@@ -100,9 +174,10 @@ jobs:
           cp "$bin" "$stage/orbit"
           cp scripts/orbiter.sh "$stage/orbiter"
           cp LICENSE NOTICE "$stage/"
+          cp -R THIRD_PARTY_LICENSES "$stage/"
           chmod +x "$stage/orbit" "$stage/orbiter"
           mkdir -p dist-release
-          tar -C "$stage" -czf "dist-release/Orbiter_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE
+          tar -C "$stage" -czf "dist-release/Orbiter_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE THIRD_PARTY_LICENSES
 
       - name: Test the curl installer and Claude Desktop config
         shell: bash
@@ -126,7 +201,7 @@ jobs:
           $env:ORBIT_TAG = 'v0.3.0-alpha.1'
           & "$pwd\scripts\install.ps1"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: orbit-${{ runner.os }}-${{ matrix.target || 'x64' }}
           path: |
@@ -137,3 +212,217 @@ jobs:
             src-tauri/target/**/release/bundle/dmg/*.dmg
             dist-release/*.tar.gz
           if-no-files-found: error
+
+  build-macos:
+    name: macOS Apple Silicon
+    needs: changes
+    # Apple Silicon is required on main. A PR to dev, a push to dev, or a manual
+    # run on any other branch skips this job so CI Gate can pass on Linux and Windows.
+    if: ${{ needs.changes.outputs.code == 'true' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: aarch64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: aarch64-apple-darwin
+
+      - name: Keep sherpa-onnx native libraries usable after a partial Rust cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          prebuilt="src-tauri/target/sherpa-onnx-prebuilt"
+          mkdir -p "$prebuilt"
+          if ! find "$prebuilt" \( -name 'libsherpa-onnx-c-api.a' -o -name 'sherpa-onnx-c-api.lib' -o -name 'libsherpa-onnx-c-api.dylib' \) -print -quit | grep -q .; then
+            echo "sherpa-onnx native libraries are missing after the Rust cache restore; the build script will download them again"
+            find "$prebuilt" -mindepth 1 -maxdepth 1 ! -name CACHEDIR.TAG -exec rm -rf {} +
+          fi
+          printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$prebuilt/CACHEDIR.TAG"
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm build:extension
+      - run: pnpm test
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build installer (unsigned)
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY is not available to this job, so updater artifacts cannot be signed." >&2
+            exit 1
+          fi
+          build() {
+            pnpm tauri build --target aarch64-apple-darwin --bundles dmg
+          }
+          # hdiutil on the hosted Mac images can fail after the binary has already compiled.
+          build || build
+
+      - name: Test the curl installer and Claude Desktop config
+        shell: bash
+        run: |
+          dmg=$(find src-tauri/target -name '*.dmg' -print -quit || true)
+          if [ -n "$dmg" ]; then
+            ORBIT_LOCAL_DMG="$dmg" scripts/test-install.sh
+          else
+            scripts/test-install.sh
+          fi
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: orbit-macOS-aarch64-apple-darwin
+          path: src-tauri/target/**/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  # GitHub abandons or cancels macOS Apple Silicon with runner_id 0 and no steps
+  # when no hosted runner is free. Retry that once. A real build failure is not retried.
+  build-macos-retry:
+    name: macOS Apple Silicon retry
+    needs: [changes, build, build-macos]
+    if: ${{ always() && !cancelled() && needs.changes.outputs.code == 'true' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) && needs.build.result == 'success' && (needs.build-macos.result == 'cancelled' || needs.build-macos.result == 'abandoned') }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: aarch64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: aarch64-apple-darwin
+
+      - name: Keep sherpa-onnx native libraries usable after a partial Rust cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          prebuilt="src-tauri/target/sherpa-onnx-prebuilt"
+          mkdir -p "$prebuilt"
+          if ! find "$prebuilt" \( -name 'libsherpa-onnx-c-api.a' -o -name 'sherpa-onnx-c-api.lib' -o -name 'libsherpa-onnx-c-api.dylib' \) -print -quit | grep -q .; then
+            echo "sherpa-onnx native libraries are missing after the Rust cache restore; the build script will download them again"
+            find "$prebuilt" -mindepth 1 -maxdepth 1 ! -name CACHEDIR.TAG -exec rm -rf {} +
+          fi
+          printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$prebuilt/CACHEDIR.TAG"
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm build:extension
+      - run: pnpm test
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build installer (unsigned)
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY is not available to this job, so updater artifacts cannot be signed." >&2
+            exit 1
+          fi
+          build() {
+            pnpm tauri build --target aarch64-apple-darwin --bundles dmg
+          }
+          # hdiutil on the hosted Mac images can fail after the binary has already compiled.
+          build || build
+
+      - name: Test the curl installer and Claude Desktop config
+        shell: bash
+        run: |
+          dmg=$(find src-tauri/target -name '*.dmg' -print -quit || true)
+          if [ -n "$dmg" ]; then
+            ORBIT_LOCAL_DMG="$dmg" scripts/test-install.sh
+          else
+            scripts/test-install.sh
+          fi
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: orbit-macOS-aarch64-apple-darwin-retry
+          path: src-tauri/target/**/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  ci-gate:
+    name: CI Gate
+    needs: [changes, deny, build, build-macos, build-macos-retry]
+    if: always()
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require Rust/Tauri jobs only when code changed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "changes job did not succeed: ${{ needs.changes.result }}" >&2
+            exit 1
+          fi
+          if [ "${{ needs.changes.outputs.code }}" != "true" ]; then
+            echo "docs/non-code-only change skipped Rust/Tauri builds"
+            exit 0
+          fi
+          if [ "${{ needs.deny.result }}" != "success" ] || [ "${{ needs.build.result }}" != "success" ]; then
+            echo "code changed, but deny=${{ needs.deny.result }} linux_windows=${{ needs.build.result }} macos=${{ needs.build-macos.result }} macos_retry=${{ needs.build-macos-retry.result }}" >&2
+            exit 1
+          fi
+          macos_required=false
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.base_ref }}" = "main" ]; then
+            macos_required=true
+          elif { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; } && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            macos_required=true
+          fi
+          if [ "$macos_required" != "true" ]; then
+            if [ "${{ needs.build-macos.result }}" != "skipped" ] || [ "${{ needs.build-macos-retry.result }}" != "skipped" ]; then
+              echo "off main, macOS Apple Silicon must be skipped, but macos=${{ needs.build-macos.result }} macos_retry=${{ needs.build-macos-retry.result }}" >&2
+              exit 1
+            fi
+            echo "cargo-deny and Linux/Windows builds succeeded; macOS Apple Silicon is skipped off main"
+            exit 0
+          fi
+          if [ "${{ needs.build-macos.result }}" = "success" ]; then
+            echo "cargo-deny and platform builds succeeded"
+            exit 0
+          fi
+          # Retry may satisfy the gate only when the original Mac job never received a runner.
+          if { [ "${{ needs.build-macos.result }}" = "cancelled" ] || [ "${{ needs.build-macos.result }}" = "abandoned" ]; } && [ "${{ needs.build-macos-retry.result }}" = "success" ]; then
+            job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" --jq '.jobs[] | select(.name == "macOS Apple Silicon")')
+            runner=$(printf '%s' "$job" | jq -r '.runner_name // empty')
+            steps=$(printf '%s' "$job" | jq '.steps | length')
+            if [ -z "$runner" ] && [ "$steps" = "0" ]; then
+              echo "macOS Apple Silicon succeeded on the one retry after a no-runner cancel"
+              exit 0
+            fi
+            echo "macOS Apple Silicon was cancelled after a runner or steps were assigned" >&2
+            exit 1
+          fi
+          echo "code changed, but deny=${{ needs.deny.result }} linux_windows=${{ needs.build.result }} macos=${{ needs.build-macos.result }} macos_retry=${{ needs.build-macos-retry.result }}" >&2
+          exit 1

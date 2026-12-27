@@ -5,12 +5,12 @@ export const providers = [
   { id: 'claude-code', name: 'Claude Code', mark: '/>', color: '#e2b791', url: 'https://claude.ai/code', kind: 'code' },
   { id: 'grok', name: 'Grok', mark: 'X', color: '#ccd4dc', url: 'https://grok.com/', kind: 'web' },
   { id: 'gemini', name: 'Gemini', mark: 'Ge', color: '#9bb7f0', url: 'https://gemini.google.com/app', kind: 'web' },
-  { id: 'copilot', name: 'Copilot', mark: 'Co', color: '#e7b3d1', url: 'https://copilot.microsoft.com/', kind: 'web' }
+  { id: 'copilot', name: 'Copilot', mark: 'Co', color: '#e7b3d1', url: 'https://copilot.com/', kind: 'web' }
 ];
 export function validateChatUrl(value, provider) {
   try {
     const url = new URL(value);
-    const hosts = { claude: ['claude.ai'], chatgpt: ['chatgpt.com'], codex: ['chatgpt.com'], 'claude-code': ['claude.ai'], grok: ['grok.com'], gemini: ['gemini.google.com'], copilot: ['copilot.microsoft.com'] };
+    const hosts = { claude: ['claude.ai'], chatgpt: ['chatgpt.com'], codex: ['chatgpt.com'], 'claude-code': ['claude.ai'], grok: ['grok.com'], gemini: ['gemini.google.com'], copilot: ['copilot.microsoft.com', 'copilot.com', 'm365.cloud.microsoft'] };
     if (url.protocol !== 'https:' || url.username || url.password || url.port || !hosts[provider]?.includes(url.hostname)) return null;
     return url.href;
   } catch { return null; }
@@ -39,7 +39,7 @@ export function searchItems(items, query, provider = 'all', type = 'all', sort =
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   // Pins stay first in either order. Alphabetical does not bury a chat someone pinned.
   const order = chatSort(sort) === 'alpha' ? byTitle : (a, b) => b.updated - a.updated;
-  return items.filter(item => (provider === 'all' || item.provider === provider) && matchesScope(item, type) && words.every(word => `${item.title} ${item.note || ''} ${item.provider} ${item.folder || ''} ${tagsOf(item)}`.toLowerCase().includes(word)))
+  return items.filter(item => (provider === 'all' || item.provider === provider) && matchesScope(item, type) && words.every(word => `${item.title} ${item.note || ''} ${item.provider} ${item.url || ''} ${item.folder || ''} ${tagsOf(item)}`.toLowerCase().includes(word)))
     .sort((a, b) => (b.pinned - a.pinned) || order(a, b));
 }
 

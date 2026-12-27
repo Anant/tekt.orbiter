@@ -31,7 +31,7 @@ The params, the shape, and the requests that still need a live check are in `.kn
 - Sweeping. A row does not record which Microsoft account it came from. An unfinished list is marked incomplete so a later sweep cannot delete what this read did not see.
 - `POST /c/api/start`. That creates a conversation.
 - `GET /c/api/conversations/{id}/history`. That carries the message body.
-- Copilot Pages and notebooks. Microsoft documents them as SharePoint Embedded storage in Microsoft 365, not as a list on copilot.microsoft.com. M365 Copilot at m365.cloud.microsoft stays a separate target.
+- Copilot Pages and notebooks. They are SharePoint Embedded storage, not a chat list. #170 reads Microsoft 365 chat titles from `POST /chat` and consumer titles from `copilot.com`, and still does not request those Pages or notebooks, or the transcript stream.
 
 ## Done when
 

@@ -8,7 +8,7 @@ Repository: tekt.orbiter (formerly Anant/orbit). The app is still called Orbiter
 
 **A tiny robot on your desktop that starts, finds and organises your AI chats.**
 
-Claude · ChatGPT · Grok · Gemini · Copilot · Grok Bot · Codex · Claude Code. Bring your own subscription or API key. Orbiter does not take one.
+Claude · ChatGPT · Grok · Gemini · Copilot · Grok Bot · Codex · Claude Code. Bring your own subscription. Optional AI and Voice features can use a local model or your own API key.
 
 [![Latest release](https://img.shields.io/github/v/release/Anant/tekt.orbiter?label=download&color=2ea98f)](https://github.com/Anant/tekt.orbiter/releases/latest)
 [![CI](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml/badge.svg)](https://github.com/Anant/tekt.orbiter/actions/workflows/ci.yml)
@@ -34,8 +34,8 @@ Your AI conversations are scattered across browser tabs, apps and terminals. Orb
 | 💬 **New chat in one click** | Open Claude, ChatGPT, Grok, Gemini, or Copilot on their official sites, already signed in as you. |
 | 🔎 **Find anything you saved** | Save a conversation link once, then search it by title, note, tool or project. Press **Ctrl/Cmd + K** to search. |
 | 📁 **Projects that remember** | Keep a folder and its related chats together. Open the folder or launch your coding tool right there. |
-| 🛡 **Your subscription or your own key** | Orbiter does not take an API key. Claude Code and Codex launch when they are signed in with your plan, or with a key you already have. |
-| 🖥 **Everywhere you work** | Native app for Windows, macOS and Linux. Small, always on top, and out of the way. |
+| 🛡 **Your subscription, stored locally** | A default install asks for no API key. Claude Code and Codex launch when they are signed in with your plan. Optional AI and Voice can use a local model, a signed-in CLI, or a key you enter, kept in the OS keychain. |
+| 🖥 **Everywhere you work** | Native app for Windows, macOS and Linux. Small, one shortcut away, and out of the way. |
 | 🔒 **Local and private** | Everything is stored on your computer. No account, no cloud, no tracking. |
 
 ## See it
@@ -88,9 +88,20 @@ says nothing has been renamed.
 
 ## Start here
 
-1. **Install Orbiter** from the table below. The first open can warn you, because these builds are not signed yet. Windows: **More info → Run anyway**. Mac: drag Orbiter to Applications, then **System Settings → Privacy & Security → Open Anyway**.
-2. **Connect Orbiter Link** in the browser you already use. Preferences → **Install Orbiter Link**, load the extension, then **Pair with Orbiter**. The [first-run picture](docs/screenshots/first-run.png) is that screen, and the [popup](docs/screenshots/orbiter-link-popup.png) is the extension.
-3. **Import the chats you already have**, or start a new one. In Orbiter Link, **Import existing chats and projects** fills Find ([import](docs/screenshots/import.png)). New chat asks "Where shall we begin?" and opens the provider's own site. Preferences says "Nothing indexed yet" until a save or an import lands, then it shows the count.
+Three steps. None of them needs a terminal.
+
+1. **Install the desktop app** from the table below. The first open can warn you, because these builds are not signed yet. Windows: **More info → Run anyway**. Mac: drag Orbiter to Applications, then **System Settings → Privacy & Security → Open Anyway**.
+2. **Connect Orbiter Link** in the browser you already use. Settings → **Connect** → **Install Orbiter Link**, load the extension, then **Pair with Orbiter**. The [first-run picture](docs/screenshots/first-run.png) is that screen, and the [popup](docs/screenshots/orbiter-link-popup.png) is the extension.
+3. **Import your existing chats.** In Orbiter Link, **Import existing chats and projects** fills Find ([import](docs/screenshots/import.png)).
+
+The first screen asks **Where shall we begin?** When nothing is saved it says **0 saved conversations yet** and offers **Start a new chat** or **Import existing chats with Orbiter Link**, which opens Settings → Connect. When something is already saved, the same screen shows the count and opens Find.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/screenshots/new-chat-empty.png" width="420" alt="New chat saying 0 saved conversations yet, with Start a new chat and Import existing chats with Orbiter Link" /><br/><b>Nothing saved yet</b><br/>Start a new chat, or import with Orbiter Link</td>
+    <td align="center" width="50%"><img src="docs/screenshots/new-chat-saved.png" width="420" alt="New chat showing a saved count that opens Find" /><br/><b>Already saved</b><br/>the count, and a way into Find</td>
+  </tr>
+</table>
 
 The longer version, including the one-line installer and connecting an assistant, is [INSTALL.md](INSTALL.md).
 
@@ -126,9 +137,11 @@ The builds aren't code-signed yet, so your computer may warn you the first time:
 
 ### Everyday use
 
-- **Hover** the pill to see the labels, and **click** one to open its panel. Click it again, or click the robot, to tuck it away.
-- **Drag** the robot, or any empty spot on the open panel, to move Orbiter anywhere on screen. A quick click on the robot still opens and closes the panel.
-- **Ctrl + Shift + Space** (**Cmd + Shift + Space** on Mac) shows or hides Orbiter from anywhere. It is also in the tray / menu bar.
+- Orbiter starts hidden. **Ctrl + Shift + Space** (**Cmd + Shift + Space** on Mac) shows or hides it from anywhere. It is also in the tray / menu bar.
+- **Click** Voice, New chat, Find or Projects to switch view. **Esc** collapses Orbiter to a thin handle at the edge of the screen; click the handle to open it again. The header's **×** hides it completely.
+- Orbiter docks to the **right** side of the screen. The button in its header moves it to the **left**, and so does dragging it across. **Ctrl + Alt + Shift + M** (**Cmd + Option + Shift + M** on Mac) brings it to the screen you are using. On Windows and most Linux desktops, other windows make room for it while it is open.
+- Drag the handle up or down, or right-click it to change side or hide it. Orbiter Link can show one on chat sites too: turn on **Edge handle on chat sites** in its settings.
+- Prefer the floating robot and pill, as in the pictures above? Turn on **Settings → Window & Robot → Floating robot**.
 
 ## Claude Code and Codex
 
@@ -139,7 +152,7 @@ Projects saved with a coding tool keep their **Open coding tool** button.
 
 ## How Orbiter protects your subscriptions
 
-Orbiter opens the **official** websites and the **official** local tools. It does not call a model API with a key of its own, does not store passwords or cookies, and does not ask you to paste an API key into Orbiter. A key, when a tool needs one, stays with that tool: bring your own. The extension reads conversation and project *lists* when you ask it to import them, and never message content.
+Orbiter opens the **official** websites and the **official** local tools. It does not call a model API with a key of its own, and it does not store passwords or cookies. A default install never asks for an API key. Optional AI and Voice features can use a local Ollama model, a signed-in CLI, or your own key, which Orbiter stores in the operating system keychain and never in the workspace. The extension reads conversation and project *lists* when you ask it to import them, and never message content.
 
 Before launching **Claude Code** or **Codex** in a project folder, Orbiter asks the tool how it is signed in (`claude auth status`, `codex login status`):
 
@@ -179,6 +192,14 @@ pnpm dev            # browser-only preview at http://127.0.0.1:1420
 pnpm build && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
+End-to-end runs against a real Chrome and, on Windows, a real desktop are separate from that
+suite. See [docs/e2e.md](docs/e2e.md): `pnpm test:e2e:chrome`, `pnpm test:e2e:os`, and
+`ORBITER_E2E_OS=1` for the interactive Windows path.
+
+The browser preview keeps its own copy of the workspace. To read and save the one in a running
+Orbiter, open `http://127.0.0.1:1420/#token=<pairing token>` in a new tab. The token is in the JSON that
+**Settings → Browser & MCP → Copy connection JSON** copies.
+
 Or open the repository in the devcontainer and skip installing any of it — **Reopen in Container**
 in VS Code, or a GitHub Codespace. It matches what CI builds on and brings its own desktop, since
 Orbiter is a window rather than a web page: the app opens at <http://localhost:6080>. See
@@ -195,11 +216,11 @@ git push origin v0.2.0
 
 The **Release** workflow builds Windows, macOS (Apple Silicon and Intel) and Linux installers and publishes them on the GitHub Release for that tag. The version number comes from the tag. Every pull request also builds unsigned installers as CI artifacts.
 
-macOS signing and notarization switch on automatically once the repo has the `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` secrets. Windows signing needs a code-signing certificate (not set up yet).
+macOS signing and notarization switch on automatically once the repo has the `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` secrets. Windows Artifact Signing switches on the same way once the six names in [`docs/windows-artifact-signing.md`](docs/windows-artifact-signing.md) exist; until then the Windows installer stays unsigned. The Tauri updater signature is a separate check and is not replaced by Authenticode.
 
 ## Roadmap
 
-- [x] Floating robot widget with the New chat / Find / Projects pill
+- [x] Desktop companion with the New chat / Find / Projects tabs, and an optional floating robot
 - [x] Native app for Windows, macOS and Linux, with installers on every tag
 - [x] Subscription check before launching Claude Code / Codex
 - [x] Save straight from Chrome, Edge and Firefox into the running app
@@ -265,6 +286,10 @@ The browser asks for access to those sites the first time, and the import runs i
 so you can close the popup while it works. Anything Orbiter already has is skipped, so running it
 again is safe and costs nothing.
 
+**Import new chats automatically**, in the same settings, is off until you turn it on. While a chat site is
+open in a tab it reads the newest page of that site's lists about every 15 minutes, and stops at the first
+page with nothing new. It never removes an entry; a full import does that.
+
 It stores titles, ids and dates. A Gemini gem list also carries a description and an instruction; those are not stored. Message bodies are not requested. It uses the
 endpoints each site's own sidebar uses, through the session already in your browser, so nothing asks
 for a password and no API key is involved.
@@ -321,7 +346,8 @@ workspace between computers.
 ## License
 
 Orbiter is source-available under the [Business Source License 1.1](LICENSE). It is not an
-open-source license. Keep [LICENSE](LICENSE) and [NOTICE](NOTICE), and display the attribution in
+open-source license. Keep [LICENSE](LICENSE), [NOTICE](NOTICE), and
+[THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES/), and display the attribution in
 `NOTICE`, wherever you distribute it. You may run it for yourself and for customers as consulting
 or integration work. A commercial hosted service whose main value is Orbiter needs a commercial
 license from Anant Corporation. Versions convert to Apache 2.0 on 2030-10-30, or four years after

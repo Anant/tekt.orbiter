@@ -24,6 +24,28 @@ tables:
       origin:    { type: TEXT, primary_key: true, note: "extension origin, or browser:<name> when headless" }
       label:     { type: TEXT, not_null: true, note: "Chrome / Firefox / Edge, for display" }
       paired_at: { type: INTEGER, not_null: true }
+  items_fts:
+    columns: [id UNINDEXED, title, url, provider, note, tags]
+    note: >
+      L0 FTS5 index. Same transaction as items and item_tags. Version key settings.fts.
+      Integrity compares indexed text, not row counts.
+  message_text_providers:
+    columns: [provider PK, enabled_at]
+    note: >
+      A row is the consent to store that provider's message text. No row is off, the default. It
+      is not in settings, so a backup, a restore or a window save cannot turn it on.
+  message_text_purges:
+    columns: [provider PK]
+    note: A deletion whose WAL truncate was blocked. Cleared by the retry that succeeds.
+  message_text:
+    columns: [id PK, item_id, provider, ordinal, role, body, "UNIQUE(item_id, ordinal)"]
+    trigger: message_text_needs_consent aborts an insert whose provider has no consent row
+    note: >
+      L1 (#329). Deleting a saved chat deletes its text. Turning a provider off deletes its text
+      with secure_delete on, rebuilds message_text_fts and truncates the WAL. Not encrypted.
+  message_text_fts:
+    columns: [body]
+    note: External-content FTS5 over message_text. index.rs, MCP and the service never read it.
 
 workspace_document:
   items: [Item]
@@ -41,7 +63,16 @@ Item:
   pinned:    { type: bool }
   updated:   { type: number, note: "epoch ms, set by whoever wrote it" }
   projectId: { type: string, optional: true, note: "chats only; must name an existing project or is dropped" }
+  accountId: { type: string, optional: true, note: "provider account key; empty when the import could not read one. A sweep never deletes a row whose key is empty or belongs to another account." }
 ```
+
+The workspace document and `items_fts` hold L0 only: titles, names, URLs, notes and tags.
+Provider conversation bodies (T2) go only in `message_text`, per provider and off by default. See `.knowledge/content.indexing.md` (#62, #206). #211 FTS5 search
+indexes this L0 set.
+
+The working copy stays this local SQLite file. Optional sync (#231) copies the index to
+storage the user owns; local-only remains complete without an account. See
+`.knowledge/accounts.sync.md` (#229).
 
 ## Validation on read
 

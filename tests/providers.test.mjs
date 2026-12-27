@@ -9,7 +9,10 @@ test('accepts an official conversation URL only for its provider',()=>{
   assert.equal(validateChatUrl('https://gemini.google.com/gem/da23325c2fca','gemini'),'https://gemini.google.com/gem/da23325c2fca');
   assert.equal(validateChatUrl('https://gemini.google.com/app/c_abc','claude'),null);
   assert.equal(validateChatUrl('https://copilot.microsoft.com/chats/abc','copilot'),'https://copilot.microsoft.com/chats/abc');
+  assert.equal(validateChatUrl('https://copilot.com/chat/conversation/abc','copilot'),'https://copilot.com/chat/conversation/abc');
+  assert.equal(validateChatUrl('https://m365.cloud.microsoft/chat/conversation/abc','copilot'),'https://m365.cloud.microsoft/chat/conversation/abc');
   assert.equal(validateChatUrl('https://copilot.microsoft.com/chats/abc','gemini'),null);
+  assert.equal(validateChatUrl('https://copilot.com/chat/conversation/abc','gemini'),null);
 });
 test('rejects lookalike domains, executable schemes, credentials and custom ports',()=>{
   for(const url of ['javascript:alert(1)','http://claude.ai/chat/123','https://claude.ai.evil.com','https://evil.com/?claude.ai','https://user:pass@claude.ai/chat/123','https://claude.ai:8443/chat/123','file:///C:/Windows']) assert.equal(validateChatUrl(url,'claude'),null);

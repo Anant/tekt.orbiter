@@ -1,4 +1,6 @@
 // Talking to the Orbiter companion service. Shared by the popup and the background scan.
+import { loadLinkBrowser, withLinkBrowser } from './background/browser.js';
+
 export const api = globalThis.browser ?? globalThis.chrome;
 
 // Orbiter binds the first free port in this list, so the extension probes the same range.
@@ -9,6 +11,13 @@ const PROBE_MS = 600;
 
 export async function stored(keys) {
   return api.storage.local.get(keys);
+}
+
+/** Authenticated Link calls carry the browser report. `/health` does not: it is how the
+ *  extension finds the port, and it is not a paired browser. */
+export async function linkUrl(port, path) {
+  const report = await loadLinkBrowser();
+  return `http://127.0.0.1:${port}${withLinkBrowser(path, report)}`;
 }
 
 /** Finds the port Orbiter is listening on, preferring the one that answered last time. */
@@ -40,7 +49,7 @@ export function searchPath(query) {
 
 /** Which launcher apps are on. The desktop is the source of truth. */
 export async function readApps(port, token) {
-  const response = await fetch(`http://127.0.0.1:${port}/apps`, {
+  const response = await fetch(await linkUrl(port, '/apps'), {
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(8000),
   });
@@ -58,7 +67,7 @@ export async function readApps(port, token) {
 }
 
 export async function searchChats(port, token, query) {
-  const response = await fetch(`http://127.0.0.1:${port}${searchPath(query)}`, {
+  const response = await fetch(await linkUrl(port, searchPath(query)), {
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(8000),
   });
@@ -79,14 +88,30 @@ export async function searchChats(port, token, query) {
 }
 
 /**
+ * The import body. `sourceBrowser` is the name Link already reports for itself, and nothing else.
+ * No profile: Link cannot see one, and an empty profile would look like the current one.
+ * A report with no name omits the field. The desktop does not guess.
+ * @param {unknown[]} items
+ * @param {object | undefined} sweep
+ * @param {{ name?: string } | null | undefined} report
+ */
+export function chatBody(items, sweep, report) {
+  const body = sweep ? { items, sweep } : { items };
+  const name = typeof report?.name === 'string' ? report.name.trim() : '';
+  if (!name) return body;
+  return { ...body, sourceBrowser: { name } };
+}
+
+/**
  * Posts conversations to Orbiter. Throws with a readable reason; a 401 also clears the stored token
  * so the popup asks to pair again.
  */
 export async function sendChats(port, token, items, sweep) {
-  const response = await fetch(`http://127.0.0.1:${port}/chats`, {
+  const report = await loadLinkBrowser();
+  const response = await fetch(await linkUrl(port, '/chats'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(sweep ? { items, sweep } : { items }),
+    body: JSON.stringify(chatBody(items, sweep, report)),
     signal: AbortSignal.timeout(30000),
   });
   if (response.status === 401) {
@@ -107,8 +132,11 @@ export async function sendChats(port, token, items, sweep) {
  * batch, and tells Orbiter it may drop its other entries of that kind — which is the only way a
  * project deleted or archived upstream stops showing in Orbiter. Orbiter refuses a sweep that would
  * take too much, and says so in `refused`.
+ *
+ * `check` throws once the import is cancelled. It runs before every request, so nothing is posted or
+ * swept after that. `onBatch` has already reported the batches that were saved.
  */
-export async function sendInBatches(port, token, items, size, onBatch, sweep) {
+export async function sendInBatches(port, token, items, size, onBatch, sweep, check) {
   let added = 0;
   let skipped = 0;
   // Entries Orbiter already had, which this pass filed under a project for the first time.
@@ -116,6 +144,7 @@ export async function sendInBatches(port, token, items, size, onBatch, sweep) {
   // Entries whose title the provider has changed since they were saved.
   let renamed = 0;
   for (let at = 0; at < items.length; at += size) {
+    await check?.();
     const result = await sendChats(port, token, items.slice(at, at + size));
     added += result.added ?? 0;
     skipped += result.skipped ?? 0;
@@ -124,8 +153,16 @@ export async function sendInBatches(port, token, items, size, onBatch, sweep) {
     onBatch?.({ added, skipped, linked, renamed, sent: Math.min(at + size, items.length) });
   }
   if (!sweep) return { added, skipped, linked, renamed, removed: 0, refused: null };
+  // Outside the try, which reports a failed sweep as a refusal.
+  await check?.();
   try {
-    const swept = await sendChats(port, token, [], { ...sweep, ids: items.map(item => item.id) });
+    const accountIds = [...new Set(items.map(item => item?.accountId).filter(id => typeof id === 'string' && id))];
+    const swept = await sendChats(port, token, [], {
+      ...sweep,
+      ids: items.map(item => item.id),
+      urls: items.map(item => item.url).filter(url => typeof url === 'string' && url),
+      accountIds,
+    });
     return {
       added,
       skipped,
