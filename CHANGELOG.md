@@ -13,6 +13,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 - **All, Chats, Projects and Bots in Orbiter Link** ([#396](https://github.com/Anant/tekt.orbiter/issues/396)).
   The side panel and popup carry the same scope row as the window's Find, and `/search` takes
   `type=bot`.
+- **One pasted line installs Orbiter and Orbiter Link** ([#393](https://github.com/Anant/tekt.orbiter/issues/393)).
+  On Windows the app goes in `C:\Tekt\orbiter-<version>` and the extension in
+  `C:\Tekt\orbiter-link-<version>`. `-Dev` (`--dev`) takes the newest dev build. `-LinkOnly`
+  (`--link-only`) refreshes the extension alone, in a folder that keeps its name, so the pairing
+  is kept. Every download is checked against the SHA-256 GitHub publishes. The README and
+  INSTALL.md are rewritten for the current app, with new pictures.
 - **Export to Markdown, CSV and JSON, and restore** ([#326](https://github.com/Anant/tekt.orbiter/issues/326)).
   Settings writes the index as Markdown, CSV or a versioned JSON backup, with titles, links,
   notes, tags, pins, accounts and timestamps. Restore reads that JSON, including an older
@@ -40,6 +46,10 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Pairing works from the side panel** ([#394](https://github.com/Anant/tekt.orbiter/issues/394)).
+  Settings in the panel now starts with a Connection section holding every setup step, and a
+  browser that still needs access or pairing opens it for you. "Pair this browser" on the full
+  search page opens the panel there instead of asking for a popup the toolbar no longer opens.
 - **Stop is kept when it beats Drive.** A Stop pressed after the panel shows it and before Drive has
   started is applied as soon as Drive starts, instead of being lost.
 - **A key or the wheel during a countdown pauses Drive.** Typing or scrolling while a routine step

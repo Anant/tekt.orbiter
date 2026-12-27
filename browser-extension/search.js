@@ -3,6 +3,8 @@ import { splitFindPrompt } from './prime.js';
 import { NEW_CHATS, providerMark } from './providers.js';
 import { highlightPattern, readSearchDraft, seedSearchInput, urlWithoutQuery, writeSearchDraft } from './search-query.js';
 import { linkSurfaceState, signedOutFromImport, signedOutProvider } from './background/link-state.js';
+import { openPanel } from './background/surface.js';
+import { SETUP_KEY } from './panel.js';
 
 const byId = id => document.getElementById(id);
 const input = byId('query');
@@ -183,13 +185,27 @@ function update(immediate = false) {
 input.addEventListener('scroll', () => { mirror.scrollTop = input.scrollTop; });
 input.addEventListener('input', () => update());
 retry.addEventListener('click', () => update(true));
+// Asked for ahead of the click: opening the panel after an await has lost the gesture it needs.
+let windowId;
+void api.windows?.getCurrent?.().then(here => { windowId = here?.id; }, () => {});
+
 pair?.addEventListener('click', async () => {
+  // Pairing lives in the side panel's Settings. The toolbar opens the panel by default, so there
+  // may be no popup to open (#394).
   try {
-    await api.action.openPopup();
+    const opened = openPanel(windowId);
+    await api.storage.session.set({ [SETUP_KEY]: true });
+    await opened;
+    count.textContent = 'Pair this browser in the side panel that just opened, under Settings.';
   } catch {
-    count.textContent = 'Open the Orbiter Link popup and pair this browser.';
-    pair.hidden = false;
+    void api.storage.session.remove(SETUP_KEY);
+    try {
+      await api.action.openPopup();
+    } catch {
+      count.textContent = 'Click the Orbiter Link icon in the toolbar, open Settings there, and pair this browser.';
+    }
   }
+  pair.hidden = false;
 });
 signIn?.addEventListener('click', () => {
   const url = signIn.dataset?.url;

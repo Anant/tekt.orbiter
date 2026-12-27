@@ -189,17 +189,11 @@ jobs:
             scripts/test-install.sh
           fi
 
-      - name: Check the PowerShell installer parses
+      - name: Test the PowerShell installer
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          $errors = $null
-          $tokens = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile("$pwd\scripts\install.ps1", [ref]$tokens, [ref]$errors)
-          if ($errors -and $errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
-          $env:ORBIT_PRINT_PLAN = '1'
-          $env:ORBIT_TAG = 'v0.3.0-alpha.1'
-          & "$pwd\scripts\install.ps1"
+          & "$pwd\scripts\test-install.ps1"
 
       - uses: actions/upload-artifact@v6
         with:
