@@ -129,8 +129,8 @@ impl Hotkey for PluginHotkey {
 }
 
 /// The Windows adapter, or `None` on any other OS so this module still compiles everywhere.
-pub fn plugin_hotkey(app: &tauri::AppHandle) -> Option<PluginHotkey> {
-    cfg!(target_os = "windows").then(|| PluginHotkey::new(app.clone()))
+pub fn plugin_hotkey(app: &tauri::AppHandle) -> Option<Box<dyn Hotkey>> {
+    cfg!(target_os = "windows").then(|| Box::new(PluginHotkey::new(app.clone())) as Box<dyn Hotkey>)
 }
 
 #[cfg(test)]

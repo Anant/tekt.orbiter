@@ -10,6 +10,9 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Hold-to-talk on macOS and X11** ([#332](https://github.com/Anant/tekt.orbiter/issues/332)). Each OS now
+  gets its own hotkey adapter; it was asking for the Windows one everywhere. Wayland keeps
+  click-to-talk and Settings says why.
 - **One pasted line installs Orbiter and Orbiter Link** ([#393](https://github.com/Anant/tekt.orbiter/issues/393)).
   On Windows the app goes in `C:\Tekt\orbiter-<version>` and the extension in
   `C:\Tekt\orbiter-link-<version>`. `-Dev` (`--dev`) takes the newest dev build. `-LinkOnly`
