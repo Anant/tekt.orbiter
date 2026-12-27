@@ -70,9 +70,9 @@ test('a prerelease is older than the next prerelease, and older than the release
 });
 
 test('the extension notice is only for a newer zip', () => {
+  assert.equal(extensionOffer({ extensionVersion: '0.3.6' }), '');
   assert.equal(extensionOffer({ extensionVersion: '0.3.5' }), '');
-  assert.equal(extensionOffer({ extensionVersion: '0.3.4' }), '');
-  assert.equal(extensionOffer({ extensionVersion: '0.3.6' }), '0.3.6');
+  assert.equal(extensionOffer({ extensionVersion: '0.3.7' }), '0.3.7');
   assert.equal(extensionOffer({}), '');
   assert.equal(BUNDLED_EXTENSION_VERSION, extension.version);
 });
@@ -511,8 +511,8 @@ test('the manifest check gives up at exactly eight seconds, and a slow answer un
     const slow = withTimeout(() => new Promise(resolve => { answer = resolve; }), MANIFEST_CHECK_MS);
     await flush();
     mock.timers.tick(MANIFEST_CHECK_MS - 1);
-    answer({ extensionVersion: '0.3.6' });
-    assert.equal(extensionOffer(await slow), '0.3.6');
+    answer({ extensionVersion: '0.3.7' });
+    assert.equal(extensionOffer(await slow), '0.3.7');
   } finally {
     mock.timers.reset();
   }
@@ -602,12 +602,12 @@ test('fetchUpdateManifest reads through Rust invoke when invokeImpl is provided'
     timeoutMs: 12000,
     async invokeImpl(cmd, args) {
       calls.push([cmd, args]);
-      return { status: 200, url: UPDATE_ENDPOINT, body: JSON.stringify({ version: '0.3.0-alpha.7', extensionVersion: '0.3.6' }) };
+      return { status: 200, url: UPDATE_ENDPOINT, body: JSON.stringify({ version: '0.3.0-alpha.7', extensionVersion: '0.3.7' }) };
     },
   });
   assert.deepEqual(calls, [['fetch_update_manifest', { timeoutMs: 12000, url: UPDATE_ENDPOINT }]]);
   assert.equal(manifest.version, '0.3.0-alpha.7');
-  assert.equal(extensionOffer(manifest), '0.3.6');
+  assert.equal(extensionOffer(manifest), '0.3.7');
 
   await assert.rejects(
     fetchUpdateManifest(UPDATE_ENDPOINT, {
@@ -691,13 +691,13 @@ test('the Orbiter Link notice offers only a newer version and names a broken one
     assert.equal(extensionOffer(manifest), '', JSON.stringify(manifest));
   }
   assert.equal(extensionOffer({ extensionVersion: BUNDLED_EXTENSION_VERSION }), '');
-  assert.equal(extensionOffer({ extensionVersion: ' 0.3.6 ' }), '0.3.6');
-  assert.equal(extensionOffer({ extensionVersion: 'v0.3.6' }), '0.3.6');
+  assert.equal(extensionOffer({ extensionVersion: ' 0.3.7 ' }), '0.3.7');
+  assert.equal(extensionOffer({ extensionVersion: 'v0.3.7' }), '0.3.7');
   assert.equal(extensionOffer({ extensionVersion: '0.4.0' }), '0.4.0');
-  assert.equal(extensionOffer({ extensionVersion: '0.3.6-beta.1' }), '0.3.6-beta.1');
-  assert.equal(extensionOffer({ extensionVersion: '0.3.5-beta.1' }), '', 'a prerelease of the bundled version is older');
-  assert.equal(extensionOffer({ extensionVersion: '0.3.6' }, '0.3.6'), '');
-  assert.equal(extensionOffer({ extensionVersion: '0.3.6' }, '0.3.4'), '0.3.6');
+  assert.equal(extensionOffer({ extensionVersion: '0.3.7-beta.1' }), '0.3.7-beta.1');
+  assert.equal(extensionOffer({ extensionVersion: '0.3.6-beta.1' }), '', 'a prerelease of the bundled version is older');
+  assert.equal(extensionOffer({ extensionVersion: '0.3.7' }, '0.3.7'), '');
+  assert.equal(extensionOffer({ extensionVersion: '0.3.7' }, '0.3.4'), '0.3.7');
   assert.equal(extensionOffer({ extensionVersion: 'soon' }), 'unknown/invalid (soon)');
   assert.equal(extensionOffer({ extensionVersion: '  not a version  ' }), 'unknown/invalid (  not a version  )');
   assert.equal(extensionOffer({ extensionVersion: 3 }), 'unknown/invalid (3)');

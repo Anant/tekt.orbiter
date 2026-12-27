@@ -22,6 +22,11 @@ let currentPrompt = '';
 let timer;
 let revision = 0;
 let surface = linkSurfaceState({});
+// The window's scopes. Projects lists bots too, as the route does.
+const TYPES = [['all', 'All'], ['chat', 'Chats'], ['project', 'Projects'], ['bot', 'Bots']];
+let type = 'all';
+let provider = 'all';
+let facets = null;
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -32,6 +37,32 @@ function element(tag, text) {
 function highlight(node, text, pattern) {
   if (!pattern) return node.append(text);
   text.split(pattern).forEach((part, i) => node.append(i % 2 ? element('mark', part) : part));
+}
+
+function chip(label, total, on, pick, markId) {
+  const button = element('button', '');
+  button.type = 'button';
+  if (markId) button.append(providerMark(markId));
+  button.append(label);
+  // No number from an Orbiter that does not count; a zero that is not the one in use cannot be chosen.
+  if (total != null) button.append(element('small', String(total)));
+  button.setAttribute('aria-pressed', on ? 'true' : 'false');
+  button.disabled = total === 0 && !on;
+  button.addEventListener('click', pick);
+  return button;
+}
+
+function drawFacets() {
+  byId('types').replaceChildren(...TYPES.map(([id, label]) =>
+    chip(label, facets?.type?.[id], type === id, () => { type = id; update(true); })));
+  const counts = facets?.provider ?? {};
+  const ids = [...new Set([...Object.keys(counts), provider])].filter(id => id !== 'all')
+    .sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0) || a.localeCompare(b));
+  byId('providers').replaceChildren(
+    chip('All providers', counts.all, provider === 'all', () => { provider = 'all'; update(true); }),
+    ...ids.map(id => chip(NEW_CHATS.find(p => p.id === id)?.name || id, counts[id] ?? (facets ? 0 : null),
+      provider === id, () => { provider = id; update(true); }, id)),
+  );
 }
 
 function hideActions() {
@@ -119,12 +150,16 @@ async function search(version) {
       return;
     }
     hideActions();
-    const found = await searchChats(port, token, { q: currentQuery, limit: 40 });
+    const found = await searchChats(port, token, { q: currentQuery, provider, type, limit: 40, facets: true });
     if (version !== revision) return;
     matches = found.matches;
-    // The service total counts the entire library, including unrelated rows.
-    count.textContent = matches.length ? 'Showing ' + matches.length +
-      (matches.length === 1 ? ' result' : ' results') : 'No results found.';
+    facets = found.facets;
+    drawFacets();
+    // The service total counts the entire library, including unrelated rows. The facet count is
+    // this search under both filters, so it says how many the page of forty left out.
+    const all = Math.max(matches.length, facets?.provider?.[provider] ?? 0);
+    count.textContent = !matches.length ? 'No results found.'
+      : 'Showing ' + matches.length + (all > matches.length ? ' of ' + all : '') + (all === 1 ? ' result' : ' results');
     render();
     const signedOut = signedOutProvider((await api.tabs?.query?.({ active: true, lastFocusedWindow: true }).catch(() => []))?.[0]?.url)
       ?? signedOutFromImport(importState);
@@ -139,6 +174,11 @@ async function search(version) {
     const message = String(error?.message ?? '');
     if (/pair/i.test(message)) {
       showSurface(linkSurfaceState({ port: 1, token: null }));
+      return;
+    }
+    // An Orbiter from before the Bots scope answers 400. That is not "Orbiter isn't running".
+    if (/^Unknown type/.test(message)) {
+      count.textContent = 'This Orbiter cannot filter by ' + type + ' yet. Update Orbiter.';
       return;
     }
     showSurface(linkSurfaceState({ port: null, token: null }));
@@ -178,6 +218,8 @@ function update(immediate = false) {
   count.textContent = 'Searching…';
   clearTimeout(timer);
   const version = ++revision;
+  // A chosen chip shows as chosen before Orbiter answers.
+  if (immediate) drawFacets();
   if (immediate) void search(version);
   else timer = setTimeout(() => search(version), 180);
 }

@@ -13,6 +13,15 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 - **Hold-to-talk on macOS and X11** ([#332](https://github.com/Anant/tekt.orbiter/issues/332)). Each OS now
   gets its own hotkey adapter; it was asking for the Windows one everywhere. Wayland keeps
   click-to-talk and Settings says why.
+- **Filters with counts on Orbiter Link's full-page search** ([#395](https://github.com/Anant/tekt.orbiter/issues/395)).
+  All, Chats, Projects, Bots and a provider row, each with the number it would list, and a count
+  line that says how many the page left out. `/search?facets=1` returns the counts.
+- **All, Chats, Projects and Bots in Orbiter Link** ([#396](https://github.com/Anant/tekt.orbiter/issues/396)).
+  The side panel and popup carry the same scope row as the window's Find, and `/search` takes
+  `type=bot`.
+- **All, Chats, Projects and Bots in Orbiter Link** ([#396](https://github.com/Anant/tekt.orbiter/issues/396)).
+  The side panel and popup carry the same scope row as the window's Find, and `/search` takes
+  `type=bot`.
 - **One pasted line installs Orbiter and Orbiter Link** ([#393](https://github.com/Anant/tekt.orbiter/issues/393)).
   On Windows the app goes in `C:\Tekt\orbiter-<version>` and the extension in
   `C:\Tekt\orbiter-link-<version>`. `-Dev` (`--dev`) takes the newest dev build. `-LinkOnly`
