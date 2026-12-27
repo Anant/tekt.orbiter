@@ -10,6 +10,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **One pasted line installs Orbiter and Orbiter Link** ([#393](https://github.com/Anant/tekt.orbiter/issues/393)).
+  On Windows the app goes in `C:\Tekt\orbiter-<version>` and the extension in
+  `C:\Tekt\orbiter-link-<version>`. `-Dev` (`--dev`) takes the newest dev build. `-LinkOnly`
+  (`--link-only`) refreshes the extension alone, in a folder that keeps its name, so the pairing
+  is kept. Every download is checked against the SHA-256 GitHub publishes. The README and
+  INSTALL.md are rewritten for the current app, with new pictures.
 - **Export to Markdown, CSV and JSON, and restore** ([#326](https://github.com/Anant/tekt.orbiter/issues/326)).
   Settings writes the index as Markdown, CSV or a versioned JSON backup, with titles, links,
   notes, tags, pins, accounts and timestamps. Restore reads that JSON, including an older

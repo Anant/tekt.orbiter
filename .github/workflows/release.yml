@@ -195,15 +195,16 @@ jobs:
             ### One line
             Download the latest release: https://github.com/Anant/tekt.orbiter/releases/latest
             macOS or Linux: `curl -fsSL https://github.com/Anant/tekt.orbiter/releases/latest/download/install.sh | sh`
-            Windows: `irm https://github.com/Anant/tekt.orbiter/releases/latest/download/install.ps1 | iex`
+            Windows PowerShell: `irm https://github.com/Anant/tekt.orbiter/releases/latest/download/install.ps1 | iex`
+            Either one installs Orbiter and unpacks Orbiter Link. Windows uses `C:\Tekt\orbiter-<version>` and `C:\Tekt\orbiter-link-<version>`.
 
             ### Claude Desktop
-            After Orbiter is running, Preferences → Claude Desktop → Connect, or run `orbiter mcp install`. Restart Claude Desktop. A copy of the previous config is saved beside it. Try: organize my chats and propose renames.
+            After Orbiter is running, Settings → Browser & MCP → Check and repair, or run `orbiter mcp install`. Restart Claude Desktop. A copy of the previous config is saved beside it. Try: organize my chats and propose renames.
 
             ### Orbiter Link, the browser extension
             1. Unzip `Orbiter-Link-*.zip` into a folder you keep. The browser loads it from there, so deleting the folder removes the extension.
             2. Chrome or Edge: open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, click **Load unpacked**, and choose that folder. Firefox: open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `Orbiter-Link-*.xpi` or the folder's `manifest.json`. Firefox removes a temporary add-on when it quits. Paste those addresses into the address bar; a browser will not follow them as links.
-            3. In Orbiter, open **Preferences → Browser extension → Pair a browser**, then open Orbiter Link in the browser and click **Pair with Orbiter**.
+            3. In Orbiter, open **Settings → Browser & MCP → Pair a browser**, then open Orbiter Link in the browser and click **Pair with Orbiter**.
 
             `orbiter-link-chrome-v*.zip` and `orbiter-link-edge-v*.zip` are the store packages. They omit the Firefox-only manifest keys and include LICENSE, NOTICE, and THIRD_PARTY_LICENSES. Load `Orbiter-Link-*.zip` yourself until a store listing exists. This workflow does not submit those packages.
 
