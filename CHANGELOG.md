@@ -10,6 +10,9 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Filter by account** ([#31](https://github.com/Anant/tekt.orbiter/issues/31)). When a provider has two or
+  more accounts in the index, choosing it offers a chip per account, and its rows say which
+  account they came from.
 - **Hold-to-talk on macOS and X11** ([#332](https://github.com/Anant/tekt.orbiter/issues/332)). Each OS now
   gets its own hotkey adapter; it was asking for the Windows one everywhere. Wayland keeps
   click-to-talk and Settings says why.

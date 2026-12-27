@@ -106,3 +106,23 @@ test('search sorts by recency unless alphabetical is chosen, and pins stay first
   assert.deepEqual(searchItems(accented, '', 'all', 'chat', 'alpha').map(item => item.title), ['echo', 'Éclair', 'Zebra']);
   assert.deepEqual(searchItems(items, '', 'all', 'chat', 'sideways').map(item => item.title), ['Beta', 'Gamma', 'Alpha', 'alpha']);
 });
+
+// #31: two accounts on one provider are told apart; one account is not worth a filter.
+test('accounts appear only when a provider has two to tell apart, and never as an email', async () => {
+  const { accountsOf, accountLabel, inAccount } = await import('../src/providers.mjs');
+  const row = (provider, accountId) => ({ provider, ...(accountId === undefined ? {} : { accountId }) });
+  const items = [row('claude', 'org-aaaa1111'), row('claude', 'org-aaaa1111'), row('claude', 'org-bbbb2222'), row('claude'),
+    row('chatgpt', 'acct-1'), row('chatgpt', ''), row('grok')];
+  assert.deepEqual(accountsOf(items, 'claude'), [
+    { id: 'org-aaaa1111', label: 'Account …1111', count: 2 },
+    { id: 'org-bbbb2222', label: 'Account …2222', count: 1 },
+    { id: '', label: 'Account not recorded', count: 1 },
+  ]);
+  assert.deepEqual(accountsOf(items, 'chatgpt'), [], 'one known account and some unrecorded rows is not two accounts');
+  assert.deepEqual(accountsOf(items, 'grok'), []);
+  assert.equal(accountLabel(''), 'Account not recorded');
+  assert.equal(inAccount(items[0], 'all'), true);
+  assert.equal(inAccount(items[0], 'org-bbbb2222'), false);
+  assert.equal(inAccount(items[3], ''), true, 'a row with no account is found under "not recorded"');
+  assert.equal(inAccount(items[0], ''), false);
+});

@@ -134,6 +134,8 @@ html:has(.native),body:has(.native){overflow:hidden}
 .panel-footer .filters{flex-wrap:nowrap;overflow-x:auto;gap:2px;margin:0;scrollbar-width:thin}
 .app .panel-footer .filters button{flex:none;min-width:26px;min-height:24px;margin:0;padding:0 7px;font-size:10px;letter-spacing:0;white-space:nowrap;border-radius:6px}
 .panel-footer .filters button.active{color:#b9eadd}
+.app .panel-footer .filters button.account{min-width:0;padding:0 5px;font-variant-numeric:tabular-nums;opacity:.8}
+.app .panel-footer .filters button.account.active{opacity:1}
 .panel-footer .filters button:focus-visible{outline-offset:-2px}
 .about-credits{margin:var(--space-3) 0 0;padding-left:1.1em}
 .about-credits li{margin:0 0 var(--space-2)}
