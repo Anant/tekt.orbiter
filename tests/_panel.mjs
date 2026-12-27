@@ -24,7 +24,7 @@ function event() {
 }
 
 export const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(resolve => setImmediate(resolve)); };
-export const json = data => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
+export const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 
 function area(name, data, onChanged) {
   return {
