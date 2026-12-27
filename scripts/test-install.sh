@@ -72,9 +72,15 @@ NODE
 from_release() {
   home=$1
   shift
-  ORBIT_TAG=dev-latest ORBIT_RELEASE_JSON="$rel/release.json" ORBIT_LOCAL_ASSETS="$rel" \
-  ORBIT_PREFIX="$home" ORBIT_NO_START=1 ORBIT_SKIP_CLAUDE=1 \
-  ORBIT_INSTALL_OS=linux ORBIT_INSTALL_ARCH=x86_64 sh scripts/install.sh "$@"
+  # The macOS job runs this whole file with ORBIT_LOCAL_DMG set for the last section. install.sh
+  # reads either variable as "the caller brought its own app, skip Orbiter Link", so they must not
+  # leak in here: the Link folder was never made and the Mac build failed on the next line.
+  (
+    unset ORBIT_LOCAL_DMG ORBIT_LOCAL_TGZ
+    ORBIT_TAG=dev-latest ORBIT_RELEASE_JSON="$rel/release.json" ORBIT_LOCAL_ASSETS="$rel" \
+    ORBIT_PREFIX="$home" ORBIT_NO_START=1 ORBIT_SKIP_CLAUDE=1 \
+    ORBIT_INSTALL_OS=linux ORBIT_INSTALL_ARCH=x86_64 sh scripts/install.sh "$@"
+  )
 }
 from_release "$rel/home" >/dev/null
 test "$("$rel/home/.local/bin/orbit")" = 0.3.0-dev.100
