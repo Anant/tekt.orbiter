@@ -2701,11 +2701,15 @@ fn search_chats(app: &AppHandle, query: &str, origin: Option<&str>) -> Reply {
             // `total` is the whole index, so the popup can say "Loading 1,240 chats…" without
             // waiting for those rows. A count that fails still returns the matches.
             let total = index::count(&db).unwrap_or(matches.len() as i64);
-            json(
-                200,
-                serde_json::json!({ "matches": matches, "total": total }).to_string(),
-                origin,
-            )
+            let mut body = serde_json::json!({ "matches": matches, "total": total });
+            // Only the full page asks. Counting walks every match and the popup has a budget.
+            if form_value(query, "facets") == "1" {
+                match index::facets(&db, &text, provider.as_deref(), kind.as_deref()) {
+                    Ok(facets) => body["facets"] = facets,
+                    Err(message) => return error(500, &message, origin),
+                }
+            }
+            json(200, body.to_string(), origin)
         }
         Err(message) => error(500, &message, origin),
     }
