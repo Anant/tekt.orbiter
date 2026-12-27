@@ -28,7 +28,8 @@ if ORBIT_PRINT_PLAN=1 ORBIT_TAG=v0.3.0-alpha.1 ORBIT_INSTALL_OS=linux ORBIT_INST
   exit 1
 fi
 # The copy in the repository names no release, and means the one GitHub calls Latest.
-ORBIT_PRINT_PLAN=1 ORBIT_INSTALL_OS=linux ORBIT_INSTALL_ARCH=x86_64 sh scripts/install.sh | grep -q 'tag=latest'
+plain=$(ORBIT_PRINT_PLAN=1 ORBIT_INSTALL_OS=linux ORBIT_INSTALL_ARCH=x86_64 sh scripts/install.sh)
+printf '%s\n' "$plain" | grep -q 'tag=latest'
 if ORBIT_PRINT_PLAN=1 ORBIT_TAG=main sh scripts/install.sh 2>/dev/null; then
   echo "A tag that is not a release should fail." >&2
   exit 1
@@ -79,9 +80,11 @@ from_release "$rel/home" >/dev/null
 test "$("$rel/home/.local/bin/orbit")" = 0.3.0-dev.100
 grep -q '0.3.10' "$rel/home/Tekt/orbiter-link-0.3.10/manifest.json"
 # The folder keeps its name between dev builds, or the browser would ask to be paired again.
-from_release "$rel/tester" --dev --link-only | grep -q 'First time'
+from_release "$rel/tester" --dev --link-only > "$rel/said"
+grep -q 'First time' "$rel/said"
 touch "$rel/tester/Tekt/orbiter-link-dev/stale.js"
-from_release "$rel/tester" --dev --link-only | grep -q 'The pairing is kept'
+from_release "$rel/tester" --dev --link-only > "$rel/said"
+grep -q 'The pairing is kept' "$rel/said"
 grep -q '0.3.10' "$rel/tester/Tekt/orbiter-link-dev/manifest.json"
 test ! -e "$rel/tester/Tekt/orbiter-link-dev/stale.js"
 test ! -e "$rel/tester/.local/bin/orbit"

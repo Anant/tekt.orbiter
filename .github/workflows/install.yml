@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  ORBIT_GITHUB_TOKEN: ${{ github.token }}
+
 concurrency:
   group: install-${{ github.ref }}
   cancel-in-progress: true

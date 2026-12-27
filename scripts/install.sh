@@ -102,10 +102,21 @@ fetch_release() {
   fi
   if [ "$TAG" = latest ]; then path=latest; else path="tags/$TAG"; fi
   api="https://api.github.com/repos/$REPO/releases/$path"
-  curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: orbit-install" -o "$RELEASE" "$api" || {
-    echo "Could not read release $TAG from GitHub ($api)." >&2
-    exit 1
-  }
+  # A build machine shares its address, and GitHub counts 60 unsigned requests an hour against it.
+  set -- -H "Accept: application/vnd.github+json" -H "User-Agent: orbit-install"
+  if [ -n "${ORBIT_GITHUB_TOKEN:-}" ]; then set -- "$@" -H "Authorization: Bearer $ORBIT_GITHUB_TOKEN"; fi
+  code=$(curl -sSL "$@" -o "$RELEASE" -w '%{http_code}' "$api") || code=000
+  case "$code" in
+    200) ;;
+    403|429)
+      echo "GitHub refused to list release $TAG ($code). It allows 60 lookups an hour from one address. Wait an hour, or download from https://github.com/$REPO/releases" >&2
+      exit 1
+      ;;
+    *)
+      echo "Could not read release $TAG from GitHub ($api answered $code)." >&2
+      exit 1
+      ;;
+  esac
 }
 
 # Prints "<version> <sha256> <url>" for the newest asset named <prefix><version><suffix>.

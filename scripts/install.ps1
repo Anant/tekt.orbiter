@@ -40,7 +40,17 @@ function Install-Orbiter {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $path = if ($Tag -eq 'latest') { 'latest' } else { "tags/$Tag" }
     $headers = @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'orbit-install' }
-    $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "https://api.github.com/repos/$Repo/releases/$path"
+    # A build machine shares its address, and GitHub counts 60 unsigned requests an hour against it.
+    if ($env:ORBIT_GITHUB_TOKEN) { $headers.Authorization = "Bearer $env:ORBIT_GITHUB_TOKEN" }
+    try {
+      $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "https://api.github.com/repos/$Repo/releases/$path"
+    } catch {
+      $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+      if ($code -eq 403 -or $code -eq 429) {
+        throw "GitHub refused to list release $Tag ($code). It allows 60 lookups an hour from one address. Wait an hour, or download from https://github.com/$Repo/releases"
+      }
+      throw "Could not read release $Tag from GitHub. $($_.Exception.Message)"
+    }
   }
 
   # dev-latest keeps the previous build beside the current one, so the first match can be the old
