@@ -636,9 +636,31 @@ let query = '';
 // ask for the same thing again.
 let shownType = 'all';
 
+// What the desktop's Find offers (#396). A bot is a project the provider calls a bot, so Projects
+// here still lists them, as the search route always has.
+const SCOPES = [['all', 'All'], ['chat', 'Chats'], ['project', 'Projects'], ['bot', 'Bots']];
+let findScope = 'all';
+
 function findType() {
   if (rail?.tab === 'voice') return shownType;
-  return rail?.tab === 'projects' ? 'project' : 'all';
+  return rail?.tab === 'projects' ? 'project' : findScope;
+}
+
+function drawScope() {
+  const row = el('find-scope');
+  if (!row) return;
+  row.replaceChildren(...SCOPES.map(([id, label]) => toolButton(label, findType() === id, () => chooseScope(id))));
+}
+
+function chooseScope(id) {
+  // The rail already has a Projects tab, so that scope is the tab and the others leave it.
+  findScope = rail && id === 'project' ? 'all' : id;
+  if (rail && id === 'project') return rail.select('projects', true);
+  if (rail?.tab === 'projects') return rail.select('find', true);
+  drawScope();
+  shownType = findType();
+  clearTimeout(findTimer);
+  void runFind();
 }
 
 function findQuery() {
@@ -779,6 +801,7 @@ function toolButton(label, selected, onClick, markId) {
 }
 
 function drawTools() {
+  drawScope();
   // The filter in use keeps its button while the probes decide whether it stays.
   const filters = findProviders(appState?.apps, [...savedProviders, findProvider]);
   const list = appState === undefined ? [] : launchList(NEW_CHATS, appState);
@@ -819,7 +842,7 @@ function drawMatches(matches) {
     const project = item.type === 'project';
     button.className = 'result ui-result-row' + (project ? '' : ' chat');
     const name = document.createElement('span');
-    name.textContent = (project && findType() !== 'project' ? 'Project · ' : '') + (item.title || 'Saved');
+    name.textContent = (project && findType() === 'all' ? 'Project · ' : '') + (item.title || 'Saved');
     const meta = document.createElement('small');
     const source = item.sourceBrowser?.name || item.sourceBrowser;
     const date = new Date(item.updated);
@@ -838,6 +861,7 @@ function drawMatches(matches) {
 async function runFind(quiet = false) {
   if (!quiet) drawMatches([]);
   el('heading').textContent = findType() === 'project' ? 'Projects'
+    : findType() === 'bot' ? 'Bots'
     : query || findProvider !== 'all' ? 'Search results' : 'Recent chats';
   if (!port || !token) {
     paintLinkState();
@@ -902,6 +926,7 @@ function showTab(tab, byHand) {
     findInput.value = kept;
     updateInput();
   }
+  drawScope();
   if (findType() !== shownType) {
     shownType = findType();
     clearTimeout(findTimer);

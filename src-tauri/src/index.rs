@@ -1202,6 +1202,16 @@ mod tests {
         let capped = find(&conn, "", None, None, 2).unwrap();
         assert_eq!(capped.len(), 2);
         assert_eq!(capped[0]["id"], "b");
+        // #396: what Link's Bots chip asks for. A bot is a project tagged `bot`, with or without words.
+        assert!(find(&conn, "", None, Some("bot"), 30).unwrap().is_empty());
+        tag(&conn, "b", &["bot".into()], "add").unwrap();
+        for text in ["", "robot"] {
+            let bots = find(&conn, text, None, Some("bot"), 30).unwrap();
+            assert_eq!(bots.len(), 1, "bots for {text:?}");
+            assert_eq!(bots[0]["id"], "b");
+        }
+        // The route's Projects still lists a bot; only the window's own list leaves it out.
+        assert_eq!(find(&conn, "", None, Some("project"), 30).unwrap().len(), 1);
     }
 
     /// What the popup asks for on every open: an empty query, thirty rows. The old path built the
