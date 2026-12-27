@@ -1,9 +1,9 @@
 ---
 issue: draft
 title: test install leaks local dmg
-state: open
+state: done
 opened: 2026-12-27
-closed:
+closed: 2026-12-27
 github: 
 arkitype: []
 prerequisites: []
@@ -36,4 +36,4 @@ test without the variable. Reproduced on Linux with `ORBIT_LOCAL_DMG=/nonexisten
 ## Done when
 
 - [x] `ORBIT_LOCAL_DMG=/nonexistent.dmg sh scripts/test-install.sh` passes on Linux.
-- [ ] macOS Apple Silicon passes on the release PR.
+- [x] macOS Apple Silicon passes on the release PR (#407, retry job).
