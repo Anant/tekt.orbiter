@@ -23,97 +23,173 @@ Never archived. Sequence and dependencies; the detail is in the issue file each 
 - [x] An end-to-end harness for Windows OS operations and Orbiter Link, run by `e2e.yml` and kept
       off CI Gate — `.archive/issue.draft.e2e-test-harness.md`
 
-## In progress
+## The sequence (2026-12-27)
 
-- [ ] `issue.draft.find-results-above-the-fold.md` — Find and Projects open on five rows at the default size
-- [ ] `issue.0150.widget-resize-pair-settings.md` — resize grips, a Pair bubble when unpaired, apps under the list, setup-first settings that borrow a larger frame
-- [ ] `issue.0087.preferences-groups.md`, `issue.0088.copyable-mcp-link.md` — Preferences
-      grouped into Connect Link, MCP, and Save, and a copyable loopback MCP URL.
-      Superseded in the panel by `issue.0119.settings-overhaul.md`: the inert Sync control is gone
-- [ ] `issue.0119.settings-overhaul.md` — Settings grouped by what you are doing, with live status
-- [ ] `issue.0124.gemini-provider.md` — Gemini chats and gems, at parity with Claude, ChatGPT, and Grok.
-      Endpoints are documented from public clients and still need a signed-in check
-- [ ] `issue.0130.move-pill-to-active-screen.md` — a shortcut moves the pill to the active screen
-- [ ] `issue.0132.escape-steps.md` — Escape clears the search, then hides it, then hides the pill
-- [ ] `issue.0133.search-sort.md` — Find can sort by recency or alphabetically, and the choice is kept
-- [ ] `issue.0125.copilot-provider.md` — Consumer Copilot chats. Pages and M365 stay out until a list exists
-- [ ] `issue.0074.local-mcp.md`, `issue.0075.installable-build.md` — local MCP (stdio and
-      loopback), Claude Desktop config, and a prerelease with DMG / EXE / MSI / tar.gz / curl.
-      The rename queue contract for `issue.0076.rename-queue.md` is documented; the browser does
-      not apply renames yet
-- [ ] `issue.0004.responsive-window.md` — shipped: 20% footprint, compact layout, dense list, lazy
-      optional 3D robot. Left: the pill only on hover, double-click to the tray, tray double-click
-      to open, and a panel that opens where there is room
+Re-sequenced on 2026-12-27 from a full read of the 65 issues then open, after 26 issues whose work
+was already on `dev` were closed. Stages run in order where one feeds the next. Stages 2, 3 and 4
+touch different files (extension and index, providers, voice and OS), so they can run side by
+side once stage 1 is moving. GitHub carries the same stage as a `stage:` label.
 
-## Next
+The order follows True North: a person has to be able to install it and trust it before the
+explorer matters, the explorer has to be whole before more providers are worth adding, and the OS
+operator gets safer before it gets wider. Sync and sharing come last because every earlier stage
+is complete without them.
 
-Focus: ChatGPT and Claude. Two tiers: first what can be built **and verified** without the owner
-at the keyboard, then what needs the owner — their account, their data, or a decision. Within a
-tier, each item is placed where it makes the next one worth more. Priority labels on the GitHub
-issues mirror this list.
+### Stage 0 — Close out what is on `dev`
 
-### Without the owner
+Nothing here is new work. It is the checking the merged work still owes.
 
-1. **P0** `issue.0032.focus-the-filter.md` — the caret is in the filter box when Find or Projects
-   opens. One file, no dependencies, and it is paid back on every single open
-2. **P0** `issue.0004.responsive-window.md` — finish it; it is daily use, and the placement it
-   settles is what #12 remembers
-3. **P0** `issue.0012.window-restore-position.md` — remember the robot's position, validated
-   against the monitor layout on every show
-3. **P0** `issue.0006.per-item-storage.md` — unblocks #7 and #14, and the 2 MB blob is nearly
-   full. Migration proven on a synthetic workspace of the live one's size. No longer blocks #8 or
-   #9: both landed without it
-4. **P1** `issue.0009.upstream-deletes.md` — the chat half only. Projects are done; a chat list
-   walked by `offset` over a recency-ordered list cannot be swept without deleting conversations
-   that still exist, so this needs a cursor the provider guarantees, or two consecutive sweeps
-   that agree before either applies
-5. **P1** `issue.0007.workspace-api.md` — one interface, IPC and HTTP; the browser preview finally
-   sees the real workspace
-6. **P1** `issue.0010.extension-search.md` — the first read route, on top of #7
-7. **P2** `issue.0017.robot-genome.md` — independent; built here, but the look needs the owner's
-   eye before it lands
-8. **P1** `issue.draft.install-page.md` — Orbit serves the install instructions at `GET /`, for the
-   browser reading them. Finishes what #28 starts: the zip exists, this is how anyone finds out
-   what to do with it. Verifiable with curl, no owner needed
+1. **Cut a release from `dev`.** Not an issue. `main` and the last tagged release are from
+   10 December; everything since is only in `dev-latest`. #327's auto-import and the closed issues
+   below are not in anyone's hands until this happens.
+2. #333 app launcher and window switcher — connected on Windows by #387, #388 and #390. Owed: the
+   hand check, and the 700 ms end-of-speech-to-action line.
+3. #367 shared docked rail — both halves merged (#369, #376). Owed: confirm desktop and side panel
+   match, then close.
+4. #11 prime the composer — merged across #359 and #381. Owed: the signed-in check on both
+   providers, in a tab that was open and one that was not.
+5. #275 outer border — check whether #370's opaque window already removed it.
+6. #348 housekeeping — 78 finished issue files archived and the `manage` path corrected with this
+   change. The root `ROADMAP.md` still lags.
 
-### Needs the owner
+Hand checks owed on closed issues, recorded on each: a Linux reboot for #340, a fresh install for
+#341, a clean-machine restore for #326, a signed-in Copilot account for #170, and the Windows
+checks in `issue.draft.os-intent-router.md`, `issue.draft.drive-opens-and-operates.md` and
+`issue.draft.windows-packaged-apps.md`.
 
-9. Not an issue: run the #6 migration on the live workspace. #8 and #9 have now been confirmed
-    against a real re-import, so only the migration still needs the owner's own data
-10. **P3** `issue.0011.prime-composer.md` — `?q=` and both composers can only be confirmed signed in
-11. **P3** `issue.0014.shared-workspaces.md` — needs the `shared-vs-overlay` decision and a chosen
-    server; then `issue.0016.deployment-modes.md`, then `issue.0015.mobile-client.md`
-12. **P3** `issue.0005.code-tools-in-launcher.md` — held by decision; needs a machine with both
-    tools signed in
+### Stage 1 — Install it, pair it, trust it
+
+1. #393 one pasted line to install Orbiter and Orbiter Link, and a README that shows the current
+   app — in review as #397.
+2. #394 pairing inside the side panel. The side panel is the default surface and the popup is
+   off, so pairing dead-ends today. Until it is fixed nobody new gets past setup.
+3. #102 decide desktop distribution: stores, signed direct downloads, or both. Short, and #161,
+   #162 and #223 follow from it.
+4. #161 Microsoft Artifact Signing, then #223 the signed Windows release.
+5. #162 Apple Developer ID and notarization. Also what lets macOS screen and accessibility
+   permissions survive a new build, which #237 needs.
+6. #114 publish Orbiter Link to the Chrome, Edge and Firefox stores, with the two lines of #325
+   that need a listing to exist.
+
+Needs the owner: store accounts (#114), Azure identity validation (#161), Apple enrollment and a
+D-U-N-S number (#162), and the distribution decision (#102).
+
+### Stage 2 — One explorer, the same everywhere
+
+Extension:
+
+1. #396 a Bots filter in Orbiter Link. The desktop has it.
+2. #395 the full-page search as a real results page with facets, and as the home page.
+3. #268 settings behind the gear, advanced filters, and the Chrome, Edge and Firefox pass. It
+   overlaps #394, #395 and #396, so it goes last and closes #263.
+4. #368 what is left of the edge handle: the browser sliver and Windows AppBar reservation.
+
+Index:
+
+5. #96 an import that says what it could not read, per provider and account.
+6. #31 accounts are on rows now. Left: the account filter in Find and Projects, and an honest
+   `kind`.
+7. #34 virtual projects by shared name, which needs #31's account to say which sources a combined
+   row came from.
+8. #35 start a chat inside a project from its row. Stands alone until #34, then has to ask which
+   provider.
+9. #63, first half: run Orbiter on Anant's own inventory and write down what it cannot do. It is
+   the test of everything above.
+
+### Stage 3 — Every provider, every kind
+
+In the owner's stated order: Grok Bot, then Dots, then Duet.
+
+1. #83 Grok projects and Grok Bot. #20 is the same work and closes into it.
+2. #398 Gemini notebooks, filed under Projects or Bots.
+3. #168 ChatGPT Dots.
+4. #169 Claude Duet.
+5. #95 conversations started through custom bots and agents. The general case of the four above,
+   so it is checked last and closes when they do.
+6. #174 parity fixtures and the signed-in checklist. Written once the shapes above are known.
+7. #135 open a chat in the provider's desktop app when it is installed.
+8. #76 apply queued renames in the person's own browser.
+9. #90 the parity umbrella. Closes when its table is filled in.
+
+Each of 1 to 4 starts with a signed-in look at the provider's own list, so each needs the owner's
+account once.
+
+### Stage 4 — Operate the OS, safely first
+
+1. #338 Drive safety: observe, act one step, observe again; a production risk classifier,
+   sensitive targets and exclusions. Drive is wired as a preview ahead of this by decision, so
+   this is the debt. `issue.draft.drive-countdown-click-takeover.md` belongs with it.
+2. #332 hold-to-talk on macOS and X11. The adapters exist; `main.rs` asks for the Windows one.
+3. #336 the accessibility-tree reader on macOS and AT-SPI. Windows is merged.
+4. #237 macOS capture and input. After #162, or permissions reset on every build.
+5. #335 cloud streaming transcription with the user's own key.
+6. #314 the parity umbrella. Left after the above: one low-latency realtime or grounding path.
+7. #343 context from the index, with a preview and approval for each use.
+8. #344 saved prompts and spoken routines.
+9. #243 rename what still says Freefall, keeping the MIT credit.
+
+### Stage 5 — Portable memory at scale
+
+1. #330 index speed. Matters from tens of thousands of rows, which stage 3 makes more likely.
+2. #328 import a provider's official export file.
+3. #233 sqlite-vec behind the search interface, off by default.
+4. #134 what MCP tools should be able to filter and report. The issue is a pasted chat and needs
+   a written ask before anyone builds.
+
+### Stage 6 — Sync, then shared orbits
+
+Per-item storage (#6) and the workspace API (#7) are done, so nothing technical blocks this. One
+decision does: #14's fork between a team space and federation, and `shared-vs-overlay`.
+
+1. #60 sync through a shared folder. The first target, and it needs no sign-in.
+2. #231 sync to the user's own storage, in a versioned format with tombstones.
+3. #14 a chosen server and workspaces other people can join.
+4. #58 personal sandbox, joining an orbit, the invite page.
+5. #63, second half: the four-to-five person shared demo.
+6. #59 a managed bucket for Anant and Konotree accounts.
+7. #16 deployment modes, then #15 the read-only mobile client, which cannot exist without a
+   reachable server.
+8. #349 OAuth, only when a sync target needs it. #163, #164, #167 and #232 are sign-in for its
+   own sake and wait behind it.
+
+### Parked
+
+Not sequenced. Each is an idea, a polish pass, or held by decision.
+
+- #5 Claude Code and Codex sessions — no stable session identifier yet.
+- #19 Perplexity — the next provider after stage 3.
+- #42 bundled browser control and cloud-saved sessions — an idea; it cuts against principle 1.
+- #39 addressing an orbit by email — an idea; read it with #14.
+- #17 the robot as a genome, #289 mascot variations, #285 light mode and coloured icons.
 
 ### Dependencies
 
 ```
-issue.0006.per-item-storage.md          rows + updated; the 2 MB blob is nearly full
-        |
-issue.0007.workspace-api.md             one API, consumed by the desktop itself
-        |
-        +-- issue.0010.extension-search.md        find and start from the popup
-        +-- issue.0034.virtual-projects-by-name.md  one row for a shared name (also needs #6)
-        |           |
-        |           +-- issue.0033.start-in-the-right-project.md   which provider does it open?
-        |
-        +-- issue.0014.shared-workspaces.md       a chosen server, then membership
-                    |
-                    +-- issue.0015.mobile-client.md     read-only PWA, QR pairing
-                    +-- issue.0016.deployment-modes.md  compose / PaaS / Postgres · backlog
+#393 install ──► #394 pairing ──► #114 stores ◄── #325 (listing lines)
+#102 decision ─► #161 ─► #223 signed Windows
+               └► #162 ─► #237 macOS capture, #167 Apple sign-in
 
-issue.0035.new-chat-from-a-project-row.md   stands alone; #33 is it after #31 and #34
-issue.0032.focus-the-filter.md              stands alone
+#396, #395 ──► #268 ──► #263 closes
+#31 accounts and kinds ──► #34 virtual projects ──► #35 start in a project
+
+#83 ─► #398 ─► #168 ─► #169 ──► #95 ──► #174 ──► #90 closes
+
+#338 Drive safety ──► #314 closes        #336 macOS, AT-SPI ──► #237
+
+#60 shared folder ──► #231 own storage ──► #59 managed bucket
+#14 (decision first) ──► #58 ──► #63 demo
+                     └─► #16 ──► #15 mobile
+#349 OAuth ──► #163, #164, #167, #232
 ```
 
-## Backlog — potential providers
+### What this order rules out
 
-Not scheduled. Each is a launch half that is small and an import half blocked on an endpoint nobody
-has observed yet.
-
-- [ ] **P3** `issue.0019.perplexity-provider.md` — Perplexity in New chat; import only once a list endpoint is known
-- [ ] **P3** `issue.0020.grok-import.md` — Grok already opens; import and extension saves need a list endpoint
+- Starting sync or shared workspaces before install, pairing and signing work. A shared orbit
+  nobody can install is not a product.
+- Adding Perplexity, or anything in Parked, ahead of the four providers already promised.
+- Widening Drive to macOS before its safety work (#338) lands on the platform it already runs on.
+- Building sign-in for its own sake. Local use needs no account (principles 3 and 4), and the
+  first sync target needs none either.
 
 ## Longer-lived
 
@@ -141,7 +217,7 @@ has observed yet.
 
 ## Raised here, held for a decision
 
-- [ ] `issue.0036.local-area-scanning.md` — a Craigslist/Nextdoor scan list and crawler, already
+- [ ] `.archive/issue.0036.local-area-scanning.md` — a Craigslist/Nextdoor scan list and crawler, already
       built and running outside this repository. It shares Orbit's premise — the browser is where
       someone's context is — but not its shape: it crawls public listing sites on a schedule and
       stores what it finds, where Orbit reads the user's own chat lists on demand and stores

@@ -25,8 +25,8 @@ whether it still applies rather than rediscovering it.
 
 ## Intake
 
-New work goes in `.manage/` as an issue file before it is built — `./manage new <number|draft>
-<slug>` — and moves to `.archive/` when it is done: `./manage done <number>`. Record what a
+New work goes in `.manage/` as an issue file before it is built — `.manage/manage new
+<number|draft> <slug>` — and moves to `.archive/` when it is done: `.manage/manage done <number>`. Record what a
 decision **rules out**, not only what it chose; otherwise the next person helpfully puts it back.
 
 ## Checks
@@ -35,7 +35,7 @@ decision **rules out**, not only what it chose; otherwise the next person helpfu
 pnpm build && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo deny --manifest-path src-tauri/Cargo.toml check
-./manage status
+.manage/manage status
 ```
 
 ## Three traps that have already bitten
