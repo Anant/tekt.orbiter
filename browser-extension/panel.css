@@ -38,6 +38,8 @@ body.rail { width: auto; height: 100%; min-height: 0; max-height: none; padding:
 .rail #options { flex: 1 1 0; min-height: 0; max-height: none; align-content: start; padding: 12px; border: 0; font-size: 12px }
 .rail:has(#options:not([hidden])) #view { display: none }
 .rail #options h2 { color: var(--rail-text); font-size: 14px }
+.rail #setup { display: grid; gap: 7px; padding-bottom: 12px; border-bottom: 1px solid var(--rail-line) }
+.rail #setup strong { color: var(--rail-text); font-size: 12px }
 .rail #surface-choice { display: flex; align-items: center; justify-content: space-between }
 .rail #toolbar-surface { font: inherit; padding: 4px 6px; background: var(--rail-panel); border: 1px solid var(--rail-edge); color: var(--rail-text) }
 

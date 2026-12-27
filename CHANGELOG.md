@@ -43,6 +43,10 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Pairing works from the side panel** ([#394](https://github.com/Anant/tekt.orbiter/issues/394)).
+  Settings in the panel now starts with a Connection section holding every setup step, and a
+  browser that still needs access or pairing opens it for you. "Pair this browser" on the full
+  search page opens the panel there instead of asking for a popup the toolbar no longer opens.
 - **Stop is kept when it beats Drive.** A Stop pressed after the panel shows it and before Drive has
   started is applied as soon as Drive starts, instead of being lost.
 - **A key or the wheel during a countdown pauses Drive.** Typing or scrolling while a routine step
