@@ -1,0 +1,35 @@
+{
+  "mounted": false,
+  "id": "cast",
+  "note": "Image reconstruction of the gunmetal mascot. Not loaded by the button.",
+  "sizes": [
+    {
+      "id": "s",
+      "file": "orbit-s.glb",
+      "faces": 9999,
+      "texture": 512,
+      "bytes": 555644
+    },
+    {
+      "id": "m",
+      "file": "orbit-m.glb",
+      "faces": 28000,
+      "texture": 1024,
+      "bytes": 1432836
+    },
+    {
+      "id": "l",
+      "file": "orbit-l.glb",
+      "faces": 70000,
+      "texture": 2048,
+      "bytes": 3827716
+    },
+    {
+      "id": "xl",
+      "file": "orbit-xl.glb",
+      "faces": 159999,
+      "texture": 2048,
+      "bytes": 6934104
+    }
+  ]
+}

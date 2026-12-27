@@ -1,5 +1,7 @@
 # Orbiter — working conventions
 
+Read the True North mission at the top of `.knowledge/orbit.principles.md` before starting any task so every change serves Orbiter's core mission.
+
 A Tauri 2 desktop companion that launches AI chat sites and keeps a local, searchable index of
 saved conversations and projects. React/TypeScript in `src/`, Rust in `src-tauri/`, an MV3 browser
 extension in `browser-extension/`.
@@ -23,8 +25,8 @@ whether it still applies rather than rediscovering it.
 
 ## Intake
 
-New work goes in `.manage/` as an issue file before it is built — `./manage new <number|draft>
-<slug>` — and moves to `.archive/` when it is done: `./manage done <number>`. Record what a
+New work goes in `.manage/` as an issue file before it is built — `.manage/manage new
+<number|draft> <slug>` — and moves to `.archive/` when it is done: `.manage/manage done <number>`. Record what a
 decision **rules out**, not only what it chose; otherwise the next person helpfully puts it back.
 
 ## Checks
@@ -32,7 +34,8 @@ decision **rules out**, not only what it chose; otherwise the next person helpfu
 ```sh
 pnpm build && pnpm test && cargo test --manifest-path src-tauri/Cargo.toml
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-./manage status
+cargo deny --manifest-path src-tauri/Cargo.toml check
+.manage/manage status
 ```
 
 ## Three traps that have already bitten

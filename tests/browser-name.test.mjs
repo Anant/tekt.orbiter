@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource } from './_source.mjs';
 import test from 'node:test';
 import { browserNameError, clampBrowserName, nextBrowserDraft, renameNotice } from '../src/browser-name.mjs';
 
@@ -34,7 +34,7 @@ test('a newer draft survives the saved label coming back', () => {
 });
 
 test('each rename form is keyed by origin and shows that origin', () => {
-  const source = readFileSync(new URL('../src/Preferences.tsx', import.meta.url), 'utf8');
+  const source = readSource(new URL('../src/Preferences.tsx', import.meta.url));
   assert.match(source, /key=\{client\.origin\}/);
   assert.match(source, /className="browser-origin"/);
   assert.match(source, /aria-label=\{`Name for \$\{client\.origin\}`\}/);

@@ -8,8 +8,136 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ## [Unreleased]
 
+### Added
+
+- **One pasted line installs Orbiter and Orbiter Link** ([#393](https://github.com/Anant/tekt.orbiter/issues/393)).
+  On Windows the app goes in `C:\Tekt\orbiter-<version>` and the extension in
+  `C:\Tekt\orbiter-link-<version>`. `-Dev` (`--dev`) takes the newest dev build. `-LinkOnly`
+  (`--link-only`) refreshes the extension alone, in a folder that keeps its name, so the pairing
+  is kept. Every download is checked against the SHA-256 GitHub publishes. The README and
+  INSTALL.md are rewritten for the current app, with new pictures.
+- **Export to Markdown, CSV and JSON, and restore** ([#326](https://github.com/Anant/tekt.orbiter/issues/326)).
+  Settings writes the index as Markdown, CSV or a versioned JSON backup, with titles, links,
+  notes, tags, pins, accounts and timestamps. Restore reads that JSON, including an older
+  backup, and merges by id and by account. A row the backup does not mention stays, and the
+  same link on two accounts stays two rows. Message text is left out. The SQLite schema is
+  in `docs/schema.md`.
+- **End-to-end harness for Windows and Orbiter Link.** `pnpm test:e2e:chrome` loads the
+  built extension in a real Chrome, pairs through `/pair`, checks `/proof`, and searches
+  a chat it saved. On Windows, `ORBITER_E2E_OS=1` launches Notepad and Calculator, reads
+  the live UI Automation tree, captures a WGC frame, types through Drive, and closes the
+  windows. Ordinary CI stays on a deterministic check that opens no app. The E2E workflow
+  is separate from CI Gate. See [docs/e2e.md](docs/e2e.md). The harness runs only against a
+  throwaway workspace it created; the desktop refuses harness pairing anywhere else and names
+  the path.
+
+### Security
+
+- **The workspace API needs a token** ([#323](https://github.com/Anant/tekt.orbiter/issues/323)).
+  Any local program, or any page served from `localhost`, could read or replace the whole index on
+  ports 41489–41493. Now every request but the port check is refused without one, and
+  Forget pairing also refuses a write that is still arriving. The desktop window
+  gets its own at each launch, so nothing changes there, and Orbiter Link and MCP are not affected.
+  The `pnpm dev` preview needs the pairing token to show the real workspace; see the README. It makes
+  Orbiter prove itself first and never sends that token.
+
+### Fixed
+
+- **Pairing works from the side panel** ([#394](https://github.com/Anant/tekt.orbiter/issues/394)).
+  Settings in the panel now starts with a Connection section holding every setup step, and a
+  browser that still needs access or pairing opens it for you. "Pair this browser" on the full
+  search page opens the panel there instead of asking for a popup the toolbar no longer opens.
+- **Stop is kept when it beats Drive.** A Stop pressed after the panel shows it and before Drive has
+  started is applied as soon as Drive starts, instead of being lost.
+- **A key or the wheel during a countdown pauses Drive.** Typing or scrolling while a routine step
+  counts down is you taking over. A click is not seen yet, because Cancel and Now are clicks.
+- **Drive looks again before a click the countdown let through.** If the button around a control
+  changed while it counted down, Drive stops and says the screen changed.
+- **"Switch to" an app that is not open says so.** It used to go to the model, which could start it.
+- **Exports are plain text to a spreadsheet and a Markdown reader**
+  ([#326](https://github.com/Anant/tekt.orbiter/issues/326)). A title that opens like a formula is
+  written so a spreadsheet shows it, and Markdown no longer passes HTML through. Restore fills the
+  chat with the backup's own id when two share a link, and a backup taken after a failed save holds
+  the changes that did not save.
+- **Linux API keys survive a reboot** ([#340](https://github.com/Anant/tekt.orbiter/issues/340)).
+  Saved keys now go to the Secret Service (gnome-keyring, KWallet) instead of the kernel keyring,
+  which the kernel forgets at reboot. The UI already said "Saved in OS keychain". If no Secret
+  Service daemon is running, saving or reading a key fails and says so; the key is not written
+  anywhere else.
+- **The Voice bar shows what you are saying.** Local speech appears in that bar as it is recognised, in full, with Stop still on the row. The words used to be cut short, dropped if they arrived before the session was named, or left only in the Guide drawer. Hosted speech still finishes after you stop, and the bar keeps Listening and Transcribing in view until then.
+- **The voice shortcut leaves your windows alone** ([#377](https://github.com/Anant/tekt.orbiter/issues/377)).
+  On Windows it no longer takes the keyboard from the app you are dictating into, and Orbiter keeps
+  the place and size you gave it, open, snapped or maximised. Dictation started from Orbiter goes to
+  the window you used before it. If you switch away before the words are ready they are copied, and
+  the message says how to paste them; that replaces what was on the clipboard. Dictation errors are
+  now plain sentences. The floating robot no longer grows while it listens: the voice row covers
+  part of the robot instead.
+
 ### Changed
 
+- **Drive opens the app you name and works in it.** "Open Calculator and add 5 and 6" now opens the
+  app without asking the model, then does the rest. In that app, ordinary clicks, keys and typing run
+  after a 3-second countdown with Cancel and Now, instead of waiting for Approve each time. Opening
+  the app, sending, deleting, paying, installing, closing, signing in, password fields, excluded apps
+  and anything outside that app still wait for Approve. A request that names no app
+  works as before.
+- **Local speech keeps up with you** ([#334](https://github.com/Anant/tekt.orbiter/issues/334)).
+  Orbiter hears where you start and pause, shows the first words about 0.45 s after you begin, and
+  finishes each part of a long recording as you go. It used to read the last 8 seconds over and
+  over. The time allowed for transcribing now grows with the recording; it was 8 seconds for all of
+  them, so a long one was given up on.
+- **Orbiter docks to the side of the screen** ([#367](https://github.com/Anant/tekt.orbiter/issues/367)).
+  The window is a 400-pixel rail, the full height of the screen beside the taskbar, with the same
+  header and tabs as the Orbiter Link side panel. It opens on the right. The button in its header,
+  dragging it across, or Settings → Window & Robot → Docked side moves it to the left, and it stays
+  there after a restart. The move shortcut brings it to the screen you are using. The floating robot is
+  still off by default and still goes where you put it. On Wayland the desktop places the window.
+- **Orbiter collapses to a thin handle at the edge** ([#368](https://github.com/Anant/tekt.orbiter/issues/368)).
+  Esc, the shortcut or the new button in the header leaves a sliver on the side of the screen. Click it to
+  open Orbiter, drag it up or down, or right-click to change side or hide it. It takes no space, and it
+  goes away for full-screen windows. × still hides Orbiter completely. Turn it off in Settings → Window & Robot
+  → Edge handle.
+- **Other windows make room for the open rail** ([#368](https://github.com/Anant/tekt.orbiter/issues/368)).
+  On Windows, X11 and Wayland desktops with layer shell, a maximised window stops beside Orbiter. The
+  space is given back when Orbiter collapses, hides or quits. On macOS the rail still lies on top.
+- **Orbiter Link can show the same handle on chat sites** ([#368](https://github.com/Anant/tekt.orbiter/issues/368)).
+  It is off until you turn it on in the extension's settings, and it opens the side panel. While it shows
+  in the browser you are using, the desktop's handle steps aside.
+- **The floating robot comes back exactly where you left it**, after a restart and after a spell as the
+  docked rail. It used to drift up and to the left at each launch on Linux.
+- **Import asks first** ([#325](https://github.com/Anant/tekt.orbiter/issues/325)).
+  Before the first import, Orbiter Link says what it reads, what it keeps and where it goes, and
+  reads nothing until you choose Agree and import. A browser that was already paired is asked once
+  too, and the Grok catch-up after an update waits for that answer. You can turn import off in the
+  settings of the popup or side panel, and an import that is running stops there: nothing more is
+  read, sent or removed, and what was already saved is still counted. The
+  [privacy policy](docs/store/privacy-policy.md) says the same thing, the Firefox manifest declares
+  the data it handles, and Orbiter Link now needs Firefox 140 or later.
+- **Orbiter is an ordinary, solid window** ([#366](https://github.com/Anant/tekt.orbiter/issues/366)).
+  Nothing shows through it, it is not held above other windows, and it starts hidden until the
+  shortcut or the tray calls it. Settings opens beside it, or above it on a small screen. The
+  shortcut now raises a window that is open behind others instead of hiding it. While the microphone
+  is open the window stays on top, so its indicator cannot be covered. The floating robot
+  and pill are off by default; turn them back on in Settings → Window & Robot → Floating robot.
+- **Find opens on results.** At the default widget size Find and Projects show five saved entries
+  without a resize; they showed none. The heading is gone, the count is in the search box, scope,
+  sort and Save chat share one bar, the tool filter is in the footer, and each entry is one line.
+- **One voice grammar** ([#331](https://github.com/Anant/tekt.orbiter/issues/331)).
+  The verb is the action: `find` lists, `open` launches the one clear match and lists when there
+  are several, `ask` tries bots first and never sends, `new chat` starts one. "Orbiter" in front
+  is optional. With nothing saved the answer is "No saved chats yet. Import some?". Clicking,
+  typing and switching apps by voice need the Drive panel open. A bare `search <words>` is now a
+  find.
+- **An alpha is the Latest download** ([#45](https://github.com/Anant/tekt.orbiter/issues/45)).
+  A version tag is published as a normal release marked Latest, so
+  `https://github.com/Anant/tekt.orbiter/releases/latest` and its direct downloads resolve.
+  That mark waits until the installers and the extension are uploaded, and an older tag
+  does not take the page back. The `updater` release is not marked Latest.
+- **New chat says whether anything is saved** ([#94](https://github.com/Anant/tekt.orbiter/issues/94)).
+  An empty index says "0 saved conversations yet" and offers Start a new chat or Import
+  existing chats with Orbiter Link, which opens Settings → Connect. A saved index shows
+  the count and opens Find. The local install page says what to download, how to load it,
+  and what to click to pair and import.
 - **The endpoints note says Orbiter Link** ([#99](https://github.com/Anant/tekt.orbiter/issues/99)).
   The updater release is retitled Orbiter whenever a later publish touches it, including one
   that leaves the feed version in place. The manifest description is short enough for the
@@ -20,6 +148,73 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   A backup saved as `orbit-backup.json` still imports.
 
 ### Added
+
+- **Say which browser to open a saved chat in** ([#342](https://github.com/Anant/tekt.orbiter/issues/342)).
+  "Open my GTM chat in Firefox" opens it there. Without a browser name it opens in the one Orbiter
+  Link recorded for that chat, then in your default. If that browser is not installed, Orbiter says
+  so and uses the system default. "Ask my Apollo project to summarise risks" opens the project and,
+  with "Type into an open chat" on, fills the composer and stops: you press send. Two similar titles
+  are both listed and neither opens.
+- **New chats can import themselves** ([#327](https://github.com/Anant/tekt.orbiter/issues/327)).
+  Turn on **Import new chats automatically** in Orbiter Link's settings. While a chat site is open in
+  a tab, Orbiter Link checks the newest titles on its lists about every 15 minutes, so a new chat shows
+  up in Find without pressing Import. It is off by default, needs the same agreement as Import, and
+  never removes anything. When a site asks it to slow down it waits longer, and the import report says
+  so. A chat that a site lists only inside a project still waits for a full import.
+- **Pick your microphone** ([#341](https://github.com/Anant/tekt.orbiter/issues/341)).
+  Settings → AI & Voice → Microphone input lists the microphones on this computer. System default is
+  the choice until you pick one. If the one you picked is unplugged, Orbiter uses the system default,
+  says so, and goes back to yours when it returns.
+- **Guide Preview runs on Windows** ([#337](https://github.com/Anant/tekt.orbiter/issues/337)).
+  Turn on Guide mode in Settings, then ask in the Guide panel. It needs no microphone: a typed
+  question works with voice off. Guide names the window behind Orbiter
+  and who would receive its picture, and takes one picture only after you approve. It answers in
+  words and points at each step in turn. It cannot click, type or open anything. The pointer comes
+  down on Stop, on a spoken "stop", on Esc twice, when that window moves or leaves the front, and
+  after two minutes. Settings has a list of apps Guide never looks at. Password managers are always
+  on it.
+- **Drive Preview runs** ([#338](https://github.com/Anant/tekt.orbiter/issues/338)).
+  Type or say what to do and press Start Drive. On Windows it reads the app's controls, proposes
+  one step, waits for your approval, runs it, and looks again. On Linux (X11) and macOS it opens
+  and switches apps only. "Open Notepad" and "switch to Slack" use no model. Stop, double Esc, or
+  using the mouse or keyboard ends it, and the report names the steps that ran. In an AI chat Drive
+  only types: it never sends. With a hosted model the first approval says the provider may retain
+  what it is sent. The risk check is a first version, so this stays labelled a preview.
+
+- **Message text can be indexed, one provider at a time** ([#329](https://github.com/Anant/tekt.orbiter/issues/329)).
+  Off for every provider. Settings → Providers & Sync has a switch for each, and turning one
+  off deletes its text and keeps its saved chats. Recall answers with the saved chats it found and
+  says when only titles were searched. The message-text routes need the pairing token. MCP, Find
+  and backups never include the text. It is stored unencrypted on this computer. Orbiter Link does
+  not send message text yet, so a provider that is on stays empty until something does.
+
+- **Dictation inserts into the focused field** ([#218](https://github.com/Anant/tekt.orbiter/issues/218)).
+  On Windows, recognised text is typed in paced Unicode into the window and control that had
+  focus when dictation started. The clipboard is left untouched. Password fields are
+  refused, a focus change aborts insertion, and Enter is never pressed.
+
+- **Dev-channel prereleases and quiet in-app updates.** A merge to `dev` publishes a rolling
+  GitHub prerelease tagged `dev-latest` and a signed feed at
+  `updater-dev/latest.json`. Preferences → Advanced → Release channel chooses Stable or Dev.
+  **Install and restart** still asks first, then installs in place. Windows NSIS updates run
+  quietly. MSI is not the updater payload. Latest and `updater/latest.json` stay with tagged
+  releases.
+
+- **Rust assist planner** ([#235](https://github.com/Anant/tekt.orbiter/issues/235)).
+  Phase 1B planning runs in-process: a request and permitted context become a
+  proposal, never an executed action. The MIT Freefall `freefall-gate`,
+  `freefall-lines` and `freefall-pycompat` crates are vendored at `67d3757`.
+  Dry-run and Guide refuse acting commands; Drive marks each action as needing
+  confirmation. Stop cancels an in-flight planning step.
+
+- **Third-party licence scaffolding** ([#208](https://github.com/Anant/tekt.orbiter/issues/208)).
+  `NOTICE` lists reused code, native libraries, and model-weight rules.
+  `THIRD_PARTY_LICENSES/` carries the texts, including Freefall MIT for
+  `freefall-gate` and `freefall-lines` if Phase 1B reuses them. Settings → About
+  shows the attribution. `cargo-deny` runs in CI. Audio and speech-to-text stay
+  built fresh, with no opendive attribution unless code is copied later.
+  Native desktop installers (NSIS, MSI, DMG, AppImage, deb) carry `LICENSE`,
+  `NOTICE`, and `THIRD_PARTY_LICENSES/` through Tauri `bundle.resources`.
 
 - **Chrome and Edge store packages for Orbiter Link** ([#100](https://github.com/Anant/tekt.orbiter/issues/100), [#101](https://github.com/Anant/tekt.orbiter/issues/101), [#89](https://github.com/Anant/tekt.orbiter/issues/89), [#114](https://github.com/Anant/tekt.orbiter/issues/114)).
   `pnpm package:extension` writes `orbiter-link-chrome-v<version>.zip` and
@@ -119,6 +314,39 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Fixed
 
+- **Setup needs no key, microphone or account, and stays away once you leave it**
+  ([#341](https://github.com/Anant/tekt.orbiter/issues/341)). Every step says it is optional. Skip it,
+  finish it, open another page or close Settings, and Settings opens on its normal pages from then on.
+  It used to come back at step 1 of 4. Setup Wizard in the Settings list still opens it.
+- **Orbiter asks for the microphone the first time you use voice**, not when it first starts
+  ([#341](https://github.com/Anant/tekt.orbiter/issues/341)). On a Mac, the system's own question now
+  says what the microphone is for.
+- **Import moves an active chat up, and shows its new name** ([#324](https://github.com/Anant/tekt.orbiter/issues/324)).
+  A chat you used since the last import kept its old place unless its title or project had changed.
+  Now it moves up by the provider's own time, and an older read never moves it back. A chat renamed
+  at the provider is found by its new name. Lists that give no time, such as Gemini gems, keep
+  their place; they are no longer dated to the moment of the import. Orbiter also no longer says
+  chats were filed under a project when they were only renamed or moved.
+- **Gemini and Copilot import again** ([#170](https://github.com/Anant/tekt.orbiter/issues/170)).
+  One dash, accent or emoji in a chat title made the whole Gemini list unreadable. Copilot is read
+  from copilot.com, where copilot.microsoft.com now redirects, and the retry in a tab reads the site
+  that tab landed on. A signed-out Gemini or Copilot says to sign in instead of "did not return
+  JSON" or "came back as 411". Copilot agents are looked for on copilot.com and Microsoft 365 too,
+  and a sign-in the background read missed is retried in its own tab without losing the other,
+  and **Save current tab** works on both.
+
+- **Apps opened by Orbiter stay open** ([#338](https://github.com/Anant/tekt.orbiter/issues/338)).
+  The launcher ended the app after five seconds. Drive's Backspace, Enter, Alt and Windows scroll
+  direction are also corrected.
+
+- **"Open dot projects in ChatGPT." opens it** ([#358](https://github.com/Anant/tekt.orbiter/issues/358)).
+  A spoken leading "dot" is read as `.`, the recogniser's closing punctuation is dropped before
+  the provider is read, and `open` looks at projects and bots as well as chats.
+- **A prompt typed in Find opens the chat** ([#354](https://github.com/Anant/tekt.orbiter/issues/354)).
+  With **Type into an open chat** on, `<query> > <prompt>` in the desktop app stopped at a notice
+  asking for the same search again in Orbiter Link. It now opens the chat in the browser, and
+  Orbiter Link types the prompt into the composer. It is not sent. New chats that cannot take a
+  prompt in the link work the same way. If Orbiter Link does not answer, Orbiter says so.
 - **The robot walked up the screen after it was moved.** One move and it climbed 64px about twice
   a second until it reached the top. The collapsed window worked out shorter than the `minHeight`
   in `tauri.conf.json`, so the size it asked for could never be granted; GTK's invisible resize

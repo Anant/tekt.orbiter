@@ -18,7 +18,37 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    if: github.event_name == 'push'
+    name: Open the release
+    runs-on: ubuntu-22.04
+    steps:
+      # Created before any installer exists, and not marked Latest. tauri-action's create
+      # omits make_latest, and GitHub then defaults a new non-prerelease to Latest.
+      # A release that is already published is left alone, so a rebuild of the current
+      # Latest does not point the download page at nothing while assets are replaced.
+      # Turning a prerelease into a normal release passes --latest=false: that conversion
+      # is otherwise enough for GitHub to select it.
+      - name: Open the release without making it Latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" \
+              --verify-tag \
+              --title "Orbiter ${GITHUB_REF_NAME}" \
+              --notes "Building installers." \
+              --prerelease=false \
+              --latest=false
+          else
+            prerelease=$(gh release view "$GITHUB_REF_NAME" --json isPrerelease --jq .isPrerelease)
+            if [ "$prerelease" = "true" ]; then
+              gh release edit "$GITHUB_REF_NAME" --prerelease=false --latest=false
+            fi
+          fi
+
   publish:
+    needs: prepare
     if: github.event_name == 'push'
     name: ${{ matrix.name }}
     strategy:
@@ -40,19 +70,22 @@ jobs:
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin --bundles app,dmg
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 11
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -69,6 +102,37 @@ jobs:
       - name: Use the tag as the app version
         shell: bash
         run: node scripts/stamp-release-version.mjs "$GITHUB_REF_NAME"
+
+      # Artifact Signing is gated: none of the six names means an unsigned installer and a
+      # green job. A partial set fails and names what is missing. Signing runs inside
+      # tauri-action through signCommand so the updater .sig is computed after Authenticode.
+      - name: Configure Windows Artifact Signing
+        id: windows_signing
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT || secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT || secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE: ${{ vars.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE || secrets.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE }}
+        run: node scripts/windows-artifact-signing.mjs configure
+
+      - name: Azure login for Artifact Signing
+        if: runner.os == 'Windows' && steps.windows_signing.outputs.mode == 'sign'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install the Artifact Signing PowerShell module
+        if: runner.os == 'Windows' && steps.windows_signing.outputs.mode == 'sign'
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name ArtifactSigning -RequiredVersion 0.1.24 -Force -Scope CurrentUser
 
       # macOS signing and notarization switch on automatically once these repository secrets exist.
       - name: Enable macOS signing when configured
@@ -95,6 +159,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT || secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT || secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE: ${{ vars.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE || secrets.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE }}
         with:
           # Each platform only sees its own signature. A later job writes one latest.json.
           # The input is includeUpdaterJson. uploadUpdaterJson is ignored, and the default then
@@ -123,28 +190,40 @@ jobs:
             - **Windows:** if "Windows protected your PC" appears, click **More info** → **Run anyway**.
             - **Mac:** open the .dmg, drag Orbiter to Applications. If macOS says it can't be opened, open **System Settings → Privacy & Security** and click **Open Anyway** next to Orbiter.
             - **Linux AppImage:** right-click the file → Properties → allow running as a program, then double-click it. The `.tar.gz` needs WebKitGTK 4.1 and is what `install.sh` uses.
-            - These builds are unsigned. macOS: System Settings → Privacy & Security → Open Anyway, or `xattr -dr com.apple.quarantine /Applications/Orbiter.app`. Windows SmartScreen: More info → Run anyway.
+            - These builds may be unsigned. macOS: System Settings → Privacy & Security → Open Anyway, or `xattr -dr com.apple.quarantine /Applications/Orbiter.app`. Windows SmartScreen: More info → Run anyway. Windows installers are Authenticode-signed only after Artifact Signing is configured; that signature is not the updater signature.
 
             ### One line
-            macOS or Linux: `curl -fsSL https://github.com/Anant/tekt.orbiter/releases/download/${{ github.ref_name }}/install.sh | sh`
-            Windows: `irm https://github.com/Anant/tekt.orbiter/releases/download/${{ github.ref_name }}/install.ps1 | iex`
+            Download the latest release: https://github.com/Anant/tekt.orbiter/releases/latest
+            macOS or Linux: `curl -fsSL https://github.com/Anant/tekt.orbiter/releases/latest/download/install.sh | sh`
+            Windows PowerShell: `irm https://github.com/Anant/tekt.orbiter/releases/latest/download/install.ps1 | iex`
+            Either one installs Orbiter and unpacks Orbiter Link. Windows uses `C:\Tekt\orbiter-<version>` and `C:\Tekt\orbiter-link-<version>`.
 
             ### Claude Desktop
-            After Orbiter is running, Preferences → Claude Desktop → Connect, or run `orbiter mcp install`. Restart Claude Desktop. A copy of the previous config is saved beside it. Try: organize my chats and propose renames.
+            After Orbiter is running, Settings → Browser & MCP → Check and repair, or run `orbiter mcp install`. Restart Claude Desktop. A copy of the previous config is saved beside it. Try: organize my chats and propose renames.
 
             ### Orbiter Link, the browser extension
             1. Unzip `Orbiter-Link-*.zip` into a folder you keep. The browser loads it from there, so deleting the folder removes the extension.
             2. Chrome or Edge: open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, click **Load unpacked**, and choose that folder. Firefox: open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `Orbiter-Link-*.xpi` or the folder's `manifest.json`. Firefox removes a temporary add-on when it quits. Paste those addresses into the address bar; a browser will not follow them as links.
-            3. In Orbiter, open **Preferences → Browser extension → Pair a browser**, then open Orbiter Link in the browser and click **Pair with Orbiter**.
+            3. In Orbiter, open **Settings → Browser & MCP → Pair a browser**, then open Orbiter Link in the browser and click **Pair with Orbiter**.
 
-            `orbiter-link-chrome-v*.zip` and `orbiter-link-edge-v*.zip` are the store packages. They omit the Firefox-only manifest keys and include LICENSE and NOTICE. Load `Orbiter-Link-*.zip` yourself until a store listing exists. This workflow does not submit those packages.
+            `orbiter-link-chrome-v*.zip` and `orbiter-link-edge-v*.zip` are the store packages. They omit the Firefox-only manifest keys and include LICENSE, NOTICE, and THIRD_PARTY_LICENSES. Load `Orbiter-Link-*.zip` yourself until a store listing exists. This workflow does not submit those packages.
 
             Orbiter checks for an update when it opens and every 6 hours after that. Install and restart, or Not now. Orbiter Link stays a zip you load yourself; Orbiter says when a newer one is on the release.
 
-            Orbiter uses your own Claude / ChatGPT sign-ins in your browser and never asks for API keys.
+            Orbiter uses your own Claude / ChatGPT sign-ins in your browser. A default install asks for no API key. Optional AI and Voice features can use a local model or your own key.
           releaseDraft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          args: ${{ matrix.args }}
+          # A version tag is a normal release, alpha included. GitHub hides a prerelease from
+          # /releases/latest, and that URL is what the docs and install scripts download.
+          # prepare already opened this release with make_latest false. This job must not
+          # pass --latest: a platform that finishes first would move the download page
+          # before install.sh exists, and an older tag would take it back from a newer one.
+          prerelease: false
+          args: ${{ matrix.args }}${{ steps.windows_signing.outputs.config_arg }}
+
+      - name: Verify Windows Authenticode
+        if: runner.os == 'Windows' && steps.windows_signing.outputs.mode == 'sign'
+        shell: pwsh
+        run: ./scripts/verify-windows-authenticode.ps1
 
       - name: Attach the Linux tarball and the install scripts
         if: runner.os == 'Linux'
@@ -159,8 +238,9 @@ jobs:
           cp "$bin" "$stage/orbit"
           cp scripts/orbiter.sh "$stage/orbiter"
           cp LICENSE NOTICE "$stage/"
+          cp -R THIRD_PARTY_LICENSES "$stage/"
           chmod +x "$stage/orbit" "$stage/orbiter"
-          tar -C "$stage" -czf "Orbiter_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE
+          tar -C "$stage" -czf "Orbiter_${version}_amd64.tar.gz" orbit orbiter LICENSE NOTICE THIRD_PARTY_LICENSES
           # Only the default assignment. A global replace also rewrites the sentinel, and the
           # published script then refuses the tag it was given.
           sh scripts/bake-release-tag.sh "$GITHUB_REF_NAME" .
@@ -170,7 +250,7 @@ jobs:
         shell: bash
         run: node scripts/updater-fragment.mjs "$GITHUB_REF_NAME" updater-fragment.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: updater-${{ matrix.name }}
           path: updater-fragment.json
@@ -182,7 +262,16 @@ jobs:
     needs: publish
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:extension
       - name: Attach the extension to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -190,7 +279,7 @@ jobs:
           version=$(node -p 'require("./browser-extension/manifest.json").version')
           out=dist-extension
           # Firefox zip and xpi keep gecko and background.scripts. The Chrome and Edge
-          # zips are the same bytes with those keys removed. LICENSE and NOTICE ride in each.
+          # zips are the same bytes with those keys removed. LICENSE, NOTICE, and THIRD_PARTY_LICENSES ride in each.
           node scripts/package-extension.mjs "$out"
           gh release upload "$GITHUB_REF_NAME" \
             "$out/Orbiter-Link-$version.zip" \
@@ -199,6 +288,23 @@ jobs:
             "$out/orbiter-link-edge-v$version.zip" \
             --clobber
 
+  promote:
+    name: Mark Latest
+    needs: [publish, extension]
+    if: github.event_name == 'push' && needs.publish.result == 'success' && needs.extension.result == 'success'
+    # One promotion at a time across tags. An older tag still waiting is replaced by a
+    # newer queued tag; the script then refuses to move Latest backwards.
+    concurrency:
+      group: orbiter-release-latest
+      cancel-in-progress: false
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Mark this release Latest when it is not older
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/promote-latest-release.mjs "$GITHUB_REF_NAME"
+
   manifest:
     name: Update manifest
     needs: publish
@@ -206,7 +312,7 @@ jobs:
     if: ${{ always() && !cancelled() && (github.event_name == 'workflow_dispatch' || needs.publish.result == 'success') }}
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Rebuild fragments from the signatures on the release
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -226,7 +332,7 @@ jobs:
           node scripts/updater-fragment.mjs "$RELEASE_TAG" updater-fragment.json "$dir"
           mkdir -p updater-fragments/release
           mv updater-fragment.json updater-fragments/release/
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         if: github.event_name == 'push'
         with:
           pattern: updater-*

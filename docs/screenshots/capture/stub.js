@@ -4,6 +4,7 @@
 (function () {
   const WORKSPACE = window.__ORBIT_WORKSPACE__;
   const SCALE = 2;
+  const LABEL = window.__ORBIT_LABEL__ || 'main';
   // The reporter's own display: 2560x1440 at scale 2, work area 2560x1360 physical.
   const monitor = {
     name: 'demo',
@@ -13,6 +14,7 @@
     workArea: { position: { x: 0, y: 0 }, size: { width: 2560, height: 1360 } },
   };
   let next = 1;
+  const handlers = {};
   const answers = {
     load_data: () => JSON.stringify(WORKSPACE),
     save_data: () => undefined,
@@ -21,7 +23,13 @@
       port: 41479, pairing_seconds: 0,
       paired: [{ origin: 'browser:firefox', label: 'Firefox' }, { origin: 'browser:chrome', label: 'Chrome' }],
     }),
-    'plugin:event|listen': () => next++,
+    'plugin:event|listen': ({ event, handler } = {}) => {
+      const id = next++;
+      (handlers[event] ||= new Map()).set(id, handler);
+      return id;
+    },
+    fetch_update_manifest: ({ url } = {}) => ({ status: 200, url, body: JSON.stringify({ version: '0.0.0', extensionVersion: '0.0.0' }) }),
+    check_channel_update: () => null,
     'plugin:event|unlisten': () => undefined,
     'plugin:window|current_monitor': () => monitor,
     'plugin:window|primary_monitor': () => monitor,
@@ -35,18 +43,23 @@
   const nativeFetch = window.fetch.bind(window);
   window.fetch = (input, init) => {
     const url = typeof input === 'string' ? input : (input && input.url) || '';
-    if (url.includes('/releases/download/updater/latest.json')) {
+    if (url.includes('/releases/download/updater/latest.json') || url.includes('/releases/download/updater-dev/latest.json')) {
       return Promise.resolve(new Response(JSON.stringify({ version: '0.0.0', extensionVersion: '0.3.2' }), {
         status: 200, headers: { 'Content-Type': 'application/json' },
       }));
     }
     return nativeFetch(input, init);
   };
+  // What the Rust side would say. A shot sends the same events the app listens for.
+  window.__ORBIT_EMIT__ = (event, payload) => {
+    for (const [id, handler] of handlers[event] || []) window[`_${handler}`]?.({ event, id, payload });
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (event, id) => handlers[event]?.delete(id) };
   window.isTauri = true;          // what isTauri() actually looks at
   window.__TAURI_INTERNALS__ = {
     metadata: {
-      currentWindow: { label: 'main' },
-      currentWebview: { label: 'main', windowLabel: 'main' },
+      currentWindow: { label: LABEL },
+      currentWebview: { label: LABEL, windowLabel: LABEL },
     },
     transformCallback(callback) {
       const id = next++;
@@ -55,10 +68,10 @@
     },
     unregisterCallback(id) { delete window[`_${id}`]; },
     convertFileSrc(path) { return path; },
-    invoke(cmd) {
-      const answer = answers[cmd];
+    invoke(cmd, args) {
+      const answer = (window.__ORBIT_ANSWERS__ || {})[cmd] || answers[cmd];
       // Everything else — set_size, set_position, start_dragging, open_url — is a no-op here.
-      return Promise.resolve(answer ? answer() : undefined);
+      return Promise.resolve(typeof answer === 'function' ? answer(args) : answer);
     },
   };
   // Firefox will not make a window narrower than about 500 css px, and the widget's compact

@@ -1,6 +1,7 @@
 // Reads the rename queue Orbiter exposes on the paired loopback channel.
 // This file does not claim a rename and does not change a provider page.
 // Applying the queue is issue #76. The contract is docs/rename-queue.md.
+import { linkUrl } from './orbit.js';
 
 /**
  * @param {number} count
@@ -29,7 +30,7 @@ export async function bodyOf(response) {
 }
 
 export async function queuedRenameCount(port, token) {
-  const response = await fetch(`http://127.0.0.1:${port}/renames?status=queued`, {
+  const response = await fetch(await linkUrl(port, '/renames?status=queued'), {
     headers: { Authorization: `Bearer ${token}` },
     // The popup used to wait on this with no deadline, so a quiet bridge held the window shut.
     signal: AbortSignal.timeout(8000),

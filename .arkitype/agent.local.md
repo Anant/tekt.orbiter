@@ -73,11 +73,63 @@ verification_status:
     - the pairing token surviving a browser restart: the extension was reinstalled as a temporary
       add-on and reported "Connected to Orbit" with no pairing step, because Firefox keeps the
       extension's UUID, its granted origins and its storage.local against the extension id
+    - model clients (#224): 24 unit tests in model_clients.rs, run on Linux. Counting fakes show a
+      failed path reads no key, sends no HTTP and starts no CLI; a fake `claude` script shows the
+      child gets the text on stdin, an empty working directory and no ANTHROPIC_API_KEY, and is
+      killed on timeout and on cancel before it finishes
+    - OpenRouter (#248): 32 model_clients tests on Linux, including fixed-host enforcement, keychain
+      account `openrouter`, recipient `openrouter.ai -> provider/model`, no fallback to another
+      vendor or path, tool-free bodies, timeout and cancel, rejection of `:online` variants, and
+      HTTP 200 generation errors. No live OpenRouter call was made
+    - Guide mode (#226): multimodal model client extension (`complete_multimodal`,
+      `PermittedScreenContext`), in-memory BGRA-to-PNG encoding (`assist/frame_encode.rs`),
+      multimodal planner (`assist::plan_with_screen`), and Guide client (`assist/guide.rs`)
+      verified with unit and integration tests on Linux (including refusal of all 15 Freefall
+      acting verbs even if a plan bypasses the planner, fail-closed capture/exclusion checks with
+      zero model calls, tool-free HTTP bodies across Anthropic/OpenAI/OpenRouter/Ollama/local
+      OpenAI-compatible, CLI multimodal refusal without fallback, and `GuideOverlay` click-through
+      pointing + Esc-Esc dismissal). No live multimodal API or Windows WGC frame was run
+    - opaque window (#366, 2026-12-23, cloud Linux container): the debug binary under Xvfb and openbox
+      at 1920x1080 and 1366x768. Hidden at launch with a tray host, minimised without one; summoned
+      by the real shortcut; no always-on-top state on the window; a clicked xterm covers it; Settings
+      beside it at 1920 and above it at 1366; opaque over a magenta desktop. The webview against a
+      mocked bridge in Chromium: voice, Drive approval, drag, move, restore, floating robot
+    - the microphone hold (#366, 2026-12-24, same setup, a noise file as the ALSA default device):
+      over a maximised xterm and a maximised Settings while listening, let go when the capture ends,
+      microphone closed on minimise and on hide
+    - docked rail (#367, 2026-12-24, same setup): both edges, a taskbar resized and moved, 2x, 1366x768,
+      restart, drag, toggle, Settings beside it, and two screens faked under GDK and openbox by a preload
+      library. The webview against a mocked bridge in Chrome
+    - docked rail after review: a quick drag across two faked screens, the floating robot returning to its own
+      screen and place, three restarts of it, and the rail resized, moved and tiled by headless sway
+    - not observed for #367 (dock.rs and settings_window.rs only type-checked for the first two): Windows, macOS,
+      screens with different scales, a Wayland desktop other than sway
+    - edge handle and reserved space (#368, 2026-12-25, same setup): X11 strut taken and released on both edges,
+      by collapse, hide, SIGTERM and SIGKILL; hover, drag, menu, click, restart, focus kept; two faked screens;
+      headless sway with layer shell. The built extension in Chromium against the real app: side panel from a
+      content-script click, fallback window, full screen, one handle at a time
+    - not observed for #368 (type-checked for the first two): Windows, so no AppBar call has ever run, macOS,
+      Firefox, Edge, KDE, GNOME on Wayland, screens with different scales
+    - not observed for #366: Windows, macOS, Wayland, a second monitor, a real microphone
+    - setup and the microphone (#341, 2026-12-25, same setup): one skip kept in orbit.sqlite and still there
+      after a restart with the webview's localStorage deleted; no question at launch, one at the first press of the
+      mic button; a saved microphone that does not exist captured from the default and said so. The picker with
+      devices, the chord while hidden, and every way out of setup only against a mocked bridge in Chrome
+    - not observed for #341: Windows, macOS and its permission prompt, a list of real microphones
   static_analysis_only:
     - the in-page scripting.executeScript fallback, which has never run in a browser here
     - the Firefox host-permission prompt
     - Pair a browser as clicked from the UI — the logic is unit-tested, the button is not
     - the project detail view, its Open project button, and the 3D robot toggle as rendered
+    - Windows screen capture (#225, 2026-12-21, cloud Linux container, no Windows machine):
+      os/windows/wgc.rs was type-checked and clippy-clean for x86_64-pc-windows-msvc only; it has
+      never taken a frame. Unobserved: a real WGC frame, the yellow capture border, the dual-GPU
+      adapter choice on a hybrid laptop, the all-zero-frame symptom it maps to GpuMismatch, and
+      Windows 10's minimized-window behaviour. The gate, exclusion and error-mapping logic is
+      unit-tested on Linux and runs in the windows-latest CI job.
+    - model clients against a real model: no CLI, local model, Anthropic, OpenAI or OpenRouter
+      key was called; the Claude Code flags were read from `claude --help` 2.1.353, not exercised
+    - the OS keychain on macOS and Windows; only compiled on Linux
   not_implemented:
     - Grok has no import scanner
     - full conversation-history search, local coding-session enumeration

@@ -27,10 +27,14 @@ if ORBIT_PRINT_PLAN=1 ORBIT_TAG=v0.3.0-alpha.1 ORBIT_INSTALL_OS=linux ORBIT_INST
   echo "A Linux arm install should fail until that build exists." >&2
   exit 1
 fi
-if sh scripts/install.sh; then
-  echo "An install without a release tag should fail." >&2
+# The copy in the repository names no release, and means the one GitHub calls Latest.
+plain=$(ORBIT_PRINT_PLAN=1 ORBIT_INSTALL_OS=linux ORBIT_INSTALL_ARCH=x86_64 sh scripts/install.sh)
+printf '%s\n' "$plain" | grep -q 'tag=latest'
+if ORBIT_PRINT_PLAN=1 ORBIT_TAG=main sh scripts/install.sh 2>/dev/null; then
+  echo "A tag that is not a release should fail." >&2
   exit 1
 fi
+
 
 case "$(uname -s)" in
   Linux|Darwin) ;;
@@ -39,6 +43,66 @@ case "$(uname -s)" in
     exit 0
     ;;
 esac
+
+# A release answer with two builds on it, as dev-latest has while one replaces the other. The
+# newer one is dev.100, which sorts before dev.78 as text.
+rel=$(mktemp -d)
+node --input-type=module - "$rel" <<'NODE'
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { writeZip } from './scripts/zip-store.mjs';
+const dir = process.argv[2];
+const assets = [];
+const add = (name, bytes) => {
+  fs.writeFileSync(path.join(dir, name), bytes);
+  assets.push({ name, digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`, browser_download_url: `https://example.invalid/${name}` });
+};
+for (const version of ['0.3.0-dev.100', '0.3.0-dev.78']) {
+  fs.writeFileSync(path.join(dir, 'orbit'), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  execFileSync('tar', ['-C', dir, '-czf', path.join(dir, 'app.tgz'), 'orbit']);
+  add(`Orbiter_${version}_amd64.tar.gz`, fs.readFileSync(path.join(dir, 'app.tgz')));
+  add(`Orbiter_${version}_x64-setup.exe`, Buffer.from(version));
+}
+for (const version of ['0.3.10', '0.3.9']) add(`Orbiter-Link-${version}.zip`, writeZip([{ name: 'manifest.json', data: Buffer.from(JSON.stringify({ version })) }]));
+add('orbiter-link-chrome-v0.9.0.zip', Buffer.from('a store package, not the one to load'));
+fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ tag_name: 'dev-latest', assets }));
+NODE
+from_release() {
+  home=$1
+  shift
+  # The macOS job runs this whole file with ORBIT_LOCAL_DMG set for the last section. install.sh
+  # reads either variable as "the caller brought its own app, skip Orbiter Link", so they must not
+  # leak in here: the Link folder was never made and the Mac build failed on the next line.
+  (
+    unset ORBIT_LOCAL_DMG ORBIT_LOCAL_TGZ
+    ORBIT_TAG=dev-latest ORBIT_RELEASE_JSON="$rel/release.json" ORBIT_LOCAL_ASSETS="$rel" \
+    ORBIT_PREFIX="$home" ORBIT_NO_START=1 ORBIT_SKIP_CLAUDE=1 \
+    ORBIT_INSTALL_OS=linux ORBIT_INSTALL_ARCH=x86_64 sh scripts/install.sh "$@"
+  )
+}
+from_release "$rel/home" >/dev/null
+test "$("$rel/home/.local/bin/orbit")" = 0.3.0-dev.100
+grep -q '0.3.10' "$rel/home/Tekt/orbiter-link-0.3.10/manifest.json"
+# The folder keeps its name between dev builds, or the browser would ask to be paired again.
+from_release "$rel/tester" --dev --link-only > "$rel/said"
+grep -q 'First time' "$rel/said"
+touch "$rel/tester/Tekt/orbiter-link-dev/stale.js"
+from_release "$rel/tester" --dev --link-only > "$rel/said"
+grep -q 'The pairing is kept' "$rel/said"
+grep -q '0.3.10' "$rel/tester/Tekt/orbiter-link-dev/manifest.json"
+test ! -e "$rel/tester/Tekt/orbiter-link-dev/stale.js"
+test ! -e "$rel/tester/.local/bin/orbit"
+printf 'changed' >> "$rel/Orbiter_0.3.0-dev.100_amd64.tar.gz"
+if from_release "$rel/tampered" >/dev/null 2>"$rel/error"; then
+  echo "A download that does not match its SHA-256 should fail." >&2
+  exit 1
+fi
+grep -q 'does not match its SHA-256' "$rel/error"
+test ! -e "$rel/tampered/.local/bin/orbit"
+test ! -e "$rel/tampered/Tekt"
+rm -rf "$rel"
 
 BINARY=${ORBIT_BINARY:-}
 if [ -z "$BINARY" ]; then

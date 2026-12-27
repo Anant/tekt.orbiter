@@ -1,0 +1,2 @@
+# Tests and scripts read these files as text. A Windows checkout gets the same bytes as the others.
+* text=auto eol=lf

@@ -106,7 +106,7 @@ fn tools() -> Value {
         },
         {
             "name": "index_search",
-            "description": "Search titles, links, notes and tags. There is no message content to search.",
+            "description": "Search titles, links, notes and tags. Message text is never searched here, even when the person has turned it on in Orbiter.",
             "inputSchema": {
                 "type": "object",
                 "required": ["query"],
@@ -317,8 +317,17 @@ fn index_search(conn: &Connection, arguments: &Value) -> Result<Value, String> {
         return Err("index_search needs a query.".into());
     }
     let provider = provider_of(arguments)?;
-    let rows = index::search(conn, query, provider.as_deref(), limit_of(arguments)?)?;
-    Ok(json!({ "items": rows }))
+    let hits = index::search(
+        conn,
+        &index::SearchQuery {
+            text: query.to_string(),
+            provider,
+            limit: Some(limit_of(arguments)?),
+            mode: index::MatchMode::Substring,
+            ..index::SearchQuery::default()
+        },
+    )?;
+    Ok(json!({ "items": hits.into_iter().map(|hit| hit.item).collect::<Vec<_>>() }))
 }
 
 fn queue_renames(conn: &Connection, arguments: &Value) -> Result<Value, String> {

@@ -237,6 +237,15 @@ chats:
     A new cursor is another page. The same cursor again stops the walk and marks the list
     unfinished. No cursor and a short page is the end. No cursor and a full page (20, or 200
     on the fallback) is treated as a cap and left unfinished.
+  frames: >
+    )]}' and then length-prefixed JSON frames: wrb.fr carries the list; di, af.httprm and e do not.
+    What the length counts is disputed. A signed-in session (#170, 2026-12-23) reported UTF-8
+    bytes. gemini_webapi reads it as UTF-16 units that include the newlines around the payload.
+    The two differ on any title that is not ASCII, so a length is only a hint: a frame whose
+    bytes are not whole JSON is found by matching the brackets of its wrb.fr tuple instead.
+  signed_out: >
+    /app is a 200 without SNlM0e and without the account id S06Grb. That is a sign-in failure, and
+    the tab is tried next. S06Grb without SNlM0e is a key that moved, and says so.
   not_called: hNvQHb reads one chat and carries the message body. GzXR5e deletes a chat.
 gems:
   rpc: CNgdBe
@@ -272,16 +281,46 @@ verify:
   - hl=en and gem language ["en"] on an account whose UI language is not English
 ```
 
-## Copilot (`copilot.microsoft.com`)
+## Copilot (`copilot.microsoft.com`, `copilot.com`, `m365.cloud.microsoft`)
 
-Documented from public clients of the consumer site. Not confirmed on a signed-in session from this checkout.
-Microsoft 365 Copilot at `m365.cloud.microsoft` is a different product and is not called.
-Corroboration: [Copilot-Tools-Gateway consumer history](https://github.com/yurilopes/Copilot-Tools-Gateway/blob/a185ae8b/src/copilot_tools_gateway/providers/consumer/history.py)
-and the [Copilot conversation exporter](https://greasyfork.org/en/scripts/532612-copilot-conversation-exporter/code)
-(`api-version=2`, chat URL `/chats/{id}`).
+Documented from public clients. The redirect and the signed-out answers below were reported from a
+signed-in session (#170, 2026-12-23); the list shapes are still not confirmed from this checkout.
+The retired consumer list is still tried first by the worker. As of the AfterChat exporter's 1.25.0 note (2026-11-03)
+the consumer history that replaced it is `POST /resources/app-shell-action` on `copilot.com`.
+Microsoft 365 Copilot is a different sign-in on `m365.cloud.microsoft` and uses the same history
+action against `POST /chat`. Both are read. Pages and notebooks are still not requested.
+Corroboration: [Copilot-Tools-Gateway consumer history](https://github.com/yurilopes/Copilot-Tools-Gateway/blob/a185ae8b/src/copilot_tools_gateway/providers/consumer/history.py),
+its [M365 history](https://github.com/yurilopes/Copilot-Tools-Gateway/blob/a185ae8b/src/copilot_tools_gateway/providers/m365/history.py),
+and the AfterChat exporter's Copilot and M365 adapters
+([source](https://greasyfork.org/en/scripts/589622-afterchat-llm-chat-exporter/code)).
 
 ```yaml
 status: documented
+hosts:
+  copilot.com: the consumer site, and the first tab a retry opens
+  m365.cloud.microsoft: the work sign-in
+  copilot.microsoft.com: >
+    Answers 301 to https://copilot.com/. A tab already open there is read. None is opened, because
+    it would land on copilot.com.
+signed_out: >
+  A request is redirected to /login or login.microsoftonline.com, and a redirected POST comes back
+  as 411 Length Required. All of those mean sign in. 411 means it on the Copilot hosts only.
+agents:
+  status: guess on copilot.com and m365.cloud.microsoft. No signed-in answer has been recorded.
+  path: GET /c/api/agents?api-version=2, then GET /c/api/customgpts?api-version=2, on each host
+  order: >
+    copilot.com, then copilot.microsoft.com only when copilot.com has no list. Microsoft 365 is a
+    separate sign-in and is always asked.
+  link: https://{host}/agents/{id}
+  stored_id: copilot-bot for the consumer hosts, copilot-m365-bot for the work host
+  refused: >
+    A 401 or 403 on one path does not stop the walk: the other path and the retired host are still
+    asked, and the refusal is reported only when none of them answers. A 429 stops it.
+  retry: >
+    Each sign-in the worker could not read is retried in a tab on its own site. The one it did read
+    is kept and gets no tab.
+  missing: >
+    A 404, or a page instead of JSON, is a host with no such list. It is not a sign-in failure.
 chats:
   path: GET /c/api/conversations?api-version=2
   fallback: GET /c/api/conversations
@@ -302,20 +341,47 @@ chats:
     The row id cannot contain _. '-' is written -0 and '_' is written -1, so chat-one and
     chat_one stay different rows. The URL keeps the original id.
   not_called: POST /c/api/start creates a conversation. /c/api/conversations/{id}/history carries the message body.
+shell:
+  status: documented, not observed on a signed-in session
+  consumer: POST https://copilot.com/resources/app-shell-action
+  m365: POST https://m365.cloud.microsoft/chat
+  body: >
+    { action: GetConversationPageHistoryList, syncState, conversationHistoryFilter: null,
+    state.conversationPageHistoryList: { chats, syncState } }.
+    enableLastMessage is not sent: it asks for the transcript. The chats echoed back are
+    conversationId, chatName, and the two timestamps only.
+  shape: store.conversationPageHistoryList.chats, syncState
+  row: conversationId or id, chatName or title, updateTimeUtc or createTimeUtc
+  ignores: messages, lastMessage, tone, and any other field
+  link: https://copilot.com/chat/conversation/{id} or https://m365.cloud.microsoft/chat/conversation/{id}
+  paging: >
+    syncState is posted back to the same URL. It is not fetched as a URL, and it is not put in
+    the query string, so the import report cannot carry it. An empty syncState is the end.
+    The same syncState again stops the walk and leaves the list unfinished. A page that adds
+    no new chat is the end of a cumulative list. A syncState longer than 4000 characters is
+    not a cursor and is not sent back.
+  stored_id: >
+    copilot.com uses the consumer prefix, so a chat the retired list also named stays one row.
+    Microsoft 365 uses the prefix copilot-m365, so the same id on the work host is a different row.
+  not_called: >
+    GET /chat/conversation/{id} is the transcript stream. x-streaming is not sent.
+    Notebooks and Pages are not requested.
 pages:
   status: not requested
   note: >
-    Copilot Pages and notebooks are stored in a Microsoft 365 SharePoint Embedded container,
-    not on a copilot.microsoft.com list these clients call. Reading them would be the M365
-    target, which is a different host and a different sign-in. Nothing is guessed in its place.
+    Copilot Pages and notebooks are SharePoint Embedded storage. The Microsoft 365 chat list
+    is a different call and is read. Nothing is guessed in place of Pages or notebooks.
 sweep: not swept
 verify:
-  - GET /c/api/conversations?api-version=2 with the signed-in cookies, and whether the extension's host permission is enough or the in-page retry is what answers
-  - Whether a bearer is required when cookies alone return 401
-  - The results/next field names, the id field, and the timestamp field
-  - That next stays on /c/api/conversations and what a finished list returns instead of next
-  - https://copilot.microsoft.com/chats/{id} opens the conversation the list named
-  - That no consumer list of Pages or notebooks appeared on this host
+  - GET /c/api/conversations?api-version=2 with the signed-in cookies, and whether that list is still there or the host now answers the shell history instead
+  - POST GetConversationPageHistoryList on copilot.com and on m365.cloud.microsoft, signed in, and whether the worker fetch is enough or the in-page retry is what answers
+  - Whether a 403 from the worker on m365.cloud.microsoft still needs the in-page retry when the retired list already returned chats
+  - The chats/syncState field names, the id field, and the timestamp field
+  - That a finished list returns an empty syncState, and that the echoed body has no message field
+  - https://copilot.com/chat/conversation/{id} and https://m365.cloud.microsoft/chat/conversation/{id} open the conversations the lists named
+  - New chat opens https://copilot.com/. Saved chats on copilot.microsoft.com still open where they were stored.
+  - Whether /c/api/agents or /c/api/customgpts answers on copilot.com or m365.cloud.microsoft, and whether https://{host}/agents/{id} opens the agent
+  - That no consumer list of Pages or notebooks appeared on these hosts
 ```
 
 ## How this was learned
@@ -369,11 +435,11 @@ These were checked against the code and this file. Nothing below was filled in b
 
 ```yaml
 account:
-  status: not stored
+  status: stored when the scanner can read a stable key
   note: >
-    A row records provider and kind (chat or project). It does not record which account it
-    came from. Claude's organization uuid is used to read the list and is not written on the row.
-    No ChatGPT or Grok account id is stored.
+    A row records `accountId` when the import read one: Claude organization uuid, ChatGPT
+    `account.id` (or `user.id`), Grok `userId`, Gemini Gaia id `S06Grb`, Copilot `/c/api/user`
+    id. Emails are not stored. A missing key means a sweep deletes nothing for that row.
 desktop_apps:
   status: not probed
   note: >
@@ -396,8 +462,8 @@ perplexity:
 copilot:
   status: documented, not observed
   note: >
-    Consumer chats are in the Copilot section above. Pages and notebooks, and M365 at
-    m365.cloud.microsoft, are not requested. #125.
+    Consumer chats, the copilot.com shell history, and Microsoft 365 chat titles are in the
+    Copilot section above. Pages, notebooks, and the transcript stream are not requested. #125, #170.
 code_sessions:
   status: not built
   note: >

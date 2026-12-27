@@ -1,5 +1,10 @@
+import { setupScale } from "./settings/scale";
+import { DesktopSettings } from "./settings/Desktop";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import './styles.css';
-createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>);
+setupScale();
+createRoot(document.getElementById('root')!).render(<React.StrictMode>{isTauri() && getCurrentWindow().label === 'settings' ? <DesktopSettings /> : <App />}</React.StrictMode>);

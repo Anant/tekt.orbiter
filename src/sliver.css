@@ -1,0 +1,13 @@
+/* The collapsed rail at the screen edge (#368). It fills its window, and src-tauri/src/sliver.rs makes
+   that window 4 or 8 px wide at rest and 24 under the pointer. browser-extension/sliver.js draws the
+   same thing in a page. */
+html, body { margin: 0; height: 100%; overflow: hidden; background: #182126; }
+#sliver { position: fixed; inset: 0; box-sizing: border-box; display: grid; place-items: center; border: 1px solid #39484e; background: #182126; color: #9be6d5; cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: none; }
+[data-side="left"] #sliver { border-left: 0; }
+[data-side="right"] #sliver { border-right: 0; }
+#sliver::before { content: ""; width: 2px; height: 20px; background: currentColor; }
+#sliver svg { display: none; width: 18px; height: 18px; fill: currentColor; fill-rule: evenodd; }
+@media (min-width: 16px) {
+  #sliver::before { display: none; }
+  #sliver svg { display: block; }
+}

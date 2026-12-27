@@ -1,0 +1,44 @@
+:root {
+  --canvas: #10171c;
+  --panel: #182126;
+  --cyan: #9be6d5;
+  --muted: #8d9da6;
+  --line: #ffffff13;
+  /* Outer edges and inner separators, solid like the surfaces they bound. The values are Orbiter Link's. */
+  --border: #39484e;
+  --border-soft: #344148;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --font-body: 'DM Sans', sans-serif;
+  --font-heading: 'Manrope', sans-serif;
+
+  /* Adjacent results share a single faint divider. Use the modifier to remove it. */
+  --result-row-background: transparent;
+  --result-row-divider: 1px solid rgb(255 255 255 / 4%);
+  --result-row-borderless: none;
+}
+
+.ui-result-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  border: 0;
+  background: var(--result-row-background);
+}
+.ui-result-row + .ui-result-row {
+  border-block-start: var(--result-row-divider);
+}
+.ui-result-row--borderless {
+  --result-row-divider: var(--result-row-borderless);
+}
+
+.provider-glyph[data-provider="claude"] { color: #dfaa88 }
+.provider-glyph[data-provider="chatgpt"] { color: #8fceb7 }
+.provider-glyph[data-provider="grok"],
+.provider-glyph[data-provider="grok-bot"] { color: #ccd4dc }
+.provider-glyph[data-provider="gemini"] { color: #9bb7f0 }
+.provider-glyph[data-provider="copilot"] { color: #e7b3d1 }

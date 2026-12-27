@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS items (
     project_id TEXT NOT NULL DEFAULT '',
     title_edited_by_user INTEGER NOT NULL DEFAULT 0,
     missing_since INTEGER,
-    origin TEXT NOT NULL DEFAULT ''
+    origin TEXT NOT NULL DEFAULT '',
+    account_id TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS tombstones (
     id TEXT PRIMARY KEY,
@@ -42,6 +43,47 @@ CREATE INDEX IF NOT EXISTS items_type ON items(type);
 CREATE INDEX IF NOT EXISTS items_project ON items(project_id);
 CREATE INDEX IF NOT EXISTS items_updated ON items(updated);
 ";
+
+fn ensure_account_column(conn: &Connection) -> Result<(), String> {
+    let has_account = {
+        let mut statement = conn
+            .prepare("PRAGMA table_info(items)")
+            .map_err(|e| e.to_string())?;
+        let names: Vec<String> = statement
+            .query_map([], |row| row.get(1))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        names.iter().any(|name| name == "account_id")
+    };
+    if !has_account {
+        conn.execute(
+            "ALTER TABLE items ADD COLUMN account_id TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS items_account ON items(provider, account_id);")
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// An account key Orbiter will store. Emails are refused.
+pub fn account_key(value: &Value) -> String {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && !id.contains('@')
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+        .unwrap_or("")
+        .to_string()
+}
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -68,6 +110,7 @@ fn database_file(conn: &Connection) -> Result<PathBuf, String> {
 /// The backup file is written before any row is inserted. A second call does nothing.
 pub fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    ensure_account_column(conn)?;
     let version: Option<String> = conn
         .query_row(
             "SELECT value FROM settings WHERE key = 'storage'",
@@ -77,7 +120,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         .optional()
         .map_err(|e| e.to_string())?;
     if version.as_deref() == Some("2") {
-        return Ok(());
+        return crate::index::ensure_fts_schema(conn);
     }
     // Take the write lock before reading the old document. Otherwise the desktop and the stdio
     // process can both copy it, and the slower one writes the old titles back over the first.
@@ -141,6 +184,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
             [],
         )
         .map_err(|e| e.to_string())?;
+        crate::index::ensure_fts_schema(conn)?;
         Ok(())
     })();
     if let Err(error) = locked {
@@ -151,7 +195,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         let _ = conn.execute_batch("ROLLBACK");
         return Err(error.to_string());
     }
-    Ok(())
+    crate::index::ensure_fts_schema(conn)
 }
 
 fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Result<(), String> {
@@ -163,8 +207,8 @@ fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Resul
     conn.execute(
         "INSERT INTO items (
             id, type, title, provider, url, folder, note, pinned, updated, project_id,
-            title_edited_by_user, missing_since, origin
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            title_edited_by_user, missing_since, origin, account_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT(id) DO UPDATE SET
             type = excluded.type,
             title = excluded.title,
@@ -176,7 +220,11 @@ fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Resul
             updated = excluded.updated,
             project_id = excluded.project_id,
             title_edited_by_user = excluded.title_edited_by_user,
-            missing_since = excluded.missing_since",
+            missing_since = excluded.missing_since,
+            account_id = CASE
+                WHEN excluded.account_id != '' THEN excluded.account_id
+                ELSE items.account_id
+            END",
         params![
             id,
             item["type"].as_str().unwrap_or("chat"),
@@ -191,15 +239,17 @@ fn insert_item(conn: &Connection, item: &Value, id: &str, origin: &str) -> Resul
             item["titleEditedByUser"].as_bool().unwrap_or(false),
             item["missingSince"].as_i64(),
             origin,
+            account_key(&item["accountId"]),
         ],
     )
     .map_err(|e| e.to_string())?;
     // A backup of a new row carries its tags. An ordinary save of a row that already exists
     // does not: the window's copy can still list a tag that item_tag has since removed.
     if existed {
-        return Ok(());
+        return crate::index::sync_item(conn, id);
     }
-    sync_tags(conn, id, item)
+    sync_tags(conn, id, item)?;
+    crate::index::sync_item(conn, id)
 }
 
 const TAGS: &str = "
@@ -289,6 +339,8 @@ fn bury(conn: &Connection, id: &str, reason: &str, at: i64) -> Result<(), String
     ensure_tags(conn)?;
     conn.execute("DELETE FROM item_tags WHERE item_id = ?1", [id])
         .map_err(|e| e.to_string())?;
+    crate::index::drop_item(conn, id)?;
+    crate::message_text::forget_chat(conn, id)?;
     conn.execute(
         "UPDATE items SET project_id = '' WHERE project_id = ?1",
         [id],
@@ -337,11 +389,28 @@ fn write_window_item(conn: &Connection, item: &Value) -> Result<(), String> {
             item["projectId"] = Value::String(stored_project);
         }
     }
+    // The window does not edit the account key. A save that omitted it must not wipe one
+    // the import already wrote, or the next sweep cannot tell two accounts apart.
+    if account_key(&item["accountId"]).is_empty() {
+        if let Some(stored) = stored_account(conn, id)? {
+            if !stored.is_empty() {
+                item["accountId"] = Value::String(stored);
+            }
+        }
+    }
     let project = item["projectId"].as_str().unwrap_or("").to_string();
     if !project.is_empty() && !project_is_live(conn, &project)? {
         item["projectId"] = Value::String(String::new());
     }
     insert_item(conn, &item, id, origin)
+}
+
+fn stored_account(conn: &Connection, id: &str) -> Result<Option<String>, String> {
+    conn.query_row("SELECT account_id FROM items WHERE id = ?1", [id], |row| {
+        row.get(0)
+    })
+    .optional()
+    .map_err(|e| e.to_string())
 }
 
 fn stored_row(conn: &Connection, id: &str) -> Result<Option<(String, bool, String, i64)>, String> {
@@ -367,22 +436,21 @@ fn project_is_live(conn: &Connection, id: &str) -> Result<bool, String> {
     Ok(kind.as_deref() == Some("project"))
 }
 
-/// What an import is allowed to change on a row that already exists: the provider's title, and a
-/// project link the row does not have yet. A pin, a note and a folder belong to the person.
+/// What an import is allowed to change on a row that already exists: the provider's title, a
+/// project link the row does not have yet, and a newer activity time. A pin, a note and a folder
+/// belong to the person.
 fn write_import_item(conn: &Connection, item: &Value) -> Result<bool, String> {
     let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
         return Ok(false);
     };
-    let updated = item["updated"]
-        .as_i64()
-        .filter(|value| *value > 0)
-        .unwrap_or_else(now_ms);
+    let sent = item["updated"].as_i64().filter(|value| *value > 0);
+    let updated = sent.unwrap_or_else(now_ms);
     if tombstone_at(conn, id)?.is_some_and(|deleted| deleted > updated) {
         return Ok(false);
     }
     let existing = conn
         .query_row(
-            "SELECT title, project_id, updated, pinned, title_edited_by_user FROM items WHERE id = ?1",
+            "SELECT title, project_id, updated, pinned, title_edited_by_user, account_id FROM items WHERE id = ?1",
             [id],
             |row| {
                 Ok((
@@ -391,21 +459,38 @@ fn write_import_item(conn: &Connection, item: &Value) -> Result<bool, String> {
                     row.get::<_, i64>(2)?,
                     row.get::<_, bool>(3)?,
                     row.get::<_, bool>(4)?,
+                    row.get::<_, String>(5)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some((stored_title, stored_project, stored_updated, _pinned, edited)) = existing else {
+    let Some((stored_title, stored_project, stored_updated, _pinned, edited, stored_account)) =
+        existing
+    else {
         conn.execute("DELETE FROM tombstones WHERE id = ?1", [id])
             .map_err(|e| e.to_string())?;
         insert_item(conn, item, id, "import")?;
         return Ok(true);
     };
-    // The row was written more recently than this import. Leave it, including a title the person
-    // has, until a newer read of the provider arrives.
+    let incoming_account = account_key(&item["accountId"]);
+    let account_id = if stored_account.is_empty() && !incoming_account.is_empty() {
+        incoming_account
+    } else {
+        stored_account.clone()
+    };
+    // The row was written more recently than this import. Leave the title, but still fill an
+    // empty account key: without it a later sweep cannot tell this row from another account.
     if stored_updated > updated {
-        return Ok(false);
+        if account_id == stored_account {
+            return Ok(false);
+        }
+        conn.execute(
+            "UPDATE items SET account_id = ?1 WHERE id = ?2",
+            params![account_id, id],
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(true);
     }
     let incoming_title = item["title"].as_str().unwrap_or(&stored_title);
     let incoming_project = item["projectId"].as_str().unwrap_or("");
@@ -419,16 +504,21 @@ fn write_import_item(conn: &Connection, item: &Value) -> Result<bool, String> {
     } else {
         stored_project.clone()
     };
-    let updated = stored_updated.max(updated);
-    let changed = title != stored_title || project_id != stored_project;
-    if !changed {
+    let retitled = title != stored_title;
+    // An entry that names no time has not said it is newer, so on its own it moves nothing.
+    let newer = sent.is_some_and(|sent| sent > stored_updated);
+    if !retitled && !newer && project_id == stored_project && account_id == stored_account {
         return Ok(false);
     }
     conn.execute(
-        "UPDATE items SET title = ?1, project_id = ?2, updated = ?3 WHERE id = ?4",
-        params![title, project_id, updated, id],
+        "UPDATE items SET title = ?1, project_id = ?2, updated = ?3, account_id = ?4 WHERE id = ?5",
+        params![title, project_id, updated, account_id, id],
     )
     .map_err(|e| e.to_string())?;
+    // Search does not index the time, the project or the account.
+    if retitled {
+        crate::index::sync_item(conn, id)?;
+    }
     Ok(true)
 }
 
@@ -438,6 +528,13 @@ fn write_settings(conn: &Connection, settings: &Value) -> Result<(), String> {
     };
     for (key, value) in settings {
         if key == "storage" {
+            continue;
+        }
+        // Voice and model rows are written by their own commands. A workspace snapshot
+        // that has not seen a consent or a key confirmation must not put the old copy back.
+        if key == crate::voice_settings::VOICE_SETTINGS_KEY
+            || key == crate::voice_settings::MODEL_SETTINGS_KEY
+        {
             continue;
         }
         conn.execute(
@@ -509,6 +606,7 @@ fn item_json(row: &rusqlite::Row) -> rusqlite::Result<Value> {
         "projectId": row.get::<_, String>(9)?,
         "titleEditedByUser": row.get::<_, bool>(10)?,
         "origin": row.get::<_, String>(12)?,
+        "accountId": row.get::<_, String>(13).unwrap_or_default(),
     });
     if let Some(missing) = missing {
         item["missingSince"] = Value::from(missing);
@@ -545,7 +643,7 @@ pub fn load_value(conn: &Connection) -> Result<Value, String> {
     let mut statement = conn
         .prepare(
             "SELECT id, type, title, provider, url, folder, note, pinned, updated, project_id,
-                    title_edited_by_user, missing_since, origin
+                    title_edited_by_user, missing_since, origin, account_id
              FROM items ORDER BY updated DESC, id",
         )
         .map_err(|e| e.to_string())?;
@@ -652,9 +750,10 @@ pub fn set_provider_title(conn: &Connection, id: &str, title: &str) -> Result<Va
             "No saved chat has id '{id}', so Orbiter did not change a title."
         ));
     }
+    crate::index::sync_item(conn, id)?;
     conn.query_row(
         "SELECT id, type, title, provider, url, folder, note, pinned, updated, project_id,
-                title_edited_by_user, missing_since, origin
+                title_edited_by_user, missing_since, origin, account_id
          FROM items WHERE id = ?1",
         [id],
         item_json,
@@ -864,6 +963,78 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_import_moves_an_unchanged_row_up_and_an_older_one_does_not_move_it_back() {
+        let (_dir, conn) = db();
+        let mut active = entry("active", "chat", "", 10);
+        active["pinned"] = json!(true);
+        active["note"] = json!("keep me");
+        active["folder"] = json!("Work");
+        save_window(
+            &conn,
+            &json!({ "items": [active, entry("quiet", "chat", "", 20)] }),
+            &[],
+        )
+        .unwrap();
+        let order = || -> Vec<(String, i64)> {
+            let mut statement = conn
+                .prepare("SELECT id, updated FROM items ORDER BY updated DESC, id")
+                .unwrap();
+            let rows = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        assert_eq!(order(), [("quiet".into(), 20), ("active".into(), 10)]);
+
+        let newer = entry("active", "chat", "", 30);
+        assert_eq!(save_import(&conn, &[newer], &[]).unwrap().len(), 1);
+        assert_eq!(order(), [("active".into(), 30), ("quiet".into(), 20)]);
+
+        for updated in [30, 5] {
+            let again = entry("active", "chat", "", updated);
+            assert!(save_import(&conn, &[again], &[]).unwrap().is_empty());
+        }
+        let mut untimed = entry("active", "chat", "", 0);
+        untimed.as_object_mut().unwrap().remove("updated");
+        assert!(save_import(&conn, &[untimed], &[]).unwrap().is_empty());
+        assert_eq!(order(), [("active".into(), 30), ("quiet".into(), 20)]);
+
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(loaded["items"][0]["pinned"], true);
+        assert_eq!(loaded["items"][0]["note"], "keep me");
+        assert_eq!(loaded["items"][0]["folder"], "Work");
+    }
+
+    #[test]
+    fn an_import_keeps_a_title_edited_here_and_still_refreshes_its_time() {
+        let (_dir, conn) = db();
+        let mut edited = entry("a", "chat", "", 10);
+        edited["title"] = json!("Mine");
+        edited["titleEditedByUser"] = json!(true);
+        save_window(&conn, &json!({ "items": [edited] }), &[]).unwrap();
+        let mut imported = entry("a", "chat", "", 20);
+        imported["title"] = json!("Renamed upstream");
+        save_import(&conn, &[imported], &[]).unwrap();
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(loaded["items"][0]["title"], "Mine");
+        assert_eq!(loaded["items"][0]["updated"], 20);
+    }
+
+    #[test]
+    fn newer_activity_older_than_the_deletion_does_not_bring_a_chat_back() {
+        let (_dir, conn) = db();
+        save_import(&conn, &[entry("a", "chat", "", 10)], &[]).unwrap();
+        save_window(&conn, &json!({ "items": [] }), &["a".into()]).unwrap();
+        assert!(save_import(&conn, &[entry("a", "chat", "", 20)], &[])
+            .unwrap()
+            .is_empty());
+        assert!(load_value(&conn).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
     fn a_newer_window_edit_is_not_overwritten_by_an_older_import() {
         let (_dir, conn) = db();
         save_window(
@@ -1068,5 +1239,106 @@ mod tests {
             .unwrap();
         assert_eq!(chat["projectId"], "");
         assert_eq!(chat["pinned"], true);
+    }
+
+    #[test]
+    fn a_default_browser_is_kept_until_a_save_clears_it() {
+        let (_dir, conn) = db();
+        save_window(
+            &conn,
+            &json!({ "items": [], "settings": { "grok": true, "defaultBrowser": "Firefox" } }),
+            &[],
+        )
+        .unwrap();
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(loaded["settings"]["defaultBrowser"], "Firefox");
+        // A save that does not mention the choice must not wipe it. The window and the
+        // service write the same storage, and each one only knows the keys it sent.
+        save_window(
+            &conn,
+            &json!({ "items": [], "settings": { "grok": false } }),
+            &[],
+        )
+        .unwrap();
+        let kept = load_value(&conn).unwrap();
+        assert_eq!(kept["settings"]["defaultBrowser"], "Firefox");
+        assert_eq!(kept["settings"]["grok"], false);
+        save_window(
+            &conn,
+            &json!({ "items": [], "settings": { "defaultBrowser": "" } }),
+            &[],
+        )
+        .unwrap();
+        let cleared = load_value(&conn).unwrap();
+        assert_eq!(cleared["settings"]["defaultBrowser"], "");
+        assert_eq!(cleared["settings"]["grok"], false);
+    }
+
+    #[test]
+    fn a_provider_browser_is_kept_until_that_provider_is_cleared() {
+        let (_dir, conn) = db();
+        save_window(
+            &conn,
+            &json!({
+                "items": [],
+                "settings": {
+                    "defaultBrowser": "Firefox",
+                    "providerBrowsers": { "chatgpt": "Chrome", "grok": "" }
+                }
+            }),
+            &[],
+        )
+        .unwrap();
+        save_window(
+            &conn,
+            &json!({ "items": [], "settings": { "grok": false } }),
+            &[],
+        )
+        .unwrap();
+        let kept = load_value(&conn).unwrap();
+        assert_eq!(kept["settings"]["providerBrowsers"]["chatgpt"], "Chrome");
+        assert_eq!(kept["settings"]["providerBrowsers"]["grok"], "");
+        assert_eq!(kept["settings"]["defaultBrowser"], "Firefox");
+        save_window(
+            &conn,
+            &json!({ "items": [], "settings": { "providerBrowsers": { "grok": "" } } }),
+            &[],
+        )
+        .unwrap();
+        let cleared = load_value(&conn).unwrap();
+        assert!(cleared["settings"]["providerBrowsers"]
+            .get("chatgpt")
+            .is_none());
+        assert_eq!(cleared["settings"]["providerBrowsers"]["grok"], "");
+        assert_eq!(cleared["settings"]["defaultBrowser"], "Firefox");
+    }
+
+    #[test]
+    fn an_import_persists_the_account_key_and_a_window_save_does_not_wipe_it() {
+        let (_dir, conn) = db();
+        let mut imported = entry("a", "chat", "", 10);
+        imported["accountId"] = json!("acct-a");
+        save_import(&conn, &[imported], &[]).unwrap();
+        let loaded = load_value(&conn).unwrap();
+        assert_eq!(loaded["items"][0]["accountId"], "acct-a");
+
+        let mut window = entry("a", "chat", "", 20);
+        window["pinned"] = json!(true);
+        save_window(&conn, &json!({ "items": [window] }), &[]).unwrap();
+        let kept = load_value(&conn).unwrap();
+        assert_eq!(kept["items"][0]["accountId"], "acct-a");
+        assert_eq!(kept["items"][0]["pinned"], true);
+
+        let mut email = entry("b", "chat", "", 11);
+        email["accountId"] = json!("owner@example.com");
+        save_import(&conn, &[email], &[]).unwrap();
+        let again = load_value(&conn).unwrap();
+        let row = again["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "b")
+            .unwrap();
+        assert_eq!(row["accountId"], "");
     }
 }

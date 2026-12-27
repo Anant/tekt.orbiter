@@ -32,7 +32,7 @@ SITE PROFILE:
     - { id: chatgpt,     name: ChatGPT,     mark: G,  color: "#8fceb7", url: "https://chatgpt.com/",         kind: web }
     - { id: grok,        name: Grok,        mark: X,  color: "#ccd4dc", url: "https://grok.com/",            kind: web }
     - { id: gemini,      name: Gemini,      mark: Ge, color: "#9bb7f0", url: "https://gemini.google.com/app", kind: web }
-    - { id: copilot,     name: Copilot,     mark: Co, color: "#e7b3d1", url: "https://copilot.microsoft.com/", kind: web }
+    - { id: copilot,     name: Copilot,     mark: Co, color: "#e7b3d1", url: "https://copilot.com/", kind: web }
     - { id: codex,       name: Codex,       mark: ">", color: "#a7bded", url: "https://chatgpt.com/codex",   kind: code }
     - { id: claude-code, name: Claude Code, mark: "/>", color: "#e2b791", url: "https://claude.ai/code",     kind: code }
   provider_hosts:
@@ -40,7 +40,7 @@ SITE PROFILE:
     chatgpt: [chatgpt.com, chat.openai.com]
     grok: [grok.com]
     gemini: [gemini.google.com]
-    copilot: [copilot.microsoft.com]
+    copilot: [copilot.microsoft.com, copilot.com, m365.cloud.microsoft]
     codex: [chatgpt.com]
     claude-code: [claude.ai]
 
@@ -51,7 +51,10 @@ SITE PROFILE:
     grok:    { default: true, effect: "mirrored from apps.grok. The old Show Grok switch is not read as an off switch" }
     apps:    { default: { claude: true, chatgpt: true, grok: true, gemini: true, copilot: true }, effect: "each launcher app can be turned off; one stays on" }
     defaultApp: { default: "", effect: "optional; that app is offered first. Cleared when the app is off" }
-    robot:   { default: true,  effect: "3D robot; off loads a flat mark and never fetches Three.js" }
+    robot:   { default: true,  effect: "3D robot, only while floatingRobot is on; off loads a flat mark and never fetches Three.js" }
+    floatingRobot: { default: false, effect: "opt-in legacy robot and pill. Off, the window is the docked rail" }
+    dockSide: { default: right, effect: "left or right screen edge the rail stands against" }
+    edgeSliver: { default: true, effect: "the handle left at the screen edge when the rail collapses. Orbiter Link has its own key of the same name, off by default" }
     compact: { default: false, effect: "derived from window width, not user-set" }
 
   service:
@@ -62,6 +65,8 @@ SITE PROFILE:
     workspace_limit_bytes: 2000000
 
   window:
+    rail: { width: 400, height: the work area }   # the default window; the rest is the floating robot's
+    sliver: { rest: 4 x 48, windows_rest: 8 x 48, hover: 24 x 48 }   # points; the same in the browser, always 4 at rest there
     design: { width: 510, height: 820, collapsed: 270 }
     footprint: 0.12           # share of the monitor work area the open widget may occupy
     minimum: { width: 330, height: 430 }
@@ -71,6 +76,7 @@ SITE PROFILE:
     collapsed: { normal: [354, 270], compact: [318, 205], tiny: [318, 180] }
     shortcut: "Ctrl/Cmd + Shift + Space"
     move_shortcut: "Ctrl/Cmd + Alt/Option + Shift + M"
+    push_to_talk: "Ctrl + Alt + Space"
     move_places: [cursor, center, top-left, top-right, bottom-left, bottom-right]
     move_default: cursor
     search_shortcut: "Ctrl/Cmd + K"
@@ -85,6 +91,8 @@ SITE PROFILE:
     planned: >
       A chosen remote server, with other people's workspaces joinable. Nothing about the current
       build assumes it. See .manage/issue.0014.shared-workspaces.md
+      An optional Orbiter account and index sync to user-owned storage are later choices;
+      local-only stays complete. See .knowledge/accounts.sync.md (#229)
 ```
 
 ## Open decisions

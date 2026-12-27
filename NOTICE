@@ -2,8 +2,12 @@ Tekt Orbiter
 Copyright (c) 2026 Anant Corporation
 
 This product includes software developed by Anant Corporation:
-Tekt Orbiter (the Orbit desktop companion and the Orbit Link browser extension),
+Tekt Orbiter (the Orbiter desktop companion and the Orbiter Link browser extension),
 https://github.com/Anant/tekt.orbiter
+
+Orbiter is source-available under the Business Source License 1.1 (see LICENSE).
+It is not an open-source license. Product branding is Tekt Orbiter, Orbiter, and
+Orbiter Link.
 
 Attribution required. If you distribute this software, a modified version of it, or a product
 that includes substantial portions of it, you must:
@@ -13,9 +17,243 @@ that includes substantial portions of it, you must:
      binary distribution, that it is "Based on Tekt Orbiter by Anant Corporation
      (https://github.com/Anant/tekt.orbiter)", and say which parts you changed.
 
-Trademarks. "Tekt", "Orbit", "Orbit Link" and the robot mark are not licensed to you except to
+Trademarks. "Tekt", "Orbiter", "Orbiter Link" and the robot mark are not licensed to you except to
 state the attribution above. Do not use them to suggest your product is made or endorsed by
 Anant Corporation.
 
-Third-party components are used under their own licenses; see each dependency's license in the
-package manifests (package.json, Cargo.toml) and their lockfiles.
+Third-party components keep their own licenses. The layout below follows the
+NOTICE / THIRD_PARTY_LICENSES pattern used by DeskDive as an idea only: DeskDive
+code is not copied. Full texts live in THIRD_PARTY_LICENSES/. Settings → About
+shows the same attribution.
+
+Build-fresh rule
+----------------
+Audio capture, hotkeys, and speech-to-text are built fresh in src-tauri.
+No code is copied from sourabhsinha396/opendive. No opendive attribution is
+included. If code is copied later, NOTICE and THIRD_PARTY_LICENSES must be
+updated before that copy lands.
+
+opendive, DeskDive, freefall-windows and opensky may be consulted for ideas
+only (consent, overlay, model-download UX). Ideas without copied code do not
+need those projects' licence texts.
+
+Reused third-party code
+-----------------------
+This tree vendors MIT Rust primitives from walidboulanouar/freefall at commit
+67d3757, copied for GitHub issue 235. Each vendored directory keeps a NOTICE
+with the MIT copyright and permission notice. Windows screen capture for
+Phase 1B assist (GitHub issue 225) adapts MIT Rust code from the same commit:
+
+freefall
+Copyright (c) 2026 Freefall contributors
+https://github.com/walidboulanouar/freefall
+Pinned commit 67d3757. MIT.
+THIRD_PARTY_LICENSES/freefall-MIT.txt
+
+  src-tauri/src/os/linux/x11.rs and src-tauri/src/os/linux/drive.rs
+    from clients/linux/src/x11.rs (XComposite pixmaps, XTest and XI2).
+    Wheel conversion follows clients/linux/src/{input,keysyms}.rs.
+    Orbiter checks X client ownership and uses the shared capture and Drive gates.
+  src-tauri/src/os/linux/atspi.rs
+    from clients/linux/src/atspi.rs (PID-scoped inspection and AT-SPI states).
+    Orbiter resolves the active element afresh using bounded D-Bus calls.
+
+  src-tauri/src/os/windows/wgc.rs
+    from clients/windows/src/win/capture.rs (D3D11 device, frame pool and
+    staging readback, monitor enumeration) and clients/windows/src/win/probe.rs
+    (window and process reads)
+  src-tauri/src/os/windows/capture.rs
+    from clients/windows/src/frame.rs (capture_unavailable, Bgra::from_rows)
+    and clients/windows/src/winlist.rs (RawWindow, on_screen)
+
+Each of those files carries the Freefall copyright line and names its MIT
+licence in its header. Orbiter's Windows changes: errors are named CaptureError
+variants instead of strings, the D3D11 device is made on the GPU that drives
+the captured display, frames stay BGRA in memory (no JPEG), one capture
+session per frame, and no Private-mode compositing. Nothing else from
+clients/windows (ax.rs, input.rs, monitor.rs, uia.rs, keys.rs, winlist.rs
+beyond the parts named) has been copied yet.
+
+freefall-gate
+src-tauri/vendor/freefall/gate (upstream clients/brain/gate). MIT.
+THIRD_PARTY_LICENSES/freefall-gate-MIT.txt
+src-tauri/vendor/freefall/gate/NOTICE
+
+freefall-lines
+src-tauri/vendor/freefall/lines (upstream clients/brain/lines). MIT.
+THIRD_PARTY_LICENSES/freefall-lines-MIT.txt
+src-tauri/vendor/freefall/lines/NOTICE
+
+freefall-pycompat
+src-tauri/vendor/freefall/pycompat (upstream clients/brain/pycompat). MIT.
+Required by the gate and the parser so Python character classes still match.
+THIRD_PARTY_LICENSES/freefall-pycompat-MIT.txt
+src-tauri/vendor/freefall/pycompat/NOTICE
+
+Copied files keep the MIT copyright, and this notice applies to them.
+
+JavaScript libraries bundled in the UI
+-------------------------------------
+react 19.3.0 and react-dom 19.3.0
+Copyright (c) Meta Platforms, Inc. and affiliates.
+https://github.com/facebook/react
+MIT. THIRD_PARTY_LICENSES/react-MIT.txt
+
+three 0.180.0
+Copyright © 2010-2025 three.js authors
+https://github.com/mrdoob/three.js
+MIT. THIRD_PARTY_LICENSES/three-MIT.txt
+
+lucide-react 0.468.0
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT).
+All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+https://github.com/lucide-icons/lucide
+ISC. THIRD_PARTY_LICENSES/lucide-ISC.txt
+
+@tauri-apps/api, @tauri-apps/plugin-process, @tauri-apps/plugin-updater
+Copyright (c) 2017 - Present Tauri Apps Contributors
+https://github.com/tauri-apps/tauri
+Apache-2.0 OR MIT. Orbiter takes MIT.
+THIRD_PARTY_LICENSES/tauri-MIT.txt
+THIRD_PARTY_LICENSES/Apache-2.0.txt
+
+DM Sans and Manrope
+The desktop UI and Orbiter Link bundle the latin variable fonts from
+@fontsource-variable/dm-sans and @fontsource-variable/manrope.
+Copyright 2014 The DM Sans Project Authors.
+Copyright 2019 The Manrope Project Authors.
+SIL Open Font License 1.1.
+THIRD_PARTY_LICENSES/DM-Sans-OFL.txt
+THIRD_PARTY_LICENSES/Manrope-OFL.txt
+
+Rust crates
+-----------
+Direct dependencies are declared in src-tauri/Cargo.toml and pinned in
+src-tauri/Cargo.lock. cargo-deny (deny.toml) checks the graph in CI.
+
+Notable crates:
+
+tauri, wry, tao, rusqlite, serde, serde_json, reqwest, rustls, tokio, keyring,
+linux-keyutils, tempfile
+Most of the graph is MIT OR Apache-2.0. THIRD_PARTY_LICENSES/tauri-MIT.txt
+and THIRD_PARTY_LICENSES/Apache-2.0.txt apply.
+
+ring 0.17.14
+Copyright 2015-2025 Brian Smith, with BoringSSL portions under Apache-2.0 and ISC.
+Apache-2.0 AND ISC.
+THIRD_PARTY_LICENSES/ring-LICENSE.txt
+THIRD_PARTY_LICENSES/ring-ISC.txt
+THIRD_PARTY_LICENSES/ring-BoringSSL.txt
+
+cssparser, cssparser-macros, selectors, option-ext, dtoa-short
+MPL-2.0. THIRD_PARTY_LICENSES/MPL-2.0.txt
+Covered files stay under MPL-2.0. Orbiter as a larger work stays BSL 1.1.
+
+unicode-ident and the ICU4X crates
+Unicode-3.0, and MIT OR Apache-2.0 where dual-licensed.
+THIRD_PARTY_LICENSES/Unicode-3.0.txt
+
+webpki-root-certs
+CDLA-Permissive-2.0. THIRD_PARTY_LICENSES/CDLA-Permissive-2.0.txt
+
+cpal 0.18 (microphone capture on Windows, macOS and Linux)
+Copyright The CPAL contributors.
+https://github.com/RustAudio/cpal
+Apache-2.0. THIRD_PARTY_LICENSES/Apache-2.0.txt
+Used as a dependency, unmodified. Orbiter's capture adapter and resampler are written fresh.
+
+sherpa-onnx 2.0.4 (local speech recognition, cargo feature stt-local)
+https://github.com/k2-fsa/sherpa-onnx
+Apache-2.0. THIRD_PARTY_LICENSES/Apache-2.0.txt
+The prebuilt static libraries include ONNX Runtime, MIT.
+THIRD_PARTY_LICENSES/onnxruntime-MIT.txt
+
+subtle, alloc-no-stdlib, alloc-stdlib
+BSD-3-Clause. THIRD_PARTY_LICENSES/subtle-BSD-3-Clause.txt
+
+foldhash, zlib-rs
+Zlib. THIRD_PARTY_LICENSES/Zlib.txt
+
+r-efi
+MIT OR Apache-2.0 OR LGPL-2.1-or-later. Orbiter takes MIT or Apache-2.0.
+
+Native dependencies
+-------------------
+SQLite
+Bundled through rusqlite 0.41 (`bundled` feature) and compiled into the desktop
+binary. SQLite is public domain. THIRD_PARTY_LICENSES/SQLite-public-domain.txt
+rusqlite and libsqlite3-sys are MIT.
+
+WebKitGTK (Linux)
+The Tauri webview on Linux uses WebKitGTK, typically LGPL-2.1-or-later,
+dynamically linked to the system library (or to the library bundled by an
+AppImage). THIRD_PARTY_LICENSES/LGPL-2.1.txt
+GTK 3, Ayatana AppIndicator, and librsvg are system libraries used for the
+window and tray.
+
+WebView2 (Windows)
+Microsoft Edge WebView2 Runtime. Installed by the bootstrapper named in
+tauri.conf.json. Not relicensed as Orbiter.
+
+WKWebView (macOS)
+Apple system framework.
+
+Model weights
+-------------
+No speech-to-text model and no local model weights are bundled in this tree
+or in the current installers. A model is downloaded only when the user asks
+for that model. THIRD_PARTY_LICENSES/model-weights.md records the rule.
+
+Moonshine tiny English, quantized 2026-02-27
+Weight name sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.
+https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2
+English models are MIT. Copyright (c) 2025 Useful Sensors, Inc. (dba Moonshine AI).
+THIRD_PARTY_LICENSES/moonshine-tiny-en-LICENSE.txt
+
+Parakeet TDT 0.6b v3 int8
+Weight name sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8. NVIDIA trained the
+weights; sherpa-onnx exported them.
+https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2
+CC-BY-4.0. Copyright NVIDIA Corporation.
+THIRD_PARTY_LICENSES/CC-BY-4.0.txt
+
+Whisper weights published by OpenAI are MIT; any other engine keeps the
+licence of the weights it loads.
+
+Existing notices
+----------------
+LICENSE — Business Source License 1.1 for Tekt Orbiter
+LICENSING.md — plain-English summary of that licence
+NOTICE — this file: Orbiter attribution plus third-party notices
+THIRD_PARTY_LICENSES/ — licence texts named above
+
+License texts
+-------------
+THIRD_PARTY_LICENSES/freefall-MIT.txt
+THIRD_PARTY_LICENSES/freefall-gate-MIT.txt
+THIRD_PARTY_LICENSES/freefall-lines-MIT.txt
+THIRD_PARTY_LICENSES/freefall-pycompat-MIT.txt
+THIRD_PARTY_LICENSES/react-MIT.txt
+THIRD_PARTY_LICENSES/three-MIT.txt
+THIRD_PARTY_LICENSES/lucide-ISC.txt
+THIRD_PARTY_LICENSES/tauri-MIT.txt
+THIRD_PARTY_LICENSES/Apache-2.0.txt
+THIRD_PARTY_LICENSES/DM-Sans-OFL.txt
+THIRD_PARTY_LICENSES/Manrope-OFL.txt
+THIRD_PARTY_LICENSES/MPL-2.0.txt
+THIRD_PARTY_LICENSES/Unicode-3.0.txt
+THIRD_PARTY_LICENSES/ISC.txt
+THIRD_PARTY_LICENSES/Zlib.txt
+THIRD_PARTY_LICENSES/CDLA-Permissive-2.0.txt
+THIRD_PARTY_LICENSES/LLVM-exception.txt
+THIRD_PARTY_LICENSES/SQLite-public-domain.txt
+THIRD_PARTY_LICENSES/LGPL-2.1.txt
+THIRD_PARTY_LICENSES/ring-LICENSE.txt
+THIRD_PARTY_LICENSES/ring-ISC.txt
+THIRD_PARTY_LICENSES/ring-BoringSSL.txt
+THIRD_PARTY_LICENSES/subtle-BSD-3-Clause.txt
+THIRD_PARTY_LICENSES/model-weights.md
+THIRD_PARTY_LICENSES/moonshine-tiny-en-LICENSE.txt
+THIRD_PARTY_LICENSES/CC-BY-4.0.txt
+THIRD_PARTY_LICENSES/bzip2-1.0.6.txt
+THIRD_PARTY_LICENSES/onnxruntime-MIT.txt
