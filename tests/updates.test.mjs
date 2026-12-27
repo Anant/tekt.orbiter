@@ -269,8 +269,10 @@ test('an alpha.3 install still matches this build: same identity, same binary, r
   assert.match(sh, /Orbiter\.app/);
   assert.match(sh, /Orbit\.app/);
   assert.match(sh, /Contents\/MacOS\/orbit/);
-  assert.match(ps1, /LOCALAPPDATA\\Orbiter\\orbit\.exe/);
-  assert.match(ps1, /LOCALAPPDATA\\Orbit\\orbit\.exe/);
+  // Setup updates an alpha.3 copy where it is, whatever folder it was given, and records that folder.
+  assert.match(ps1, /Join-Path \$appDir 'orbit\.exe'/);
+  assert.match(ps1, /HKCU:\\Software\\Tekt\\Orbiter/);
+  assert.match(ps1, /Join-Path \$recorded 'orbit\.exe'/);
   const service = readSource(new URL('../src-tauri/src/service.rs', import.meta.url));
   const probe = readSource(new URL('../browser-extension/orbit.js', import.meta.url));
   assert.match(service, /"orbit": true/);
