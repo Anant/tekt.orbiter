@@ -10,6 +10,9 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **All, Chats, Projects and Bots in Orbiter Link** ([#396](https://github.com/Anant/tekt.orbiter/issues/396)).
+  The side panel and popup carry the same scope row as the window's Find, and `/search` takes
+  `type=bot`.
 - **Export to Markdown, CSV and JSON, and restore** ([#326](https://github.com/Anant/tekt.orbiter/issues/326)).
   Settings writes the index as Markdown, CSV or a versioned JSON backup, with titles, links,
   notes, tags, pins, accounts and timestamps. Restore reads that JSON, including an older

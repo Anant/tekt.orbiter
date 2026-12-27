@@ -2661,11 +2661,10 @@ fn search_chats(app: &AppHandle, query: &str, origin: Option<&str>) -> Reply {
             origin,
         );
     }
-    if !kind_name.is_empty() && kind_name != "all" && kind_name != "chat" && kind_name != "project"
-    {
+    if !matches!(kind_name.as_str(), "" | "all" | "chat" | "project" | "bot") {
         return error(
             400,
-            &format!("Unknown type '{kind_name}'. Use chat or project."),
+            &format!("Unknown type '{kind_name}'. Use chat, project or bot."),
             origin,
         );
     }

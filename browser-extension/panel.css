@@ -16,8 +16,9 @@ body.rail { width: auto; height: 100%; min-height: 0; max-height: none; padding:
 .rail #launch button { justify-content: flex-start; padding: 10px 12px; border-color: var(--rail-line) }
 .rail #launch button:hover { border-color: var(--rail-accent) }
 
-.rail #find-tools button { padding: 4px 8px; border: 1px solid var(--rail-line); font-size: 12px }
-.rail #find-tools button[aria-pressed="true"] { border-color: var(--rail-accent) }
+.rail :is(#find-tools, #find-scope) button { padding: 4px 8px; border: 1px solid var(--rail-line); font-size: 12px }
+.rail :is(#find-tools, #find-scope) button[aria-pressed="true"] { border-color: var(--rail-accent) }
+.rail #find-scope { margin-bottom: 6px }
 .rail #results { border-top: 1px solid var(--rail-line) }
 .rail #results:empty { border-top: 0 }
 .rail .result { border-bottom: 1px solid var(--rail-line) }
