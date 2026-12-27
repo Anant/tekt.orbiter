@@ -44,6 +44,7 @@ export function searchPath(query) {
     type: query.type ?? 'all',
   });
   if (query.limit) params.set('limit', String(query.limit));
+  if (query.facets) params.set('facets', '1');
   return `/search?${params}`;
 }
 
@@ -84,6 +85,8 @@ export async function searchChats(port, token, query) {
   return {
     matches: Array.isArray(body.matches) ? body.matches : [],
     total: Number(body.total) || 0,
+    // Absent from an Orbiter older than the full page's filters (#395).
+    facets: body.facets && typeof body.facets === 'object' ? body.facets : null,
   };
 }
 

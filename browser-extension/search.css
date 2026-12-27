@@ -41,6 +41,17 @@ textarea {
 textarea::placeholder, #count, small { color: var(--quiet); }
 #cue, #mirror span, a, button { color: var(--accent); }
 #retry, #pair, #sign-in { margin-right: 12px; }
+#facets { margin-top: 14px; }
+#types, #providers { display: flex; flex-wrap: wrap; align-items: center; }
+#types { gap: 22px; border-bottom: 1px solid #25333a; }
+#providers { gap: 6px 16px; margin-top: 10px; }
+#facets button { display: inline-flex; align-items: center; gap: 6px; color: var(--quiet); }
+#types button { padding: 6px 0 8px; margin-bottom: -1px; border-bottom: 2px solid transparent; }
+#facets button[aria-pressed="true"] { color: var(--accent); }
+#types button[aria-pressed="true"] { border-bottom-color: var(--accent); }
+#facets button:disabled { opacity: .45; cursor: default; text-decoration: none; }
+#facets button:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
+#facets small { font-size: 12px; }
 #cue, #report, #count, button { font-size: 13px; }
 #cue:not(:empty), #report:not(:empty) { margin-top: 10px; }
 #count { margin: 18px 0 26px; }

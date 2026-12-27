@@ -467,6 +467,53 @@ pub fn search(conn: &Connection, query: &SearchQuery) -> Result<Vec<Hit>, String
     Ok(apply_limit(hits, query.limit))
 }
 
+/// Counts for the filters of Link's full-page search (#395). Each group is counted with the other
+/// filter applied and its own left open, so the number on a chip is what choosing it would list.
+/// `project` counts bots too, as `type=project` returns them. This walks every match, so the
+/// popup, which has a budget, does not ask for it.
+pub fn facets(
+    conn: &Connection,
+    text: &str,
+    provider: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Value, String> {
+    let hits = search(
+        conn,
+        &SearchQuery {
+            text: text.to_string(),
+            ..SearchQuery::default()
+        },
+    )?;
+    let of_kind = SearchQuery {
+        kind: kind.map(str::to_string),
+        ..SearchQuery::default()
+    };
+    let mut types = [("all", 0u64), ("chat", 0), ("project", 0), ("bot", 0)];
+    let mut providers = std::collections::BTreeMap::<String, u64>::new();
+    let mut every_provider = 0u64;
+    for Hit { item, .. } in &hits {
+        let from = item["provider"].as_str().unwrap_or_default();
+        if provider.is_none_or(|wanted| wanted == from) {
+            for (name, count) in &mut types {
+                let query = SearchQuery {
+                    kind: Some((*name).to_string()),
+                    ..SearchQuery::default()
+                };
+                *count += u64::from(keeps(item, &query));
+            }
+        }
+        if keeps(item, &of_kind) {
+            every_provider += 1;
+            *providers.entry(from.to_string()).or_default() += 1;
+        }
+    }
+    providers.insert("all".to_string(), every_provider);
+    Ok(serde_json::json!({
+        "type": types.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+        "provider": providers,
+    }))
+}
+
 /// How many saved entries there are. The popup says this while a refresh is still in flight.
 pub fn count(conn: &Connection) -> Result<i64, String> {
     store::migrate(conn)?;
@@ -1212,6 +1259,22 @@ mod tests {
         }
         // The route's Projects still lists a bot; only the window's own list leaves it out.
         assert_eq!(find(&conn, "", None, Some("project"), 30).unwrap().len(), 1);
+        // #395: a chip's number is what choosing it lists, with the other filter still applied.
+        let open = facets(&conn, "", None, None).unwrap();
+        assert_eq!(
+            open["type"],
+            json!({"all": 3, "chat": 2, "project": 1, "bot": 1})
+        );
+        assert_eq!(
+            open["provider"],
+            json!({"all": 3, "chatgpt": 1, "claude": 1, "grok": 1})
+        );
+        let narrowed = facets(&conn, "robot", Some("claude"), Some("project")).unwrap();
+        assert_eq!(
+            narrowed["type"],
+            json!({"all": 1, "chat": 1, "project": 0, "bot": 0})
+        );
+        assert_eq!(narrowed["provider"], json!({"all": 1, "chatgpt": 1}));
     }
 
     /// What the popup asks for on every open: an empty query, thirty rows. The old path built the

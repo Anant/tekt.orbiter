@@ -8,7 +8,7 @@ class Element extends EventTarget {
   children = [];
   dataset = {};
   classList = { toggle() {}, remove() {}, add() {} };
-  setAttribute() {}
+  setAttribute(name, value) { this[name] = value; }
   scrollIntoView() {}
   append(...items) { this.children.push(...items); }
   replaceChildren(...items) { this.children = items; }
@@ -46,6 +46,7 @@ const matches = ['Z', 'A'].map(id => ({
   provider: 'claude', title: id + ' C++', tags: ['code'], url: 'https://claude.ai/chat/' + id,
 }));
 let offline = false;
+let facets;
 const searches = [];
 globalThis.fetch = async (url, options) => {
   if (offline) throw Error('offline');
@@ -53,7 +54,7 @@ globalThis.fetch = async (url, options) => {
   let data = { orbit: true };
   if (pathname === '/search') {
     searches.push({ searchParams, auth: options.headers.Authorization });
-    data = { matches, total: 999 };
+    data = { matches, total: 999, ...(facets && { facets }) };
   }
   if (pathname === '/apps') data = { apps: {}, insertDraft: true };
   return Response.json(data);
@@ -139,4 +140,36 @@ test('an import sign-in warning does not block searching saved chats', async () 
   assert.equal(results.children.length, 2);
   assert.equal(nodes['sign-in'].hidden, false);
   delete storageState.import;
+});
+
+// #395: filters with counts, the way a results page has them.
+test('the filters carry counts, narrow the search, and say how many the page left out', async () => {
+  const { types, providers } = nodes;
+  const names = row => row.children.map(button => button.children.map(part => part.textContent ?? part).join(' '));
+  const pressed = row => row.children.filter(button => button['aria-pressed'] === 'true').map(button => button.children[0]);
+  // An Orbiter that does not count still gets the chips, without numbers.
+  assert.deepEqual(names(types), ['All', 'Chats', 'Projects', 'Bots']);
+  assert.deepEqual(names(providers), ['All providers']);
+
+  facets = { type: { all: 212, chat: 200, project: 12, bot: 0 }, provider: { all: 212, claude: 150, grok: 62 } };
+  query.value = 'C++';
+  retry.click();
+  await settle();
+  await settle();
+  assert.equal(searches.at(-1).searchParams.get('facets'), '1');
+  assert.deepEqual(names(types), ['All 212', 'Chats 200', 'Projects 12', 'Bots 0']);
+  assert.equal(types.children[3].disabled, true, 'nothing to choose');
+  assert.deepEqual(names(providers).map(name => name.replace(/^.* (\S+ \d+)$/, '$1')), ['providers 212', 'Claude 150', 'Grok 62']);
+  assert.equal(count.textContent, 'Showing 2 of 212 results');
+
+  facets = { type: { all: 62, chat: 60, project: 2, bot: 0 }, provider: { all: 200, claude: 140, grok: 60 } };
+  types.children[1].click();
+  providers.children[2].click();
+  assert.deepEqual(pressed(types), ['Chats']);
+  await settle();
+  await settle();
+  const sent = searches.at(-1).searchParams;
+  assert.deepEqual([sent.get('type'), sent.get('provider'), sent.get('q')], ['chat', 'grok', 'C++']);
+  assert.equal(count.textContent, 'Showing 2 of 60 results');
+  assert.equal(providers.children.filter(button => button['aria-pressed'] === 'true').length, 1);
 });
