@@ -10,6 +10,9 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Hold-to-talk on macOS and X11** ([#332](https://github.com/Anant/tekt.orbiter/issues/332)). Each OS now
+  gets its own hotkey adapter; it was asking for the Windows one everywhere. Wayland keeps
+  click-to-talk and Settings says why.
 - **Filters with counts on Orbiter Link's full-page search** ([#395](https://github.com/Anant/tekt.orbiter/issues/395)).
   All, Chats, Projects, Bots and a provider row, each with the number it would list, and a count
   line that says how many the page left out. `/search?facets=1` returns the counts.
