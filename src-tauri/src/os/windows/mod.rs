@@ -61,7 +61,7 @@ mod wasapi;
 #[cfg(target_os = "windows")]
 mod wgc;
 
-pub use hotkey::{plugin_hotkey, PluginHotkey};
+pub use hotkey::plugin_hotkey;
 pub use kill::WindowsKillSwitch;
 pub use overlay::guide_overlay;
 

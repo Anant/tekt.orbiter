@@ -12,28 +12,26 @@ by Orbiter Link in the browser you already use. See [the rename queue](docs/rena
 
 ## Start here
 
-Three steps. None of them needs a terminal. The pictures are the current app.
+Three steps. None of them needs a terminal. The pictures are the current dev build.
 
 1. **Install the desktop app.** Download the file for your computer in the table below and open it.
-   These builds are not signed yet, so the first open can warn you. Windows: **More info → Run anyway**.
+   These builds may not be signed, so the first open can warn you. Windows: **More info → Run anyway**.
    Mac: drag Orbiter to Applications, then **System Settings → Privacy & Security → Open Anyway**.
-2. **Connect Orbiter Link.** In Orbiter, Settings → **Connect** → **Install Orbiter Link**. Load the
-   extension in the browser you already use, then **Pair with Orbiter**. That screen is
-   [first-run.png](docs/screenshots/first-run.png). The extension popup is
-   [orbiter-link-popup.png](docs/screenshots/orbiter-link-popup.png).
-3. **Import your existing chats.** In Orbiter Link, choose **Import existing chats and projects**.
-   Find lists them. [import.png](docs/screenshots/import.png) is that pass.
+2. **Connect Orbiter Link.** In Orbiter, open Settings → **Browser & MCP**. Download the extension there and
+   load it in the browser you already use. Choose **Pair a browser**, then **Pair with Orbiter** in Orbiter
+   Link. That screen is [first-run.png](docs/screenshots/first-run.png). The extension's side panel is
+   [link-panel.png](docs/screenshots/link-panel.png).
+3. **Import your existing chats.** In Orbiter Link's settings, choose **Import existing chats and projects**.
+   It says what it reads and waits for **Agree and import**. Find then lists them.
 
 The first screen is **Where shall we begin?** When nothing is saved it says **0 saved conversations yet**
-and offers **Start a new chat** or **Import existing chats with Orbiter Link** (that opens Settings →
-Connect). When something is already saved, the same screen shows the count and opens Find.
+and offers **Start a new chat** or **Import existing chats with Orbiter Link** (that opens Settings). When something is already saved, the same screen shows the count and opens Find.
 
 ![New chat with nothing saved yet](docs/screenshots/new-chat-empty.png)
 
 ![New chat when conversations are already saved](docs/screenshots/new-chat-saved.png)
 
-Settings → Connect keeps the same four steps (install, pair, import, and an optional assistant
-connection) and marks each one from pairing and the index. Check and repair copies the previous
+In Settings → **Browser & MCP**, Check and repair copies the previous
 Claude Desktop config, then adds Orbiter. Other local clients use **Copy connection JSON**.
 
 ## Download
@@ -54,21 +52,66 @@ Not sure which Mac? Apple menu → About This Mac. "Chip: Apple" is the aarch64 
 
 ### One line
 
-macOS or Linux, from the latest release (the copy of `install.sh` on that release knows its tag):
-
-```sh
-curl -fsSL https://github.com/Anant/tekt.orbiter/releases/latest/download/install.sh | sh
-```
+Each line downloads the app and Orbiter Link, checks both against the SHA-256 GitHub publishes, installs and
+opens the app, and adds Orbiter to Claude Desktop's config. The previous config is copied beside it first.
 
 Windows PowerShell:
 
 ```powershell
-irm https://github.com/Anant/tekt.orbiter/releases/latest/download/install.ps1 | iex
+irm https://raw.githubusercontent.com/Anant/tekt.orbiter/main/scripts/install.ps1 | iex
 ```
 
-The script puts `orbit` and `orbiter` on `~/.local/bin` (macOS and Linux) or runs the NSIS
-installer (Windows), starts Orbiter if it is not already listening, and runs `orbiter mcp install`.
-It does not install Chrome, Edge, or Firefox, and it does not load the extension.
+macOS or Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Anant/tekt.orbiter/main/scripts/install.sh | sh
+```
+
+| | App | Orbiter Link |
+| --- | --- | --- |
+| Windows | `C:\Tekt\orbiter-<version>` | `C:\Tekt\orbiter-link-<version>` |
+| macOS | `/Applications/Orbiter.app` | `~/Tekt/orbiter-link-<version>` |
+| Linux | `~/.local/bin` | `~/Tekt/orbiter-link-<version>` |
+
+Those take the latest release. For the newest dev build, add the switch:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Anant/tekt.orbiter/main/scripts/install.ps1))) -Dev
+```
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Anant/tekt.orbiter/main/scripts/install.sh | sh -s -- --dev
+```
+
+The script does not install a browser and cannot load the extension. It prints the folder to choose
+under **Load unpacked**. Set `ORBIT_DIR` to use a parent folder other than `C:\Tekt` or `~/Tekt`.
+
+An update made inside the app replaces the files where they are, so after one the folder name shows the
+version you first installed. If an Orbiter from before the rename is on the computer, Windows setup updates
+that copy where it is.
+
+Every release also carries a copy of each script that installs that release and no other:
+`https://github.com/Anant/tekt.orbiter/releases/latest/download/install.ps1` and
+`https://github.com/Anant/tekt.orbiter/releases/latest/download/install.sh`. The copies on v0.3.0-alpha.6
+and earlier are the old scripts, which install the app only.
+
+### Update Orbiter Link in place
+
+For testing. This fetches only the extension from the newest dev build and replaces the files in one folder
+that keeps its name, `C:\Tekt\orbiter-link-dev` or `~/Tekt/orbiter-link-dev`:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Anant/tekt.orbiter/main/scripts/install.ps1))) -Dev -LinkOnly
+```
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Anant/tekt.orbiter/main/scripts/install.sh | sh -s -- --dev --link-only
+```
+
+Load that folder once and pair it. After each later run, press the reload arrow on Orbiter Link's card in
+`chrome://extensions` or `edge://extensions`. The pairing is kept. Chrome and Edge tell unpacked extensions
+apart by folder, which is why a new versioned folder has to be paired again and this one does not.
+The script prints a build code, because the version number can stay the same between dev builds.
 
 Linux tarball needs WebKitGTK 4.1 (`libwebkit2gtk-4.1`). The `.deb` and AppImage on the same
 release are the other ways to get that library bundled or declared. This prerelease's Linux
@@ -78,7 +121,7 @@ Add `~/.local/bin` to `PATH` if `orbiter` is not found in a new terminal.
 
 ## First launch (unsigned)
 
-These builds are not signed or notarized.
+These builds may not be signed or notarized.
 
 - **macOS Gatekeeper.** Open the disk image and drag Orbiter to Applications. If macOS says it
   cannot be opened, go to **System Settings → Privacy & Security** and choose **Open Anyway**
@@ -92,7 +135,7 @@ These builds are not signed or notarized.
   `install.sh` clears the quarantine flag on the copy it makes. You still confirm the first open.
 
 - **Windows SmartScreen.** "Windows protected your PC" → **More info** → **Run anyway**.
-  That applies to the `.exe`. The `.msi` is the same unsigned build for people who install with
+  That applies to the `.exe`. The `.msi` is the same build for people who install with
   `msiexec`.
 
 - **Linux.** `chmod +x` the AppImage, or use the tarball the script already marks executable.
@@ -102,7 +145,7 @@ These builds are not signed or notarized.
 
 ## Orbiter Link
 
-Orbiter does not install the extension. Preferences → **Install Orbiter Link** opens a page on
+Orbiter does not load the extension for you. Settings → **Browser & MCP** → **Open steps** opens a page on
 `http://127.0.0.1:<port>/` (the port is one of 41479–41483) that names the browser you are in
 and the address to paste. Those `chrome://` and `about:` addresses cannot be links.
 
@@ -121,7 +164,8 @@ and `NOTICE`. Build them with `pnpm package:extension`. They are prepared for a 
 and are not submitted from this repository. Load `Orbiter-Link-<version>.zip` yourself until a
 listing exists. The listing copy and the permission notes are in
 [docs/store/orbiter-link.md](docs/store/orbiter-link.md).
-4. In Orbiter: Preferences → **Pair a browser**. In Orbiter Link: **Allow Orbiter access**, then
+
+Then pair it. In Orbiter: Settings → **Browser & MCP** → **Pair a browser**. In Orbiter Link: **Allow Orbiter access**, then
    **Pair with Orbiter**.
 
 **Import existing chats** reads Claude, ChatGPT, Grok, Gemini, and Copilot titles and links from the
@@ -145,7 +189,7 @@ opens, and again every 6 hours while it stays open. That file is replaced on eve
 Downloads use the [latest release](https://github.com/Anant/tekt.orbiter/releases/latest). The
 updater feed stays on the `updater` release, which is never marked Latest.
 
-Preferences → Advanced → **Release channel** chooses Stable or Dev. Dev reads
+Settings → **Updates** → **Release channel** chooses Stable or Dev. Dev reads
 `https://github.com/Anant/tekt.orbiter/releases/download/updater-dev/latest.json`, which is replaced
 on every merge to `dev`. Those installers are on the rolling
 [dev-latest](https://github.com/Anant/tekt.orbiter/releases/tag/dev-latest) prerelease. That
@@ -157,8 +201,8 @@ through the Tauri updater, then relaunches. It does not open a browser download.
 manifest that does not verify is shown. A missed network check stays quiet.
 
 Orbiter Link is still the zip or xpi you load yourself. When the manifest names a newer extension
-than the one this app was built with (0.3.3 in this build), Orbiter says so and points at
-Preferences → Install Orbiter Link.
+than the one this app was built with, Orbiter says so and points at Settings → **Browser & MCP**.
+The app does not replace the extension's files. [One line](#update-orbiter-link-in-place) does.
 
 The v0.3.0-alpha.2 install reports its version as 0.3.0. Semver treats that as newer than
 0.3.0-alpha.3, so that install will not offer this one. Install alpha.3 once. After that, a later
@@ -170,7 +214,7 @@ tarball stay manual downloads. The rolling `dev` prerelease publishes NSIS, not 
 
 Either:
 
-- Preferences → **MCP** → **Connect with Claude** → **Connect**, or
+- Settings → **Browser & MCP** → **Check and repair**, or
 - `orbiter mcp install`
 
 Both write an `Orbiter` entry into Claude Desktop's config and, if the file already existed,
@@ -195,13 +239,13 @@ Claude Desktop is one client. Other local MCP clients use the same loopback serv
 `http://127.0.0.1:<port>/mcp`. `<port>` is the first free port of 41479–41483. The copied URL
 has no pairing token. Pasting it into a URL field does not connect by itself: `POST /mcp`
 without `Authorization: Bearer <pairing token>` is refused. **Copy connection JSON** from
-Preferences → **MCP** is the copy that includes that header. Snippets for Claude Code, ChatGPT,
+Settings → **Browser & MCP** is the copy that includes that header. Snippets for Claude Code, ChatGPT,
 Grok, Grok Bot, and Cursor are under [Local MCP by URL](#local-mcp-by-url). Grok Bot's
 connectors run on another computer, so this URL does not reach them.
 
 ## Local MCP by URL
 
-Preferences → **MCP** → **Copy MCP URL** copies `http://127.0.0.1:<port>/mcp`. `<port>` is the
+Settings → **Browser & MCP** → **Copy URL** copies `http://127.0.0.1:<port>/mcp`. `<port>` is the
 first free port of **41479, 41480, 41481, 41482, 41483**. The URL has no pairing token. Pasting
 it into a client's URL field does not connect by itself: the client must also send
 `Authorization: Bearer <pairing token>`. `POST /mcp` without that header is **401**.
@@ -229,7 +273,7 @@ a connection copied earlier stops working until it is copied again.
 
 ### Claude
 
-Claude Desktop uses the stdio entry from **Connect with Claude**, described above. It does not
+Claude Desktop uses the stdio entry from **Check and repair**, described above. It does not
 take the URL.
 
 Claude Code speaks Streamable HTTP. Add `"type": "http"` to the copied connection:

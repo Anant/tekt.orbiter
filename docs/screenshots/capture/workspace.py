@@ -124,6 +124,41 @@ def readme_build() -> dict:
     return {"items": items, "settings": {"grok": True, "compact": False, "robot": True}}
 
 
+def rail_build() -> dict:
+    """The workspace behind rail.mjs. Synthetic titles from all five sites, some filed in projects."""
+    now = 1798329600000
+    urls = {
+        "claude": "https://claude.ai/chat/demo{i:05d}", "chatgpt": "https://chatgpt.com/c/demo{i:05d}",
+        "grok": "https://grok.com/c/demo{i:05d}", "gemini": "https://gemini.google.com/app/demo{i:05d}",
+        "copilot": "https://copilot.com/chat/conversation/demo{i:05d}",
+    }
+    projects = [
+        ("p1", "claude", "Launch plan", "https://claude.ai/project/demo0001"),
+        ("p2", "chatgpt", "Kitchen renovation", "https://chatgpt.com/g/g-p-demo0001"),
+        ("p3", "claude", "Research notes", "https://claude.ai/project/demo0002"),
+        ("p4", "grok", "Market watch", "https://grok.com/project/demo0001"),
+        ("p5", "gemini", "Travel planner", "https://gemini.google.com/gem/demo0001"),
+    ]
+    chats = [
+        ("claude", "Pricing page, second draft", "p1", True), ("chatgpt", "Cabinet layout for a narrow kitchen", "p2", True),
+        ("gemini", "Ten days in Portugal by train", "p5", False), ("grok", "What people say about launch pricing", "p4", False),
+        ("claude", "Launch email for the waitlist", "p1", False), ("copilot", "Quarterly numbers into a chart", "", False),
+        ("chatgpt", "Why is my SQL join slow?", "", False), ("claude", "Launch checklist and owners", "p1", False),
+        ("chatgpt", "Launch day post, three versions", "", False), ("gemini", "Compare two heat pumps", "", False),
+        ("claude", "Paper summary: memory in agents", "p3", False), ("copilot", "Meeting notes to action items", "", False),
+        ("chatgpt", "Budget for the renovation", "p2", False), ("grok", "Names for a small robot", "", False),
+        ("claude", "Interview questions for the study", "p3", False), ("chatgpt", "Paint colours that suit oak", "p2", False),
+        ("gemini", "Launch video outline", "", False), ("claude", "Risks before the launch", "p1", False),
+    ]
+    items = [{"id": pid, "type": "project", "title": title, "provider": provider, "url": url, "folder": "", "note": "",
+              "pinned": i == 0, "updated": now - (i + 2) * 5400000, "sourceBrowser": {"name": "Chrome"}} for i, (pid, provider, title, url) in enumerate(projects)]
+    for i, (provider, title, project, pinned) in enumerate(chats):
+        items.append({"id": f"{provider}-demo{i:05d}", "type": "chat", "title": title, "provider": provider,
+                      "url": urls[provider].format(i=i), "folder": "", "note": "", "pinned": pinned,
+                      "updated": now - i * 4100000, "projectId": project, "sourceBrowser": {"name": "Chrome"}})
+    return {"items": items, "settings": {"grok": True, "compact": False, "microphoneConsent": "granted"}}
+
+
 if __name__ == "__main__":
     data = build()
     kinds = {}

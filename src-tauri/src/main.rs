@@ -96,7 +96,23 @@ fn held_on_top(live: bool, main_focused: bool, settings_clear: bool) -> Held {
     }
 }
 
-struct PushToTalkHotkey(Mutex<Option<os::windows::PluginHotkey>>);
+struct PushToTalkHotkey(Mutex<Option<Box<dyn Hotkey>>>);
+
+/// Each OS's own adapter (#332). This used to ask for the Windows one everywhere, so the macOS
+/// tap and the X11 grab were never reached. Wayland gives an app no global key, so it gets none
+/// and keeps click-to-talk; Settings says that instead of offering a chord that cannot fire.
+fn talk_hotkey(app: &tauri::AppHandle) -> Option<Box<dyn Hotkey>> {
+    if cfg!(target_os = "windows") {
+        os::windows::plugin_hotkey(app)
+    } else if cfg!(target_os = "macos") {
+        os::macos::hotkey()
+    } else {
+        match os::linux::Session::current() {
+            os::linux::Session::X11 => os::linux::hotkey(os::linux::Session::X11),
+            _ => None,
+        }
+    }
+}
 struct PushToTalkId(Mutex<Option<os::HotkeyId>>);
 
 /// Whether Find on All is on screen. The webview sets this through `set_all_search_open`
@@ -213,7 +229,7 @@ fn apply_push_to_talk(
     let events = talk_sink(app);
     let db = app.state::<Database>();
     let result = ptt::commit(
-        slot.as_mut().map(|h| h as &mut dyn Hotkey),
+        slot.as_mut().map(|h| h.as_mut() as &mut dyn Hotkey),
         &mut live,
         current,
         next,
@@ -1541,9 +1557,7 @@ fn desktop() {
                 Ok(()) => caps.move_shortcut = true,
                 Err(error) => eprintln!("Move shortcut unavailable: {error}"),
             }
-            app.manage(PushToTalkHotkey(Mutex::new(os::windows::plugin_hotkey(
-                &app.handle().clone(),
-            ))));
+            app.manage(PushToTalkHotkey(Mutex::new(talk_hotkey(app.handle()))));
             app.manage(PushToTalkId(Mutex::new(None)));
             if let Err(error) = bind_push_to_talk(app.handle()) {
                 eprintln!("Push-to-talk unavailable: {error}");
