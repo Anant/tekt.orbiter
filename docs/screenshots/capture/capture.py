@@ -14,6 +14,9 @@ the demo data exists because a README is published and Orbiter stores conversati
 
 --readme captures the current screens (first run, import, search, the queued-rename count, and
 the Orbiter Link popup) and does not rewrite the older stills or demo.gif.
+
+This draws the floating robot, which is off by default now. rail.mjs takes the README's pictures of
+the docked panel, first-run.png among them, so do not commit this script's copy of that one.
 """
 import argparse, base64, functools, io, json, os, pathlib, shutil, signal, socket, subprocess, sys, time
 

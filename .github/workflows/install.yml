@@ -1,0 +1,86 @@
+name: Install
+
+# Runs the published one-line install on clean machines, against the builds people download.
+# Separate from CI Gate: it needs GitHub's API and a release, so a failure here can be an outage.
+on:
+  push:
+    paths: ['scripts/install.*', 'scripts/test-install.*', '.github/workflows/install.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ORBIT_GITHUB_TOKEN: ${{ github.token }}
+
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (${{ matrix.channel }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - channel: dev
+            flags: -Dev
+          - channel: latest
+            flags: ''
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test the script without a network
+        shell: powershell
+        run: ./scripts/test-install.ps1
+      # The text goes through a script block, as the pasted command does, on Windows PowerShell 5.1.
+      - name: Install into C:\Tekt
+        shell: powershell
+        run: |
+          $run = [scriptblock]::Create((Get-Content -Raw scripts/install.ps1))
+          & $run ${{ matrix.flags }}
+          Get-ChildItem C:\Tekt | Format-Table Name
+          $app = @(Get-ChildItem 'C:\Tekt\orbiter-[0-9]*\orbit.exe')
+          $link = @(Get-ChildItem 'C:\Tekt\orbiter-link-[0-9]*\manifest.json')
+          if ($app.Count -ne 1 -or $link.Count -ne 1) { throw 'C:\Tekt should hold one app folder and one Orbiter Link folder.' }
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbiter'
+          "Registered: $($entry.DisplayVersion) in $($entry.InstallLocation)"
+          Start-Sleep 5
+          $running = @(Get-Process orbit -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app[0].FullName })
+          if (-not $running) { throw 'Orbiter is not running from its new folder.' }
+          $config = Join-Path $env:APPDATA 'Claude\claude_desktop_config.json'
+          if ((Get-Content -Raw $config | ConvertFrom-Json).mcpServers.Orbiter.command -ne $app[0].FullName) { throw "Claude Desktop is not pointed at $($app[0].FullName)." }
+      - name: Install again over a running copy, then refresh only the extension
+        shell: powershell
+        run: |
+          $run = [scriptblock]::Create((Get-Content -Raw scripts/install.ps1))
+          & $run ${{ matrix.flags }}
+          & $run -Dev -LinkOnly
+          & $run -Dev -LinkOnly
+          if (-not (Test-Path C:\Tekt\orbiter-link-dev\manifest.json)) { throw 'orbiter-link-dev was not refreshed.' }
+
+  unix:
+    name: ${{ matrix.os }} (${{ matrix.channel }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest]
+        channel: [dev, latest]
+    steps:
+      - uses: actions/checkout@v6
+      - run: sh scripts/test-install.sh
+      - name: Install into a temporary home
+        env:
+          ORBIT_NO_START: '1'
+          ORBIT_SKIP_CLAUDE: '1'
+        run: |
+          export ORBIT_PREFIX="$RUNNER_TEMP/home"
+          flags=""
+          if [ "${{ matrix.channel }}" = dev ]; then flags=--dev; fi
+          sh -s -- $flags < scripts/install.sh
+          sh -s -- --dev --link-only < scripts/install.sh
+          ls "$ORBIT_PREFIX/.local/bin" "$ORBIT_PREFIX/Tekt"
+          test -x "$ORBIT_PREFIX/.local/bin/orbit"
+          test -f "$ORBIT_PREFIX/Tekt/orbiter-link-dev/manifest.json"
