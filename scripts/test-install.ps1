@@ -54,6 +54,15 @@ try {
   if ($again -notmatch 'The pairing is kept') { throw "A second refresh should only ask for a reload: $again" }
   if (Test-Path -LiteralPath "$dir/Tekt/orbiter-link-dev/stale.js") { throw 'A refresh left an old file behind.' }
   if ($again -match 'x64-setup') { throw 'A link-only refresh downloaded the desktop app.' }
+
+  # The extension has no architecture. Only the desktop installer is x64.
+  $env:ORBIT_INSTALL_ARCH = 'ARM64'
+  $arm = & $run -Dev -LinkOnly 6>&1 | Out-String
+  if ($arm -notmatch 'The pairing is kept') { throw "A link-only refresh should run on ARM64: $arm" }
+  $message = ''
+  try { & $run -Dev } catch { $message = $_.Exception.Message }
+  if ($message -notmatch 'x64 only') { throw "A full install on ARM64 should say the installer is x64 only: $message" }
+  $env:ORBIT_INSTALL_ARCH = 'x64'
   $env:ORBIT_NO_START = '1'
 
   Remove-Item -LiteralPath "$dir/Tekt" -Recurse -Force

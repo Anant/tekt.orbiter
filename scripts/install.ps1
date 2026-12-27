@@ -29,7 +29,8 @@ function Install-Orbiter {
   }
 
   $arch = if ($env:ORBIT_INSTALL_ARCH) { $env:ORBIT_INSTALL_ARCH } else { $env:PROCESSOR_ARCHITECTURE }
-  if ($arch -ne 'AMD64' -and $arch -ne 'x64') {
+  # Orbiter Link is a zip of scripts with no architecture, so -LinkOnly runs on ARM64 too.
+  if (-not $LinkOnly -and $arch -ne 'AMD64' -and $arch -ne 'x64') {
     throw "This release's Windows installer is x64 only. $arch is not attached."
   }
 
