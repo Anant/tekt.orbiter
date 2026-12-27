@@ -40,6 +40,10 @@ Details in `CHANGELOG.md`.
 
 ## Wave & release sequencing (parallel execution plan)
 
+> **Superseded on 2026-12-27.** The current order is in [`.manage/ROADMAP.md`](.manage/ROADMAP.md),
+> re-sequenced from the issues open on that date. The waves below are kept for the record and name
+> issues that have since closed.
+
 To let **Devin**, **Cursor Cloud Agents**, and **Claude Code web** execute remaining open issues
 in parallel without merge conflicts, open work is sequenced into six waves mapped to file-disjoint
 tracks below. Detailed implementation specs for the 16 priority issues live in `docs/issues/`.
