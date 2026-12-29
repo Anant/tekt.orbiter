@@ -385,14 +385,14 @@ fn saved_permission(app: &AppHandle) -> Result<(Selection, Recipient), String> {
 /// Read again before the approval and before the picture, because Settings are open all the while.
 fn allowed(host: &VoiceHost, conn: &Connection) -> Result<(Selection, Recipient), String> {
     let voice = crate::voice_settings::load_voice(conn)?;
-    exclude(host, &voice);
+    exclude(host, &voice.guide_excluded);
     permission(&voice, &crate::voice_settings::load_models(conn)?)
 }
 
 /// The user's list only adds to the built-in one. Called with the database held, so that an older
 /// read cannot put back a list the user has just added to.
-pub fn exclude(host: &VoiceHost, voice: &VoiceSettings) {
-    let user = voice.guide_excluded.iter().map(String::as_str);
+pub fn exclude(host: &VoiceHost, apps: &[String]) {
+    let user = apps.iter().map(String::as_str);
     host.guide_excluded
         .set(EXCLUDED.iter().copied().chain(user));
 }
@@ -584,7 +584,7 @@ mod tests {
         let host = VoiceHost::new();
         // Settings that were never read refuse everything.
         assert!(app_name(&window("notepad.exe"), &host.guide_excluded).is_err());
-        exclude(&host, &VoiceSettings::default());
+        exclude(&host, &[]);
         let name = |app: &str| app_name(&window(app), &host.guide_excluded);
         assert_eq!(name("notepad.exe").unwrap(), "Notepad");
         assert!(name("1Password.exe")
@@ -634,13 +634,10 @@ mod tests {
 
         // Added while the picture is being taken: the picture is thrown away.
         save(&conn, serde_json::json!({ "guide": true }));
-        let late = VoiceSettings {
-            guide_excluded: vec!["notepad".into()],
-            ..VoiceSettings::default()
-        };
+        let late = ["notepad".to_string()];
         let source = of("notepad.exe");
         let live = Arc::new(VoiceHost::new());
-        exclude(&live, &VoiceSettings::default());
+        exclude(&live, &[]);
         let adding = live.clone();
         source.during_grab(move || exclude(&adding, &late));
         let refused = turn(

@@ -393,6 +393,13 @@ pub fn load_voice(conn: &Connection) -> Result<VoiceSettings, String> {
     Ok(voice)
 }
 
+/// The user's excluded apps, or why the stored list cannot be used. `load_voice` answers a bad list
+/// with an empty one and Guide off, which is no answer for Drive: it has no switch to turn off.
+pub fn excluded_apps(conn: &Connection) -> Result<Vec<String>, String> {
+    let stored = read_setting(conn, VOICE_SETTINGS_KEY)?;
+    guide_excluded(as_object(stored.as_ref()).and_then(|voice| voice.get("guide_excluded")))
+}
+
 pub fn load_models(conn: &Connection) -> Result<ModelSettings, String> {
     let mut models = sanitize_models(read_setting(conn, MODEL_SETTINGS_KEY)?.as_ref());
     keep_matching_confirmation(&mut models.intent);
@@ -764,7 +771,14 @@ mod tests {
             assert!(save_voice(&conn, &json!({ "guide_excluded": bad })).is_err());
             // Stored by something else, it turns Guide off rather than excluding nothing.
             assert!(!sanitize_voice(Some(&json!({ "guide": true, "guide_excluded": bad }))).guide);
+            // Drive is told, so it does not start on the built-in list alone.
+            let other = memory();
+            let stored = json!({ "guide_excluded": bad });
+            write_setting(&other, VOICE_SETTINGS_KEY, &stored).unwrap();
+            assert!(excluded_apps(&other).is_err());
         }
+        assert_eq!(excluded_apps(&conn).unwrap(), ["outlook.exe", "Bank"]);
+        assert!(excluded_apps(&memory()).unwrap().is_empty());
         assert_eq!(load_voice(&conn).unwrap().guide_excluded.len(), 2);
         save_voice(&conn, &json!({ "guide_excluded": [] })).unwrap();
         assert!(load_voice(&conn).unwrap().guide_excluded.is_empty());

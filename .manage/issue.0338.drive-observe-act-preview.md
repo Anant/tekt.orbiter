@@ -46,8 +46,9 @@ with Cancel, and everything else asks.
   again right before it runs. If it is no longer routine, nothing is sent.
 - **Exclusions.** The user's list holds for Drive, launch included, as well as for Guide. Kinds of app
   (bank, wallet, vault, authenticator, password, keychain) are excluded by the words in the name. A
-  list that cannot be read stops Drive before it starts.
-- **Stop.** The tray has it. During a countdown a key, a scroll or a click outside Orbiter takes over.
+  list that cannot be read stops Drive before it starts. It is checked again before every step, an
+  approved one included, and before "open the provider in Chrome".
+- **Stop.** The tray has it, and it holds while the app is still being looked up. During a countdown a key, a scroll or a click outside Orbiter takes over.
 
 ## Where it works
 
@@ -107,6 +108,8 @@ with Cancel, and everything else asks.
 - The pass on a real Windows desktop, below. The preview label stays until then.
 - A hostile page can still influence what the model *proposes*, because it reads screen text, quoted
   and bounded. It cannot approve anything, and copied text asks.
+- A stored exclusion list that is not a list stops Drive, but the next unrelated voice setting that is
+  saved replaces it with an empty one. Only something other than Settings can store such a list.
 - Names come from the app. A button that deletes and is called "Continue" counts down.
 - Role names are matched in English. On a Windows in another language that translates them, every step
   asks: slower, not less safe.

@@ -26,4 +26,8 @@ test('the tray can stop voice, Guide and Drive, the same way the window does', (
   assert.match(tray, /"stop" => drop\(voice_host::stop_everything\(app\)\)/);
   const host = readSource(new URL('../src-tauri/src/voice_host.rs', import.meta.url));
   assert.match(host, /pub fn voice_stop\(app: AppHandle\) -> VoiceStatus \{\s*stop_everything\(&app\)/);
+  // Before the first lookup, so Stop also reaches a request that has no session yet.
+  const drive = readSource(new URL('../src-tauri/src/voice_host/drive.rs', import.meta.url));
+  assert.match(drive, /handoff_starts\(\);\s*let result = from_panel\(window, &app, request\)\.await;/);
+  assert.match(drive, /if host\.stopped_early\(\) \{\s*return Err\(Stop::Interrupted\.to_string\(\)\);\s*\}\s*let mut drive = Drive::begin/);
 });

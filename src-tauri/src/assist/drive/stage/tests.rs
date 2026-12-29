@@ -798,6 +798,14 @@ fn a_step_outside_the_named_window_always_asks() {
     let mut stage = ready();
     stage.safety.exclusions().set(["paint"]);
     assert!(!counts_down(&mut stage, "click 5 5"));
+    // And a step the user approves by hand, whose approval was already on screen.
+    let mut stage = ready();
+    let click = command("click 5 5");
+    assert!(stage.resolve(&click, true).is_ok());
+    stage.safety.exclusions().set(["paint"]);
+    assert!(
+        matches!(stage.resolve(&click, true), Err(Stop::Refused(why)) if why.contains("excluded"))
+    );
 }
 
 #[test]

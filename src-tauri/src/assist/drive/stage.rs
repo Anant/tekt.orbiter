@@ -361,6 +361,12 @@ impl<H: Hands> Desktop for Stage<H> {
         let Pin::Window(window) = &self.pin else {
             return Err(Stop::Refused("Drive has to open an app first.".into()));
         };
+        // Before every step, an approved one included: Settings are open while an approval waits.
+        permitted(
+            &*self.safety,
+            &[&window.app_id, &window.app_name],
+            window.pid,
+        )?;
         let app = format!("{} {}", window.app_id, window.app_name);
         let mut target = self.hands.resolve(command, refresh)?;
         target.effect = self.safety.classify(&Step {
