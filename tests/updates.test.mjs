@@ -1029,7 +1029,11 @@ test('download pages point at the latest release', () => {
   assert.match(prepare, /--latest=false/);
   assert.match(publish, /needs: prepare/);
   assert.doesNotMatch(publish, /gh release edit[^\n]*--latest/);
-  assert.match(promote, /needs: \[publish, extension\]/);
+  // Latest moves only after every installer is built: `platforms` waits for them and checks each one.
+  assert.match(promote, /needs: \[platforms, extension\]/);
+  assert.match(promote, /if: [^\n]*needs\.platforms\.result == 'success' && needs\.extension\.result == 'success'/);
+  const platforms = release.slice(release.indexOf('  platforms:'), release.indexOf('  extension:'));
+  assert.match(platforms, /needs: \[publish, /);
   assert.match(promote, /group: orbiter-release-latest/);
   assert.match(promote, /node scripts\/promote-latest-release\.mjs "\$GITHUB_REF_NAME"/);
   const feed = readSource(new URL('../scripts/publish-updater-feed.mjs', import.meta.url));
