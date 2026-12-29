@@ -55,7 +55,6 @@ pub mod quiet;
 mod shell;
 #[cfg(target_os = "windows")]
 mod switcher;
-mod tree_walk;
 #[cfg(target_os = "windows")]
 mod wasapi;
 #[cfg(target_os = "windows")]

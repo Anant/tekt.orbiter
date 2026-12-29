@@ -10,6 +10,9 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Accessibility-tree readers for macOS and Linux** ([#336](https://github.com/Anant/tekt.orbiter/issues/336)).
+  They read a window's controls through AX and AT-SPI as the Windows one does, without passwords or
+  excluded apps. Drive does not use them yet.
 - **Filter by account** ([#31](https://github.com/Anant/tekt.orbiter/issues/31)). When a provider has two or
   more accounts in the index, choosing it offers a chip per account, and its rows say which
   account they came from.
