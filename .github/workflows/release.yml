@@ -279,7 +279,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           JOB_NAME: macOS Apple Silicon
         run: |
-          job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" --jq --arg name "$JOB_NAME" '.jobs[] | select(.name == $name)')
+          job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" | jq --arg name "$JOB_NAME" '.jobs[] | select(.name == $name)')
           conclusion=$(printf '%s' "$job" | jq -r '.conclusion // empty')
           runner=$(printf '%s' "$job" | jq -r '.runner_name // empty')
           steps=$(printf '%s' "$job" | jq '.steps | length')
@@ -379,7 +379,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           JOB_NAME: macOS Intel
         run: |
-          job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" --jq --arg name "$JOB_NAME" '.jobs[] | select(.name == $name)')
+          job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" | jq --arg name "$JOB_NAME" '.jobs[] | select(.name == $name)')
           conclusion=$(printf '%s' "$job" | jq -r '.conclusion // empty')
           runner=$(printf '%s' "$job" | jq -r '.runner_name // empty')
           steps=$(printf '%s' "$job" | jq '.steps | length')
@@ -511,7 +511,10 @@ jobs:
           mac_ok "macOS Intel" "macOS Intel retry"
 
   extension:
-    if: github.event_name == 'push' && needs.platforms.result == 'success'
+    # platforms itself needs the Mac retry jobs. Those retries are skipped when
+    # the first Mac builds succeed, and GitHub then skips a dependent job unless
+    # the condition uses always().
+    if: ${{ always() && !cancelled() && github.event_name == 'push' && needs.platforms.result == 'success' }}
     name: Orbiter Link extension
     needs: platforms
     runs-on: ubuntu-22.04
@@ -545,7 +548,7 @@ jobs:
   promote:
     name: Mark Latest
     needs: [platforms, extension]
-    if: github.event_name == 'push' && needs.platforms.result == 'success' && needs.extension.result == 'success'
+    if: ${{ always() && !cancelled() && github.event_name == 'push' && needs.platforms.result == 'success' && needs.extension.result == 'success' }}
     # One promotion at a time across tags. An older tag still waiting is replaced by a
     # newer queued tag; the script then refuses to move Latest backwards.
     concurrency:
