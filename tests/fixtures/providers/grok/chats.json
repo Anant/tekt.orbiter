@@ -1,0 +1,31 @@
+{
+  "conversations": [
+    {
+      "conversationId": "11111111-1111-4111-8111-111111111111",
+      "title": "Fixture loose chat",
+      "createTime": "2026-06-01T00:00:00.000Z",
+      "modifyTime": "2026-12-01T00:00:00.000Z",
+      "workspaces": [],
+      "response": "DO NOT STORE THIS MESSAGE"
+    },
+    {
+      "conversationId": "22222222-2222-4222-8222-222222222222",
+      "title": "Fixture project chat",
+      "createTime": "2026-06-02T00:00:00.000Z",
+      "modifyTime": "2026-12-02T00:00:00.000Z",
+      "workspaceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspaces": [{ "workspaceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }],
+      "systemPromptName": "DO NOT STORE THIS PROMPT NAME"
+    },
+    {
+      "conversationId": "33333333-3333-4333-8333-333333333333",
+      "title": "Fixture bot chat",
+      "createTime": "2026-07-01T00:00:00.000Z",
+      "modifyTime": "2026-12-05T00:00:00.000Z",
+      "kind": "CONVERSATION_KIND_BOT",
+      "botAgentId": "b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0",
+      "response": "DO NOT STORE THIS MESSAGE"
+    }
+  ],
+  "textSearchMatches": []
+}
