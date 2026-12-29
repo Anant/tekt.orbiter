@@ -2,6 +2,7 @@ import { api, findOrbit, readApps, searchChats, stored } from './orbit.js';
 import { splitFindPrompt } from './prime.js';
 import { NEW_CHATS, providerMark } from './providers.js';
 import { highlightPattern, readSearchDraft, seedSearchInput, urlWithoutQuery, writeSearchDraft } from './search-query.js';
+import { TYPES, activeFilterCount, applyLocalFilters, emptyFilters, tagsIn } from './search-filters.js';
 import { linkSurfaceState, signedOutFromImport, signedOutProvider } from './background/link-state.js';
 import { openPanel } from './background/surface.js';
 import { SETUP_KEY } from './panel.js';
@@ -15,6 +16,11 @@ const retry = byId('retry');
 const pair = byId('pair');
 const signIn = byId('sign-in');
 const report = byId('report');
+const filtersButton = byId('filters');
+const advanced = byId('advanced');
+const filterCount = byId('filter-count');
+const applyButton = byId('apply-filters');
+const pinnedBox = byId('pinned');
 let matches = [];
 let selected = -1;
 let currentQuery;
@@ -22,11 +28,10 @@ let currentPrompt = '';
 let timer;
 let revision = 0;
 let surface = linkSurfaceState({});
-// The window's scopes. Projects lists bots too, as the route does.
-const TYPES = [['all', 'All'], ['chat', 'Chats'], ['project', 'Projects'], ['bot', 'Bots']];
-let type = 'all';
-let provider = 'all';
+let filters = emptyFilters();
+let draft = emptyFilters();
 let facets = null;
+let seenTags = [];
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -52,17 +57,45 @@ function chip(label, total, on, pick, markId) {
   return button;
 }
 
+function paintFilterCount() {
+  const n = activeFilterCount(filters);
+  if (!filterCount) return;
+  filterCount.hidden = n === 0;
+  filterCount.textContent = n === 1 ? '1 filter' : `${n} filters`;
+  filtersButton?.setAttribute('aria-label', n ? `Advanced search filters, ${filterCount.textContent} active` : 'Advanced search filters');
+}
+
+function showAdvanced(open) {
+  if (!advanced || !filtersButton) return;
+  advanced.hidden = !open;
+  filtersButton.setAttribute('aria-expanded', String(open));
+  if (open) {
+    draft = { ...filters };
+    if (pinnedBox) pinnedBox.checked = draft.pinned;
+    drawFacets();
+  }
+}
+
 function drawFacets() {
+  const type = draft.type;
+  const provider = draft.provider;
   byId('types').replaceChildren(...TYPES.map(([id, label]) =>
-    chip(label, facets?.type?.[id], type === id, () => { type = id; update(true); })));
+    chip(label, facets?.type?.[id], type === id, () => { draft.type = id; drawFacets(); })));
   const counts = facets?.provider ?? {};
   const ids = [...new Set([...Object.keys(counts), provider])].filter(id => id !== 'all')
     .sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0) || a.localeCompare(b));
   byId('providers').replaceChildren(
-    chip('All providers', counts.all, provider === 'all', () => { provider = 'all'; update(true); }),
+    chip('All providers', counts.all, provider === 'all', () => { draft.provider = 'all'; drawFacets(); }),
     ...ids.map(id => chip(NEW_CHATS.find(p => p.id === id)?.name || id, counts[id] ?? (facets ? 0 : null),
-      provider === id, () => { provider = id; update(true); }, id)),
+      provider === id, () => { draft.provider = id; drawFacets(); }, id)),
   );
+  const tags = byId('tags');
+  if (tags) {
+    tags.replaceChildren(
+      chip('Any tag', null, !draft.tag, () => { draft.tag = ''; drawFacets(); }),
+      ...seenTags.map(tag => chip(tag, null, draft.tag === tag, () => { draft.tag = tag; drawFacets(); })),
+    );
+  }
 }
 
 function hideActions() {
@@ -150,14 +183,16 @@ async function search(version) {
       return;
     }
     hideActions();
-    const found = await searchChats(port, token, { q: currentQuery, provider, type, limit: 40, facets: true });
+    const found = await searchChats(port, token, { q: currentQuery, provider: filters.provider, type: filters.type, limit: 40, facets: true });
     if (version !== revision) return;
-    matches = found.matches;
+    seenTags = tagsIn(found.matches);
+    matches = applyLocalFilters(found.matches, filters);
     facets = found.facets;
     drawFacets();
+    paintFilterCount();
     // The service total counts the entire library, including unrelated rows. The facet count is
     // this search under both filters, so it says how many the page of forty left out.
-    const all = Math.max(matches.length, facets?.provider?.[provider] ?? 0);
+    const all = Math.max(matches.length, (!filters.pinned && !filters.tag && facets?.provider?.[filters.provider]) || 0);
     count.textContent = !matches.length ? 'No results found.'
       : 'Showing ' + matches.length + (all > matches.length ? ' of ' + all : '') + (all === 1 ? ' result' : ' results');
     render();
@@ -178,7 +213,7 @@ async function search(version) {
     }
     // An Orbiter from before the Bots scope answers 400. That is not "Orbiter isn't running".
     if (/^Unknown type/.test(message)) {
-      count.textContent = 'This Orbiter cannot filter by ' + type + ' yet. Update Orbiter.';
+      count.textContent = 'This Orbiter cannot filter by ' + filters.type + ' yet. Update Orbiter.';
       return;
     }
     showSurface(linkSurfaceState({ port: null, token: null }));
@@ -218,15 +253,25 @@ function update(immediate = false) {
   count.textContent = 'Searching…';
   clearTimeout(timer);
   const version = ++revision;
-  // A chosen chip shows as chosen before Orbiter answers.
   if (immediate) drawFacets();
   if (immediate) void search(version);
   else timer = setTimeout(() => search(version), 180);
 }
 
+function applyDraft() {
+  if (pinnedBox) draft.pinned = pinnedBox.checked === true;
+  filters = { ...draft };
+  paintFilterCount();
+  showAdvanced(false);
+  update(true);
+}
+
 input.addEventListener('scroll', () => { mirror.scrollTop = input.scrollTop; });
 input.addEventListener('input', () => update());
 retry.addEventListener('click', () => update(true));
+filtersButton?.addEventListener('click', () => showAdvanced(advanced.hidden !== false));
+applyButton?.addEventListener('click', applyDraft);
+pinnedBox?.addEventListener('change', () => { draft.pinned = pinnedBox.checked === true; });
 // Asked for ahead of the click: opening the panel after an await has lost the gesture it needs.
 let windowId;
 void api.windows?.getCurrent?.().then(here => { windowId = here?.id; }, () => {});
@@ -257,6 +302,7 @@ input.addEventListener('keydown', event => {
   if (event.isComposing || event.shiftKey) return;
   if (event.key === 'Escape') {
     event.preventDefault();
+    if (advanced && advanced.hidden === false) return showAdvanced(false);
     input.value = input.value.includes('>') ? splitFindPrompt(input.value).query : '';
     update();
   } else if (event.key === 'Enter') {
@@ -287,6 +333,7 @@ async function boot() {
   if (pending) await api.storage.local.remove('pendingSearch');
   writeSearchDraft(globalThis.sessionStorage, input.value);
   stripQueryFromUrl();
+  paintFilterCount();
   update(true);
 }
 

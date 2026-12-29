@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { launchList, PAINT_BUDGET_MS, bridgeError, grantProvidersLabel, loadingLabel, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, shellFromCache } from '../browser-extension/open.js';
+import { launchList, PAINT_BUDGET_MS, bridgeError, grantProvidersLabel, loadingLabel, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, shellFromCache, withDefaultProvider } from '../browser-extension/open.js';
 
 const cached = {
   token: 'paired',
@@ -330,4 +330,12 @@ test('default launch follows enabled apps without changing the registry order', 
   assert.deepEqual(ids({ defaultApp: 'grok', apps: { chatgpt: false } }), ['grok', 'claude']);
   assert.deepEqual(ids({ defaultApp: 'grok', apps: { grok: false } }), ['claude', 'chatgpt']);
   assert.deepEqual(ids(null), ['claude', 'chatgpt', 'grok']);
+});
+
+test('a Link default provider wins only while that app is still on', () => {
+  const apps = { claude: true, chatgpt: true, grok: false };
+  assert.equal(withDefaultProvider({ apps, defaultApp: 'claude' }, 'chatgpt').defaultApp, 'chatgpt');
+  assert.equal(withDefaultProvider({ apps, defaultApp: 'claude' }, 'grok').defaultApp, 'claude');
+  assert.equal(withDefaultProvider({ apps, defaultApp: 'claude' }, '').defaultApp, 'claude');
+  assert.deepEqual(launchList(['claude', 'chatgpt', 'grok'].map(id => ({ id })), withDefaultProvider({ apps, defaultApp: 'claude' }, 'chatgpt')).map(app => app.id), ['chatgpt', 'claude']);
 });
