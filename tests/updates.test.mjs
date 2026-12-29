@@ -1027,6 +1027,13 @@ test('download pages point at the latest release', () => {
   const promote = release.slice(release.indexOf('  promote:'));
   assert.match(prepare, /--prerelease=false/);
   assert.match(prepare, /--latest=false/);
+  // This job has no checkout, so gh cannot infer the repository from a git remote.
+  assert.match(prepare, /GH_REPO:\s*\$\{\{\s*github\.repository\s*\}\}/);
+  assert.doesNotMatch(prepare, /actions\/checkout/);
+  assert.match(prepare, /--notes "\$RELEASE_NOTES"/);
+  assert.match(prepare, /## Download Orbiter/);
+  assert.doesNotMatch(prepare, /Building installers/);
+  assert.doesNotMatch(publish, /releaseBody:/);
   assert.match(publish, /needs: prepare/);
   assert.doesNotMatch(publish, /gh release edit[^\n]*--latest/);
   assert.match(promote, /needs: \[publish, extension\]/);
