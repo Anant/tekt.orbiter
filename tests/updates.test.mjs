@@ -1029,7 +1029,7 @@ test('download pages point at the latest release', () => {
   assert.match(prepare, /--latest=false/);
   assert.match(publish, /needs: prepare/);
   assert.doesNotMatch(publish, /gh release edit[^\n]*--latest/);
-  assert.match(promote, /needs: \[publish, extension\]/);
+  assert.match(promote, /needs: \[platforms, extension\]/);
   assert.match(promote, /group: orbiter-release-latest/);
   assert.match(promote, /node scripts\/promote-latest-release\.mjs "\$GITHUB_REF_NAME"/);
   const feed = readSource(new URL('../scripts/publish-updater-feed.mjs', import.meta.url));
