@@ -40,6 +40,9 @@ body.rail { width: auto; height: 100%; min-height: 0; max-height: none; padding:
 .rail:has(#options:not([hidden])) #view { display: none }
 .rail #options h2 { color: var(--rail-text); font-size: 14px }
 .rail #setup { display: grid; gap: 7px; padding-bottom: 12px; border-bottom: 1px solid var(--rail-line) }
+.rail .settings-block { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--rail-line) }
+.rail .settings-block h3 { margin: 0; color: var(--rail-text); font-size: 12px }
+.rail #default-provider { font: inherit; padding: 4px 6px; background: var(--rail-panel); border: 1px solid var(--rail-edge); color: var(--rail-text) }
 .rail #setup strong { color: var(--rail-text); font-size: 12px }
 .rail #surface-choice { display: flex; align-items: center; justify-content: space-between }
 .rail #toolbar-surface { font: inherit; padding: 4px 6px; background: var(--rail-panel); border: 1px solid var(--rail-edge); color: var(--rail-text) }

@@ -1,0 +1,5 @@
+{
+  "accessToken": "fixture-chatgpt-session",
+  "account": { "id": "acct-fixture-chatgpt" },
+  "user": { "id": "user-fixture-chatgpt", "email": "fixture@example.invalid" }
+}

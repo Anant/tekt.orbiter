@@ -56,7 +56,12 @@ globalThis.fetch = async (url, options) => {
   if (pathname === '/search') {
     searches.push({ searchParams, auth: options.headers.Authorization });
     const kind = searchParams.get('type');
-    data = { matches: kind === 'project' && projectMatches ? projectMatches : matches, total: 999, ...(facets && { facets }) };
+    const provider = searchParams.get('provider') || 'all';
+    const rows = kind === 'project' && projectMatches ? projectMatches : matches;
+    const visible = kind === 'project' && projectMatches && provider !== 'all'
+      ? rows.filter(item => item.provider === provider)
+      : rows;
+    data = { matches: visible, total: 999, ...(facets && { facets }) };
   }
   if (pathname === '/apps') data = { apps: {}, insertDraft: true };
   return Response.json(data);
@@ -165,28 +170,120 @@ test('the filters carry counts, narrow the search, and say how many the page lef
   assert.equal(count.textContent, 'Showing 2 of 212 results');
 
   facets = { type: { all: 62, chat: 60, project: 2, bot: 0 }, provider: { all: 200, claude: 140, grok: 60 } };
+  nodes.filters.click();
   types.children[1].click();
+  await settle();
+  await settle();
   providers.children[2].click();
+  await settle();
+  await settle();
   assert.deepEqual(pressed(types), ['Chats']);
+  nodes['apply-filters'].click();
   await settle();
   await settle();
   const sent = searches.at(-1).searchParams;
   assert.deepEqual([sent.get('type'), sent.get('provider'), sent.get('q')], ['chat', 'grok', 'C++']);
   assert.equal(count.textContent, 'Showing 2 of 60 results');
   assert.equal(providers.children.filter(button => button['aria-pressed'] === 'true').length, 1);
+  assert.equal(nodes['filter-count'].hidden, false);
+  assert.equal(nodes['filter-count'].textContent, '2 filters');
+  assert.equal(nodes.advanced.hidden, true);
+
+  // A draft that drops one restriction must not keep the other row locked by the old counts.
+  facets = { type: { all: 12, chat: 0, project: 12, bot: 0 }, provider: { all: 12, claude: 12 } };
+  nodes.filters.click();
+  types.children[2].click();
+  providers.children[1].click();
+  nodes['apply-filters'].click();
+  await settle();
+  await settle();
+  facets = { type: { all: 212, chat: 200, project: 12, bot: 0 }, provider: { all: 62, claude: 12, chatgpt: 50 } };
+  nodes.filters.click();
+  providers.children[0].click();
+  assert.equal(nodes.types.children[1].disabled, false, 'Chats stays choosable after All providers');
+  await settle();
+  await settle();
+  assert.equal(nodes.types.children[1].disabled, false);
 });
+
+test('pinned and tags filter the matches Orbiter already returned', async () => {
+  matches[0].pinned = true;
+  matches[0].tags = ['code'];
+  matches[1].pinned = false;
+  matches[1].tags = ['notes'];
+  nodes.filters.click();
+  nodes.types.children[0].click();
+  nodes.providers.children[0].click();
+  nodes.pinned.checked = true;
+  nodes['apply-filters'].click();
+  await settle();
+  await settle();
+  assert.equal(results.children.length, 1);
+  assert.equal(nodes['filter-count'].textContent, '1 filter');
+  nodes.filters.click();
+  nodes.pinned.checked = false;
+  nodes.tags.children[2].click();
+  nodes['apply-filters'].click();
+  await settle();
+  await settle();
+  assert.equal(results.children.length, 1);
+  assert.equal(nodes['filter-count'].textContent, '1 filter');
+});
+
+async function applySearchFilters({ typeIndex = 0, providerIndex = 0, pinned = false, tagIndex = 0 } = {}) {
+  nodes.filters.click();
+  nodes.types.children[typeIndex].click();
+  await settle();
+  await settle();
+  nodes.providers.children[providerIndex].click();
+  await settle();
+  await settle();
+  nodes.pinned.checked = pinned;
+  if (nodes.tags.children[tagIndex]) nodes.tags.children[tagIndex].click();
+  nodes['apply-filters'].click();
+  await settle();
+  await settle();
+}
 
 test('grouped project rows stay inside the keyboard selection', async () => {
   projectMatches = [
     { id: 'claude-inbox', type: 'project', title: '.inbox', provider: 'claude', url: 'https://claude.ai/project/a' },
     { id: 'chatgpt-inbox', type: 'project', title: '.inbox', provider: 'chatgpt', url: 'https://chatgpt.com/project/b' },
   ];
-  nodes.types.children[2].click();
-  await settle();
-  await settle();
+  await applySearchFilters({ typeIndex: 2 });
+  assert.equal(searches.at(-1).searchParams.get('type'), 'project');
   assert.equal(results.children.length, 1);
   key('ArrowUp');
   assert.equal(results.children[0].classList.add !== undefined, true);
   key('Enter');
+  await settle();
+  await settle();
   projectMatches = null;
+});
+
+test('project filters still group same-named shelves, and pinned keeps only matching members', async () => {
+  projectMatches = [
+    { id: 'claude-inbox', type: 'project', title: '.inbox', provider: 'claude', url: 'https://claude.ai/project/a', pinned: true, tags: ['work'] },
+    { id: 'chatgpt-inbox', type: 'project', title: '.inbox', provider: 'chatgpt', url: 'https://chatgpt.com/project/b', pinned: true, tags: ['work'] },
+    { id: 'solo', type: 'project', title: 'Notes', provider: 'claude', url: 'https://claude.ai/project/n', pinned: false, tags: ['notes'] },
+  ];
+  await applySearchFilters({ typeIndex: 2, pinned: true });
+  assert.equal(searches.at(-1).searchParams.get('type'), 'project');
+  assert.equal(nodes['filter-count'].textContent, '2 filters');
+  assert.equal(results.children.length, 1);
+  key('ArrowUp');
+  key('ArrowDown');
+  assert.ok(results.children[0]);
+  facets = { type: { all: 3, chat: 0, project: 3, bot: 0 }, provider: { all: 3, claude: 2, chatgpt: 1 } };
+  await applySearchFilters({ typeIndex: 2 });
+  const chatgptChip = [...nodes.providers.children].findIndex(button => String(button.children.map(part => part.textContent ?? part).join(' ')).includes('ChatGPT'));
+  assert.ok(chatgptChip > 0, 'ChatGPT is a provider chip once facets name it');
+  await applySearchFilters({ typeIndex: 2, providerIndex: chatgptChip });
+  assert.equal(searches.at(-1).searchParams.get('provider'), 'chatgpt');
+  assert.equal(results.children.length, 1);
+  assert.equal(results.children[0].querySelector('button'), undefined);
+  projectMatches = null;
+  matches[0].pinned = false;
+  matches[1].pinned = false;
+  await applySearchFilters();
 });

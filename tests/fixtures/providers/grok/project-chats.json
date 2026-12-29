@@ -1,0 +1,12 @@
+{
+  "conversations": [
+    {
+      "conversationId": "44444444-4444-4444-8444-444444444444",
+      "title": "Fixture project-only chat",
+      "createTime": "2026-06-03T00:00:00.000Z",
+      "modifyTime": "2026-12-03T00:00:00.000Z",
+      "workspaceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    }
+  ],
+  "textSearchMatches": []
+}
