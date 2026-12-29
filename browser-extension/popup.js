@@ -694,6 +694,20 @@ el('settings').addEventListener('click', () => {
 
 void wireSliver(el, api, text => { message.textContent = text; });
 
+const newTabChoice = el('newtab-home');
+if (newTabChoice) {
+  void stored('newTabHome').then(saved => { newTabChoice.checked = saved.newTabHome === true; });
+  newTabChoice.addEventListener('change', () => {
+    void api.storage.local.set({ newTabHome: newTabChoice.checked });
+    const hint = el('newtab-hint');
+    if (hint) {
+      hint.textContent = newTabChoice.checked
+        ? 'Install Orbiter Link New Tab, then open a new tab. Full search is still the Open full search page. The browser home page is unchanged.'
+        : 'Remove Orbiter Link New Tab to give the browser its own new tab back. Full search stays on Open full search.';
+    }
+  });
+}
+
 const surfaceChoice = el('toolbar-surface');
 const openPanelButton = el('open-panel');
 if (panelKind()) {

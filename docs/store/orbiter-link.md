@@ -46,6 +46,7 @@ Stripping happens when the zip is built.
 - `side_panel` and `sidebar_action` both open `panel.html`, the popup is still named, and the
   toolbar shortcut is there.
 - Manifest V3, no `update_url`.
+- No `chrome_url_overrides`. The optional new tab is a separate companion add-on, Orbiter Link New Tab, off until the person installs it.
 
 The extension sources are plain scripts. They are not minified or bundled, so a Firefox source
 upload can be the Firefox zip.

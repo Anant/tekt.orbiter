@@ -108,6 +108,9 @@ export function auditSourceManifest(manifest) {
   if (manifest.manifest_version !== 3 || manifest.update_url) {
     throw Error('The extension is not a Manifest V3 package without an update_url.');
   }
+  if (manifest.chrome_url_overrides) {
+    throw Error('Orbiter Link must not declare chrome_url_overrides. The optional new tab is the companion add-on.');
+  }
 }
 
 /** Firefox package. The sidebar stays and Chromium's panel goes: Firefox warns about a permission it does not know. */

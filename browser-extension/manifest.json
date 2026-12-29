@@ -80,5 +80,11 @@
         "default": "Alt+Shift+O"
       }
     }
+  },
+  "externally_connectable": {
+    "ids": [
+      "ajoijgagkcpibajafpehoicgfjhjhnhd",
+      "orbit-newtab@anant.us"
+    ]
   }
 }

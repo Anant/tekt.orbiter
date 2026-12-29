@@ -7,7 +7,10 @@ class Element extends EventTarget {
   constructor(tag) { super(); this.tag = tag; }
   children = [];
   dataset = {};
+  className = '';
+  hidden = false;
   classList = { toggle() {}, remove() {}, add() {} };
+  focus() {}
   setAttribute(name, value) { this[name] = value; }
   scrollIntoView() {}
   append(...items) { this.children.push(...items); }
@@ -40,7 +43,10 @@ const messages = [];
 const storageState = { token: 'paired', port: 41479 };
 globalThis.chrome = {
   storage: { local: { get: async () => ({ ...storageState }), set() {}, remove() {} } },
-  runtime: { sendMessage(message) { messages.push(message); return { report: 'Placed' }; } },
+  runtime: {
+    sendMessage(message) { messages.push(message); return { report: 'Placed' }; },
+    getManifest() { return { name: 'Orbiter Link' }; },
+  },
 };
 const matches = ['Z', 'A'].map(id => ({
   provider: 'claude', title: id + ' C++', tags: ['code'], url: 'https://claude.ai/chat/' + id,
@@ -102,6 +108,7 @@ test('keyboard priming uses the paste-only worker and Escape clears in stages', 
 });
 
 test('offline state offers a retry and clears on recovery', async () => {
+  query.value = 'C++';
   offline = true;
   retry.click();
   await settle();
