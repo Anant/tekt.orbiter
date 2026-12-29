@@ -98,7 +98,7 @@ test('keyboard priming uses the paste-only worker and Escape clears in stages', 
   key('Escape');
   assert.equal(query.value, 'c++');
   assert.equal(location.searchParams.get('q'), null);
-  assert.equal(results.querySelector('button'), undefined);
+  assert.equal([...results.children].some(row => [...row.children].some(child => child.textContent === 'Open + paste')), false);
   key('ArrowUp');
   key('Enter');
   assert.equal(results.querySelector('a').clicked, true);

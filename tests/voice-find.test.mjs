@@ -71,7 +71,8 @@ test('App hands every part of a spoken search over apart', () => {
 test('a spoken prompt is handed to Orbiter Link like a typed one, and it is the spoken one', () => {
   const app = readSource(new URL('../src/App.tsx', import.meta.url));
   const voice = app.slice(app.indexOf('onVoice.current={'), app.indexOf('const showAdd='));
-  assert.ok(voice.includes("decision.mode==='handoff'?handOff(decision.url,provider,prompt,go,say)"), 'voice-open drops the prompt when typing into a chat is on');
+  assert.ok(voice.includes('placePrimed(provider,url,composed,go,say)'), 'voice-open drops the prompt when typing into a chat is on');
   const launch = app.slice(app.indexOf('const launchPrimed='), app.indexOf('onVoice.current={'));
-  assert.ok(launch.includes('handOff(decision.url,provider.id,prompt,open)'), 'a spoken new chat hands over the typed box instead');
+  assert.ok(launch.includes('placePrimed(provider.id,provider.url,composed'), 'a spoken new chat hands over the typed box instead');
+  assert.ok(app.includes("decision.mode==='handoff'?handOff(decision.url,provider,prompt,open,say)"), 'the shared prime path no longer hands the prompt to Orbiter Link');
 });

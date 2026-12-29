@@ -15,6 +15,15 @@
       <textarea id="find" aria-controls="results" aria-autocomplete="list" rows="1" aria-label="Search your chats" placeholder="Search your chats…" maxlength="4200" spellcheck="false" autofocus></textarea>
     </div>
     <small id="cue" hidden>Prompt primed · paste only (never sends)</small>
+    <div id="context-bar" hidden></div>
+    <section id="context-preview" hidden>
+      <strong>Approve this use of index context</strong>
+      <div id="context-preview-body"></div>
+      <div class="pair">
+        <button id="context-cancel" type="button">Cancel</button>
+        <button id="context-approve" type="button">Approve this use</button>
+      </div>
+    </section>
   </section>
   <div id="notices">
     <div id="draft-offer" hidden>

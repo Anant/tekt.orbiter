@@ -1,5 +1,6 @@
 import { api, findOrbit, readApps, searchChats, stored } from './orbit.js';
 import { splitFindPrompt } from './prime.js';
+import { contextKey, pickedContext, previewContext, previewLines, releaseContext, togglePicked } from './index-context.js';
 import { NEW_CHATS, providerMark } from './providers.js';
 import { highlightPattern, readSearchDraft, seedSearchInput, urlWithoutQuery, writeSearchDraft } from './search-query.js';
 import { chatsOfShelf, groupProjectMatches } from './virtual-projects.js';
@@ -26,6 +27,8 @@ let matches = [];
 let selected = -1;
 let currentQuery;
 let currentPrompt = '';
+let contextPicked = [];
+let pendingContext = null;
 let timer;
 let revision = 0;
 let surface = linkSurfaceState({});
@@ -155,20 +158,68 @@ function showSurface(state) {
   }
 }
 
-async function paste(item, prompt) {
-  report.textContent = 'Placing the prompt…';
-  try {
-    const { token, port } = await stored(['token', 'port']);
-    const settings = await readApps(port, token);
-    const result = await api.runtime.sendMessage({
-      type: 'prime', url: item.url, provider: item.provider, prompt,
-      settingsKnown: typeof settings.insertDraft === 'boolean',
-      insertEnabled: settings.insertDraft === true,
-    });
-    report.textContent = result.report;
-  } catch {
-    report.textContent = 'Could not place the prompt. Nothing was sent.';
+function recipientName(provider) {
+  return NEW_CHATS.find(entry => entry.id === provider)?.name || provider || 'the destination';
+}
+
+function drawContext() {
+  const bar = byId('context-bar');
+  if (!bar) return;
+  bar.hidden = !contextPicked.length;
+  bar.replaceChildren();
+  if (contextPicked.length) bar.append('Context: ' + contextPicked.map(item => item.title || item.url).filter(Boolean).join(', ') + '. Use “Use as context” on a row. Nothing leaves until you approve.');
+}
+
+function hidePreview() {
+  pendingContext = null;
+  const box = byId('context-preview');
+  if (box) box.hidden = true;
+}
+
+function showPreview(preview, proceed) {
+  const box = byId('context-preview');
+  const body = byId('context-preview-body');
+  if (!box || !body) {
+    report.textContent = 'The context preview is missing, so nothing was placed. Nothing was sent.';
+    return;
   }
+  pendingContext = proceed;
+  body.replaceChildren(...previewLines(preview).map(text => element('div', text)));
+  box.hidden = false;
+}
+
+async function paste(item, prompt) {
+  const items = pickedContext(contextPicked, contextKey(item));
+  const run = async composed => {
+    report.textContent = 'Placing the prompt…';
+    try {
+      const { token, port } = await stored(['token', 'port']);
+      const settings = await readApps(port, token);
+      const result = await api.runtime.sendMessage({
+        type: 'prime', url: item.url, provider: item.provider, prompt: composed,
+        settingsKnown: typeof settings.insertDraft === 'boolean',
+        insertEnabled: settings.insertDraft === true,
+      });
+      report.textContent = result.report;
+    } catch {
+      report.textContent = 'Could not place the prompt. Nothing was sent.';
+    }
+  };
+  if (!items.length) {
+    await run(prompt);
+    return;
+  }
+  showPreview(previewContext({ items, recipient: recipientName(item.provider), destination: item.title || '', prompt }), async () => {
+    const released = releaseContext({ approved: true, prompt, items });
+    hidePreview();
+    if (!released.ok) {
+      report.textContent = released.report;
+      return;
+    }
+    contextPicked = [];
+    drawContext();
+    await run(released.prompt);
+  });
 }
 
 function matchRow(item, index, pattern) {
@@ -195,7 +246,14 @@ function matchRow(item, index, pattern) {
   const snippet = element('p', '');
   highlight(snippet, [item.note, ...tags, provider, url].filter(Boolean).join(' · '), pattern);
   row.append(source, heading, snippet);
-  if (currentPrompt && url && item.type !== 'project') {
+  const context = element('button', contextPicked.some(picked => contextKey(picked) === contextKey(item)) ? 'Remove from context' : 'Use as context');
+  context.addEventListener('click', () => {
+    contextPicked = togglePicked(contextPicked, item);
+    drawContext();
+    render();
+  });
+  row.append(context);
+  if ((currentPrompt || pickedContext(contextPicked, contextKey(item)).length) && url && item.type !== 'project') {
     const button = element('button', 'Open + paste');
     button.addEventListener('click', () => paste(item, currentPrompt));
     row.append(button);
@@ -387,6 +445,15 @@ function applyDraft() {
   update(true);
 }
 
+byId('context-cancel')?.addEventListener('click', () => {
+  hidePreview();
+  report.textContent = 'Nothing was placed. Nothing was sent.';
+});
+byId('context-approve')?.addEventListener('click', () => {
+  const proceed = pendingContext;
+  if (proceed) void proceed();
+});
+
 input.addEventListener('scroll', () => { mirror.scrollTop = input.scrollTop; });
 input.addEventListener('input', () => update());
 retry.addEventListener('click', () => update(true));
@@ -429,7 +496,9 @@ input.addEventListener('keydown', event => {
   } else if (event.key === 'Enter') {
     event.preventDefault();
     const row = results.children[Math.max(0, selected)];
-    const action = row?.querySelector('button') || row?.querySelector('a');
+    const paste = [...(row?.children || [])].find(child => child.tagName === 'BUTTON' && child.textContent === 'Open + paste')
+      || [...(row?.children || [])].find(child => child.tag === 'button' && child.textContent === 'Open + paste');
+    const action = paste || row?.querySelector('a');
     action?.click();
   } else if (results.children.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
     event.preventDefault();
