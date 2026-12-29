@@ -224,10 +224,10 @@ fn guide_excluded(raw: Option<&Value>) -> Result<Vec<String>, String> {
     };
     let entries = raw
         .as_array()
-        .ok_or("The apps Guide never looks at are not a list.")?;
+        .ok_or("The apps Guide and Drive never touch are not a list.")?;
     if entries.len() > MAX_GUIDE_EXCLUDED {
         return Err(format!(
-            "Guide can keep up to {MAX_GUIDE_EXCLUDED} apps it never looks at."
+            "Guide and Drive can keep up to {MAX_GUIDE_EXCLUDED} apps they never touch."
         ));
     }
     let mut kept: Vec<String> = Vec::new();

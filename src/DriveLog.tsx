@@ -44,7 +44,7 @@ export function DriveLog({ log }: { log: DriveEntry[] }) {
         : <><button type="button" onClick={() => respond('deny')}>Deny</button>
           <button type="button" onClick={() => respond('approve')}>Approve</button></>)}
     </div>}
-    {active && <small>{failed === entry.id && 'Drive could not confirm your choice. '}{entry.escape ? 'Esc twice to stop' : 'Cancel stops Drive. On this computer Esc twice works only while Orbiter has focus.'}</small>}
+    {active && <small>{failed === entry.id && 'Drive could not confirm your choice. '}{pending && entry.countdown_ms && 'Runs when the bar ends. Any key, or a click outside Orbiter, stops Drive. '}{entry.escape ? 'Esc twice to stop' : 'Cancel stops Drive. On this computer Esc twice works only while Orbiter has focus.'}</small>}
     {log.length > 1 && <details><summary>Earlier steps</summary>
       {log.slice(0, -1).reverse().map(row => <p key={row.id}>{row.phase} · {row.description}</p>)}
     </details>}

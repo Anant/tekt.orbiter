@@ -117,9 +117,9 @@ account once.
 
 ### Stage 4 — Operate the OS, safely first
 
-1. #338 Drive safety: observe, act one step, observe again; a production risk classifier,
-   sensitive targets and exclusions. Drive is wired as a preview ahead of this by decision, so
-   this is the debt. `issue.draft.drive-countdown-click-takeover.md` belongs with it.
+1. #338 Drive safety — the risk classifier, sensitive targets, exclusions, tray Stop and click
+   takeover are built and tested. Owed: a run on a real Windows desktop, listed in the issue file.
+   Drive keeps its preview label until that is done.
 2. #332 hold-to-talk on macOS and X11 — connected (#406). Owed: holding the key on a Mac and on
    an X11 session.
 3. #336 the accessibility-tree reader on macOS and AT-SPI. Windows is merged.

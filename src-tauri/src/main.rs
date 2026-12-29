@@ -1324,6 +1324,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let projects = item("view:projects", "Projects…")?;
     let preferences = item("view:settings", "Preferences…")?;
     let pair = item("pair", "Pair a browser…")?;
+    let stop = item("stop", "Stop voice, Guide and Drive")?;
     let hide = item("hide", "Hide Orbiter")?;
     let quit = item("quit", "Quit Orbiter")?;
     let separator = PredefinedMenuItem::separator(app)?;
@@ -1339,6 +1340,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             &preferences,
             &pair,
             &separator,
+            &stop,
             &hide,
             &quit,
         ],
@@ -1360,6 +1362,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 }
                 show_view(app, "settings");
             }
+            // Reachable while Orbiter is hidden or behind the app Drive is working in.
+            "stop" => drop(voice_host::stop_everything(app)),
             "hide" => hide_companion(app, Away::Hide),
             "quit" => app.exit(0),
             id => {

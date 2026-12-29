@@ -10,6 +10,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Added
 
+- **Drive asks when it is not sure** ([#338](https://github.com/Anant/tekt.orbiter/issues/338)). In the app
+  you named, a step runs after the countdown only when Drive can read what the control is and
+  nothing about it is risky. Sending, deleting, paying, installing, closing and signing in always
+  ask, in more languages than English, and so does text copied from the screen. The apps you
+  exclude in Settings now hold for Drive as well as Guide. The tray has **Stop voice, Guide and
+  Drive**, and a click outside Orbiter during a countdown stops Drive.
 - **Filter by account** ([#31](https://github.com/Anant/tekt.orbiter/issues/31)). When a provider has two or
   more accounts in the index, choosing it offers a chip per account, and its rows say which
   account they came from.

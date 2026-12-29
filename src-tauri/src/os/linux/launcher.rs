@@ -250,7 +250,7 @@ mod tests {
     fn x11_opens_and_switches_real_apps_and_leaves_them_running() {
         use crate::assist::drive::{
             inline::tests::approving,
-            safety::{PreviewSafety, Safety},
+            safety::{Classifier, Safety},
             stage::{NoHands, Stage},
             Drive,
         };
@@ -258,7 +258,7 @@ mod tests {
         use crate::os::{a11y_tree, launcher, switcher};
         use std::{sync::Arc, time::Duration};
         let run = |app: &str, may_launch: bool| {
-            let safety: Arc<dyn Safety> = Arc::new(PreviewSafety::default());
+            let safety: Arc<dyn Safety> = Arc::new(Classifier::default());
             let stage = Stage::new(
                 NoHands,
                 launcher::native().unwrap(),

@@ -99,7 +99,7 @@ pub struct VoiceHost {
     transcript: Arc<Mutex<Option<(SessionId, String)>>>,
     /// Shared with the worker that hears a spoken stop.
     guide: Arc<guide::Desk>,
-    /// What Guide never looks at. A capture in progress reads it too, so an app added now counts now.
+    /// What Guide and Drive never touch. A capture in progress reads it too, so an app added now counts now.
     guide_excluded: Exclusions,
     /// Serializes store reads with applying them, so a slower refresh cannot restore an older row.
     refresh: Mutex<()>,
@@ -1637,7 +1637,13 @@ pub fn voice_status(host: tauri::State<VoiceHost>) -> VoiceStatus {
 }
 
 #[tauri::command]
-pub fn voice_stop(host: tauri::State<VoiceHost>, app: AppHandle) -> VoiceStatus {
+pub fn voice_stop(app: AppHandle) -> VoiceStatus {
+    stop_everything(&app)
+}
+
+/// The Stop in the window and the one in the tray: voice, Guide, Drive and any model call.
+pub fn stop_everything(app: &AppHandle) -> VoiceStatus {
+    let host = app.state::<VoiceHost>();
     host.stop(StopReason::Indicator);
     if let Some(models) = app.try_state::<crate::model_clients::InFlight>() {
         models.cancel_all();

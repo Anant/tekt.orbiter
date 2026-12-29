@@ -2,7 +2,7 @@
 use crate::assist::{
     drive::{
         inline::{Controls, Inline},
-        safety::{PreviewSafety, Safety},
+        safety::{Classifier, Safety},
         sight,
         stage::{leading_open, names_an_app, Eyes, Hands, NoHands, Opening, Stage},
         Drive, Scene, Stop, Window,
@@ -174,11 +174,24 @@ async fn drive(app: &tauri::AppHandle, req: DriveRequest) -> Result<String, Driv
     })
     .await
     .map_err(|_| "Drive ended unexpectedly. Check the app before you continue.".to_string())??;
-    let safety: Arc<dyn Safety> = Arc::new(PreviewSafety::default());
+    // The user's list counts for every step, opening an app included, so an unreadable one stops here.
+    let excluded = {
+        let db = app
+            .try_state::<crate::Database>()
+            .ok_or("Settings are not ready yet.")?;
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        let voice = crate::voice_settings::load_voice(&conn).map_err(|error| {
+            format!("Drive could not read the apps you excluded, so it did not start: {error}")
+        })?;
+        let host = app.state::<super::VoiceHost>();
+        super::guide::exclude(&host, &voice);
+        host.guide_excluded.clone()
+    };
+    let safety: Arc<dyn Safety> = Arc::new(Classifier::with(excluded.clone()));
     let mut plan = PlanRequest::new(text);
     plan.mode = Mode::Drive;
     plan.platform = freefall_gate::Platform::host();
-    plan.sensitive_targets = safety.sensitive().iter().map(|s| s.to_string()).collect();
+    plan.sensitive_targets = safety.never_typed().iter().map(|s| s.to_string()).collect();
     if let Some(only) = opening.as_ref().filter(|opening| opening.task.is_empty()) {
         plan.open_only = true;
         let desktop = stage(NoHands, safety, only.may_launch)?;
@@ -192,11 +205,6 @@ async fn drive(app: &tauri::AppHandle, req: DriveRequest) -> Result<String, Driv
             .try_state::<crate::Database>()
             .ok_or("Settings are not ready yet.")?;
         let conn = db.0.lock().map_err(|e| e.to_string())?;
-        // Read now, because a picture of the app may be taken and this list is about pictures. An
-        // unreadable list leaves the one already loaded, and none loaded refuses every picture.
-        if let Ok(voice) = crate::voice_settings::load_voice(&conn) {
-            super::guide::exclude(&app.state::<super::VoiceHost>(), &voice);
-        }
         crate::voice_settings::load_models(&conn)?.guide
     }
     .ok_or("Choose a Guide & Drive model in Settings first.")?;
@@ -242,7 +250,7 @@ async fn drive(app: &tauri::AppHandle, req: DriveRequest) -> Result<String, Driv
     let eyes = sees.then(|| Eyes {
         target: pinned,
         frame: sight::frame_if_thin,
-        exclusions: app.state::<super::VoiceHost>().guide_excluded.clone(),
+        exclusions: excluded,
     });
     let desktop = stage(platform::drive_hands(), safety, launches)?.with_eyes(eyes);
     Ok(run_inline(app.clone(), plan, desktop, model).await?)
@@ -263,7 +271,7 @@ fn disclosure(recipient: &model_clients::Recipient, pictures: bool) -> String {
         recipient.name, recipient.destination, recipient.billing_note
     );
     if pictures {
-        text.push_str(" When an app lists too few controls to work from, that step also sends one picture of the app's window, with everything visible in it. The apps Guide never looks at are never pictured, and the picture is not saved on this computer.");
+        text.push_str(" When an app lists too few controls to work from, that step also sends one picture of the app's window, with everything visible in it. The apps Guide and Drive never touch are never pictured, and the picture is not saved on this computer.");
     }
     if recipient.billing != model_clients::Billing::Local {
         let shown = if pictures {

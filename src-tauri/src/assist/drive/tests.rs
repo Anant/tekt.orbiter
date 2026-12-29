@@ -625,18 +625,20 @@ fn shown(effect: Effect, inside: bool, lines: &[&'static str]) -> Vec<(String, b
 }
 
 #[test]
-fn a_button_that_changed_during_the_countdown_is_not_clicked() {
-    let (request, mut desktop) = leading(Effect::Other, "Paint", "draw");
-    desktop.routine_for_looks = Some(1);
-    let mut window = Shown::default();
-    let mut d = Drive::begin(Controller::new(1), request, desktop, &mut window).unwrap();
-    let ended = d.run_turn(&Script::new(&["click 1 2", "done"]), &mut window);
-    assert_eq!(ended, Err(Stop::Changed));
-    // The countdown was shown as safe on the first look. The second look is the one that counts.
-    assert_eq!(window.0.last(), Some(&("click 1 2".to_string(), true)));
-    assert_eq!(d.desktop.looks, 2);
-    assert!(d.desktop.posted.is_empty());
-    assert_eq!(d.ran, ["open \"Paint\""]);
+fn a_screen_that_changed_during_the_countdown_gets_no_input() {
+    for line in ["click 1 2", "type \"x\"", "press 5", "scroll 1 2 0 120"] {
+        let (request, mut desktop) = leading(Effect::Other, "Paint", "draw");
+        desktop.routine_for_looks = Some(1);
+        let mut window = Shown::default();
+        let mut d = Drive::begin(Controller::new(1), request, desktop, &mut window).unwrap();
+        let ended = d.run_turn(&Script::new(&[line, "done"]), &mut window);
+        assert_eq!(ended, Err(Stop::Changed), "{line}");
+        // The countdown was shown as safe on the first look. The second look is the one that counts.
+        assert_eq!(window.0.last(), Some(&(line.to_string(), true)));
+        assert_eq!(d.desktop.looks, 2);
+        assert!(d.desktop.posted.is_empty());
+        assert_eq!(d.ran, ["open \"Paint\""]);
+    }
 }
 
 #[test]
@@ -703,6 +705,7 @@ fn routine_steps_count_down_in_the_named_app_and_nothing_else_does() {
         Effect::Close,
         Effect::SignIn,
         Effect::Unknown,
+        Effect::Copied,
     ] {
         let all: Vec<bool> = safe(shown(effect.clone(), true, &routine));
         assert_eq!(all, [false; 7], "{effect:?}");

@@ -37,7 +37,7 @@ export function DriveStart({ text, change, start }: {
       onChange={event => change(event.target.value)}
       onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); start(); } }}/>
     <button type="submit" className="primary-button" disabled={!text.trim()}>Start Drive</button>
-    <small>Each step waits for your approval here. Between approvals, leave the mouse and keyboard alone: using them stops Drive.</small>
+    <small>Routine steps in the app you name run after a countdown you can cancel. Anything risky or unclear waits for your approval here. Using the mouse or keyboard in that app stops Drive.</small>
   </form>;
 }
 

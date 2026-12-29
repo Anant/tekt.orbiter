@@ -206,7 +206,7 @@ preferences:
   - id: voice
     tab: More
     title: Voice
-    note: "L0 placeholder, at most 6 rows once filled. Enable voice, consent, microphone, push to talk, dictation, Guide. Under Guide, the apps it never looks at. Everything off by default. Microphone input lists the system default first, and keeps a picked one that is not connected, marked so. Lane A2 fills the controls. #284 will place this between Window & Robot and Opening Chats on the Preferences tab."
+    note: "L0 placeholder, at most 6 rows once filled. Enable voice, consent, microphone, push to talk, dictation, Guide. Under Guide, the apps Guide and Drive never touch. Everything off by default. Microphone input lists the system default first, and keeps a picked one that is not connected, marked so. Lane A2 fills the controls. #284 will place this between Window & Robot and Opening Chats on the Preferences tab."
     controls: []
   - id: behavior
     tab: More

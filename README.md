@@ -178,7 +178,7 @@ OpenRouter with your own key. Settings → **AI & Voice** says which one is in u
 | Works on | Windows | Windows. On Linux (X11) and macOS it only opens and switches apps. |
 | Asks first | Before it takes its one picture | Before it opens the app, and before anything that may send, delete, pay, install, close or sign in |
 | Runs by itself | Nothing | Routine clicks and typing in the app you named, after a 3-second countdown you can cancel |
-| Stop it | Stop, or Esc twice | Stop, Esc twice, or use the mouse or keyboard |
+| Stop it | Stop, or Esc twice | Stop, **Stop voice, Guide and Drive** in the tray, Esc twice, or use the mouse or keyboard |
 | Model | A local model that reads pictures, or your own key | A local model, a signed-in CLI, or your own key. "Open Notepad" and "switch to Slack" need none. |
 
 In an AI chat, Drive only types. It never sends.

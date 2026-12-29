@@ -1,9 +1,9 @@
 ---
 issue: draft
 title: A click during a Drive countdown is not seen as the user taking over
-state: open
+state: done
 opened: 2026-12-26
-closed:
+closed: 2026-12-29
 github:
 owner: file
 arkitype: [03]
@@ -34,3 +34,10 @@ mouse in the driven app is the user taking charge, and Drive acts over it.
 
 A click outside Orbiter's window during a countdown pauses Drive, and a click on Cancel or Now does
 what the button says. The monitor needs to know where the click landed, or which window has it.
+
+## What was done (2026-12-29, with #338)
+
+`Physical::OwnClick`. The Windows hook asks which process owns the window under the pointer, and the
+X11 adapter does the same, so a click in Orbiter's own window is let through and any other click
+during a countdown takes over. The type is tested with fakes. The click itself is on the Windows desktop
+list in `issue.0338.drive-observe-act-preview.md`.
