@@ -1,0 +1,17 @@
+{
+  "store": {
+    "conversationPageHistoryList": {
+      "chats": [
+        {
+          "conversationId": "66666666-6666-4666-8666-666666666666",
+          "chatName": "Fixture work chat",
+          "updateTimeUtc": "2026-12-08T00:00:00.000Z",
+          "createTimeUtc": "2026-11-08T00:00:00.000Z",
+          "messages": [{ "text": "DO NOT STORE THIS MESSAGE" }],
+          "lastMessage": { "text": "DO NOT STORE THIS MESSAGE" }
+        }
+      ],
+      "syncState": ""
+    }
+  }
+}
