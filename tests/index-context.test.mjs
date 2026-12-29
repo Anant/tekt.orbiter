@@ -37,6 +37,7 @@ test('the preview lists every title, link and note, and names the recipient', ()
   ]);
   const lines = previewLines(preview).join('\n');
   assert.match(lines, /Recipient: ChatGPT/);
+  assert.match(lines, /Prompt: summarise risks/);
   assert.match(lines, /Title: GTM launch/);
   assert.match(lines, /Link: https:\/\/claude.ai\/chat\/gtm/);
   assert.match(lines, /Note: pricing draft/);

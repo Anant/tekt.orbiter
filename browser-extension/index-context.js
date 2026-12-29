@@ -108,6 +108,7 @@ export function previewLines(preview) {
   return [
     `Recipient: ${preview?.recipient || 'the destination'}`,
     preview?.destination ? `Chat: ${preview.destination}` : '',
+    preview?.prompt ? `Prompt: ${preview.prompt}` : '',
     ...rows.flatMap(row => [line('Title', row.title), line('Link', row.url), line('Note', row.note)]),
     preview?.disclosure || DISCLOSURE,
   ].filter(Boolean);

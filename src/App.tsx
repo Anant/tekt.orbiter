@@ -320,6 +320,7 @@ export default function App() {
     if(!dismissEscape(event)||seenEscape.current===event.timeStamp)return;
     seenEscape.current=event.timeStamp;
     if(drawer.mode)return;
+    if(pendingContext){event.preventDefault();event.stopPropagation();setPendingContext(null);return;}
     const ui=uiRef.current;
     const companion=document.querySelector('.companion');
     const step=escapeStep({
@@ -1130,7 +1131,6 @@ export default function App() {
       const opened=await placePrimed(item.provider,item.url,composed,url=>openLink(url,item.provider));
       if(!opened)return;
       updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
-      if(carrying)setContextIds([]);
     });
   };
   const launchPrimed=async(provider:{id:string;url:string},prompt=launchPrompt)=>{
@@ -1143,7 +1143,6 @@ export default function App() {
     }
     askContext(prompt,recipientName(provider.id),'New chat','',async composed=>{
       await placePrimed(provider.id,provider.url,composed,url=>openChosen(url,openingBrowser(data.settings,provider.id)));
-      if(carrying)setContextIds([]);
     });
   };
   // A spoken prompt is placed where that is known to be safe and never sent. Otherwise it stays
@@ -1158,22 +1157,21 @@ export default function App() {
       setSpoken(current=>current&&{...current,browser:''});
       const carrying=contextItems(data.items,contextIds,item?.id||id).length>0;
       if((prompt||carrying)&&item?.type!=='project')showFound(item?.title||'','all','all',prompt,item?[item.id]:[]);
-      if(item?.type==='project'){
-        if(prompt||carrying)setNotice('Projects do not have a composer, so the prompt was not placed. Nothing was sent.');
-        if(item)setProject(item);
-        return;
-      }
       const browser=spokenBrowser(named,sources[item?.id||id]);
       // "Firefox is not installed" stays in front of whatever is said about the prompt.
       let launched='';
       const say=(text:string)=>setNotice([launched,text].filter(Boolean).join(' '));
       const go=(next:string)=>openLink(next,provider,browser,text=>{launched=text;setNotice(text);},browser!==undefined);
+      if(item?.type==='project'){
+        if(prompt||carrying)setNotice('Projects do not have a composer, so the prompt was not placed. Nothing was sent.');
+        void go(url);
+        return;
+      }
       const run=async(composed:string)=>{
         if(!composed){const opened=await go(url);if(opened&&item&&item.type!=='project')updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));return;}
         const opened=await placePrimed(provider,url,composed,go,say);
         if(!opened)return;
         if(item&&item.type!=='project')updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
-        if(carrying)setContextIds([]);
       };
       if(!prompt&&!carrying){void run('');return;}
       askContext(prompt,recipientName(provider),item?.title||'',item?.id||id,run);

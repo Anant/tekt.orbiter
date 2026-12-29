@@ -820,8 +820,6 @@ function gateContext(prompt, recipient, destination, exceptId, proceed) {
       findHint.textContent = released.report;
       return;
     }
-    contextPicked = [];
-    drawContext();
     void proceed(released.prompt);
   });
 }
@@ -963,6 +961,7 @@ function matchButton(item, index) {
   button.addEventListener('click', event => {
     if (event?.shiftKey) {
       contextPicked = togglePicked(contextPicked, item);
+      hidePreview();
       drawContext();
       return;
     }
@@ -1093,6 +1092,7 @@ findInput.addEventListener('scroll', () => { mirror.scrollTop = findInput.scroll
 function updateInput() {
   const raw = findInput.value;
   const next = splitFindPrompt(raw);
+  if (pendingContext) hidePreview();
   const primed = Boolean(next.prompt);
   el('cue').hidden = !primed;
   el('search').classList.toggle('primed', primed);
@@ -1292,6 +1292,7 @@ document.addEventListener('keydown', event => {
       const item = foundItems[Math.max(0, selected)];
       if (item) {
         contextPicked = togglePicked(contextPicked, item);
+        hidePreview();
         drawContext();
       }
     } else if (key === 'Enter') {

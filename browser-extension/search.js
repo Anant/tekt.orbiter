@@ -216,8 +216,6 @@ async function paste(item, prompt) {
       report.textContent = released.report;
       return;
     }
-    contextPicked = [];
-    drawContext();
     await run(released.prompt);
   });
 }
@@ -249,6 +247,7 @@ function matchRow(item, index, pattern) {
   const context = element('button', contextPicked.some(picked => contextKey(picked) === contextKey(item)) ? 'Remove from context' : 'Use as context');
   context.addEventListener('click', () => {
     contextPicked = togglePicked(contextPicked, item);
+    hidePreview();
     drawContext();
     render();
   });
@@ -406,6 +405,7 @@ function update(immediate = false) {
   const raw = input.value;
   writeSearchDraft(globalThis.sessionStorage, raw);
   const { query, prompt } = splitFindPrompt(raw);
+  if (pendingContext) hidePreview();
   stripQueryFromUrl();
   const at = raw.indexOf('>');
   mirror.replaceChildren(at < 0 ? raw : raw.slice(0, at));
