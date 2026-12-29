@@ -338,4 +338,6 @@ test('a Link default provider wins only while that app is still on', () => {
   assert.equal(withDefaultProvider({ apps, defaultApp: 'claude' }, 'grok').defaultApp, 'claude');
   assert.equal(withDefaultProvider({ apps, defaultApp: 'claude' }, '').defaultApp, 'claude');
   assert.deepEqual(launchList(['claude', 'chatgpt', 'grok'].map(id => ({ id })), withDefaultProvider({ apps, defaultApp: 'claude' }, 'chatgpt')).map(app => app.id), ['chatgpt', 'claude']);
+  assert.equal(withDefaultProvider(null, 'chatgpt').defaultApp, 'chatgpt');
+  assert.deepEqual(launchList(['claude', 'chatgpt', 'grok'].map(id => ({ id })), withDefaultProvider(null, 'chatgpt')).map(app => app.id), ['chatgpt', 'claude', 'grok']);
 });

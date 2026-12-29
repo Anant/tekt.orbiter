@@ -824,8 +824,17 @@ function drawDefaultProvider(list) {
     option.textContent = provider.name;
     return option;
   })];
+  // A saved choice Orbiter has turned off stays visible, so Follow Orbiter is still a choice
+  // the person can commit. Picking the already-shown Follow Orbiter would not fire change.
+  if (linkDefault && !list.some(provider => provider.id === linkDefault)) {
+    const held = document.createElement('option');
+    held.value = linkDefault;
+    held.textContent = `${NEW_CHATS.find(provider => provider.id === linkDefault)?.name || linkDefault} (off in Orbiter)`;
+    held.disabled = true;
+    options.push(held);
+  }
   select.replaceChildren(...options);
-  select.value = list.some(provider => provider.id === linkDefault) ? linkDefault : '';
+  select.value = linkDefault || '';
 }
 
 function drawTools() {

@@ -31,6 +31,8 @@ let surface = linkSurfaceState({});
 let filters = emptyFilters();
 let draft = emptyFilters();
 let facets = null;
+let facetFor = { provider: 'all', type: 'all' };
+let facetDraft = 0;
 let seenTags = [];
 
 function element(tag, text) {
@@ -76,18 +78,49 @@ function showAdvanced(open) {
   }
 }
 
+function draftCounts() {
+  // Counts belong to the last search. A draft that changed provider or type must not disable
+  // a choice those old numbers no longer describe.
+  if (draft.provider !== facetFor.provider || draft.type !== facetFor.type) return null;
+  return facets;
+}
+
+async function refreshDraftFacets() {
+  const mine = ++facetDraft;
+  try {
+    const port = await findOrbit();
+    const { token } = await stored(['token']);
+    if (!port || !token || mine !== facetDraft) return;
+    const found = await searchChats(port, token, {
+      q: currentQuery, provider: draft.provider, type: draft.type, limit: 40, facets: true,
+    });
+    if (mine !== facetDraft) return;
+    facets = found.facets;
+    facetFor = { provider: draft.provider, type: draft.type };
+    seenTags = tagsIn(found.matches);
+    drawFacets();
+  } catch { /* The chips stay choosable; Apply still runs the search. */ }
+}
+
+function chooseDraft(patch) {
+  Object.assign(draft, patch);
+  drawFacets();
+  if (draft.provider !== facetFor.provider || draft.type !== facetFor.type) void refreshDraftFacets();
+}
+
 function drawFacets() {
   const type = draft.type;
   const provider = draft.provider;
+  const counted = draftCounts();
   byId('types').replaceChildren(...TYPES.map(([id, label]) =>
-    chip(label, facets?.type?.[id], type === id, () => { draft.type = id; drawFacets(); })));
-  const counts = facets?.provider ?? {};
+    chip(label, counted?.type?.[id], type === id, () => chooseDraft({ type: id }))));
+  const counts = counted?.provider ?? {};
   const ids = [...new Set([...Object.keys(counts), provider])].filter(id => id !== 'all')
     .sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0) || a.localeCompare(b));
   byId('providers').replaceChildren(
-    chip('All providers', counts.all, provider === 'all', () => { draft.provider = 'all'; drawFacets(); }),
-    ...ids.map(id => chip(NEW_CHATS.find(p => p.id === id)?.name || id, counts[id] ?? (facets ? 0 : null),
-      provider === id, () => { draft.provider = id; drawFacets(); }, id)),
+    chip('All providers', counts.all, provider === 'all', () => chooseDraft({ provider: 'all' })),
+    ...ids.map(id => chip(NEW_CHATS.find(p => p.id === id)?.name || id, counts[id] ?? (counted ? 0 : null),
+      provider === id, () => chooseDraft({ provider: id }), id)),
   );
   const tags = byId('tags');
   if (tags) {
@@ -188,6 +221,7 @@ async function search(version) {
     seenTags = tagsIn(found.matches);
     matches = applyLocalFilters(found.matches, filters);
     facets = found.facets;
+    facetFor = { provider: filters.provider, type: filters.type };
     drawFacets();
     paintFilterCount();
     // The service total counts the entire library, including unrelated rows. The facet count is

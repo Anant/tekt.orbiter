@@ -286,9 +286,10 @@ export function launchList(providers, appState) {
 
 /** A Link choice wins when that app is still on. Otherwise Orbiter's defaultApp stays. */
 export function withDefaultProvider(appState, stored) {
-  if (!appState || typeof stored !== 'string' || !stored) return appState;
-  if (appState.apps && appState.apps[stored] === false) return appState;
-  return { ...appState, defaultApp: stored };
+  // Offline still has a New chat list. The saved browser choice has to apply there too.
+  if (appState === undefined || typeof stored !== 'string' || !stored) return appState;
+  if (appState?.apps?.[stored] === false) return appState;
+  return { ...(appState ?? {}), defaultApp: stored };
 }
 
 // Only a confirmed insertion consumes the submitted draft. The user can keep
