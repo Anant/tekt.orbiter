@@ -103,6 +103,8 @@ pub struct VoiceHost {
     guide_excluded: Exclusions,
     /// Serializes store reads with applying them, so a slower refresh cannot restore an older row.
     refresh: Mutex<()>,
+    /// Stop ends a spoken routine between steps. Principle 9.
+    routine_cancel: AtomicBool,
 }
 
 /// Who needs the Esc-Esc hook. It observes keys everywhere, so it is on while voice is, or while a
@@ -226,6 +228,7 @@ impl VoiceHost {
             guide: Arc::default(),
             guide_excluded: Exclusions::default(),
             refresh: Mutex::new(()),
+            routine_cancel: AtomicBool::new(false),
         }
     }
 
@@ -376,6 +379,7 @@ impl VoiceHost {
             Ordering::SeqCst,
             Ordering::SeqCst,
         );
+        self.routine_cancel.store(true, Ordering::SeqCst);
         self.controller.stop(reason)
     }
 
@@ -1288,6 +1292,140 @@ pub fn voice_run(
         )),
         outcome => publish_outcome(&app, outcome).map(|()| false),
     }
+}
+
+fn routines_file(app: &AppHandle) -> Result<PathBuf, String> {
+    let host = app
+        .try_state::<VoiceHost>()
+        .ok_or("Voice is not running, so saved prompts cannot be read.")?;
+    let db_path = lock(&host.db_path).clone();
+    if db_path.as_os_str().is_empty() {
+        return Err("Orbiter has no data folder yet, so saved prompts cannot be read.".into());
+    }
+    Ok(crate::routines::book_path(&db_path))
+}
+
+fn companion_or_settings(window: &tauri::WebviewWindow) -> Result<(), String> {
+    match window.label() {
+        "main" | "settings" => Ok(()),
+        _ => Err("Saved prompts are available in Orbiter only.".into()),
+    }
+}
+
+#[tauri::command]
+pub fn routines_load(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<crate::routines::Book, String> {
+    companion_or_settings(&window)?;
+    crate::routines::load(&routines_file(&app)?)
+}
+
+#[tauri::command]
+pub fn routines_save(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    book: crate::routines::Book,
+) -> Result<crate::routines::Book, String> {
+    companion_or_settings(&window)?;
+    crate::routines::save(&routines_file(&app)?, book)
+}
+
+#[tauri::command]
+pub fn routines_path(window: tauri::WebviewWindow, app: AppHandle) -> Result<String, String> {
+    companion_or_settings(&window)?;
+    Ok(routines_file(&app)?.display().to_string())
+}
+
+/// Runs each step as if it had been said. Stops on Stop, a miss, several matches, or Drive.
+#[tauri::command(async)]
+pub fn routines_run(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    name: String,
+) -> Result<String, String> {
+    companion_or_settings(&window)?;
+    let host = app.state::<VoiceHost>();
+    host.routine_cancel.store(false, Ordering::SeqCst);
+    let book = crate::routines::load(&routines_file(&app)?)?;
+    let routine = crate::routines::find_routine(&book, &name)?;
+    let total = routine.steps.len();
+    for (at, step) in routine.steps.iter().enumerate() {
+        if host.routine_cancel.load(Ordering::SeqCst) {
+            return Ok(format!(
+                "Routine {} stopped. {} of {total} steps ran.",
+                routine.name, at
+            ));
+        }
+        let remaining = total - at - 1;
+        let command = intent::parse(step);
+        if matches!(command, Command::Routine { .. }) {
+            return Err("A routine cannot run another routine.".into());
+        }
+        if asks_for_an_app(&app, step, false) {
+            if host.controller.snapshot().active.is_some() {
+                return Err("Orbiter is busy. Stop what is running, then ask again.".into());
+            }
+            hand_to_drive(&app, step)?;
+            return Ok(crate::routines::remaining_line(
+                &format!("Routine {} paused at Drive.", routine.name),
+                remaining,
+            ));
+        }
+        match intent::execute(command, step, &command_host(&app)?) {
+            intent::Outcome::Search {
+                query,
+                provider,
+                scope,
+                prompt,
+                browser,
+                by_name,
+                hits,
+            } => {
+                let count = hits.len();
+                publish_outcome(
+                    &app,
+                    intent::Outcome::Search {
+                        query,
+                        provider,
+                        scope,
+                        prompt,
+                        browser,
+                        by_name,
+                        hits,
+                    },
+                )?;
+                match crate::routines::gate_after_search(count, remaining) {
+                    crate::routines::StepGate::Continue => {}
+                    crate::routines::StepGate::Stop { message } => {
+                        return Ok(format!("Routine {}. {message}", routine.name));
+                    }
+                }
+            }
+            intent::Outcome::Handoff { utterance } => {
+                publish_outcome(&app, intent::Outcome::Handoff { utterance })?;
+                return Ok(crate::routines::remaining_line(
+                    &format!("Routine {} paused for Guide or Drive.", routine.name),
+                    remaining,
+                ));
+            }
+            intent::Outcome::ZeroHits { .. } | intent::Outcome::NoSavedChats { .. } => {
+                return Ok(crate::routines::remaining_line(
+                    &format!(
+                        "Routine {} stopped: nothing saved matched that step.",
+                        routine.name
+                    ),
+                    remaining,
+                ));
+            }
+            outcome => publish_outcome(&app, outcome)?,
+        }
+    }
+    Ok(format!(
+        "Routine {} finished. {total} step{} ran. Nothing was sent.",
+        routine.name,
+        if total == 1 { "" } else { "s" }
+    ))
 }
 
 /// The window reports whether its Drive panel is open.

@@ -67,6 +67,7 @@ test('Settings shows six persistent destinations and a four-step wizard', async 
   assert.match(panel, /<nav aria-label="Settings"/);
   assert.doesNotMatch(panel,/setup-strip|role="tablist"/);
   for(const label of ['Setup Wizard','AI & Voice','Providers & Sync','Browser & MCP','Window & Robot','Updates']) assert.ok(panel.includes(label));
+  assert.match(panel, /sections:\['voice','ai-models','shortcuts','routines'\]/);
   const {wizardSteps,keyPages}=await import('../src/first-run.mjs');
   assert.deepEqual(wizardSteps,['OpenRouter Key (optional)','OpenAI Key (optional)','Mic & Voice (optional)','Pair Browser (optional)']);
   assert.deepEqual(Object.values(keyPages),['https://openrouter.ai/keys','https://platform.openai.com/api-keys']);

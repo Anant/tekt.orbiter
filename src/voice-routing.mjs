@@ -235,6 +235,13 @@ function takeBrowserSuffix(words) {
 }
 
 /** What was asked, without the wake word and the "please" that no command depends on. */
+function parseRoutine(text) {
+  const rest = stripPhrase(text, 'start routine') ?? stripPhrase(text, 'run routine') ?? stripWord(text, 'routine') ?? stripWord(text, 'run');
+  if (rest === null) return null;
+  const name = tidy(rest);
+  return name ? { intent: 'routine', name } : { intent: 'empty', verb: 'run' };
+}
+
 function politely(utterance) {
   const said = collapse(address(utterance) ?? utterance);
   return stripWord(said, 'please') ?? said;
@@ -259,9 +266,11 @@ export function parseCommand(utterance) {
   if (!text) return { intent: 'unresolved' };
   if (stripWord(text, 'guide') !== null) return { intent: 'guide' };
   if (stripWord(text, 'drive') !== null || stripPhrase(text, 'do it in') !== null) return { intent: 'drive' };
+  const routine = parseRoutine(text);
+  if (routine) return routine;
   const started = parseNewChat(heard);
   if (started) return started;
-  const request = stripWord(heard, 'ask');
+  const request = stripWord(heard, 'ask') ?? stripWord(heard, 'prime');
   if (request !== null) return tidy(request) ? { intent: 'ask', request } : { intent: 'empty', verb: 'ask' };
   if (isScreenCommand(text) || hasSecondStep(text)) return { intent: 'screen' };
   const opened = stripWord(text, 'open');
@@ -323,6 +332,7 @@ export function chromeHandoff(command) {
  * is a clear winner. Rust starts Drive itself for an app this computer has.
  * `drive` is whether the Drive panel is open. Without it nothing may act on the screen.
  * @returns {{kind:'idle'|'guide'|'drive'|'clarify'|'run'} | {kind:'blocked', message:string} |
+ *   {kind:'routine', name:string} |
  *   {kind:'local', scope:'all'|'chat'|'project'|'bot', query:string, provider:string, strict?:boolean}}
  */
 export function routeCommand(command, clarified = false, drive = false) {
@@ -337,6 +347,7 @@ export function routeCommand(command, clarified = false, drive = false) {
     case 'screen': return drive ? { kind: 'drive' }
       : asksForAnApp(text) ? { kind: 'run' } : { kind: 'blocked', message: SCREEN_CONTROL_OFF };
     case 'empty': return { kind: clarified ? 'guide' : 'clarify' };
+    case 'routine': return { kind: 'routine', name: parsed.name };
     case 'find': return {
       kind: 'local',
       scope: /** @type {'all'|'chat'|'project'|'bot'} */ (parsed.scope),

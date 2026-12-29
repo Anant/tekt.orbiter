@@ -137,5 +137,13 @@
   {"said": "switch to Slack", "command": {"intent": "screen"}},
   {"said": "find chat GTM then export", "command": {"intent": "screen"}},
   {"said": "search GTM then export CSV", "command": {"intent": "screen"}},
-  {"said": "copy-paste notes", "command": {"intent": "unresolved"}}
+  {"said": "copy-paste notes", "command": {"intent": "unresolved"}},
+
+  {"said": "run morning", "command": {"intent": "routine", "name": "morning"}},
+  {"said": "run routine morning", "command": {"intent": "routine", "name": "morning"}},
+  {"said": "routine morning", "command": {"intent": "routine", "name": "morning"}},
+  {"said": "start routine morning", "command": {"intent": "routine", "name": "morning"}},
+  {"said": "Orbiter, run Summarise risks", "command": {"intent": "routine", "name": "Summarise risks"}},
+  {"said": "run", "command": {"intent": "empty", "verb": "run"}},
+  {"said": "prime GTM with Summarise risks", "command": {"intent": "ask", "request": "GTM with Summarise risks"}}
 ]
