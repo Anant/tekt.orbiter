@@ -1,0 +1,15 @@
+{
+  "data": [
+    {
+      "id": "chan_fixturecoord0001",
+      "name": "Fixture coordinator 1",
+      "updated_at": "2026-12-03T00:00:00.000Z",
+      "goal": "DO NOT STORE THIS COORDINATOR GOAL"
+    },
+    {
+      "id": "chan_fixturearchived01",
+      "name": "Fixture archived coordinator",
+      "archived_at": "2026-01-02T00:00:00.000Z"
+    }
+  ]
+}
