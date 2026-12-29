@@ -1,3 +1,5 @@
+import { searchWithShelves } from './virtual-projects.mjs';
+
 export const providers = [
   { id: 'claude', name: 'Claude', mark: 'C', color: '#dfaa88', url: 'https://claude.ai/new', kind: 'web' },
   { id: 'chatgpt', name: 'ChatGPT', mark: 'G', color: '#8fceb7', url: 'https://chatgpt.com/', kind: 'web' },
@@ -20,27 +22,9 @@ export function chatSort(value) {
   return value === 'alpha' ? 'alpha' : 'recent';
 }
 
-// Code-unit order puts “Éclair” after “Zebra”. English dictionary order keeps the accent with its letter, and does not follow the machine locale.
-const titleCollator = new Intl.Collator('en', { sensitivity: 'accent' });
-
-function byTitle(a, b) {
-  return titleCollator.compare(String(a.title || ''), String(b.title || '')) || b.updated - a.updated;
-}
-
-/** Chats, projects, and bots are three lists. A bot is stored as a project. A chat someone labeled bot stays a chat. */
-function matchesScope(item, type) {
-  if (!type || type === 'all') return true;
-  if (type === 'bot') return item.type === 'project' && isBot(item);
-  if (type === 'project') return item.type === 'project' && !isBot(item);
-  return item.type === type;
-}
-
 export function searchItems(items, query, provider = 'all', type = 'all', sort = 'recent') {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  // Pins stay first in either order. Alphabetical does not bury a chat someone pinned.
-  const order = chatSort(sort) === 'alpha' ? byTitle : (a, b) => b.updated - a.updated;
-  return items.filter(item => (provider === 'all' || item.provider === provider) && matchesScope(item, type) && words.every(word => `${item.title} ${item.note || ''} ${item.provider} ${item.url || ''} ${item.folder || ''} ${tagsOf(item)}`.toLowerCase().includes(word)))
-    .sort((a, b) => (b.pinned - a.pinned) || order(a, b));
+  // Project names are part of Find (#34): a chat is found by the shelf it is filed under.
+  return searchWithShelves(items, query, provider, type, sort);
 }
 
 /**
@@ -72,10 +56,6 @@ export function inAccount(item, account) {
 }
 
 export const LAUNCH_IDS = ['claude', 'chatgpt', 'grok', 'gemini', 'copilot'];
-
-function tagsOf(item) {
-  return Array.isArray(item?.tags) ? item.tags.join(' ') : '';
-}
 
 /** A project row that is a bot. The icon is the marker; the title stays the provider's name. */
 export function isBot(item) {

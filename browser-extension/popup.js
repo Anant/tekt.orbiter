@@ -15,6 +15,7 @@ import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
 import { PANEL_REFRESH_MS, SETUP_KEY, createRail, draftKey, fieldForTab, isDraftKey, tellSliver, watchBrowser } from './panel.js';
 import { wireSliver } from './sliver-settings.js';
+import { groupProjectMatches } from '../src/virtual-projects.mjs';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -829,32 +830,71 @@ function drawTools() {
 
 let drawn = '[]';
 
+function matchButton(item, index) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'result-' + index;
+  button.setAttribute('role', 'option');
+  button.setAttribute('aria-selected', 'false');
+  const project = item.type === 'project';
+  button.className = 'result ui-result-row' + (project ? '' : ' chat');
+  const name = document.createElement('span');
+  name.textContent = (project && findType() === 'all' ? 'Project · ' : '') + (item.title || 'Saved');
+  const meta = document.createElement('small');
+  const source = item.sourceBrowser?.name || item.sourceBrowser;
+  const date = new Date(item.updated);
+  const when = Number.isFinite(date.getTime()) ? date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+  meta.title = source || 'Unknown browser';
+  meta.textContent = [source?.[0] || '?', when].filter(Boolean).join(' · ');
+  const bot = item.provider === 'grok' && item.tags?.includes('bot');
+  button.title = `${item.provider} · ${name.textContent}`;
+  button.append(providerMark(bot ? 'grok-bot' : item.provider), name, meta);
+  button.addEventListener('click', () => { void openFound(item); });
+  return button;
+}
+
+function shelfButton(shelf, index) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'result-' + index;
+  button.setAttribute('role', 'option');
+  button.setAttribute('aria-selected', 'false');
+  button.className = 'result ui-result-row';
+  const marks = document.createElement('span');
+  marks.className = 'stacked-marks';
+  for (const id of shelf.providers) marks.append(providerMark(id));
+  const name = document.createElement('span');
+  name.textContent = shelf.title || 'Saved';
+  const meta = document.createElement('small');
+  meta.textContent = shelf.providers.join(' · ');
+  button.title = `${shelf.title} · ${shelf.providers.join(', ')}`;
+  button.append(marks, name, meta);
+  button.addEventListener('click', () => {
+    results.replaceChildren(...shelf.members.map((item, memberIndex) => matchButton(item, memberIndex)));
+  });
+  return button;
+}
+
 function drawMatches(matches) {
   drawn = JSON.stringify(matches);
   selected = -1;
   findInput.removeAttribute('aria-activedescendant');
-  results.replaceChildren(...matches.map((item, index) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.id = 'result-' + index;
-    button.setAttribute('role', 'option');
-    button.setAttribute('aria-selected', 'false');
-    const project = item.type === 'project';
-    button.className = 'result ui-result-row' + (project ? '' : ' chat');
-    const name = document.createElement('span');
-    name.textContent = (project && findType() === 'all' ? 'Project · ' : '') + (item.title || 'Saved');
-    const meta = document.createElement('small');
-    const source = item.sourceBrowser?.name || item.sourceBrowser;
-    const date = new Date(item.updated);
-    const when = Number.isFinite(date.getTime()) ? date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
-    meta.title = source || 'Unknown browser';
-    meta.textContent = [source?.[0] || '?', when].filter(Boolean).join(' · ');
-    const bot = item.provider === 'grok' && item.tags?.includes('bot');
-    button.title = `${item.provider} · ${name.textContent}`;
-    button.append(providerMark(bot ? 'grok-bot' : item.provider), name, meta);
-    button.addEventListener('click', () => { void openFound(item); });
-    return button;
-  }));
+  if (findType() === 'project') {
+    const { shelves, rest } = groupProjectMatches(matches);
+    const rows = [];
+    let index = 0;
+    for (const shelf of shelves) {
+      rows.push(shelf.members.length > 1 ? shelfButton(shelf, index) : matchButton(shelf.members[0], index));
+      index += 1;
+    }
+    for (const item of rest) {
+      rows.push(matchButton(item, index));
+      index += 1;
+    }
+    results.replaceChildren(...rows);
+    return;
+  }
+  results.replaceChildren(...matches.map((item, index) => matchButton(item, index)));
 }
 
 /** `quiet` is the panel keeping up on its own: rows that have not changed stay put, and it throws. */

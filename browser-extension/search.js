@@ -2,6 +2,7 @@ import { api, findOrbit, readApps, searchChats, stored } from './orbit.js';
 import { splitFindPrompt } from './prime.js';
 import { NEW_CHATS, providerMark } from './providers.js';
 import { highlightPattern, readSearchDraft, seedSearchInput, urlWithoutQuery, writeSearchDraft } from './search-query.js';
+import { groupProjectMatches } from '../src/virtual-projects.mjs';
 import { linkSurfaceState, signedOutFromImport, signedOutProvider } from './background/link-state.js';
 import { openPanel } from './background/surface.js';
 import { SETUP_KEY } from './panel.js';
@@ -102,39 +103,82 @@ async function paste(item, prompt) {
   }
 }
 
-function render() {
-  const pattern = highlightPattern(currentQuery);
-  results.replaceChildren(...matches.map((item, index) => {
-    const row = element('article', '');
-    row.className = 'ui-result-row ui-result-row--borderless';
-    row.classList.toggle('selected', index === selected);
-    const provider = NEW_CHATS.find(p => p.id === item.provider)?.name || item.provider;
-    const tags = item.tags || [];
-    const kind = tags.includes('bot') ? 'Bot' : item.type === 'project' ? 'Project' : 'Chat';
-    const url = item.url?.startsWith('https://') ? item.url : '';
-    const path = url.slice(8).replace('/', ' › ');
-    const source = element('div', '');
-    source.className = 'source';
-    source.append(providerMark(item.provider), provider + ' › ' + kind, element('small', path));
-    const heading = element('h2', '');
-    const link = element(url ? 'a' : 'span', '');
+function matchRow(item, index, pattern) {
+  const row = element('article', '');
+  row.className = 'ui-result-row ui-result-row--borderless';
+  row.classList.toggle('selected', index === selected);
+  const provider = NEW_CHATS.find(p => p.id === item.provider)?.name || item.provider;
+  const tags = item.tags || [];
+  const kind = tags.includes('bot') ? 'Bot' : item.type === 'project' ? 'Project' : 'Chat';
+  const url = item.url?.startsWith('https://') ? item.url : '';
+  const path = url.slice(8).replace('/', ' › ');
+  const source = element('div', '');
+  source.className = 'source';
+  source.append(providerMark(item.provider), provider + ' › ' + kind, element('small', path));
+  const heading = element('h2', '');
+  const link = element(url ? 'a' : 'span', '');
+  if (url) {
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }
+  highlight(link, item.title || url || provider, pattern);
+  heading.append(link);
+  const snippet = element('p', '');
+  highlight(snippet, [item.note, ...tags, provider, url].filter(Boolean).join(' · '), pattern);
+  row.append(source, heading, snippet);
+  if (currentPrompt && url && item.type !== 'project') {
+    const button = element('button', 'Open + paste');
+    button.addEventListener('click', () => paste(item, currentPrompt));
+    row.append(button);
+  }
+  return row;
+}
+
+function shelfRow(shelf, index, pattern) {
+  const row = element('article', '');
+  row.className = 'ui-result-row ui-result-row--borderless';
+  row.classList.toggle('selected', index === selected);
+  const source = element('div', '');
+  source.className = 'source';
+  for (const id of shelf.providers) source.append(providerMark(id));
+  source.append(shelf.providers.map(id => NEW_CHATS.find(p => p.id === id)?.name || id).join(' · ') + ' › Project');
+  const heading = element('h2', '');
+  highlight(heading, shelf.title || 'Saved', pattern);
+  const snippet = element('p', '');
+  snippet.append(...shelf.members.map(member => {
+    const url = member.url?.startsWith('https://') ? member.url : '';
+    const name = NEW_CHATS.find(p => p.id === member.provider)?.name || member.provider;
+    const link = element(url ? 'a' : 'span', name);
     if (url) {
       link.href = url;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
     }
-    highlight(link, item.title || url || provider, pattern);
-    heading.append(link);
-    const snippet = element('p', '');
-    highlight(snippet, [item.note, ...tags, provider, url].filter(Boolean).join(' · '), pattern);
-    row.append(source, heading, snippet);
-    if (currentPrompt && url && item.type !== 'project') {
-      const button = element('button', 'Open + paste');
-      button.addEventListener('click', () => paste(item, currentPrompt));
-      row.append(button);
-    }
-    return row;
+    return link;
   }));
+  row.append(source, heading, snippet);
+  return row;
+}
+
+function render() {
+  const pattern = highlightPattern(currentQuery);
+  if (type === 'project') {
+    const { shelves, rest } = groupProjectMatches(matches);
+    const rows = [];
+    let index = 0;
+    for (const shelf of shelves) {
+      rows.push(shelf.members.length > 1 ? shelfRow(shelf, index, pattern) : matchRow(shelf.members[0], index, pattern));
+      index += 1;
+    }
+    for (const item of rest) {
+      rows.push(matchRow(item, index, pattern));
+      index += 1;
+    }
+    results.replaceChildren(...rows);
+    return;
+  }
+  results.replaceChildren(...matches.map((item, index) => matchRow(item, index, pattern)));
 }
 
 async function search(version) {
