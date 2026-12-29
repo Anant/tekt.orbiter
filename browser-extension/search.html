@@ -11,20 +11,29 @@
   <main>
     <h1>Orbiter Link</h1>
     <div class="field">
-      <div id="mirror" aria-hidden="true"></div>
-      <textarea id="query" rows="1" aria-label="Search saved chats" autofocus maxlength="4200"
-        spellcheck="false" placeholder="Search saved chats, then > to add a prompt"></textarea>
+      <div class="query">
+        <div id="mirror" aria-hidden="true"></div>
+        <textarea id="query" rows="1" aria-label="Search saved chats" autofocus maxlength="4200"
+          spellcheck="false" placeholder="Search saved chats, then > to add a prompt"></textarea>
+      </div>
+      <button id="filters" type="button" aria-label="Advanced search filters" aria-expanded="false" aria-controls="advanced">Filters</button>
+      <span id="filter-count" hidden></span>
     </div>
-    <nav id="facets" aria-label="Filters">
-      <div id="types" role="group" aria-label="What to search"></div>
-      <div id="providers" role="group" aria-label="Provider"></div>
-    </nav>
+    <section id="advanced" hidden aria-label="Advanced search">
+      <nav id="facets" aria-label="Filters">
+        <div id="types" role="group" aria-label="What to search"></div>
+        <div id="providers" role="group" aria-label="Provider"></div>
+      </nav>
+      <label class="pin"><input id="pinned" type="checkbox"> Pinned only</label>
+      <div id="tags" role="group" aria-label="Tags"></div>
+      <button id="apply-filters" type="button">Apply filters</button>
+    </section>
     <div id="cue" role="status"></div>
     <div id="report" role="status"></div>
     <p id="count" role="status"></p>
-    <button id="retry" hidden>Retry</button>
-    <button id="pair" hidden>Pair this browser</button>
-    <button id="sign-in" hidden>Sign in to provider</button>
+    <button id="retry" type="button" hidden>Retry</button>
+    <button id="pair" type="button" hidden>Pair this browser</button>
+    <button id="sign-in" type="button" hidden>Sign in to provider</button>
     <section id="results" aria-label="Search results"></section>
   </main>
 </body>
