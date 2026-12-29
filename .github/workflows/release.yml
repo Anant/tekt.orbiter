@@ -259,10 +259,264 @@ jobs:
           path: updater-fragment.json
           if-no-files-found: error
 
-  extension:
-    if: github.event_name == 'push'
-    name: Orbiter Link extension
+  # GitHub cancels a hosted macOS job after about 15 minutes when no runner is
+  # free: runner_id 0, no steps, "The job was not acquired by Runner of type
+  # hosted even after multiple attempts". CI already retries that once. A real
+  # Mac build failure is not retried.
+  macos-retry:
+    name: macOS Apple Silicon retry
     needs: publish
+    if: ${{ always() && !cancelled() && github.event_name == 'push' && needs.publish.result != 'success' }}
+    runs-on: macos-latest
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    steps:
+      - name: Retry only a no-runner cancel
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JOB_NAME: macOS Apple Silicon
+        run: |
+          job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" | jq --arg name "$JOB_NAME" '.jobs[] | select(.name == $name)')
+          conclusion=$(printf '%s' "$job" | jq -r '.conclusion // empty')
+          runner=$(printf '%s' "$job" | jq -r '.runner_name // empty')
+          steps=$(printf '%s' "$job" | jq '.steps | length')
+          if [ "$conclusion" = "success" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "$JOB_NAME already succeeded."
+            exit 0
+          fi
+          if { [ "$conclusion" = "cancelled" ] || [ "$conclusion" = "abandoned" ]; } && [ -z "$runner" ] && [ "$steps" = "0" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "$JOB_NAME was cancelled with no runner. Retrying once."
+            exit 0
+          fi
+          echo "$JOB_NAME ended as ${conclusion:-unknown} after a runner or steps were assigned." >&2
+          exit 1
+      - uses: actions/checkout@v6
+        if: steps.decide.outputs.build == 'true'
+      - uses: pnpm/action-setup@v5
+        if: steps.decide.outputs.build == 'true'
+        with:
+          version: 11
+      - uses: actions/setup-node@v6
+        if: steps.decide.outputs.build == 'true'
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.decide.outputs.build == 'true'
+        with:
+          targets: aarch64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        if: steps.decide.outputs.build == 'true'
+        with:
+          workspaces: src-tauri -> target
+          key: aarch64-apple-darwin
+      - if: steps.decide.outputs.build == 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Use the tag as the app version
+        if: steps.decide.outputs.build == 'true'
+        shell: bash
+        run: node scripts/stamp-release-version.mjs "$GITHUB_REF_NAME"
+      - name: Enable macOS signing when configured
+        if: steps.decide.outputs.build == 'true'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            for key in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              echo "$key=${!key}" >> "$GITHUB_ENV"
+            done
+          else
+            echo "No Apple signing secrets; building an unsigned app."
+          fi
+      - uses: tauri-apps/tauri-action@v0
+        if: steps.decide.outputs.build == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          includeUpdaterJson: false
+          tagName: ${{ github.ref_name }}
+          releaseName: Orbiter ${{ github.ref_name }}
+          releaseDraft: false
+          prerelease: false
+          args: --target aarch64-apple-darwin --bundles app,dmg
+      - name: Save this platform's updater signature
+        if: steps.decide.outputs.build == 'true'
+        shell: bash
+        run: node scripts/updater-fragment.mjs "$GITHUB_REF_NAME" updater-fragment.json
+      - uses: actions/upload-artifact@v6
+        if: steps.decide.outputs.build == 'true'
+        with:
+          name: updater-macOS Apple Silicon
+          path: updater-fragment.json
+          if-no-files-found: error
+
+  macos-intel-retry:
+    name: macOS Intel retry
+    needs: publish
+    if: ${{ always() && !cancelled() && github.event_name == 'push' && needs.publish.result != 'success' }}
+    runs-on: macos-latest
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    steps:
+      - name: Retry only a no-runner cancel
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JOB_NAME: macOS Intel
+        run: |
+          job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" | jq --arg name "$JOB_NAME" '.jobs[] | select(.name == $name)')
+          conclusion=$(printf '%s' "$job" | jq -r '.conclusion // empty')
+          runner=$(printf '%s' "$job" | jq -r '.runner_name // empty')
+          steps=$(printf '%s' "$job" | jq '.steps | length')
+          if [ "$conclusion" = "success" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "$JOB_NAME already succeeded."
+            exit 0
+          fi
+          if { [ "$conclusion" = "cancelled" ] || [ "$conclusion" = "abandoned" ]; } && [ -z "$runner" ] && [ "$steps" = "0" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "$JOB_NAME was cancelled with no runner. Retrying once."
+            exit 0
+          fi
+          echo "$JOB_NAME ended as ${conclusion:-unknown} after a runner or steps were assigned." >&2
+          exit 1
+      - uses: actions/checkout@v6
+        if: steps.decide.outputs.build == 'true'
+      - uses: pnpm/action-setup@v5
+        if: steps.decide.outputs.build == 'true'
+        with:
+          version: 11
+      - uses: actions/setup-node@v6
+        if: steps.decide.outputs.build == 'true'
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.decide.outputs.build == 'true'
+        with:
+          targets: x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        if: steps.decide.outputs.build == 'true'
+        with:
+          workspaces: src-tauri -> target
+          key: x86_64-apple-darwin
+      - if: steps.decide.outputs.build == 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Use the tag as the app version
+        if: steps.decide.outputs.build == 'true'
+        shell: bash
+        run: node scripts/stamp-release-version.mjs "$GITHUB_REF_NAME"
+      - name: Enable macOS signing when configured
+        if: steps.decide.outputs.build == 'true'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            for key in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              echo "$key=${!key}" >> "$GITHUB_ENV"
+            done
+          else
+            echo "No Apple signing secrets; building an unsigned app."
+          fi
+      - uses: tauri-apps/tauri-action@v0
+        if: steps.decide.outputs.build == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          includeUpdaterJson: false
+          tagName: ${{ github.ref_name }}
+          releaseName: Orbiter ${{ github.ref_name }}
+          releaseDraft: false
+          prerelease: false
+          args: --target x86_64-apple-darwin --bundles app,dmg
+      - name: Save this platform's updater signature
+        if: steps.decide.outputs.build == 'true'
+        shell: bash
+        run: node scripts/updater-fragment.mjs "$GITHUB_REF_NAME" updater-fragment.json
+      - uses: actions/upload-artifact@v6
+        if: steps.decide.outputs.build == 'true'
+        with:
+          name: updater-macOS Intel
+          path: updater-fragment.json
+          if-no-files-found: error
+
+  platforms:
+    name: Platform builds
+    needs: [publish, macos-retry, macos-intel-retry]
+    if: ${{ always() && !cancelled() && github.event_name == 'push' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require every installer, retrying only a no-runner Mac cancel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100")
+          job() { printf '%s' "$jobs" | jq --arg name "$1" '.jobs[] | select(.name == $name)'; }
+          need_success() {
+            local name=$1
+            local conclusion
+            conclusion=$(job "$name" | jq -r '.conclusion // empty')
+            if [ "$conclusion" != "success" ]; then
+              echo "$name ended as ${conclusion:-missing}." >&2
+              exit 1
+            fi
+          }
+          mac_ok() {
+            local name=$1 retry=$2
+            local conclusion retry_conclusion runner steps
+            conclusion=$(job "$name" | jq -r '.conclusion // empty')
+            if [ "$conclusion" = "success" ]; then
+              return 0
+            fi
+            retry_conclusion=$(job "$retry" | jq -r '.conclusion // empty')
+            runner=$(job "$name" | jq -r '.runner_name // empty')
+            steps=$(job "$name" | jq '.steps | length')
+            if { [ "$conclusion" = "cancelled" ] || [ "$conclusion" = "abandoned" ]; } && [ -z "$runner" ] && [ "$steps" = "0" ] && [ "$retry_conclusion" = "success" ]; then
+              echo "$name succeeded on the one retry after a no-runner cancel"
+              return 0
+            fi
+            echo "$name ended as ${conclusion:-missing}; retry ended as ${retry_conclusion:-missing}." >&2
+            exit 1
+          }
+          need_success "Linux x64"
+          need_success "Windows x64"
+          mac_ok "macOS Apple Silicon" "macOS Apple Silicon retry"
+          mac_ok "macOS Intel" "macOS Intel retry"
+
+  extension:
+    # platforms itself needs the Mac retry jobs. Those retries are skipped when
+    # the first Mac builds succeed, and GitHub then skips a dependent job unless
+    # the condition uses always().
+    if: ${{ always() && !cancelled() && github.event_name == 'push' && needs.platforms.result == 'success' }}
+    name: Orbiter Link extension
+    needs: platforms
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -293,8 +547,8 @@ jobs:
 
   promote:
     name: Mark Latest
-    needs: [publish, extension]
-    if: github.event_name == 'push' && needs.publish.result == 'success' && needs.extension.result == 'success'
+    needs: [platforms, extension]
+    if: ${{ always() && !cancelled() && github.event_name == 'push' && needs.platforms.result == 'success' && needs.extension.result == 'success' }}
     # One promotion at a time across tags. An older tag still waiting is replaced by a
     # newer queued tag; the script then refuses to move Latest backwards.
     concurrency:
@@ -310,9 +564,9 @@ jobs:
 
   manifest:
     name: Update manifest
-    needs: publish
-    # A skipped publish is the dispatch path. A failed publish must not publish a partial manifest.
-    if: ${{ always() && !cancelled() && (github.event_name == 'workflow_dispatch' || needs.publish.result == 'success') }}
+    needs: platforms
+    # A skipped platforms job is the dispatch path. A failed platform build must not publish a partial manifest.
+    if: ${{ always() && !cancelled() && (github.event_name == 'workflow_dispatch' || needs.platforms.result == 'success') }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
