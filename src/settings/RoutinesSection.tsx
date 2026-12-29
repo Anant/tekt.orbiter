@@ -30,16 +30,18 @@ export default function RoutinesSection({ onNotice }: { onNotice: (message: stri
   const [routineName, setRoutineName] = useState('');
   const [routineSteps, setRoutineSteps] = useState('');
   const [editingRoutine, setEditingRoutine] = useState('');
+  const [ready, setReady] = useState(false);
   const native = isTauri();
 
   useEffect(() => {
     let live = true;
-    loadBook().then(next => { if (live) { setBook(next); setProblem(''); } }, error => { if (live) setProblem(reason(error)); });
+    loadBook().then(next => { if (live) { setBook(next); setProblem(''); setReady(true); } }, error => { if (live) { setProblem(reason(error)); setReady(false); } });
     if (native) void invoke<string>('routines_path').then(next => { if (live) setPath(next); }).catch(() => {});
     return () => { live = false; };
   }, [native]);
 
   async function write(next: Book, said: string) {
+    if (!ready) return;
     setProblem('');
     try {
       setBook(await saveBook(next));
@@ -113,8 +115,8 @@ export default function RoutinesSection({ onNotice }: { onNotice: (message: stri
       {book.prompts.map(prompt => <li key={prompt.id}>
         <span><strong>{prompt.name}</strong><small>{prompt.text}</small></span>
         <span className="pref-actions">
-          <button type="button" className="text-button" onClick={() => editPrompt(prompt)}>Edit</button>
-          <button type="button" className="text-button" onClick={() => void write({ ...book, prompts: book.prompts.filter(row => row.id !== prompt.id) }, 'Prompt deleted.')}>Delete</button>
+          <button type="button" className="text-button" disabled={!ready} onClick={() => editPrompt(prompt)}>Edit</button>
+          <button type="button" className="text-button" disabled={!ready} onClick={() => void write({ ...book, prompts: book.prompts.filter(row => row.id !== prompt.id) }, 'Prompt deleted.')}>Delete</button>
         </span>
       </li>)}
     </ul>
@@ -122,7 +124,7 @@ export default function RoutinesSection({ onNotice }: { onNotice: (message: stri
       <label>Name<input aria-label="Prompt name" maxLength={80} value={promptName} onChange={event => setPromptName(event.target.value)} /></label>
       <label>Text<textarea aria-label="Prompt text" maxLength={4000} rows={3} value={promptText} onChange={event => setPromptText(event.target.value)} /></label>
       <div className="pref-actions">
-        <button className="outline-button" type="submit">{editingPrompt ? 'Save prompt' : 'Add prompt'}</button>
+        <button className="outline-button" type="submit" disabled={!ready}>{editingPrompt ? 'Save prompt' : 'Add prompt'}</button>
         {editingPrompt && <button type="button" className="text-button" onClick={() => { setEditingPrompt(''); setPromptName(''); setPromptText(''); }}>Cancel</button>}
       </div>
     </form>
@@ -133,9 +135,9 @@ export default function RoutinesSection({ onNotice }: { onNotice: (message: stri
       {book.routines.map(routine => <li key={routine.id}>
         <span><strong>{routine.name}</strong><small>{routine.steps.join(' · ')}</small></span>
         <span className="pref-actions">
-          <button type="button" className="text-button" onClick={() => void runRoutine(routine.name)}>Run</button>
-          <button type="button" className="text-button" onClick={() => editRoutine(routine)}>Edit</button>
-          <button type="button" className="text-button" onClick={() => void write({ ...book, routines: book.routines.filter(row => row.id !== routine.id) }, 'Routine deleted.')}>Delete</button>
+          <button type="button" className="text-button" disabled={!ready} onClick={() => void runRoutine(routine.name)}>Run</button>
+          <button type="button" className="text-button" disabled={!ready} onClick={() => editRoutine(routine)}>Edit</button>
+          <button type="button" className="text-button" disabled={!ready} onClick={() => void write({ ...book, routines: book.routines.filter(row => row.id !== routine.id) }, 'Routine deleted.')}>Delete</button>
         </span>
       </li>)}
     </ul>
@@ -143,7 +145,7 @@ export default function RoutinesSection({ onNotice }: { onNotice: (message: stri
       <label>Name<input aria-label="Routine name" maxLength={80} value={routineName} onChange={event => setRoutineName(event.target.value)} /></label>
       <label>Steps<textarea aria-label="Routine steps" rows={4} value={routineSteps} placeholder={'open my GTM chat\nask my GTM chat with Summarise risks'} onChange={event => setRoutineSteps(event.target.value)} /></label>
       <div className="pref-actions">
-        <button className="outline-button" type="submit">{editingRoutine ? 'Save routine' : 'Add routine'}</button>
+        <button className="outline-button" type="submit" disabled={!ready}>{editingRoutine ? 'Save routine' : 'Add routine'}</button>
         {editingRoutine && <button type="button" className="text-button" onClick={() => { setEditingRoutine(''); setRoutineName(''); setRoutineSteps(''); }}>Cancel</button>}
       </div>
     </form>

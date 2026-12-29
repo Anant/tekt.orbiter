@@ -85,7 +85,7 @@ export function useVoiceDrawer(context: { query: string; filter: string; preferr
         reason => { close(); say(String(reason)); });
     } else if (route.kind === 'routine') {
       if (!isTauri()) { say('A spoken routine runs in the desktop app.'); return; }
-      void invoke<string>('routines_run', { name: route.name }).then(report => { close(); say(report); },
+      void invoke<string>('routines_run', { name: route.name }).then(report => { say(report); },
         reason => { close(); say(String(reason)); });
     } else if (route.kind === 'blocked') {
       setClarify(false);

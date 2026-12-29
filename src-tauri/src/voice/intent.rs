@@ -1154,19 +1154,21 @@ fn run_ask(memory: Option<&dyn MemoryIndex>, request: &str) -> Result<Outcome, S
     let Some(prompt) = with else {
         return Ok(first);
     };
-    // A title that itself contains "with" wins when the whole request already found it.
+    // A unique match of the whole request wins, including a title that contains "with".
     if matches!(
         first,
-        Outcome::Prime { .. } | Outcome::Open { .. } | Outcome::NewChat { .. }
-    ) && !ask_prompt(&first).is_empty()
-    {
+        Outcome::Prime { .. }
+            | Outcome::Open { .. }
+            | Outcome::NewChat { .. }
+            | Outcome::MissingUrl { .. }
+    ) {
         return Ok(first);
     }
-    if matches!(first, Outcome::Open { .. })
-        || matches!(&first, Outcome::Prime { prompt, .. } if prompt.is_empty())
-        || matches!(&first, Outcome::NewChat { prompt, .. } if prompt.is_empty())
-        || matches!(first, Outcome::ZeroHits { .. } | Outcome::Search { .. })
-    {
+    // A search that already split off a prompt keeps that prompt.
+    if matches!(&first, Outcome::Search { prompt, .. } if !prompt.is_empty()) {
+        return Ok(first);
+    }
+    if matches!(first, Outcome::ZeroHits { .. } | Outcome::Search { .. }) {
         let second = run_ask_words(memory, &asked)?;
         if matches!(
             second,
@@ -1179,15 +1181,6 @@ fn run_ask(memory: Option<&dyn MemoryIndex>, request: &str) -> Result<Outcome, S
         }
     }
     Ok(first)
-}
-
-fn ask_prompt(outcome: &Outcome) -> &str {
-    match outcome {
-        Outcome::Prime { prompt, .. }
-        | Outcome::NewChat { prompt, .. }
-        | Outcome::Search { prompt, .. } => prompt,
-        _ => "",
-    }
 }
 
 fn with_ask_prompt(outcome: Outcome, prompt: String) -> Outcome {
@@ -2232,6 +2225,15 @@ mod tests {
             primed("ask GTM with Summarise risks"),
             pair("b2", "with Summarise risks")
         );
+        let link = |id: &str| format!("https://claude.ai/chat/{id}");
+        let with_title = host(&FakeIndex::new(vec![
+            item("chat", "r1", "Roadmap", "claude", &link("r1")),
+            item("chat", "r2", "Roadmap with notes", "claude", &link("r2")),
+        ]));
+        match resolve("ask Roadmap with notes", &with_title) {
+            Outcome::Open { hit, .. } => assert_eq!(hit.id, "r2"),
+            other => panic!("a title that contains with was split: {other:?}"),
+        }
         assert_eq!(
             parse("run morning"),
             Command::Routine {

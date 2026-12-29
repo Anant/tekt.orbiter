@@ -80,6 +80,15 @@ test('saved prompts stay out of the workspace save path', () => {
   assert.doesNotMatch(rust, /save_data|fn save_workspace/);
 });
 
+test('an unreadable book is not replaced, and a new-chat prompt keeps {provider} until a tool is chosen', () => {
+  const rust = readSource(new URL('../src-tauri/src/routines.rs', import.meta.url));
+  assert.match(rust, /if path\.exists\(\) \{\s*load\(path\)\?/);
+  const app = readSource(new URL('../src/App.tsx', import.meta.url));
+  assert.match(app, /pick\.provider\?fillPrompt\(prompt\.text,\{provider:pick\.provider\.id\}\):prompt\.text/);
+  const panel = readSource(new URL('../src/settings/RoutinesSection.tsx', import.meta.url));
+  assert.match(panel, /disabled=\{!ready\}/);
+});
+
 test('Settings can edit the readable file, and a routine never claims to send', () => {
   const panel = readSource(new URL('../src/settings/RoutinesSection.tsx', import.meta.url));
   assert.match(panel, /Saved prompts and routines/);

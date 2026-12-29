@@ -32,7 +32,8 @@ import { defaultBrowserOptions, keptDefaultBrowser, launchStatus, openFailure, o
 import { sourceMap, spokenBrowser } from './source-browser.mjs';
 import BrowserMark from './browser-mark';
 import { loadData, saveData, openDestination, emptyData, sanitizeData, watchWorkspace, type Data } from './storage';
-import { expandPrompt, fillPrompt, readPreviewBook } from './routines.mjs';
+import { expandPrompt, fillPrompt, findRoutine, readPreviewBook } from './routines.mjs';
+import { parseCommand, routeCommand } from './voice-routing.mjs';
 import Preferences from './Preferences';
 import { consentOf, useVoice, VoiceBars, VoiceRig } from './VoiceChrome';
 import { voiceBarLine } from './live-events';
@@ -120,6 +121,9 @@ export default function App() {
   const [menu,setMenu]=useState<{x:number;y:number;id:string;openIn?:boolean;rows:number}|null>(null);
   const [primePick,setPrimePick]=useState<{item?:Item;provider?:{id:string;url:string}}|null>(null);
   const [savedPrompts,setSavedPrompts]=useState<{id:string;name:string;text:string}[]>([]);
+  const routineWait=useRef<(()=>void)|null>(null);
+  const routineRunning=useRef(false);
+  const driveOpen=useRef(false);
   const menuOpener=useRef<HTMLElement|null>(null);
   const menuPopup=useRef<HTMLDivElement>(null);
   const [loadingError,setLoadingError]=useState(false);
@@ -165,7 +169,8 @@ export default function App() {
   /** Entries deleted here since the last successful save; everything else in storage is kept. */
   const removedIds=useRef<string[]>([]);
   const dataRef=useRef(data); dataRef.current=data;
-  const onVoice=useRef({open:(_id:string,_url:string,_prompt:string,_browser:string)=>{},newChat:(_provider:string,_prompt:string)=>{}});
+  const onVoice=useRef({open:async(_id:string,_url:string,_prompt:string,_browser:string)=>{},newChat:async(_provider:string,_prompt:string)=>{}});
+  const runRoutine=useRef<(name:string)=>Promise<void>>(async()=>{});
   const capsRef=useRef(caps); capsRef.current=caps;
   const hostOs=()=>capsRef.current?.os??(mac?'macos':/Win/i.test(navigator.platform||'')?'windows':'linux');
   const readyRef=useRef(ready); readyRef.current=ready;
@@ -274,6 +279,7 @@ export default function App() {
     const found=match??tries[0];
     showFound(found.query,provider,found.scope);
   },message=>{setExpanded(true);setNotice(message);});
+  driveOpen.current=drawer.mode==='Drive';
   const capturing=['arming','listening','transcribing'].includes(voice.view.phase);
   // Live words stay in this row even when Guide is open; 32 px was only the drawer label.
   const rowHeight=capturing||drawer.clarify?52:drawer.mode?32:0;
@@ -735,18 +741,24 @@ export default function App() {
   useEffect(()=>{
     if(!native)return;
     const subscription=listen('open-launcher',()=>{onSummon.current();setExpanded(true);setView('find');setScope('all');setProject(null);setTimeout(()=>focusFilter(searchRef.current),60);});
+    const settle=()=>{routineWait.current?.();routineWait.current=null;};
     const found=listen<{query?:string;provider?:string|null;scope?:typeof scope;prompt?:string;ids?:string[];browser?:string|null}>('voice-find',({payload})=>{
       drawer.close();
       showFound(payload.query||'',payload.provider||'all',payload.scope||'all',payload.prompt,payload.ids,payload.browser||'');
       if(payload.browser)setNotice(`Nothing is open yet. Choose the one to open in ${payload.browser}.`);
       setTimeout(()=>focusFilter(searchRef.current),60);
+      settle();
     });
     const opened=listen<{id?:string;url?:string;prompt?:string;browser?:string|null}>('voice-open',({payload})=>{
-      if(payload.url)onVoice.current.open(payload.id||'',payload.url,payload.prompt||'',payload.browser||'');
+      if(!payload.url){settle();return;}
+      void Promise.resolve(onVoice.current.open(payload.id||'',payload.url,payload.prompt||'',payload.browser||'')).finally(settle);
     });
-    const started=listen<{provider?:string|null;prompt?:string}>('voice-new-chat',({payload})=>onVoice.current.newChat(payload.provider||'',payload.prompt||''));
+    const started=listen<{provider?:string|null;prompt?:string}>('voice-new-chat',({payload})=>{
+      void Promise.resolve(onVoice.current.newChat(payload.provider||'',payload.prompt||'')).finally(settle);
+    });
     const placed=listen<{report?:string}>('prime-result',event=>{if(event.payload.report)setNotice(event.payload.report);});
-    return()=>{void subscription.then(unlisten=>unlisten());void found.then(unlisten=>unlisten());void opened.then(unlisten=>unlisten());void started.then(unlisten=>unlisten());void placed.then(unlisten=>unlisten());};
+    const routine=listen<string>('routine-run',({payload})=>{void runRoutine.current(payload);});
+    return()=>{void subscription.then(unlisten=>unlisten());void found.then(unlisten=>unlisten());void opened.then(unlisten=>unlisten());void started.then(unlisten=>unlisten());void placed.then(unlisten=>unlisten());void routine.then(unlisten=>unlisten());};
   },[]);
   // Principle 8: the microphone is never live without its indicator on screen, and the chord works
   // while the window is hidden. A window that came up only for that goes away with it, unless there
@@ -1070,7 +1082,7 @@ export default function App() {
     const pick=primePick;setPrimePick(null);
     if(!pick)return;
     if(pick.item){void openItem(pick.item, fillPrompt(prompt.text, pick.item));return;}
-    setLaunchPrompt(fillPrompt(prompt.text, pick.provider?{provider:pick.provider.id}:{}));
+    setLaunchPrompt(pick.provider?fillPrompt(prompt.text,{provider:pick.provider.id}):prompt.text);
     if(pick.provider)void launchPrimed(pick.provider, fillPrompt(prompt.text,{provider:pick.provider.id}));
   };
   const openItem=async(item:Item, promptText='')=>{
@@ -1106,12 +1118,12 @@ export default function App() {
   // A spoken prompt is placed where that is known to be safe and never sent. Otherwise it stays
   // on screen, because it was only ever said once.
   onVoice.current={
-    open:(id,url,prompt,named)=>{
+    open:async(id,url,spokenPrompt,named)=>{
+      if(native&&await invoke<boolean>('routines_cancelled').catch(()=>false))return;
       drawer.close();
       const item=data.items.find(row=>row.id===id)??data.items.find(row=>row.url===url);
       const provider=item?.provider||'';
-      void expandSpoken(prompt, item).then(filled=>{
-      const prompt=filled;
+      const prompt=await expandSpoken(spokenPrompt, item);
       const decision=decidePrime({provider,url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
       setSpoken(current=>current&&{...current,browser:''});
       if(prompt&&decision.mode!=='prefill')showFound(item?.title||'','all','all',prompt,item?[item.id]:[]);
@@ -1121,21 +1133,58 @@ export default function App() {
       let launched='';
       const say=(text:string)=>setNotice([launched,text].filter(Boolean).join(' '));
       const go=(next:string)=>openLink(next,provider,browser,text=>{launched=text;setNotice(text);},browser!==undefined);
-      void (decision.mode==='handoff'?handOff(decision.url,provider,prompt,go,say):go(decision.url)).then(opened=>{
-        if(!opened)return;
-        if(item&&item.type!=='project')updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
-        if(decision.report)say(decision.report);
-      });
-      });
+      const opened=await(decision.mode==='handoff'?handOff(decision.url,provider,prompt,go,say):go(decision.url));
+      if(!opened)return;
+      if(item&&item.type!=='project')updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
+      if(decision.report)say(decision.report);
     },
-    newChat:(id,prompt)=>{
+    newChat:async(id,prompt)=>{
+      if(native&&await invoke<boolean>('routines_cancelled').catch(()=>false))return;
       drawer.close();
       const service=providers.find(app=>app.id===(id||data.settings.defaultApp));
-      void expandSpoken(prompt, service?{provider:service.id,title:'',url:service.url,note:''}:null).then(filled=>{
+      const filled=await expandSpoken(prompt, service?{provider:service.id,title:'',url:service.url,note:''}:null);
       if(filled||!service){cameForVoice.current=false;setLaunchPrompt(filled);navigate('new');}
-      if(service)void launchPrimed(service,filled);
-      });
+      if(service)await launchPrimed(service,filled);
     },
+  };
+  runRoutine.current=async(name:string)=>{
+    if(!native){setNotice('A spoken routine runs in the desktop app.');return;}
+    if(routineRunning.current){setNotice('A routine is already running.');return;}
+    routineRunning.current=true;
+    try{
+      await invoke('routines_begin');
+      const book=await loadBook() as {routines:{name:string;steps:string[]}[]};
+      const routine=findRoutine(book, name);
+      const total=routine.steps.length;
+      for(let at=0;at<total;at++){
+        if(await invoke<boolean>('routines_cancelled')){setNotice(`Routine ${routine.name} stopped. ${at} of ${total} steps ran.`);return;}
+        const step=routine.steps[at];
+        const remaining=total-at-1;
+        if(parseCommand(step).intent==='routine'){setNotice('A routine cannot run another routine.');return;}
+        const route=routeCommand(step,false,driveOpen.current);
+        if(route.kind==='guide'||route.kind==='drive'){
+          drawer.show(route.kind==='guide'?'Guide':'Drive', step);
+          setNotice(`Routine ${routine.name} paused for Guide or Drive.${remaining?` ${remaining} later step${remaining===1?'':'s were'} not run.`:''}`);
+          return;
+        }
+        if(route.kind==='blocked'){setNotice(route.message);return;}
+        if(route.kind==='local'){showFound(route.query, route.provider, route.scope);continue;}
+        if(route.kind!=='run'){setNotice(`Routine ${routine.name} stopped: that step is not a command.`);return;}
+        const waited=new Promise<void>(resolve=>{
+          routineWait.current=resolve;
+          window.setTimeout(()=>{if(routineWait.current===resolve){routineWait.current=null;resolve();}},8000);
+        });
+        const drives=await invoke<boolean>('voice_run',{text:step});
+        if(drives){
+          drawer.show('Drive', step);
+          setNotice(`Routine ${routine.name} paused at Drive.${remaining?` ${remaining} later step${remaining===1?'':'s were'} not run.`:''}`);
+          return;
+        }
+        await waited;
+      }
+      setNotice(`Routine ${routine.name} finished. ${total} step${total===1?'':'s'} ran. Nothing was sent.`);
+    }catch(error){setNotice(error instanceof Error?error.message:String(error));}
+    finally{routineRunning.current=false;routineWait.current=null;}
   };
   const showAdd=(type:'chat'|'project')=>{
     const open=launchApps(data.settings);

@@ -1337,8 +1337,27 @@ pub fn routines_path(window: tauri::WebviewWindow, app: AppHandle) -> Result<Str
     Ok(routines_file(&app)?.display().to_string())
 }
 
-/// Runs each step as if it had been said. Stops on Stop, a miss, several matches, or Drive.
-#[tauri::command(async)]
+#[tauri::command]
+pub fn routines_begin(
+    window: tauri::WebviewWindow,
+    host: tauri::State<VoiceHost>,
+) -> Result<(), String> {
+    companion_or_settings(&window)?;
+    host.routine_cancel.store(false, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn routines_cancelled(
+    window: tauri::WebviewWindow,
+    host: tauri::State<VoiceHost>,
+) -> Result<bool, String> {
+    companion_or_settings(&window)?;
+    Ok(host.routine_cancel.load(Ordering::SeqCst))
+}
+
+/// Asks the companion window to run the routine one step at a time, so Stop can land between steps.
+#[tauri::command]
 pub fn routines_run(
     window: tauri::WebviewWindow,
     app: AppHandle,
@@ -1349,83 +1368,9 @@ pub fn routines_run(
     host.routine_cancel.store(false, Ordering::SeqCst);
     let book = crate::routines::load(&routines_file(&app)?)?;
     let routine = crate::routines::find_routine(&book, &name)?;
-    let total = routine.steps.len();
-    for (at, step) in routine.steps.iter().enumerate() {
-        if host.routine_cancel.load(Ordering::SeqCst) {
-            return Ok(format!(
-                "Routine {} stopped. {} of {total} steps ran.",
-                routine.name, at
-            ));
-        }
-        let remaining = total - at - 1;
-        let command = intent::parse(step);
-        if matches!(command, Command::Routine { .. }) {
-            return Err("A routine cannot run another routine.".into());
-        }
-        if asks_for_an_app(&app, step, false) {
-            if host.controller.snapshot().active.is_some() {
-                return Err("Orbiter is busy. Stop what is running, then ask again.".into());
-            }
-            hand_to_drive(&app, step)?;
-            return Ok(crate::routines::remaining_line(
-                &format!("Routine {} paused at Drive.", routine.name),
-                remaining,
-            ));
-        }
-        match intent::execute(command, step, &command_host(&app)?) {
-            intent::Outcome::Search {
-                query,
-                provider,
-                scope,
-                prompt,
-                browser,
-                by_name,
-                hits,
-            } => {
-                let count = hits.len();
-                publish_outcome(
-                    &app,
-                    intent::Outcome::Search {
-                        query,
-                        provider,
-                        scope,
-                        prompt,
-                        browser,
-                        by_name,
-                        hits,
-                    },
-                )?;
-                match crate::routines::gate_after_search(count, remaining) {
-                    crate::routines::StepGate::Continue => {}
-                    crate::routines::StepGate::Stop { message } => {
-                        return Ok(format!("Routine {}. {message}", routine.name));
-                    }
-                }
-            }
-            intent::Outcome::Handoff { utterance } => {
-                publish_outcome(&app, intent::Outcome::Handoff { utterance })?;
-                return Ok(crate::routines::remaining_line(
-                    &format!("Routine {} paused for Guide or Drive.", routine.name),
-                    remaining,
-                ));
-            }
-            intent::Outcome::ZeroHits { .. } | intent::Outcome::NoSavedChats { .. } => {
-                return Ok(crate::routines::remaining_line(
-                    &format!(
-                        "Routine {} stopped: nothing saved matched that step.",
-                        routine.name
-                    ),
-                    remaining,
-                ));
-            }
-            outcome => publish_outcome(&app, outcome)?,
-        }
-    }
-    Ok(format!(
-        "Routine {} finished. {total} step{} ran. Nothing was sent.",
-        routine.name,
-        if total == 1 { "" } else { "s" }
-    ))
+    app.emit_to("main", "routine-run", routine.name.clone())
+        .map_err(|error| error.to_string())?;
+    Ok(format!("Routine {} started.", routine.name))
 }
 
 /// The window reports whether its Drive panel is open.

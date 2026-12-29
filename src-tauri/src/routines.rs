@@ -78,6 +78,10 @@ pub fn load(path: &Path) -> Result<Book, String> {
 }
 
 pub fn save(path: &Path, book: Book) -> Result<Book, String> {
+    // A file that cannot be read is left alone. Overwriting it would drop recoverable prompts.
+    if path.exists() {
+        load(path)?;
+    }
     let book = sanitize(book)?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
@@ -243,12 +247,14 @@ pub fn expand_prompt(prompt: &str, book: &Book, fill: &Fill) -> Result<String, S
 
 /// What a routine step is allowed to do next. The runner uses this so a test can hold the gates
 /// without a window.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepGate {
     Continue,
     Stop { message: String },
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn gate_after_search(hits: usize, remaining: usize) -> StepGate {
     if hits == 1 {
         StepGate::Continue
@@ -266,6 +272,7 @@ pub fn gate_after_search(hits: usize, remaining: usize) -> StepGate {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn remaining_line(said: &str, remaining: usize) -> String {
     if remaining == 0 {
         said.to_string()
@@ -318,6 +325,24 @@ mod tests {
         assert!(raw.contains('\n'));
         assert!(raw.contains("Summarise risks"));
         assert_eq!(load(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn save_refuses_to_replace_an_unreadable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        fs::write(&path, "{nope").unwrap();
+        let error = save(
+            &path,
+            Book {
+                version: 1,
+                prompts: vec![prompt("Risks", "one")],
+                routines: vec![],
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("left unchanged"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{nope");
     }
 
     #[test]
