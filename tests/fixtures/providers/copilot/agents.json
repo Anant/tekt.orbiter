@@ -1,0 +1,10 @@
+{
+  "agents": [
+    {
+      "id": "agent-fixture-1",
+      "name": "Fixture agent 1",
+      "updatedAt": "2026-12-01T00:00:00.000Z",
+      "instructions": "DO NOT STORE THIS AGENT PROMPT"
+    }
+  ]
+}
