@@ -71,8 +71,12 @@ pub fn read_listed<S: Source>(
         place: 0,
         facts: Rc::new(facts),
     };
-    let (node, truncated) = read_window(&root, &[], limits, start)?;
-    Ok((node, truncated || source.missed().get()))
+    match read_window(&root, &[], limits, start) {
+        Ok((node, truncated)) => Ok((node, truncated || source.missed().get())),
+        // The time went on listing what is in the window. What it said about itself is kept.
+        Err(A11yError::Timeout) if limits.max_nodes > 0 => Ok((root.node(None), true)),
+        Err(error) => Err(error),
+    }
 }
 
 struct Row<N> {
@@ -119,15 +123,9 @@ impl<'a, S: Source> Listed<'a, S> {
         }
         None
     }
-}
 
-impl<S: Source> Element for Listed<'_, S> {
-    fn read(&self) -> UiNode {
+    fn node(&self, text: Option<String>) -> UiNode {
         let facts = &self.facts;
-        let text = (!facts.password && facts.text != Text::None)
-            .then(|| self.source.text(&self.row.nodes[self.place], facts.text))
-            .flatten()
-            .filter(|text| !text.is_empty());
         let (name, value) = match (facts.text, text) {
             (Text::Name, Some(text)) => (text, None),
             (_, text) => (facts.name.clone(), text),
@@ -140,6 +138,17 @@ impl<S: Source> Element for Listed<'_, S> {
             password: facts.password,
             children: Vec::new(),
         }
+    }
+}
+
+impl<S: Source> Element for Listed<'_, S> {
+    fn read(&self) -> UiNode {
+        let facts = &self.facts;
+        let text = (!facts.password && facts.text != Text::None)
+            .then(|| self.source.text(&self.row.nodes[self.place], facts.text))
+            .flatten()
+            .filter(|text| !text.is_empty());
+        self.node(text)
     }
 
     fn window(&self) -> u64 {
@@ -345,6 +354,17 @@ mod tests {
         let screen = row(4);
         screen.left.set(0);
         assert_eq!(screen.read().unwrap_err(), A11yError::Timeout);
+
+        // The window answered, and the deadline passed before anything in it could be read.
+        let screen = row(4);
+        let none = TreeLimits {
+            timeout_ms: 0,
+            ..TreeLimits::default()
+        };
+        let (window, truncated) = read_listed(&screen, 0, none, Instant::now()).unwrap();
+        assert!(truncated && window.children.is_empty());
+        assert_eq!(window.name, "List");
+        assert_eq!(*screen.asked.borrow(), [0]);
 
         let screen = row(MAX_ROW + 1);
         let tree = screen.read().unwrap();

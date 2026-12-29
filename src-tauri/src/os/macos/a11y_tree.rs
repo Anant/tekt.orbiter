@@ -262,7 +262,8 @@ mod ax {
     impl Cf {
         /// From a function that hands its reference over ("Create" and "Copy").
         fn owned(object: Ref) -> Option<Self> {
-            (!object.is_null()).then_some(Self(object))
+            // Not `then_some`: that builds and drops one around null, and `CFRelease(null)` aborts.
+            (!object.is_null()).then(|| Self(object))
         }
 
         /// From one that lends it ("Get").
@@ -377,8 +378,9 @@ mod ax {
         }
     }
 
-    /// In the order `facts` takes them apart. The value is not here: see `Tree::text`.
-    const ATTRIBUTES: [&str; 9] = [
+    /// In the order `control` takes them apart. The value and the children are not here: they are
+    /// asked for once the field is known not to be a password.
+    const ATTRIBUTES: [&str; 8] = [
         "AXRole",
         "AXSubrole",
         "AXTitle",
@@ -387,13 +389,13 @@ mod ax {
         "AXPosition",
         "AXSize",
         "AXNumberOfCharacters",
-        "AXChildren",
     ];
 
     struct Tree {
         until: Instant,
         attributes: Cf,
         value: Cf,
+        children: Cf,
         missed: Cell<bool>,
     }
 
@@ -499,6 +501,7 @@ mod ax {
             until,
             attributes,
             value: string("AXValue")?,
+            children: string("AXChildren")?,
             missed: Cell::new(false),
         };
         let (root, truncated) = read_listed(&tree, window, limits, start)?;
@@ -546,7 +549,7 @@ mod ax {
                 return None;
             }
             let (values, _) = values.members(ATTRIBUTES.len())?;
-            let [role, subrole, title, description, placeholder, position, size, characters, children] =
+            let [role, subrole, title, description, placeholder, position, size, characters] =
                 <[Cf; ATTRIBUTES.len()]>::try_from(values).ok()?;
             let (role, password) = identify(role.said(), &subrole.said())?;
             let name = [title, description, placeholder]
@@ -570,17 +573,6 @@ mod ax {
                 self.missed.set(true);
                 text = Text::None;
             }
-            let children = if password {
-                Vec::new()
-            } else if let Some((children, more)) = children.members(MAX_ROW) {
-                self.missed.set(self.missed.get() || more);
-                children
-            } else {
-                if matches!(children.said(), Said::Failed(_)) {
-                    self.missed.set(true);
-                }
-                Vec::new()
-            };
             Some(Facts {
                 role: role.into(),
                 name,
@@ -588,11 +580,29 @@ mod ax {
                 password,
                 shown: true,
                 text,
-                children: children
-                    .into_iter()
-                    .filter(|child| child.is(AXUIElementGetTypeID))
-                    .collect(),
+                children: if password {
+                    Vec::new()
+                } else {
+                    self.children(node)
+                },
             })
+        }
+
+        fn children(&self, node: &Cf) -> Vec<Cf> {
+            match attribute(node, &self.children, self.until) {
+                Ok(value) => {
+                    let (mut children, more) = value.members(MAX_ROW).unwrap_or_default();
+                    self.missed.set(self.missed.get() || more);
+                    children.retain(|child| child.is(AXUIElementGetTypeID));
+                    children
+                }
+                Err(error) => {
+                    if matches!(refused(error), Said::Failed(_)) {
+                        self.missed.set(true);
+                    }
+                    Vec::new()
+                }
+            }
         }
     }
 
@@ -625,6 +635,21 @@ mod ax {
 
         fn missed(&self) -> &Cell<bool> {
             &self.missed
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn nothing_is_made_or_released_around_a_null_answer() {
+            assert!(Cf::owned(ptr::null()).is_none());
+            assert!(Cf::lent(ptr::null()).is_none());
+            assert_eq!(
+                Cf::string("Save").unwrap().text(),
+                Some(("Save".into(), false))
+            );
         }
     }
 }

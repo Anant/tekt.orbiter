@@ -182,10 +182,12 @@ enum Origin {
 }
 
 /// GTK 4 answers a question about the screen with zeros, and a scaled GTK 3 window in units that are
-/// not pixels, so an answer counts only when it puts the window where X11 has it.
+/// not pixels, so an answer counts only when it puts the window where X11 has it. Zeros can do that by
+/// chance, for a window near the corner of the screen, so they never count. A window that is really
+/// there comes out the same from its own corner.
 fn origin(screen: Option<BoundingBox>, own: Option<BoundingBox>, x11: BoundingBox) -> Origin {
     let at_corner = BoundingBox { x: 0, y: 0, ..x11 };
-    if screen.is_some_and(|b| near(b, x11)) {
+    if screen.is_some_and(|b| (b.x, b.y) != (0, 0) && near(b, x11)) {
         Origin::Screen
     } else if own.is_some_and(|b| near(b, at_corner)) {
         Origin::Window(x11.x, x11.y)
@@ -797,6 +799,9 @@ mod tests {
         // What GTK 4 answers.
         let zeros = Some(at(0, 0, 400, 300));
         assert_eq!(origin(zeros, zeros, x11), Origin::Window(440, 257));
+        let corner = at(30, 50, 400, 300);
+        assert_eq!(origin(zeros, zeros, corner), Origin::Window(30, 50));
+        assert_eq!(origin(zeros, None, corner), Origin::Unknown);
         // A window at twice the scale, in units half the size.
         let x11 = at(880, 514, 800, 600);
         assert_eq!(
