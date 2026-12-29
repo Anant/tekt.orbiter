@@ -53,6 +53,9 @@ h2 { font-weight: 600; letter-spacing: .03em }
 }
 .result svg, #launch svg { width: 17px; height: 17px; flex: none }
 .result span { flex: 1; overflow: hidden; text-overflow: ellipsis }
+.result .stacked-marks { flex: none; display: inline-flex; align-items: center }
+.result .stacked-marks svg { margin-left: -3px }
+.result .stacked-marks svg:first-child { margin-left: 0 }
 .result.selected { outline: 1px solid var(--accent); outline-offset: -1px }
 .result::after { content: 'Open'; font-size: 11px; color: var(--dim) }
 body:has(.primed) .result.chat::after { content: 'Open + paste'; color: var(--accent) }

@@ -15,7 +15,7 @@ import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
 import { PANEL_REFRESH_MS, SETUP_KEY, createRail, draftKey, fieldForTab, isDraftKey, tellSliver, watchBrowser } from './panel.js';
 import { wireSliver } from './sliver-settings.js';
-import { groupProjectMatches } from '../src/virtual-projects.mjs';
+import { chatsOfShelf, groupProjectMatches } from './virtual-projects.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -829,6 +829,7 @@ function drawTools() {
 }
 
 let drawn = '[]';
+let viewingShelf = null;
 
 function matchButton(item, index) {
   const button = document.createElement('button');
@@ -869,10 +870,42 @@ function shelfButton(shelf, index) {
   meta.textContent = shelf.providers.join(' · ');
   button.title = `${shelf.title} · ${shelf.providers.join(', ')}`;
   button.append(marks, name, meta);
-  button.addEventListener('click', () => {
-    results.replaceChildren(...shelf.members.map((item, memberIndex) => matchButton(item, memberIndex)));
-  });
+  button.addEventListener('click', () => { void openShelf(shelf); });
   return button;
+}
+
+function backToProjects() {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'result ui-result-row';
+  button.textContent = 'All projects';
+  button.addEventListener('click', () => { viewingShelf = null; void runFind(); });
+  return button;
+}
+
+async function openShelf(shelf) {
+  viewingShelf = shelf;
+  el('heading').textContent = shelf.title || 'Saved';
+  findHint.textContent = 'Loading chats…';
+  if (!port || !token) {
+    paintLinkState();
+    results.replaceChildren();
+    return;
+  }
+  try {
+    const found = await searchChats(port, token, { q: shelf.title, provider: findProvider, type: 'chat', limit: 40 });
+    token = (await stored('token')).token ?? token;
+    if (viewingShelf !== shelf) return;
+    const chats = chatsOfShelf(found.matches, shelf, findProvider);
+    const rows = [backToProjects(), ...shelf.members.map((item, index) => matchButton(item, index))];
+    chats.forEach((item, index) => rows.push(matchButton(item, shelf.members.length + index)));
+    results.replaceChildren(...rows);
+    findHint.textContent = chats.length ? '' : 'No chats linked yet.';
+  } catch (failure) {
+    if (viewingShelf !== shelf) return;
+    findHint.textContent = failure.message;
+    if (!(await stored('token')).token) token = null;
+  }
 }
 
 function drawMatches(matches) {
@@ -899,6 +932,8 @@ function drawMatches(matches) {
 
 /** `quiet` is the panel keeping up on its own: rows that have not changed stay put, and it throws. */
 async function runFind(quiet = false) {
+  if (viewingShelf && quiet) return;
+  viewingShelf = null;
   if (!quiet) drawMatches([]);
   el('heading').textContent = findType() === 'project' ? 'Projects'
     : findType() === 'bot' ? 'Bots'
@@ -952,6 +987,7 @@ function updateInput() {
   // Editing the prompt alone must preserve selection and never send prompt text to search.
   if (query === next.query) return;
   query = next.query;
+  viewingShelf = null;
   drawMatches([]);
   clearTimeout(findTimer);
   findTimer = setTimeout(() => void runFind(), 200);

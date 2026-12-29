@@ -2,7 +2,7 @@ import { api, findOrbit, readApps, searchChats, stored } from './orbit.js';
 import { splitFindPrompt } from './prime.js';
 import { NEW_CHATS, providerMark } from './providers.js';
 import { highlightPattern, readSearchDraft, seedSearchInput, urlWithoutQuery, writeSearchDraft } from './search-query.js';
-import { groupProjectMatches } from '../src/virtual-projects.mjs';
+import { chatsOfShelf, groupProjectMatches } from './virtual-projects.js';
 import { linkSurfaceState, signedOutFromImport, signedOutProvider } from './background/link-state.js';
 import { openPanel } from './background/surface.js';
 import { SETUP_KEY } from './panel.js';
@@ -28,6 +28,8 @@ const TYPES = [['all', 'All'], ['chat', 'Chats'], ['project', 'Projects'], ['bot
 let type = 'all';
 let provider = 'all';
 let facets = null;
+let viewingShelf = null;
+let shelfChats = [];
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -55,14 +57,14 @@ function chip(label, total, on, pick, markId) {
 
 function drawFacets() {
   byId('types').replaceChildren(...TYPES.map(([id, label]) =>
-    chip(label, facets?.type?.[id], type === id, () => { type = id; update(true); })));
+    chip(label, facets?.type?.[id], type === id, () => { type = id; viewingShelf = null; update(true); })));
   const counts = facets?.provider ?? {};
   const ids = [...new Set([...Object.keys(counts), provider])].filter(id => id !== 'all')
     .sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0) || a.localeCompare(b));
   byId('providers').replaceChildren(
-    chip('All providers', counts.all, provider === 'all', () => { provider = 'all'; update(true); }),
+    chip('All providers', counts.all, provider === 'all', () => { provider = 'all'; viewingShelf = null; update(true); }),
     ...ids.map(id => chip(NEW_CHATS.find(p => p.id === id)?.name || id, counts[id] ?? (facets ? 0 : null),
-      provider === id, () => { provider = id; update(true); }, id)),
+      provider === id, () => { provider = id; viewingShelf = null; update(true); }, id)),
   );
 }
 
@@ -157,12 +159,51 @@ function shelfRow(shelf, index, pattern) {
     }
     return link;
   }));
-  row.append(source, heading, snippet);
+  const open = element('button', 'Open shelf');
+  open.addEventListener('click', () => { void showShelf(shelf); });
+  row.append(source, heading, snippet, open);
   return row;
+}
+
+async function showShelf(shelf) {
+  viewingShelf = shelf;
+  selected = -1;
+  count.textContent = 'Loading chats…';
+  try {
+    const port = await findOrbit();
+    const { token } = await stored(['token']);
+    if (!port || !token) {
+      showSurface(linkSurfaceState({ port, token }));
+      return;
+    }
+    const found = await searchChats(port, token, { q: shelf.title, provider, type: 'chat', limit: 40 });
+    if (viewingShelf !== shelf) return;
+    shelfChats = chatsOfShelf(found.matches, shelf, provider);
+    count.textContent = shelfChats.length
+      ? shelfChats.length + (shelfChats.length === 1 ? ' chat' : ' chats') + ' on this shelf'
+      : 'No chats linked yet.';
+    render();
+  } catch (error) {
+    if (viewingShelf !== shelf) return;
+    count.textContent = String(error?.message ?? 'Orbiter could not search.');
+  }
+}
+
+function renderShelf(pattern) {
+  const back = element('button', 'All projects');
+  back.addEventListener('click', () => { viewingShelf = null; shelfChats = []; render(); });
+  const rows = [back];
+  viewingShelf.members.forEach((member, index) => rows.push(matchRow(member, index, pattern)));
+  shelfChats.forEach((item, index) => rows.push(matchRow(item, viewingShelf.members.length + index, pattern)));
+  results.replaceChildren(...rows);
 }
 
 function render() {
   const pattern = highlightPattern(currentQuery);
+  if (viewingShelf) {
+    renderShelf(pattern);
+    return;
+  }
   if (type === 'project') {
     const { shelves, rest } = groupProjectMatches(matches);
     const rows = [];
@@ -256,6 +297,8 @@ function update(immediate = false) {
   }
   currentQuery = query;
   selected = -1;
+  viewingShelf = null;
+  shelfChats = [];
   matches = [];
   results.replaceChildren();
   hideActions();
@@ -308,11 +351,12 @@ input.addEventListener('keydown', event => {
     const row = results.children[Math.max(0, selected)];
     const action = row?.querySelector('button') || row?.querySelector('a');
     action?.click();
-  } else if (matches.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+  } else if (results.children.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
     event.preventDefault();
     results.children[selected]?.classList.remove('selected');
-    selected = event.key === 'ArrowDown' ? Math.min(matches.length - 1, selected + 1)
-      : selected < 0 ? matches.length - 1 : Math.max(0, selected - 1);
+    const last = results.children.length - 1;
+    selected = event.key === 'ArrowDown' ? Math.min(last, selected + 1)
+      : selected < 0 ? last : Math.max(0, selected - 1);
     const row = results.children[selected];
     row.classList.add('selected');
     row.scrollIntoView({ block: 'nearest' });

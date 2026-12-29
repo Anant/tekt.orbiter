@@ -57,6 +57,7 @@ textarea::placeholder, #count, small { color: var(--quiet); }
 #count { margin: 18px 0 26px; }
 article.ui-result-row { display: block; margin-bottom: 32px; overflow-wrap: anywhere; }
 .source { display: flex; align-items: center; gap: 7px; font-size: 13px; white-space: nowrap; }
+.source svg + svg { margin-left: -3px; }
 small { overflow: hidden; text-overflow: ellipsis; font-size: inherit; }
 h2 { margin: 4px 0; font: 500 21px/1.35 var(--font-heading, sans-serif); }
 a { text-decoration: none; }

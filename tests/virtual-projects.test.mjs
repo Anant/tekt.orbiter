@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canonicalKey, chatsOfShelf, groupProjectMatches, virtualShelves } from '../src/virtual-projects.mjs';
+import { readSource } from './_source.mjs';
+import { canonicalKey, chatsOfShelf, filingMember, groupProjectMatches, virtualShelves } from '../src/virtual-projects.mjs';
 import { searchItems } from '../src/providers.mjs';
 
 const project = (id, title, provider, extra = {}) => ({
@@ -66,4 +67,28 @@ test('bots stay off virtual shelves, and a project that exists on one tool still
   const grouped = groupProjectMatches([...items, chat('c1', 'Hi', 'claude', 'solo')]);
   assert.equal(grouped.shelves.length, 1);
   assert.equal(grouped.rest[0].id, 'bot');
+});
+
+test('a save files under the shelf member only when that choice is unique', () => {
+  const shelf = virtualShelves([
+    project('claude-inbox', '.inbox', 'claude', { updated: 2 }),
+    project('chatgpt-inbox', '.inbox', 'chatgpt', { updated: 3 }),
+  ])[0];
+  assert.equal(filingMember(shelf, 'all'), null);
+  assert.equal(filingMember(shelf, 'chatgpt').id, 'chatgpt-inbox');
+  assert.equal(filingMember(shelf, 'claude').id, 'claude-inbox');
+  const twoAccounts = virtualShelves([
+    project('a', '.inbox', 'chatgpt', { updated: 2, accountId: 'one' }),
+    project('b', '.inbox', 'chatgpt', { updated: 3, accountId: 'two' }),
+  ])[0];
+  assert.equal(filingMember(twoAccounts, 'chatgpt'), null);
+});
+
+test('an unpacked Link checkout loads the shelf helper from inside the extension', () => {
+  for (const file of ['browser-extension/popup.js', 'browser-extension/search.js']) {
+    const source = readSource(file);
+    assert.match(source, /from '\.\/virtual-projects\.js'/);
+    assert.doesNotMatch(source, /from '\.\.\/src\//);
+  }
+  assert.match(readSource('src/virtual-projects.mjs'), /browser-extension\/virtual-projects\.js/);
 });

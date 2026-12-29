@@ -841,7 +841,7 @@ fn matches_text_in(
     }
 }
 
-/// Shelf key for virtual projects (#34). Same rules as `src/virtual-projects.mjs`.
+/// Shelf key for virtual projects (#34). Same rules as `browser-extension/virtual-projects.js`.
 pub fn canonical_key(title: &str) -> String {
     let trimmed = title.trim().to_lowercase();
     if trimmed.is_empty() {

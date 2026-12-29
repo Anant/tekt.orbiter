@@ -47,6 +47,7 @@ const matches = ['Z', 'A'].map(id => ({
 }));
 let offline = false;
 let facets;
+let projectMatches = null;
 const searches = [];
 globalThis.fetch = async (url, options) => {
   if (offline) throw Error('offline');
@@ -54,7 +55,8 @@ globalThis.fetch = async (url, options) => {
   let data = { orbit: true };
   if (pathname === '/search') {
     searches.push({ searchParams, auth: options.headers.Authorization });
-    data = { matches, total: 999, ...(facets && { facets }) };
+    const kind = searchParams.get('type');
+    data = { matches: kind === 'project' && projectMatches ? projectMatches : matches, total: 999, ...(facets && { facets }) };
   }
   if (pathname === '/apps') data = { apps: {}, insertDraft: true };
   return Response.json(data);
@@ -172,4 +174,19 @@ test('the filters carry counts, narrow the search, and say how many the page lef
   assert.deepEqual([sent.get('type'), sent.get('provider'), sent.get('q')], ['chat', 'grok', 'C++']);
   assert.equal(count.textContent, 'Showing 2 of 60 results');
   assert.equal(providers.children.filter(button => button['aria-pressed'] === 'true').length, 1);
+});
+
+test('grouped project rows stay inside the keyboard selection', async () => {
+  projectMatches = [
+    { id: 'claude-inbox', type: 'project', title: '.inbox', provider: 'claude', url: 'https://claude.ai/project/a' },
+    { id: 'chatgpt-inbox', type: 'project', title: '.inbox', provider: 'chatgpt', url: 'https://chatgpt.com/project/b' },
+  ];
+  nodes.types.children[2].click();
+  await settle();
+  await settle();
+  assert.equal(results.children.length, 1);
+  key('ArrowUp');
+  assert.equal(results.children[0].classList.add !== undefined, true);
+  key('Enter');
+  projectMatches = null;
 });

@@ -7,7 +7,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, LogicalPosition, LogicalSize, PhysicalPosition, primaryMonitor } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { accountLabel, accountsOf, appSettings, chatSort, filterApps, inAccount, isBot, launchApps, providers, searchItems, validateChatUrl } from './providers.mjs';
-import { canonicalKey, chatsOfShelf, shelfByKey, virtualShelves } from './virtual-projects.mjs';
+import { canonicalKey, chatsOfShelf, filingMember, shelfByKey, virtualShelves } from './virtual-projects.mjs';
 import { decidePrime } from '../browser-extension/prime.js';
 import { chosenRows, findRequest, retyped, spokenFind, type Spoken } from './voice-find.mjs';
 import { handOffPrime } from './prime-handoff.mjs';
@@ -1118,15 +1118,23 @@ export default function App() {
   const showAdd=(type:'chat'|'project')=>{
     const open=launchApps(data.settings);
     const fallback=appSettings(data.settings).defaultApp||open[0]?.id||'claude';
-    const filing=project??(shelf?shelfByKey(data.items,shelf)?.members[0]:null);
-    const provider=filing?.provider&&open.some(app=>app.id===filing.provider)?filing.provider:fallback;
+    const currentShelf=shelf?shelfByKey(data.items,shelf):null;
+    const filing=project??filingMember(currentShelf,shelfProvider);
+    const preferred=filing?.provider||(shelfProvider!=='all'?shelfProvider:'');
+    const provider=preferred&&open.some(app=>app.id===preferred)?preferred:fallback;
     setModal(type);setDraft({...blank,projectId:filing?.id||'',provider});setError('');
+  };
+  const fileUnder=(provider:string,projectId:string)=>{
+    const filed=data.items.find(item=>item.id===projectId);
+    if(!shelf||filed?.provider===provider)return projectId;
+    return filingMember(shelfByKey(data.items,shelf),provider)?.id||'';
   };
   const submit=(event:FormEvent)=>{
     event.preventDefault(); if(!ready){setError('Wait for your saved data to load.');return;}
     const title=draft.title.trim(); if(!title){setError('Give this a name.');return;}
     const url=modal==='chat'?validateChatUrl(draft.url.trim(),draft.provider):'';
     if(modal==='chat'&&!url){setError('Use an HTTPS chat link from the selected service.');return;}
+    if(modal==='chat'&&draft.projectId){const filed=data.items.find(item=>item.id===draft.projectId);if(filed&&filed.provider!==draft.provider){setError('File this chat under a project from the same service.');return;}}
     const item:Item={...draft,title,url:url||'',folder:draft.folder.trim(),id:crypto.randomUUID(),type:modal!,pinned:false,updated:Date.now()};
     updateItems(items=>[item,...items]);setModal(null);setNotice(modal==='chat'?'Chat saved. You can find it here anytime.':'Project created. Add its related chats next.');
   };
@@ -1276,7 +1284,7 @@ export default function App() {
     </main>
     {!desktopOpen&&!settingsOpen&&voice.consentDialog}
     {!native&&<footer className="page-footer"><span>Built to stay out of your way.</span><span>LOCAL FIRST <span>·</span> SUBSCRIPTION FRIENDLY</span></footer>}
-    {modal&&<div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-header"><h2 id="modal-title">{modal==='chat'?'Save a conversation':'Create a project'}</h2><button className="icon-button" aria-label="Close dialog" onClick={()=>setModal(null)}><X size={19}/></button></div><form onSubmit={submit}><label>Name<input autoFocus required maxLength={120} value={draft.title} placeholder={modal==='chat'?'e.g. Robot camera design':'e.g. Mini bot firmware'} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><label>{modal==='project'?'Preferred tool':'Service'}<select value={draft.provider} onChange={e=>setDraft({...draft,provider:e.target.value})}>{shown.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>{modal==='chat'?<><label>Conversation link<input required type="url" value={draft.url} placeholder="https://…" onChange={e=>setDraft({...draft,url:e.target.value})}/></label><label>Project<select value={draft.projectId} onChange={e=>setDraft({...draft,projectId:e.target.value})}><option value="">No project</option>{data.items.filter(i=>i.type==='project').map(i=><option key={i.id} value={i.id}>{i.title}</option>)}</select></label></>:<label>Local folder <span className="muted">(optional)</span><div className="folder-input"><input value={draft.folder} placeholder={caps?.os==='windows'?'C:\\Projects\\my-robot':caps?.os==='macos'?'/Users/you/Projects/my-robot':'/home/you/projects/my-robot'} onChange={e=>setDraft({...draft,folder:e.target.value})}/>{native&&<button type="button" className="icon-button" aria-label="Choose folder" onClick={()=>void chooseFolder()}><Folder size={18}/></button>}</div></label>}<label>Note <span className="muted">(optional)</span><input maxLength={240} value={draft.note} placeholder="A little context for later" onChange={e=>setDraft({...draft,note:e.target.value})}/></label>{error&&<p className="inline-error" role="alert">{error}</p>}<div className="form-actions"><button type="button" className="outline-button" onClick={()=>setModal(null)}>Cancel</button><button className="primary-button" type="submit">{modal==='chat'?'Save chat':'Create project'}<ChevronRight size={15}/></button></div></form></section></div>}
+    {modal&&<div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-header"><h2 id="modal-title">{modal==='chat'?'Save a conversation':'Create a project'}</h2><button className="icon-button" aria-label="Close dialog" onClick={()=>setModal(null)}><X size={19}/></button></div><form onSubmit={submit}><label>Name<input autoFocus required maxLength={120} value={draft.title} placeholder={modal==='chat'?'e.g. Robot camera design':'e.g. Mini bot firmware'} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><label>{modal==='project'?'Preferred tool':'Service'}<select value={draft.provider} onChange={e=>{const provider=e.target.value;setDraft(d=>({...d,provider,projectId:fileUnder(provider,d.projectId)}));}}>{shown.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>{modal==='chat'?<><label>Conversation link<input required type="url" value={draft.url} placeholder="https://…" onChange={e=>setDraft({...draft,url:e.target.value})}/></label><label>Project<select value={draft.projectId} onChange={e=>setDraft({...draft,projectId:e.target.value})}><option value="">No project</option>{data.items.filter(i=>i.type==='project').map(i=><option key={i.id} value={i.id}>{i.title} · {providers.find(p=>p.id===i.provider)?.name||i.provider}</option>)}</select></label></>:<label>Local folder <span className="muted">(optional)</span><div className="folder-input"><input value={draft.folder} placeholder={caps?.os==='windows'?'C:\\Projects\\my-robot':caps?.os==='macos'?'/Users/you/Projects/my-robot':'/home/you/projects/my-robot'} onChange={e=>setDraft({...draft,folder:e.target.value})}/>{native&&<button type="button" className="icon-button" aria-label="Choose folder" onClick={()=>void chooseFolder()}><Folder size={18}/></button>}</div></label>}<label>Note <span className="muted">(optional)</span><input maxLength={240} value={draft.note} placeholder="A little context for later" onChange={e=>setDraft({...draft,note:e.target.value})}/></label>{error&&<p className="inline-error" role="alert">{error}</p>}<div className="form-actions"><button type="button" className="outline-button" onClick={()=>setModal(null)}>Cancel</button><button className="primary-button" type="submit">{modal==='chat'?'Save chat':'Create project'}<ChevronRight size={15}/></button></div></form></section></div>}
     {remove&&<div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="delete-title"><h2 id="delete-title">Remove saved entry?</h2><p>This removes “{data.items.find(i=>i.id===remove)?.title}” from Orbiter. Your original conversation and files remain in their service.</p><div className="form-actions"><button autoFocus className="outline-button" onClick={()=>setRemove(null)}>Keep it</button><button className="primary-button danger" onClick={()=>{removedIds.current=[...removedIds.current,remove];updateItems(items=>items.filter(i=>i.id!==remove).map(i=>i.projectId===remove?{...i,projectId:''}:i));setRemove(null);}}>Remove entry</button></div></section></div>}
   </div>;
 }

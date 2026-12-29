@@ -132,12 +132,14 @@ Raised from Todoist task `6hvMXCgr2XCpX6Jq`, synced to GitHub as #34.
 
 ## Progress (2026-12-29)
 
-Derived view, as chosen: `canonicalKey` and `virtualShelves` in `src/virtual-projects.mjs`.
-Projects can list **By tool** or **Virtual**. A combined row stacks the provider marks and
-names each source, including the account when #31 has two to tell apart. Opening it lists
-every member and the union of their chats; each link still opens that tool. Find, including
-Orbiter Link, returns chats filed under a project whose name matches. `.inbox` and `Inbox`
-stay apart.
+Derived view, as chosen: `canonicalKey` and `virtualShelves` in
+`browser-extension/virtual-projects.js`, re-exported from `src/virtual-projects.mjs` so an
+unpacked Link checkout can load the helper. Projects can list **By tool** or **Virtual**. A
+combined row stacks the provider marks and names each source, including the account when #31
+has two to tell apart. Opening it lists every member and the union of their chats; each link
+still opens that tool. Link's project list groups the same way and opens that union. Find,
+including Orbiter Link, returns chats filed under a project whose name matches. Saving from a
+shelf uses the selected tool when that member is unique. `.inbox` and `Inbox` stay apart.
 
 Ruled out here:
 
