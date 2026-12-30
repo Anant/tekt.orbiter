@@ -127,6 +127,11 @@ verification_status:
       adapter choice on a hybrid laptop, the all-zero-frame symptom it maps to GpuMismatch, and
       Windows 10's minimized-window behaviour. The gate, exclusion and error-mapping logic is
       unit-tested on Linux and runs in the windows-latest CI job.
+    - macOS accessibility tree (#336, 2026-12-29, cloud Linux container, no Mac): os/macos/a11y_tree.rs
+      was type-checked for aarch64-apple-darwin only; no AX call in it has ever run. Its role, password
+      and exclusion logic is unit-tested on every OS. The Linux half did read real windows, under Xvfb
+      with openbox: GTK 3.24, GTK 4.14 and a page in Chrome for Testing. Its Wayland path ran there
+      too, but not on a Wayland session. Unobserved: Qt, Firefox, a scaled display
     - model clients against a real model: no CLI, local model, Anthropic, OpenAI or OpenRouter
       key was called; the Claude Code flags were read from `claude --help` 2.1.353, not exercised
     - the OS keychain on macOS and Windows; only compiled on Linux

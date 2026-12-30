@@ -15,8 +15,9 @@ pub fn assist_capture(exclusions: super::capture::Exclusions) -> super::capture:
     native::assist_capture(exclusions)
 }
 
-/// Whether Drive can read a window and act in it here. Only Windows has both the accessibility
-/// tree reader (N17) and an input desktop; elsewhere Drive opens and switches apps.
+/// Whether Drive reads a window and acts in it here. macOS has the accessibility tree reader (N17)
+/// and no input desktop. Linux has both, and Drive's risk rules have only been held against what
+/// Windows apps say (#338), so off Windows Drive opens and switches apps and reads nothing.
 pub const READS_WINDOWS: bool = cfg!(target_os = "windows");
 
 /// Pinned to no window, so it acts nowhere until `Hands::pin`. The stage replaces the effect with

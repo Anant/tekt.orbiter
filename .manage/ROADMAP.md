@@ -122,7 +122,8 @@ account once.
    Drive keeps its preview label until that is done.
 2. #332 hold-to-talk on macOS and X11 — connected (#406). Owed: holding the key on a Mac and on
    an X11 session.
-3. #336 the accessibility-tree reader on macOS and AT-SPI. Windows is merged.
+3. #336 the accessibility-tree reader — macOS AX and Linux AT-SPI built behind the Windows trait, not
+   connected to Drive. Owed: a read on a Mac and on a Wayland session. Connecting it waits for #338.
 4. #237 macOS capture and input. After #162, or permissions reset on every build.
 5. #335 cloud streaming transcription with the user's own key.
 6. #314 the parity umbrella. Left after the above: one low-latency realtime or grounding path.

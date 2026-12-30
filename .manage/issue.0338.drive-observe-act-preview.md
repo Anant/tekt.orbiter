@@ -53,8 +53,8 @@ with Cancel, and everything else asks.
 ## Where it works
 
 - **Windows**: the whole loop.
-- **Linux on X11, macOS**: opening and switching apps only. There is no tree reader there, so a
-  request that needs one is refused before anything is asked or sent.
+- **Linux on X11, macOS**: opening and switching apps only. The tree readers there
+  (#336) are not connected, so a request that needs one is refused before anything is asked or sent.
 
 ## What this rules out
 
@@ -113,7 +113,7 @@ with Cancel, and everything else asks.
 - Names come from the app. A button that deletes and is called "Continue" counts down.
 - Role names are matched in English. On a Windows in another language that translates them, every step
   asks: slower, not less safe.
-- Tree readers for macOS and Linux (#336).
+- Connecting the macOS and Linux tree readers (#336). The word lists have only met Windows apps.
 - An AI chat running inside a terminal. Drive sees a terminal, so Enter there is an approval that
   says the effect is unknown, not a refusal.
 

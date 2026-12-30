@@ -21,6 +21,9 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   ask, in more languages than English, and so does text copied from the screen. The apps you
   exclude in Settings now hold for Drive as well as Guide. The tray has **Stop voice, Guide and
   Drive**, and a click outside Orbiter during a countdown stops Drive.
+- **Accessibility-tree readers for macOS and Linux** ([#336](https://github.com/Anant/tekt.orbiter/issues/336)).
+  They read a window's controls through AX and AT-SPI as the Windows one does, without passwords or
+  excluded apps. Drive does not use them yet.
 - **Orbiter Link Settings and Advanced Search** ([#268](https://github.com/Anant/tekt.orbiter/issues/268)).
   Pairing, chat-site access, import and diagnostics sit behind the gear. Full-page search has a
   filter toggle for provider, type, pinned and tags, with a count of the filters in use.
