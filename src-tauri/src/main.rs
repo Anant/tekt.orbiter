@@ -1396,6 +1396,26 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     tray.build(app).map(|_| ())
 }
 
+#[cfg(windows)]
+fn remove_window_border(window: &tauri::WebviewWindow) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+    };
+
+    // Windows 11 outlines even undecorated windows. Older versions ignore this attribute.
+    if let Ok(hwnd) = window.hwnd() {
+        let color = DWMWA_COLOR_NONE;
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                std::ptr::from_ref(&color).cast(),
+                std::mem::size_of_val(&color) as u32,
+            )
+        };
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -1600,6 +1620,8 @@ fn desktop() {
                 sliver::setup(app.handle(), &settings, data_path.join("edge-sliver.json"));
             }
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                remove_window_border(&window);
                 // Without a tray or shortcut the taskbar/dock entry is the only reliable way back to a hidden window.
                 if !should_skip_taskbar(caps.tray, caps.shortcut) {
                     let _ = window.set_skip_taskbar(false);
