@@ -65,8 +65,10 @@ pub fn window_switcher() -> Option<Box<dyn super::switcher::WindowSwitcher>> {
     cfg!(target_os = "macos").then(|| Box::new(switcher::mac_window_switcher()) as _)
 }
 
-pub fn ui_tree_reader() -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
-    cfg!(target_os = "macos").then(a11y_tree::mac_ui_tree_reader)
+pub fn ui_tree_reader(
+    exclusions: super::capture::Exclusions,
+) -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
+    cfg!(target_os = "macos").then(|| a11y_tree::mac_ui_tree_reader(exclusions))
 }
 
 pub fn capabilities() -> Capabilities {

@@ -1,6 +1,6 @@
-//! Bounded accessibility-tree reader (N17). Windows UI Automation is the first backend; macOS AX
-//! and Linux AT-SPI are stubs until those readers land. Password values never leave this module,
-//! and an excluded application is refused before the tree is returned.
+//! Bounded accessibility-tree reader (N17): UI Automation on Windows, AX on macOS, AT-SPI on Linux.
+//! Password values never leave this module, and an excluded application is refused before the tree is
+//! returned.
 
 use super::capture::{normalize_app_id, AppIdentity, Exclusions};
 use serde::{Deserialize, Serialize};
@@ -98,9 +98,9 @@ pub trait UiTreeReader: Send + Sync {
 
 /// The caller supplies the loaded list. An unloaded `Exclusions` refuses every read.
 pub fn native(exclusions: Exclusions) -> Option<Box<dyn UiTreeReader>> {
-    super::windows::ui_tree_reader(exclusions)
-        .or_else(super::linux::ui_tree_reader)
-        .or_else(super::macos::ui_tree_reader)
+    super::windows::ui_tree_reader(exclusions.clone())
+        .or_else(|| super::linux::ui_tree_reader(exclusions.clone()))
+        .or_else(|| super::macos::ui_tree_reader(exclusions))
 }
 
 pub fn check_exclusions(exclusions: &Exclusions, owner: &AppIdentity) -> Result<(), A11yError> {
@@ -117,6 +117,8 @@ pub fn redact_passwords(node: &mut UiNode) {
     if node.password || looks_like_password_role(&node.role) {
         node.password = true;
         node.value = None;
+        // What was typed can be a control of its own inside the field.
+        node.children.clear();
         if !node.name.is_empty() {
             node.name = REDACTED.into();
         }
@@ -346,6 +348,16 @@ mod tests {
         assert!(json.contains(REDACTED));
     }
 
+    #[test]
+    fn nothing_inside_a_password_field_is_kept() {
+        let mut tree = FakeUiTreeReader::sample();
+        let mut typed = tree.root.children[1].clone();
+        typed.name = "hunter2".into();
+        tree.root.children[0].children.push(typed);
+        let tree = bound_tree(tree, TreeLimits::default()).unwrap();
+        assert!(!to_json(&tree).unwrap().contains("hunter2"));
+    }
+
     fn find_named_in_unfiltered<'a>(node: &'a UiNode, role: &str) -> Option<&'a UiNode> {
         if node.role == role {
             return Some(node);
@@ -424,19 +436,19 @@ mod tests {
     }
 
     #[test]
-    fn stubs_report_unsupported() {
-        let mac = UnsupportedUiTreeReader {
-            reason: "macOS AX tree reader is not built yet",
+    fn a_missing_reader_reports_unsupported() {
+        let system = UnsupportedUiTreeReader {
+            reason: "no tree reader on this system",
         };
-        let linux = UnsupportedUiTreeReader {
-            reason: "Linux AT-SPI tree reader is not built yet",
+        let session = UnsupportedUiTreeReader {
+            reason: "no tree reader in this session",
         };
         assert!(matches!(
-            mac.read_focused(TreeLimits::default()),
+            system.read_focused(TreeLimits::default()),
             Err(A11yError::Unsupported(_))
         ));
         assert!(matches!(
-            linux.read_window(1, TreeLimits::default()),
+            session.read_window(1, TreeLimits::default()),
             Err(A11yError::Unsupported(_))
         ));
     }

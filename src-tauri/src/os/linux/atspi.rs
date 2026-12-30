@@ -26,7 +26,7 @@ fn safe(state: u32, role: u32) -> bool {
     state & required == required && role != PASSWORD_TEXT
 }
 
-fn bus() -> Option<Connection> {
+pub(super) fn bus() -> Option<Connection> {
     let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok()?;
     let session = Connection::new_address(&address).ok()?;
     let (address,): (String,) = session

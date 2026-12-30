@@ -21,6 +21,8 @@ pub mod macos;
 pub mod pcm;
 pub mod platform;
 pub mod switcher;
+pub mod tree_rows;
+pub mod tree_walk;
 pub mod windows;
 
 use crate::session::CancelToken;
