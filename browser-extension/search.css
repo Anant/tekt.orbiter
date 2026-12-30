@@ -8,6 +8,9 @@ body {
 }
 main { max-width: 680px; margin: 6vh 20px 12vh clamp(20px, 12vw, 180px); }
 h1 { font: 700 21px var(--font-heading, sans-serif); letter-spacing: -.04em; }
+#context-bar, #context-preview { font-size: 13px; color: var(--quiet); }
+#context-preview { border: 1px solid #40545c; border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+#context-preview-body { color: #deeaed; white-space: pre-wrap; }
 .field {
   position: sticky;
   top: 8px;
@@ -69,6 +72,7 @@ textarea::placeholder, #count, small { color: var(--quiet); }
 #count { margin: 18px 0 26px; }
 article.ui-result-row { display: block; margin-bottom: 32px; overflow-wrap: anywhere; }
 .source { display: flex; align-items: center; gap: 7px; font-size: 13px; white-space: nowrap; }
+.source svg + svg { margin-left: -3px; }
 small { overflow: hidden; text-overflow: ellipsis; font-size: inherit; }
 h2 { margin: 4px 0; font: 500 21px/1.35 var(--font-heading, sans-serif); }
 a { text-decoration: none; }

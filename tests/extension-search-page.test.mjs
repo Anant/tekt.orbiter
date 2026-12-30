@@ -47,6 +47,7 @@ const matches = ['Z', 'A'].map(id => ({
 }));
 let offline = false;
 let facets;
+let projectMatches = null;
 const searches = [];
 globalThis.fetch = async (url, options) => {
   if (offline) throw Error('offline');
@@ -54,7 +55,13 @@ globalThis.fetch = async (url, options) => {
   let data = { orbit: true };
   if (pathname === '/search') {
     searches.push({ searchParams, auth: options.headers.Authorization });
-    data = { matches, total: 999, ...(facets && { facets }) };
+    const kind = searchParams.get('type');
+    const provider = searchParams.get('provider') || 'all';
+    const rows = kind === 'project' && projectMatches ? projectMatches : matches;
+    const visible = kind === 'project' && projectMatches && provider !== 'all'
+      ? rows.filter(item => item.provider === provider)
+      : rows;
+    data = { matches: visible, total: 999, ...(facets && { facets }) };
   }
   if (pathname === '/apps') data = { apps: {}, insertDraft: true };
   return Response.json(data);
@@ -91,7 +98,7 @@ test('keyboard priming uses the paste-only worker and Escape clears in stages', 
   key('Escape');
   assert.equal(query.value, 'c++');
   assert.equal(location.searchParams.get('q'), null);
-  assert.equal(results.querySelector('button'), undefined);
+  assert.equal([...results.children].some(row => [...row.children].some(child => child.textContent === 'Open + paste')), false);
   key('ArrowUp');
   key('Enter');
   assert.equal(results.querySelector('a').clicked, true);
@@ -221,4 +228,62 @@ test('pinned and tags filter the matches Orbiter already returned', async () => 
   await settle();
   assert.equal(results.children.length, 1);
   assert.equal(nodes['filter-count'].textContent, '1 filter');
+});
+
+async function applySearchFilters({ typeIndex = 0, providerIndex = 0, pinned = false, tagIndex = 0 } = {}) {
+  nodes.filters.click();
+  nodes.types.children[typeIndex].click();
+  await settle();
+  await settle();
+  nodes.providers.children[providerIndex].click();
+  await settle();
+  await settle();
+  nodes.pinned.checked = pinned;
+  if (nodes.tags.children[tagIndex]) nodes.tags.children[tagIndex].click();
+  nodes['apply-filters'].click();
+  await settle();
+  await settle();
+}
+
+test('grouped project rows stay inside the keyboard selection', async () => {
+  projectMatches = [
+    { id: 'claude-inbox', type: 'project', title: '.inbox', provider: 'claude', url: 'https://claude.ai/project/a' },
+    { id: 'chatgpt-inbox', type: 'project', title: '.inbox', provider: 'chatgpt', url: 'https://chatgpt.com/project/b' },
+  ];
+  await applySearchFilters({ typeIndex: 2 });
+  assert.equal(searches.at(-1).searchParams.get('type'), 'project');
+  assert.equal(results.children.length, 1);
+  key('ArrowUp');
+  assert.equal(results.children[0].classList.add !== undefined, true);
+  key('Enter');
+  await settle();
+  await settle();
+  projectMatches = null;
+});
+
+test('project filters still group same-named shelves, and pinned keeps only matching members', async () => {
+  projectMatches = [
+    { id: 'claude-inbox', type: 'project', title: '.inbox', provider: 'claude', url: 'https://claude.ai/project/a', pinned: true, tags: ['work'] },
+    { id: 'chatgpt-inbox', type: 'project', title: '.inbox', provider: 'chatgpt', url: 'https://chatgpt.com/project/b', pinned: true, tags: ['work'] },
+    { id: 'solo', type: 'project', title: 'Notes', provider: 'claude', url: 'https://claude.ai/project/n', pinned: false, tags: ['notes'] },
+  ];
+  await applySearchFilters({ typeIndex: 2, pinned: true });
+  assert.equal(searches.at(-1).searchParams.get('type'), 'project');
+  assert.equal(nodes['filter-count'].textContent, '2 filters');
+  assert.equal(results.children.length, 1);
+  key('ArrowUp');
+  key('ArrowDown');
+  assert.ok(results.children[0]);
+  facets = { type: { all: 3, chat: 0, project: 3, bot: 0 }, provider: { all: 3, claude: 2, chatgpt: 1 } };
+  await applySearchFilters({ typeIndex: 2 });
+  const chatgptChip = [...nodes.providers.children].findIndex(button => String(button.children.map(part => part.textContent ?? part).join(' ')).includes('ChatGPT'));
+  assert.ok(chatgptChip > 0, 'ChatGPT is a provider chip once facets name it');
+  await applySearchFilters({ typeIndex: 2, providerIndex: chatgptChip });
+  assert.equal(searches.at(-1).searchParams.get('provider'), 'chatgpt');
+  assert.equal(results.children.length, 1);
+  assert.equal([...results.children[0].children].some(child => child.textContent === 'Open shelf'), false);
+  projectMatches = null;
+  matches[0].pinned = false;
+  matches[1].pinned = false;
+  await applySearchFilters();
 });

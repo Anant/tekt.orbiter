@@ -14,6 +14,15 @@
 </div>
 <div class="actions">
   <small id="cue" hidden>Prompt primed · paste only (never sends)</small>
+  <div id="context-bar" hidden></div>
+  <section id="context-preview" hidden>
+    <strong>Approve this use of index context</strong>
+    <div id="context-preview-body"></div>
+    <div class="split">
+      <button id="context-cancel" type="button">Cancel</button>
+      <button id="context-approve" type="button">Approve this use</button>
+    </div>
+  </section>
   <div class="split" role="group" aria-label="New chat">
     <button id="new-chat" type="button" disabled>New chat</button>
     <button id="toggle" type="button" disabled aria-label="Choose provider" aria-expanded="false" aria-controls="launch" aria-haspopup="true">▾</button>

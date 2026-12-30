@@ -4,7 +4,8 @@ import { menuActions, menuBox, menuPosition, nextMenuIndex, rowMenu, tabNeighbor
 
 test('a chat offers copy name, copy link, go to source, open in, and pin', () => {
   const actions = rowMenu({ title: 'Robot arm', url: 'https://claude.ai/chat/abc', pinned: false });
-  assert.deepEqual(actions.map(action => action.label), ['Copy name', 'Copy link', 'Go to source', 'Open in…', 'Pin']);
+  assert.deepEqual(actions.map(action => action.label), ['Copy name', 'Copy link', 'Go to source', 'Prime with…', 'Open in…', 'Use as context', 'Pin']);
+  assert.equal(rowMenu({ title: 'Robot arm', url: 'https://claude.ai/chat/abc', pinned: false }, { context: true }).find(action => action.id === 'context').label, 'Remove from context');
   assert.equal(actions[0].text, 'Robot arm');
   assert.equal(actions[1].text, 'https://claude.ai/chat/abc');
   assert.equal(actions[1].disabled, false);
@@ -73,11 +74,12 @@ test('tab moves from the row to the next control and does not land on a menu ite
 test('arrow keys move among enabled actions and skip a missing link', () => {
   const actions = rowMenu({ title: 'Firmware', url: '', pinned: false });
   assert.equal(nextMenuIndex(actions, -1, 'ArrowDown'), 0);
-  assert.equal(nextMenuIndex(actions, 0, 'ArrowDown'), 4);
-  assert.equal(nextMenuIndex(actions, 4, 'ArrowDown'), 0);
-  assert.equal(nextMenuIndex(actions, 0, 'ArrowUp'), 4);
-  assert.equal(nextMenuIndex(actions, -1, 'ArrowUp'), 4);
-  assert.equal(nextMenuIndex(actions, 4, 'Home'), 0);
-  assert.equal(nextMenuIndex(actions, 0, 'End'), 4);
+  assert.equal(nextMenuIndex(actions, 0, 'ArrowDown'), 5);
+  assert.equal(nextMenuIndex(actions, 5, 'ArrowDown'), 6);
+  assert.equal(nextMenuIndex(actions, 6, 'ArrowDown'), 0);
+  assert.equal(nextMenuIndex(actions, 0, 'ArrowUp'), 6);
+  assert.equal(nextMenuIndex(actions, -1, 'ArrowUp'), 6);
+  assert.equal(nextMenuIndex(actions, 6, 'Home'), 0);
+  assert.equal(nextMenuIndex(actions, 0, 'End'), 6);
   assert.equal(nextMenuIndex(actions, 0, 'Enter'), null);
 });
