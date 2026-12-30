@@ -87,7 +87,9 @@ Extension:
 
 Index:
 
-5. #96 an import that says what it could not read, per provider and account.
+5. #96 an import that says what it could not read, per provider and account. Three ways it dropped
+   listed chats are fixed and tested offline. Owed: the signed-in check of a known old and a known
+   recent chat.
 6. #31 accounts are on rows, and Find and Projects filter by them (#405). Left: a display name,
    the same filter in Orbiter Link, and an honest `kind`.
 7. #34 virtual projects by shared name, which needs #31's account to say which sources a combined

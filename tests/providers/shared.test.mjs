@@ -108,7 +108,8 @@ test('chat lists are swept only when two reads agree', () => {
   const shifted = agreedChatSweep('chatgpt', [{ id: 'a' }, { id: 'b' }], [{ id: 'a' }, { id: 'c' }]);
   assert.equal(shifted.sweep, null);
   assert.match(shifted.reason, /changed between two reads/);
-  assert.deepEqual(shifted.items.map(item => item.id), ['a', 'c']);
+  // Either read listing a chat is enough to save it. Neither is enough to remove one.
+  assert.deepEqual(shifted.items.map(item => item.id), ['a', 'c', 'b']);
 
   const short = agreedChatSweep('claude', [{ id: 'a' }], []);
   assert.equal(short.sweep, null);

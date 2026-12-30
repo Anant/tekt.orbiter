@@ -1,6 +1,6 @@
 // chatgpt.com: projects, custom GPTs and chats.
 
-import { accountKey, annotate, describe, isIncomplete, isThrottleError, markIncomplete, markThrottled, newContext, pageIsKnown, pages, pause, projectReference, rememberLinks, rethrowCancel, rowsOf, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
+import { accountKey, annotate, describe, isIncomplete, isThrottleError, keepRead, markIncomplete, markThrottled, newContext, pageIsKnown, pages, pause, projectReference, rememberLinks, rethrowCancel, rowsOf, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
 
 /** ChatGPT's own list endpoints are signed with the token its web app holds for the session. */
 async function chatgptSession(ask) {
@@ -76,15 +76,19 @@ export async function chatgptChats(ask, onProgress, context = newContext()) {
   };
   const found = [];
   const seen = new Set();
-  await pages(
-    signed,
-    'https://chatgpt.com/backend-api/conversations?order=updated',
-    row => mapRow(row),
-    onProgress,
-    found,
-    seen,
-    context,
-  );
+  try {
+    await pages(
+      signed,
+      'https://chatgpt.com/backend-api/conversations?order=updated',
+      row => mapRow(row),
+      onProgress,
+      found,
+      seen,
+      context,
+    );
+  } catch (failure) {
+    throw keepRead(failure, found);
+  }
   if (context.savePage) return found;
   // Conversations created inside a ChatGPT Project (g-p-*) are not always on the main list.
   let projectMore = false;

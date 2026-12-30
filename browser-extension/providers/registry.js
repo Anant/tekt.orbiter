@@ -108,7 +108,11 @@ export function agreedChatSweep(provider, first, second) {
     };
   }
   const same = left.length === right.length && left.every((id, index) => id === right[index]);
-  if (same && (isIncomplete(first) || isIncomplete(second))) {
+  // What only the first read listed was listed. Keeping the second alone dropped it (#96).
+  // Appended, because what the second read could not finish is recorded on that array.
+  const again = new Set(right);
+  for (const item of first) if (item?.id && !again.has(item.id)) second.push(item);
+  if (isIncomplete(first) || isIncomplete(second)) {
     return {
       items: second,
       sweep: null,

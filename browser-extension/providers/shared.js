@@ -66,6 +66,14 @@ export function isIncomplete(list) {
   return list?.incomplete === true;
 }
 
+/**
+ * A walk that fails part way still read the pages before it. They ride on the error rather than being
+ * returned, because the same list read in a signed-in tab may yet reach the end, and that is better.
+ */
+export function keepRead(failure, found) {
+  return found.length ? Object.assign(failure, { kept: found }) : failure;
+}
+
 /** A real 429. Separate from the note text, so a workspace named "slow down" is not a throttle. */
 export function markThrottled(list) {
   Object.defineProperty(list, 'throttled', { value: true, writable: true, configurable: true });
@@ -502,31 +510,38 @@ export function title(value, fallback) {
   return text || fallback;
 }
 
+/** The provider's own id for a row, including a row Orbiter leaves out. */
+const rowId = row => row?.uuid ?? row?.id;
+
 /**
- * Walks an offset-paged list until the provider returns a short page. A full page of nothing new
- * means the endpoint ignored `offset` and is repeating itself. Hitting the safety cap while the
- * page was still full is reported; those later entries were not indexed.
+ * Walks an offset-paged list until the provider's `total`, or until a short page when it gives none.
+ * Only that is the end. A page the provider emptied, or one whose rows are all archived, has more
+ * after it (#96). A full page of rows already listed means the endpoint ignored `offset`: that and
+ * the safety cap are reported, because those later entries were not indexed.
  */
 export async function pages(ask, url, map, onProgress, into, seen, context) {
   const joiner = url.includes('?') ? '&' : '?';
+  const listedBefore = new Set();
   let offset = 0;
   for (let page = 0; page < SAFETY_PAGES; page += 1) {
     const payload = await ask(`${url}${joiner}limit=${PAGE}&offset=${offset}`);
     const rows = rowsOf(payload);
     if (!rows) throw Error(`could not find a list in that response (it held: ${describe(payload)}).`);
-    let fresh = 0;
+    if (rows.length && rows.every(row => rowId(row) === undefined)) {
+      throw Error(`could not find an id in that response (it held: ${describe(rows[0])}).`);
+    }
+    const repeated = rows.length > 0 && rows.every(row => listedBefore.has(rowId(row)));
     const listed = [];
     for (const row of rows) {
+      listedBefore.add(rowId(row));
       const item = map(row);
       if (item) listed.push(item);
       if (!item || seen.has(item.id)) continue;
       seen.add(item.id);
       into.push(item);
-      fresh += 1;
     }
     onProgress(into.length);
     if (await pageIsKnown(context, listed)) return into;
-    if (!rows.length || !fresh) return into;
     // Some endpoints cap the returned page size below PAGE or filter rows out of a slice while
     // reporting a larger `total`. Respect the server's `limit` and `total` so paging does not stop early.
     const step = typeof payload?.limit === 'number' && Number.isInteger(payload.limit) && payload.limit > 0 && payload.limit < PAGE
@@ -540,6 +555,14 @@ export async function pages(ask, url, map, onProgress, into, seen, context) {
       if (offset >= total) return into;
     } else if (rows.length < step) {
       return into;
+    }
+    if (repeated) {
+      // More rows than were asked for: `limit` is ignored as well, and the first answer was the whole list.
+      if (rows.length > step) return into;
+      return markIncomplete(annotate(
+        into,
+        `listed ${into.length} and got the same page again instead of the next one, so later entries were not indexed`,
+      ));
     }
     await pause();
   }
