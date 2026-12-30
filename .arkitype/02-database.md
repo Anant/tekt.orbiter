@@ -62,7 +62,7 @@ Item:
   note:      { type: string, max: 240 }
   pinned:    { type: bool }
   updated:   { type: number, note: "epoch ms, set by whoever wrote it" }
-  projectId: { type: string, optional: true, note: "chats only; must name an existing project or is dropped" }
+  projectId: { type: string, optional: true, note: "chats only; must name an existing project or is dropped. Virtual projects (#34) are a view keyed by canonicalKey(title), not a stored row." }
   accountId: { type: string, optional: true, note: "provider account key; empty when the import could not read one. A sweep never deletes a row whose key is empty or belongs to another account." }
 ```
 

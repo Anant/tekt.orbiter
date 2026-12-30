@@ -1,7 +1,7 @@
 ---
 issue: 34
 title: "Orbit Feature : show combined project list"
-state: open
+state: in-progress
 opened: 2026-10-29
 closed:
 github: https://github.com/Anant/tekt.orbiter/issues/34
@@ -129,3 +129,23 @@ Access requests apply to member projects as today.
 ---
 
 Raised from Todoist task `6hvMXCgr2XCpX6Jq`, synced to GitHub as #34.
+
+## Progress (2026-12-29)
+
+Derived view, as chosen: `canonicalKey` and `virtualShelves` in
+`browser-extension/virtual-projects.js`, re-exported from `src/virtual-projects.mjs` so an
+unpacked Link checkout can load the helper. Projects can list **By tool** or **Virtual**. A
+combined row stacks the provider marks and names each source, including the account when #31
+has two to tell apart. Opening it lists every member and the union of their chats; each link
+still opens that tool. Link's project list groups the same way and opens that union. Find,
+including Orbiter Link, returns chats filed under a project whose name matches. Saving from a
+shelf uses the selected tool when that member is unique. `.inbox` and `Inbox` stay apart.
+
+Ruled out here:
+
+- An alias table. Titles still have to match after normalization.
+- Fuzzy merge of `Inbox` with `.inbox`.
+- Writing a virtual project into the workspace. The shelf is a view.
+- Starting a chat from a combined row. That is #35 / #33, and it has to ask which member.
+
+Still open: a signed-in look at live imported names.

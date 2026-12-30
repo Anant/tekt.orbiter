@@ -2,6 +2,7 @@ import { api, findOrbit, readApps, searchChats, stored } from './orbit.js';
 import { splitFindPrompt } from './prime.js';
 import { NEW_CHATS, providerMark } from './providers.js';
 import { highlightPattern, readSearchDraft, seedSearchInput, urlWithoutQuery, writeSearchDraft } from './search-query.js';
+import { chatsOfShelf, groupProjectMatches } from './virtual-projects.js';
 import { TYPES, activeFilterCount, applyLocalFilters, emptyFilters, tagsIn } from './search-filters.js';
 import { linkSurfaceState, signedOutFromImport, signedOutProvider } from './background/link-state.js';
 import { openPanel } from './background/surface.js';
@@ -31,6 +32,8 @@ let surface = linkSurfaceState({});
 let filters = emptyFilters();
 let draft = emptyFilters();
 let facets = null;
+let viewingShelf = null;
+let shelfChats = [];
 let facetFor = { provider: 'all', type: 'all' };
 let facetDraft = 0;
 let seenTags = [];
@@ -168,39 +171,121 @@ async function paste(item, prompt) {
   }
 }
 
-function render() {
-  const pattern = highlightPattern(currentQuery);
-  results.replaceChildren(...matches.map((item, index) => {
-    const row = element('article', '');
-    row.className = 'ui-result-row ui-result-row--borderless';
-    row.classList.toggle('selected', index === selected);
-    const provider = NEW_CHATS.find(p => p.id === item.provider)?.name || item.provider;
-    const tags = item.tags || [];
-    const kind = tags.includes('bot') ? 'Bot' : item.type === 'project' ? 'Project' : 'Chat';
-    const url = item.url?.startsWith('https://') ? item.url : '';
-    const path = url.slice(8).replace('/', ' › ');
-    const source = element('div', '');
-    source.className = 'source';
-    source.append(providerMark(item.provider), provider + ' › ' + kind, element('small', path));
-    const heading = element('h2', '');
-    const link = element(url ? 'a' : 'span', '');
+function matchRow(item, index, pattern) {
+  const row = element('article', '');
+  row.className = 'ui-result-row ui-result-row--borderless';
+  row.classList.toggle('selected', index === selected);
+  const provider = NEW_CHATS.find(p => p.id === item.provider)?.name || item.provider;
+  const tags = item.tags || [];
+  const kind = tags.includes('bot') ? 'Bot' : item.type === 'project' ? 'Project' : 'Chat';
+  const url = item.url?.startsWith('https://') ? item.url : '';
+  const path = url.slice(8).replace('/', ' › ');
+  const source = element('div', '');
+  source.className = 'source';
+  source.append(providerMark(item.provider), provider + ' › ' + kind, element('small', path));
+  const heading = element('h2', '');
+  const link = element(url ? 'a' : 'span', '');
+  if (url) {
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }
+  highlight(link, item.title || url || provider, pattern);
+  heading.append(link);
+  const snippet = element('p', '');
+  highlight(snippet, [item.note, ...tags, provider, url].filter(Boolean).join(' · '), pattern);
+  row.append(source, heading, snippet);
+  if (currentPrompt && url && item.type !== 'project') {
+    const button = element('button', 'Open + paste');
+    button.addEventListener('click', () => paste(item, currentPrompt));
+    row.append(button);
+  }
+  return row;
+}
+
+function shelfRow(shelf, index, pattern) {
+  const row = element('article', '');
+  row.className = 'ui-result-row ui-result-row--borderless';
+  row.classList.toggle('selected', index === selected);
+  const source = element('div', '');
+  source.className = 'source';
+  for (const id of shelf.providers) source.append(providerMark(id));
+  source.append(shelf.providers.map(id => NEW_CHATS.find(p => p.id === id)?.name || id).join(' · ') + ' › Project');
+  const heading = element('h2', '');
+  highlight(heading, shelf.title || 'Saved', pattern);
+  const snippet = element('p', '');
+  snippet.append(...shelf.members.map(member => {
+    const url = member.url?.startsWith('https://') ? member.url : '';
+    const name = NEW_CHATS.find(p => p.id === member.provider)?.name || member.provider;
+    const link = element(url ? 'a' : 'span', name);
     if (url) {
       link.href = url;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
     }
-    highlight(link, item.title || url || provider, pattern);
-    heading.append(link);
-    const snippet = element('p', '');
-    highlight(snippet, [item.note, ...tags, provider, url].filter(Boolean).join(' · '), pattern);
-    row.append(source, heading, snippet);
-    if (currentPrompt && url && item.type !== 'project') {
-      const button = element('button', 'Open + paste');
-      button.addEventListener('click', () => paste(item, currentPrompt));
-      row.append(button);
-    }
-    return row;
+    return link;
   }));
+  const open = element('button', 'Open shelf');
+  open.addEventListener('click', () => { void showShelf(shelf); });
+  row.append(source, heading, snippet, open);
+  return row;
+}
+
+async function showShelf(shelf) {
+  viewingShelf = shelf;
+  selected = -1;
+  count.textContent = 'Loading chats…';
+  try {
+    const port = await findOrbit();
+    const { token } = await stored(['token']);
+    if (!port || !token) {
+      showSurface(linkSurfaceState({ port, token }));
+      return;
+    }
+    const found = await searchChats(port, token, { q: shelf.title, provider: filters.provider, type: 'chat', limit: 40 });
+    if (viewingShelf !== shelf) return;
+    shelfChats = applyLocalFilters(chatsOfShelf(found.matches, shelf, filters.provider), filters);
+    count.textContent = shelfChats.length
+      ? shelfChats.length + (shelfChats.length === 1 ? ' chat' : ' chats') + ' on this shelf'
+      : 'No chats linked yet.';
+    render();
+  } catch (error) {
+    if (viewingShelf !== shelf) return;
+    count.textContent = String(error?.message ?? 'Orbiter could not search.');
+  }
+}
+
+function renderShelf(pattern) {
+  const back = element('button', 'All projects');
+  back.addEventListener('click', () => { viewingShelf = null; shelfChats = []; render(); });
+  const rows = [back];
+  viewingShelf.members.forEach((member, index) => rows.push(matchRow(member, index, pattern)));
+  shelfChats.forEach((item, index) => rows.push(matchRow(item, viewingShelf.members.length + index, pattern)));
+  results.replaceChildren(...rows);
+}
+
+function render() {
+  const pattern = highlightPattern(currentQuery);
+  if (viewingShelf) {
+    renderShelf(pattern);
+    return;
+  }
+  if (filters.type === 'project') {
+    const { shelves, rest } = groupProjectMatches(matches);
+    const rows = [];
+    let index = 0;
+    for (const shelf of shelves) {
+      rows.push(shelf.members.length > 1 ? shelfRow(shelf, index, pattern) : matchRow(shelf.members[0], index, pattern));
+      index += 1;
+    }
+    for (const item of rest) {
+      rows.push(matchRow(item, index, pattern));
+      index += 1;
+    }
+    results.replaceChildren(...rows);
+    return;
+  }
+  results.replaceChildren(...matches.map((item, index) => matchRow(item, index, pattern)));
 }
 
 async function search(version) {
@@ -281,6 +366,8 @@ function update(immediate = false) {
   }
   currentQuery = query;
   selected = -1;
+  viewingShelf = null;
+  shelfChats = [];
   matches = [];
   results.replaceChildren();
   hideActions();
@@ -344,11 +431,12 @@ input.addEventListener('keydown', event => {
     const row = results.children[Math.max(0, selected)];
     const action = row?.querySelector('button') || row?.querySelector('a');
     action?.click();
-  } else if (matches.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+  } else if (results.children.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
     event.preventDefault();
     results.children[selected]?.classList.remove('selected');
-    selected = event.key === 'ArrowDown' ? Math.min(matches.length - 1, selected + 1)
-      : selected < 0 ? matches.length - 1 : Math.max(0, selected - 1);
+    const last = results.children.length - 1;
+    selected = event.key === 'ArrowDown' ? Math.min(last, selected + 1)
+      : selected < 0 ? last : Math.max(0, selected - 1);
     const row = results.children[selected];
     row.classList.add('selected');
     row.scrollIntoView({ block: 'nearest' });

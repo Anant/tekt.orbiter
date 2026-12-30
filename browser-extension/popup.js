@@ -15,6 +15,7 @@ import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { DEFAULT_PROVIDER_KEY, launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest, withDefaultProvider } from './open.js';
 import { PANEL_REFRESH_MS, SETUP_KEY, createRail, draftKey, fieldForTab, isDraftKey, tellSliver, watchBrowser } from './panel.js';
 import { wireSliver } from './sliver-settings.js';
+import { chatsOfShelf, groupProjectMatches } from './virtual-projects.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -866,37 +867,111 @@ function drawTools() {
 }
 
 let drawn = '[]';
+let viewingShelf = null;
+
+function matchButton(item, index) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'result-' + index;
+  button.setAttribute('role', 'option');
+  button.setAttribute('aria-selected', 'false');
+  const project = item.type === 'project';
+  button.className = 'result ui-result-row' + (project ? '' : ' chat');
+  const name = document.createElement('span');
+  name.textContent = (project && findType() === 'all' ? 'Project · ' : '') + (item.title || 'Saved');
+  const meta = document.createElement('small');
+  const source = item.sourceBrowser?.name || item.sourceBrowser;
+  const date = new Date(item.updated);
+  const when = Number.isFinite(date.getTime()) ? date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+  meta.title = source || 'Unknown browser';
+  meta.textContent = [source?.[0] || '?', when].filter(Boolean).join(' · ');
+  const bot = item.provider === 'grok' && item.tags?.includes('bot');
+  button.title = `${item.provider} · ${name.textContent}`;
+  button.append(providerMark(bot ? 'grok-bot' : item.provider), name, meta);
+  button.addEventListener('click', () => { void openFound(item); });
+  return button;
+}
+
+function shelfButton(shelf, index) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'result-' + index;
+  button.setAttribute('role', 'option');
+  button.setAttribute('aria-selected', 'false');
+  button.className = 'result ui-result-row';
+  const marks = document.createElement('span');
+  marks.className = 'stacked-marks';
+  for (const id of shelf.providers) marks.append(providerMark(id));
+  const name = document.createElement('span');
+  name.textContent = shelf.title || 'Saved';
+  const meta = document.createElement('small');
+  meta.textContent = shelf.providers.join(' · ');
+  button.title = `${shelf.title} · ${shelf.providers.join(', ')}`;
+  button.append(marks, name, meta);
+  button.addEventListener('click', () => { void openShelf(shelf); });
+  return button;
+}
+
+function backToProjects() {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'result ui-result-row';
+  button.textContent = 'All projects';
+  button.addEventListener('click', () => { viewingShelf = null; void runFind(); });
+  return button;
+}
+
+async function openShelf(shelf) {
+  viewingShelf = shelf;
+  el('heading').textContent = shelf.title || 'Saved';
+  findHint.textContent = 'Loading chats…';
+  if (!port || !token) {
+    paintLinkState();
+    results.replaceChildren();
+    return;
+  }
+  try {
+    const found = await searchChats(port, token, { q: shelf.title, provider: findProvider, type: 'chat', limit: 40 });
+    token = (await stored('token')).token ?? token;
+    if (viewingShelf !== shelf) return;
+    const chats = chatsOfShelf(found.matches, shelf, findProvider);
+    const rows = [backToProjects(), ...shelf.members.map((item, index) => matchButton(item, index))];
+    chats.forEach((item, index) => rows.push(matchButton(item, shelf.members.length + index)));
+    results.replaceChildren(...rows);
+    findHint.textContent = chats.length ? '' : 'No chats linked yet.';
+  } catch (failure) {
+    if (viewingShelf !== shelf) return;
+    findHint.textContent = failure.message;
+    if (!(await stored('token')).token) token = null;
+  }
+}
 
 function drawMatches(matches) {
   drawn = JSON.stringify(matches);
   selected = -1;
   findInput.removeAttribute('aria-activedescendant');
-  results.replaceChildren(...matches.map((item, index) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.id = 'result-' + index;
-    button.setAttribute('role', 'option');
-    button.setAttribute('aria-selected', 'false');
-    const project = item.type === 'project';
-    button.className = 'result ui-result-row' + (project ? '' : ' chat');
-    const name = document.createElement('span');
-    name.textContent = (project && findType() === 'all' ? 'Project · ' : '') + (item.title || 'Saved');
-    const meta = document.createElement('small');
-    const source = item.sourceBrowser?.name || item.sourceBrowser;
-    const date = new Date(item.updated);
-    const when = Number.isFinite(date.getTime()) ? date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
-    meta.title = source || 'Unknown browser';
-    meta.textContent = [source?.[0] || '?', when].filter(Boolean).join(' · ');
-    const bot = item.provider === 'grok' && item.tags?.includes('bot');
-    button.title = `${item.provider} · ${name.textContent}`;
-    button.append(providerMark(bot ? 'grok-bot' : item.provider), name, meta);
-    button.addEventListener('click', () => { void openFound(item); });
-    return button;
-  }));
+  if (findType() === 'project') {
+    const { shelves, rest } = groupProjectMatches(matches);
+    const rows = [];
+    let index = 0;
+    for (const shelf of shelves) {
+      rows.push(shelf.members.length > 1 ? shelfButton(shelf, index) : matchButton(shelf.members[0], index));
+      index += 1;
+    }
+    for (const item of rest) {
+      rows.push(matchButton(item, index));
+      index += 1;
+    }
+    results.replaceChildren(...rows);
+    return;
+  }
+  results.replaceChildren(...matches.map((item, index) => matchButton(item, index)));
 }
 
 /** `quiet` is the panel keeping up on its own: rows that have not changed stay put, and it throws. */
 async function runFind(quiet = false) {
+  if (viewingShelf && quiet) return;
+  viewingShelf = null;
   if (!quiet) drawMatches([]);
   el('heading').textContent = findType() === 'project' ? 'Projects'
     : findType() === 'bot' ? 'Bots'
@@ -950,6 +1025,7 @@ function updateInput() {
   // Editing the prompt alone must preserve selection and never send prompt text to search.
   if (query === next.query) return;
   query = next.query;
+  viewingShelf = null;
   drawMatches([]);
   clearTimeout(findTimer);
   findTimer = setTimeout(() => void runFind(), 200);
