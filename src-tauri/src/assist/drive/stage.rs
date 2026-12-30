@@ -3,7 +3,7 @@
 //! an excluded app is absent from what the model reads, not merely refused when it is chosen.
 use super::{
     input::{Event, Monitor},
-    safety::{names_one, permitted, Safety, Step},
+    safety::{inert, names_one, permitted, Safety, Step},
     Desktop, Effect, Scene, Sight, Stop, Target,
 };
 use crate::model_clients::PermittedScreenContext;
@@ -86,6 +86,8 @@ pub struct Stage<H> {
     tree: Option<UiTree>,
     /// The pinned window is the one opened for the app the user named.
     named: bool,
+    /// The user's request, to tell text they asked for from text the screen supplied.
+    asked: String,
     eyes: Option<Eyes>,
 }
 
@@ -109,6 +111,7 @@ impl<H: Hands> Stage<H> {
             pin: Pin::None,
             tree: None,
             named: false,
+            asked: String::new(),
             eyes: None,
         }
     }
@@ -278,21 +281,24 @@ impl<H: Hands> Stage<H> {
     }
 
     /// The hit test can stop at the icon inside a button, and the icon of Send is called "arrow".
-    /// Every button or link around the point has to be routine too.
-    fn presses_only_routine(&self, command: &Command) -> bool {
+    /// Every button or link around the point has to be routine too, and so does anything whose role
+    /// says nothing. `element` has to be one of the controls there, or the tree does not hold it.
+    fn presses_only_routine(&self, command: &Command, element: &str) -> bool {
         if !matches!(command.verb.as_str(), "click" | "double") {
             return true;
         }
         let (Ok(x), Ok(y)) = (command.int("x").try_into(), command.int("y").try_into()) else {
             return false;
         };
+        let mut listed = false;
         let mut stack: Vec<&UiNode> = self.tree.iter().map(|tree| &tree.root).collect();
         while let Some(node) = stack.pop() {
             stack.extend(&node.children);
-            let role = node.role.to_lowercase();
-            if !PRESSED.iter().any(|pressed| role.contains(pressed))
-                || !node.bounds.is_some_and(|bounds| bounds.contains(x, y))
-            {
+            if !node.bounds.is_some_and(|bounds| bounds.contains(x, y)) {
+                continue;
+            }
+            listed |= element.ends_with(&format!(", {:?})]", node.name));
+            if inert(node) {
                 continue;
             }
             let effect = self.safety.classify(&Step {
@@ -301,12 +307,13 @@ impl<H: Hands> Stage<H> {
                 node: Some(node),
                 app: "",
                 tree: None,
+                asked: &self.asked,
             });
             if effect != Ok(Effect::Other) {
                 return false;
             }
         }
-        true
+        listed
     }
 
     fn node(&self, command: &Command, element: &str) -> Option<&UiNode> {
@@ -354,6 +361,12 @@ impl<H: Hands> Desktop for Stage<H> {
         let Pin::Window(window) = &self.pin else {
             return Err(Stop::Refused("Drive has to open an app first.".into()));
         };
+        // Before every step, an approved one included: Settings are open while an approval waits.
+        permitted(
+            &*self.safety,
+            &[&window.app_id, &window.app_name],
+            window.pid,
+        )?;
         let app = format!("{} {}", window.app_id, window.app_name);
         let mut target = self.hands.resolve(command, refresh)?;
         target.effect = self.safety.classify(&Step {
@@ -362,6 +375,7 @@ impl<H: Hands> Desktop for Stage<H> {
             node: self.node(command, &target.element),
             app: &app,
             tree: self.tree.as_ref(),
+            asked: &self.asked,
         })?;
         target.parameters = command.raw.clone();
         Ok(target)
@@ -462,6 +476,10 @@ impl<H: Hands> Scene for Stage<H> {
         Ok(())
     }
 
+    fn asked(&mut self, words: &str) {
+        self.asked = words.into();
+    }
+
     fn arrived(&mut self) {
         self.named = true;
         // "Switch to" was about this app. What the task opens later may have to be started.
@@ -478,7 +496,7 @@ impl<H: Hands> Scene for Stage<H> {
             && target.element.ends_with(r#", "")]"#);
         self.named
             && !nameless
-            && self.presses_only_routine(command)
+            && self.presses_only_routine(command, &target.element)
             && target.window == window.id.to_string()
             && permitted(
                 &*self.safety,
@@ -522,9 +540,6 @@ impl<H: Hands> Scene for Stage<H> {
 
 /// Roles that take typed text as text.
 const FIELDS: &[&str] = &["edit", "text box", "textbox", "search box", "entry"];
-
-/// Roles that do something when any part of them is clicked.
-const PRESSED: &[&str] = &["button", "link", "menuitem", "menu item"];
 
 fn sensitive_control(node: &UiNode, sensitive: &[&str]) -> bool {
     node.password || names_one(&format!("{} {}", node.role, node.name), sensitive).is_some()

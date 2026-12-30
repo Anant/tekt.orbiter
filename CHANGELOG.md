@@ -18,6 +18,12 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 - **Orbiter Link's full search is a resume home, and it replaces the browser new tab** ([#395](https://github.com/Anant/tekt.orbiter/issues/395)).
   An empty query shows Continue and provider tiles. Installing Link replaces the new tab.
   Open full search still opens the same page.
+- **Drive asks when it is not sure** ([#338](https://github.com/Anant/tekt.orbiter/issues/338)). In the app
+  you named, a step runs after the countdown only when Drive can read what the control is and
+  nothing about it is risky. Sending, deleting, paying, installing, closing and signing in always
+  ask, in more languages than English, and so does text copied from the screen. The apps you
+  exclude in Settings now hold for Drive as well as Guide. The tray has **Stop voice, Guide and
+  Drive**, and a click outside Orbiter during a countdown stops Drive.
 - **Accessibility-tree readers for macOS and Linux** ([#336](https://github.com/Anant/tekt.orbiter/issues/336)).
   They read a window's controls through AX and AT-SPI as the Windows one does, without passwords or
   excluded apps. Drive does not use them yet.

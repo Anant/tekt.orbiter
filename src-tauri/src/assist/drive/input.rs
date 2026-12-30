@@ -13,6 +13,8 @@ pub enum Physical {
     Escape,
     KeyDown,
     MouseDown,
+    /// A button went down on one of Orbiter's own windows, where Cancel and Now are.
+    OwnClick,
     Scroll,
     Move,
     KeyUp,
@@ -73,10 +75,13 @@ impl Monitor {
                 return self.signal;
             }
         } else if self.prompting.load(Ordering::Acquire) {
-            // A countdown answers itself, so a key or the wheel during it is the user taking over.
-            // A click cannot be told from one on Cancel or Now, so it is still left alone.
+            // A countdown answers itself, so a key, the wheel or a click anywhere but in Orbiter is
+            // the user taking over. A click in Orbiter is Cancel or Now, and its button says which.
             let takes_over = self.counting.load(Ordering::Acquire)
-                && matches!(event, Physical::KeyDown | Physical::Scroll);
+                && matches!(
+                    event,
+                    Physical::KeyDown | Physical::Scroll | Physical::MouseDown
+                );
             if !takes_over {
                 self.moves = [None; 2];
                 return self.signal;
@@ -263,7 +268,7 @@ mod tests {
     #[test]
     fn only_physical_down_and_scroll_interrupt_immediately() {
         use Physical::*;
-        for event in [KeyDown, MouseDown, Scroll, Escape] {
+        for event in [KeyDown, MouseDown, OwnClick, Scroll, Escape] {
             let mut m = monitor();
             for ignored in [KeyUp, MouseUp] {
                 assert_eq!(m.observe(ignored, 0), Signal::Continue);

@@ -113,7 +113,14 @@ commands:
       request names an app (`stage::leading_open`, or `DriveRequest.leading_app`), Drive opens it
       without a model call, and a click, double click, key, typed text, move or scroll classified
       `Other` inside that window runs after the 3-second countdown instead of asking. Everything
-      else asks, and without a named app every step but a move or scroll asks. A window with too
+      else asks, and without a named app every step but a move or scroll asks.
+      `drive::safety::Classifier` (#338) decides the class, from lists in `safety/lists.rs`: `Other`
+      needs a listed control with a known role and a readable name on no risk list, and anything it
+      cannot vouch for is `Unknown` and asks. Text found on the screen and not in the request is
+      `Copied` and asks. The tree is read and classified again right before a counted-down step.
+      The user's exclusions (`guide_excluded`) hold for Drive and Guide; an unreadable list stops
+      Drive. Stop is the panel, the tray (`voice_host::stop_everything`), double Esc, or a key,
+      scroll or click outside Orbiter. A window with too
       few controls may be planned from one in-memory picture (`drive::sight::frame_if_thin`). The
       Windows adapter requires a pinned foreground window and live application parameters.
       Consent, approvals and input state stay in memory and end with the session.

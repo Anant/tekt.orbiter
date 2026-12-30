@@ -117,7 +117,7 @@ fn how(request: &PlanRequest) -> String {
     match &request.leading {
         None => "Each step asks you first. Pointer moves and scrolling run after a countdown.".into(),
         Some(leading) => format!(
-            "Drive asks before it opens {:?}. In that app, routine clicks, keys and typing then run by themselves after a {}-second countdown, and Cancel stops Drive. Drive still asks before anything that may send, delete, pay, install, close or sign in or out, anything Orbiter cannot identify, and anything outside that app.",
+            "Drive asks before it opens {:?}. In that app, routine clicks, keys and typing then run by themselves after a {}-second countdown, and Cancel stops Drive. Drive still asks before anything that may send, delete, pay, install, close or sign in or out, anything Orbiter cannot identify, any text it took from the screen, and anything outside that app.",
             leading.app,
             COUNTDOWN.as_secs()
         ),
@@ -248,6 +248,7 @@ pub(crate) mod tests {
                 Effect::Close,
                 Effect::SignIn,
                 Effect::Unknown,
+                Effect::Copied,
             ] {
                 assert!(effect.risk().is_some());
                 assert!(!reversible(verb, &effect));
@@ -322,7 +323,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_key_during_a_countdown_takes_over_and_a_click_does_not() {
+    fn a_hand_on_the_app_during_a_countdown_takes_over_and_a_click_in_orbiter_does_not() {
         use input::{Physical, Signal};
         let monitor = |counting: bool| {
             let controller = Controller::default();
@@ -334,14 +335,19 @@ pub(crate) mod tests {
         };
         // An approval waits for a hand, and that hand may type or click to give it.
         let (mut asking, session) = monitor(false);
-        for event in [Physical::KeyDown, Physical::MouseDown, Physical::Scroll] {
+        for event in [
+            Physical::KeyDown,
+            Physical::MouseDown,
+            Physical::OwnClick,
+            Physical::Scroll,
+        ] {
             assert_eq!(asking.observe(event, 0), Signal::Continue);
         }
         assert!(!session.token.is_cancelled());
-        // Cancel and Now are clicks, so a click is left alone. Nothing in the countdown needs a key.
-        for takeover in [Physical::KeyDown, Physical::Scroll] {
+        // Cancel and Now are clicks in Orbiter. Nothing in the countdown needs a key.
+        for takeover in [Physical::KeyDown, Physical::Scroll, Physical::MouseDown] {
             let (mut counting, session) = monitor(true);
-            assert_eq!(counting.observe(Physical::MouseDown, 0), Signal::Continue);
+            assert_eq!(counting.observe(Physical::OwnClick, 0), Signal::Continue);
             assert_eq!(counting.observe(Physical::KeyUp, 0), Signal::Continue);
             assert_eq!(counting.observe(takeover, 0), Signal::Pause);
             assert!(session.token.is_cancelled());

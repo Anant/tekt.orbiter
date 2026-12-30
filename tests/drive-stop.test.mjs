@@ -82,6 +82,20 @@ function drive(report) {
         seen[from] = { stopped: stops() - before, again: !!button('Start Drive') };
       }
 
+      // A routine step counts down with Cancel and Now. A risky one says why and has no countdown.
+      await say('drive open Notepad and type milk');
+      button('Start Drive').click();
+      await until('the pending step', () => button('Approve'));
+      row({ id: 8, phase: 'pending', countdown_ms: 3000 });
+      await until('the countdown', () => button('Now'));
+      const choices = () => [...drawer().querySelectorAll('.drive-log button')].map(b => b.textContent);
+      seen.countdown = { bar: !!drawer().querySelector('.drive-countdown'), choices: choices(), stops: text('.drive-log > small') };
+      row({ id: 9, phase: 'pending', risk: 'This may send something.' });
+      await until('the risk', () => text('.drive-risk'));
+      seen.risky = { bar: !!drawer().querySelector('.drive-countdown'), choices: choices(), risk: text('.drive-risk') };
+      button('Stop', drawer().querySelector('.panel-footer')).click();
+      await until('the report after the countdown', () => text('[role=alert]') === report);
+
       // Spoken: Rust starts Drive itself, so nothing here presses the button or calls drive_start.
       const started = calls.filter(c => c === 'drive_start').length;
       const spoken = seen.spoken = {};
@@ -163,7 +177,7 @@ function drive(report) {
       await point();
       guide.typed = text('.guide-answer [role=status]');
       guide.microphone = calls.filter(c => ['voice_ptt', 'set_microphone_consent', 'voice_consent_set'].includes(c));
-      guide.drove = asked('drive_start') - 4;
+      guide.drove = asked('drive_start') - 5;
     } catch (error) { seen.error = String(error?.stack ?? error); }
     await fetch('/seen', { method: 'POST', body: JSON.stringify(seen) });
   });
@@ -216,6 +230,12 @@ test('Stop keeps the drawer until Drive says what ran, "open Chrome" is Drive\'s
     footer: { stopped: 1, again: true },
     row: { stopped: 1, again: true },
     escape: { stopped: 1, again: true },
+    countdown: {
+      bar: true,
+      choices: ['Cancel', 'Now'],
+      stops: 'Runs when the bar ends. Any key, or a click outside Orbiter, stops Drive. Esc twice to stop',
+    },
+    risky: { bar: false, choices: ['Cancel', 'Deny', 'Approve'], risk: 'This may send something.' },
     back: { stopped: true },
     spoken: {
       stop: true,
