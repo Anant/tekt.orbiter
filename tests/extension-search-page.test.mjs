@@ -232,6 +232,7 @@ test('pinned and tags filter the matches Orbiter already returned', async () => 
   await settle();
   await settle();
   assert.equal(results.children.length, 1);
+  assert.equal(count.textContent, 'Showing 1 result (2 before filters)');
   assert.equal(nodes['filter-count'].textContent, '1 filter');
   nodes.filters.click();
   nodes.pinned.checked = false;
@@ -240,6 +241,7 @@ test('pinned and tags filter the matches Orbiter already returned', async () => 
   await settle();
   await settle();
   assert.equal(results.children.length, 1);
+  assert.equal(count.textContent, 'Showing 1 result (2 before filters)');
   assert.equal(nodes['filter-count'].textContent, '1 filter');
 });
 

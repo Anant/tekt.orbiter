@@ -209,7 +209,11 @@ h1 {
 }
 #context-preview-body { color: var(--ol-text, var(--ol-text-fb)); white-space: pre-wrap; }
 #context-preview p { display: flex; gap: var(--ol-space-2, var(--ol-space-2-fb)); margin: 10px 0 0; }
-.field:focus-within { border-color: var(--ol-accent, var(--ol-accent-fb)); }
+.field:focus-within {
+  border-color: var(--ol-accent, var(--ol-accent-fb));
+  outline: 2px solid var(--ol-focus, var(--ol-focus-fb));
+  outline-offset: 3px;
+}
 textarea, #mirror {
   display: block;
   width: 100%;
@@ -223,7 +227,8 @@ textarea, #mirror {
   background: transparent;
 }
 #mirror { position: absolute; inset: 0; pointer-events: none; color: var(--ol-text, var(--ol-text-fb)); }
-textarea { position: relative; resize: none; outline: none; color: transparent; caret-color: var(--ol-text, var(--ol-text-fb)); }
+textarea { position: relative; resize: none; outline: none; border-radius: 0; color: transparent; caret-color: var(--ol-text, var(--ol-text-fb)); }
+textarea:focus, textarea:focus-visible { outline: none; }
 textarea::placeholder, #count, small, .quiet { color: var(--ol-muted, var(--ol-muted-fb)); }
 .slash {
   position: absolute;
@@ -280,7 +285,7 @@ textarea::placeholder, #count, small, .quiet { color: var(--ol-muted, var(--ol-m
   color: var(--ol-muted, var(--ol-muted-fb));
   border-color: var(--ol-border, var(--ol-border-fb));
 }
-button:focus-visible, a:focus-visible, textarea:focus-visible {
+button:focus-visible, a:focus-visible {
   outline: 2px solid var(--ol-focus, var(--ol-focus-fb));
   outline-offset: 3px;
 }

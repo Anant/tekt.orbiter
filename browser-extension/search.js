@@ -606,9 +606,13 @@ async function search(version) {
     facetFor = { provider: filters.provider, type: filters.type };
     drawFacets();
     paintFilterCount();
+    const beforeFilters = found.matches.length;
     const all = Math.max(matches.length, (!filters.pinned && !filters.tag && facets?.provider?.[filters.provider]) || 0);
+    const noun = matches.length === 1 ? 'result' : 'results';
     count.textContent = !matches.length ? 'No results found.'
-      : 'Showing ' + matches.length + (all > matches.length ? ' of ' + all : '') + (all === 1 ? ' result' : ' results');
+      : (filters.pinned || filters.tag) && beforeFilters > matches.length
+        ? 'Showing ' + matches.length + ' ' + noun + ' (' + beforeFilters + ' before filters)'
+        : 'Showing ' + matches.length + (all > matches.length ? ' of ' + all : '') + (all === 1 ? ' result' : ' results');
     selected = matches.length ? 0 : -1;
     render();
     const signedOut = signedOutProvider((await api.tabs?.query?.({ active: true, lastFocusedWindow: true }).catch(() => []))?.[0]?.url)
