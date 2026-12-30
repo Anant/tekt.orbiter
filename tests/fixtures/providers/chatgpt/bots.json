@@ -1,0 +1,16 @@
+{
+  "list": {
+    "items": [
+      {
+        "resource": {
+          "gizmo": {
+            "id": "g-fixturebot2",
+            "display": { "name": "Fixture bot 2" },
+            "updated_at": "2026-12-03T00:00:00.000Z",
+            "instructions": "DO NOT STORE THIS GPT PROMPT"
+          }
+        }
+      }
+    ]
+  }
+}

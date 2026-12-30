@@ -108,8 +108,11 @@ export function auditSourceManifest(manifest) {
   if (manifest.manifest_version !== 3 || manifest.update_url) {
     throw Error('The extension is not a Manifest V3 package without an update_url.');
   }
-  if (manifest.chrome_url_overrides) {
-    throw Error('Orbiter Link must not declare chrome_url_overrides. The optional new tab is the companion add-on.');
+  if (manifest.chrome_url_overrides?.newtab !== 'search.html') {
+    throw Error('chrome_url_overrides.newtab is not search.html. Orbiter Link replaces the browser new tab.');
+  }
+  if (manifest.externally_connectable) {
+    throw Error('Orbiter Link must not declare externally_connectable. The new tab is this add-on.');
   }
 }
 
@@ -120,6 +123,9 @@ export function firefoxManifest(manifest) {
   next.permissions = next.permissions.filter(permission => permission !== 'sidePanel');
   if (next.sidebar_action?.default_panel !== PANEL_PAGE || !next.browser_specific_settings?.gecko?.id) {
     throw Error('Firefox manifest lost sidebar_action or its gecko id.');
+  }
+  if (next.chrome_url_overrides?.newtab !== 'search.html') {
+    throw Error('Firefox manifest lost chrome_url_overrides.newtab.');
   }
   return next;
 }
@@ -135,6 +141,9 @@ export function chromiumManifest(manifest) {
   }
   if (next.side_panel?.default_path !== PANEL_PAGE || !next.permissions?.includes('sidePanel')) {
     throw Error('Chromium manifest lost side_panel or the sidePanel permission.');
+  }
+  if (next.chrome_url_overrides?.newtab !== 'search.html') {
+    throw Error('Chromium manifest lost chrome_url_overrides.newtab.');
   }
   return next;
 }

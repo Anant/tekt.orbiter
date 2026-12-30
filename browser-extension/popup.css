@@ -30,6 +30,9 @@ button:hover, button[aria-pressed=true] { color: var(--accent) }
 #search { position: relative; border: 1px solid #39484e; background: var(--panel,#182126); border-radius: 10px; overflow: hidden }
 #search:focus-within { border-color: #647c80 }
 #search.primed { border-color: var(--accent) }
+#context-bar, #context-preview { font-size: 12px; color: var(--dim); }
+#context-preview { border: var(--edge); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+#context-preview-body { color: #e3edee; white-space: pre-wrap; }
 #find, #mirror {
   display: block; width: 100%; padding: 10px 12px; margin: 0;
   white-space: pre-wrap; overflow-wrap: break-word; font: 14px/20px var(--font-body,system-ui);
@@ -46,13 +49,17 @@ button:hover, button[aria-pressed=true] { color: var(--accent) }
 #launch button:first-child { grid-column: 1/-1; color: var(--accent) }
 h2, small, #find-hint, #options, #message { color: var(--dim); font-size: 11px; margin: 0 }
 h2 { font-weight: 600; letter-spacing: .03em }
-#results { flex: 0 1 auto; min-height: 0; overflow: auto; scrollbar-width: thin }
+#results { flex: 0 1 auto; min-height: 148px; overflow: auto; scrollbar-width: thin }
+body:has(#options:not([hidden])) { max-height: 760px; }
 .result {
   display: flex; width: 100%; justify-content: start; padding: 10px 4px;
   text-align: left; border-radius: 0; white-space: nowrap;
 }
 .result svg, #launch svg { width: 17px; height: 17px; flex: none }
 .result span { flex: 1; overflow: hidden; text-overflow: ellipsis }
+.result .stacked-marks { flex: none; display: inline-flex; align-items: center }
+.result .stacked-marks svg { margin-left: -3px }
+.result .stacked-marks svg:first-child { margin-left: 0 }
 .result.selected { outline: 1px solid var(--accent); outline-offset: -1px }
 .result::after { content: 'Open'; font-size: 11px; color: var(--dim) }
 body:has(.primed) .result.chat::after { content: 'Open + paste'; color: var(--accent) }
@@ -61,7 +68,10 @@ body:has(.primed) .result.chat::after { content: 'Open + paste'; color: var(--ac
 footer, #options { border-top: var(--edge); padding-top: 10px }
 footer div { flex: 1; min-width: 0 }
 #title, #diagnostics { width: 100%; padding: 0; text-overflow: ellipsis }
-#options { display: grid; gap: 7px; max-height: 175px; overflow: auto }
+#options { display: grid; gap: 7px; max-height: 320px; overflow: auto }
+.settings-block { display: grid; gap: 6px }
+.settings-block h3 { margin: 4px 0 0; font: 600 12px var(--font-heading,system-ui); color: #e3edee }
+#default-provider { font: inherit; color: inherit; background: var(--panel,#182126); border: var(--edge); padding: 4px 6px }
 #find-tools, #find-scope { display: flex; flex-wrap: wrap; gap: 3px }
 #options hr { display: none }
 #auto-import-choice { display: grid; gap: 4px }
@@ -77,3 +87,9 @@ body.disclosing > :not(#disclosure) { display: none !important }
 #disclosure a { color: var(--accent) }
 .answers { display: flex; gap: 8px; margin-top: 12px }
 .answers button { flex: 1; background: var(--panel,#182126); border: var(--edge) }
+@media (prefers-color-scheme: light) {
+  body { background: #f4f7f8; color: #1a2428; color-scheme: light; --accent: #0f6f62; --dim: #5b6b73; --edge: 1px solid #d5dee2 }
+  #search { background: #fff; border-color: #c5d0d4 }
+  #launch button, #options button, #save, #connect, #pair, #default-provider { background: #fff }
+  .settings-block h3 { color: #1a2428 }
+}

@@ -1,12 +1,15 @@
 import { api, findOrbit, readApps, searchChats, stored } from './orbit.js';
 import { splitFindPrompt } from './prime.js';
+import { contextKey, pickedContext, previewContext, previewLines, releaseContext, togglePicked } from './index-context.js';
 import { NEW_CHATS, providerMark } from './providers.js';
 import { highlightPattern, readSearchDraft, seedSearchInput, urlWithoutQuery, writeSearchDraft } from './search-query.js';
+import { chatsOfShelf, groupProjectMatches } from './virtual-projects.js';
+import { TYPES, activeFilterCount, applyLocalFilters, emptyFilters, tagsIn } from './search-filters.js';
 import { linkSurfaceState, signedOutFromImport, signedOutProvider } from './background/link-state.js';
 import { openPanel } from './background/surface.js';
 import { SETUP_KEY } from './panel.js';
 import {
-  HIDE_TITLES_KEY, HOME_ORDER_KEY, continueThreads, homeTiles, isNewTabPage, keyboardAction,
+  HIDE_TITLES_KEY, HOME_ORDER_KEY, continueThreads, defersEnter, homeTiles, isNewTabPage, keyboardAction,
   linkTarget, moveProvider, projectNoun, providerOrder, relativeTime,
 } from './search-home.js';
 
@@ -20,18 +23,29 @@ const pair = byId('pair');
 const signIn = byId('sign-in');
 const report = byId('report');
 const home = byId('home');
-const facetsNav = byId('facets');
+const filtersButton = byId('filters');
+const advanced = byId('advanced');
+const filterCount = byId('filter-count');
+const applyButton = byId('apply-filters');
+const pinnedBox = byId('pinned');
+if (advanced) advanced.hidden = true;
 let matches = [];
 let selected = -1;
 let currentQuery;
 let currentPrompt = '';
+let contextPicked = [];
+let pendingContext = null;
 let timer;
 let revision = 0;
 let surface = linkSurfaceState({});
-const TYPES = [['all', 'All'], ['chat', 'Chats'], ['project', 'Projects'], ['bot', 'Bots']];
-let type = 'all';
-let provider = 'all';
+let filters = emptyFilters();
+let draft = emptyFilters();
 let facets = null;
+let viewingShelf = null;
+let shelfChats = [];
+let facetFor = { provider: 'all', type: 'all' };
+let facetDraft = 0;
+let seenTags = [];
 let newtab = false;
 let hideTitles = false;
 let order = NEW_CHATS.map(entry => entry.id);
@@ -63,17 +77,76 @@ function chip(label, total, on, pick, markId) {
   return button;
 }
 
+function paintFilterCount() {
+  const n = activeFilterCount(filters);
+  if (!filterCount) return;
+  filterCount.hidden = n === 0;
+  filterCount.textContent = n === 1 ? '1 filter' : `${n} filters`;
+  filtersButton?.setAttribute('aria-label', n ? `Advanced search filters, ${filterCount.textContent} active` : 'Advanced search filters');
+}
+
+function showAdvanced(open) {
+  if (!advanced || !filtersButton) return;
+  advanced.hidden = !open;
+  filtersButton.setAttribute('aria-expanded', String(open));
+  if (open) {
+    draft = { ...filters };
+    if (pinnedBox) pinnedBox.checked = draft.pinned;
+    drawFacets();
+  }
+}
+
+function draftCounts() {
+  // Counts belong to the last search. A draft that changed provider or type must not disable
+  // a choice those old numbers no longer describe.
+  if (draft.provider !== facetFor.provider || draft.type !== facetFor.type) return null;
+  return facets;
+}
+
+async function refreshDraftFacets() {
+  const mine = ++facetDraft;
+  try {
+    const port = await findOrbit();
+    const { token } = await stored(['token']);
+    if (!port || !token || mine !== facetDraft) return;
+    const found = await searchChats(port, token, {
+      q: currentQuery, provider: draft.provider, type: draft.type, limit: 40, facets: true,
+    });
+    if (mine !== facetDraft) return;
+    facets = found.facets;
+    facetFor = { provider: draft.provider, type: draft.type };
+    seenTags = tagsIn(found.matches);
+    drawFacets();
+  } catch { /* The chips stay choosable; Apply still runs the search. */ }
+}
+
+function chooseDraft(patch) {
+  Object.assign(draft, patch);
+  drawFacets();
+  if (draft.provider !== facetFor.provider || draft.type !== facetFor.type) void refreshDraftFacets();
+}
+
 function drawFacets() {
+  const type = draft.type;
+  const provider = draft.provider;
+  const counted = draftCounts();
   byId('types').replaceChildren(...TYPES.map(([id, label]) =>
-    chip(label, facets?.type?.[id], type === id, () => { type = id; update(true); })));
-  const counts = facets?.provider ?? {};
+    chip(label, counted?.type?.[id], type === id, () => chooseDraft({ type: id }))));
+  const counts = counted?.provider ?? {};
   const ids = [...new Set([...Object.keys(counts), provider])].filter(id => id !== 'all')
     .sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0) || a.localeCompare(b));
   byId('providers').replaceChildren(
-    chip('All providers', counts.all, provider === 'all', () => { provider = 'all'; update(true); }),
-    ...ids.map(id => chip(NEW_CHATS.find(p => p.id === id)?.name || id, counts[id] ?? (facets ? 0 : null),
-      provider === id, () => { provider = id; update(true); }, id)),
+    chip('All providers', counts.all, provider === 'all', () => chooseDraft({ provider: 'all' })),
+    ...ids.map(id => chip(NEW_CHATS.find(p => p.id === id)?.name || id, counts[id] ?? (counted ? 0 : null),
+      provider === id, () => chooseDraft({ provider: id }), id)),
   );
+  const tags = byId('tags');
+  if (tags) {
+    tags.replaceChildren(
+      chip('Any tag', null, !draft.tag, () => { draft.tag = ''; drawFacets(); }),
+      ...seenTags.map(tag => chip(tag, null, draft.tag === tag, () => { draft.tag = tag; drawFacets(); })),
+    );
+  }
 }
 
 function hideActions() {
@@ -97,20 +170,8 @@ function showSurface(state) {
   }
 }
 
-async function paste(item, prompt) {
-  report.textContent = 'Placing the prompt…';
-  try {
-    const { token, port } = await stored(['token', 'port']);
-    const settings = await readApps(port, token);
-    const result = await api.runtime.sendMessage({
-      type: 'prime', url: item.url, provider: item.provider, prompt,
-      settingsKnown: typeof settings.insertDraft === 'boolean',
-      insertEnabled: settings.insertDraft === true,
-    });
-    report.textContent = result.report;
-  } catch {
-    report.textContent = 'Could not place the prompt. Nothing was sent.';
-  }
+function recipientName(provider) {
+  return NEW_CHATS.find(entry => entry.id === provider)?.name || provider || 'the destination';
 }
 
 function hrefOf(item) {
@@ -133,47 +194,198 @@ function openBackground(item) {
 }
 
 function searching() {
-  return !!(currentQuery || currentPrompt);
+  return !!(currentQuery || currentPrompt || activeFilterCount(filters));
 }
 
 function showMode() {
   const on = searching();
   if (home) home.hidden = on;
   if (results) results.hidden = !on;
-  if (facetsNav) facetsNav.hidden = !on;
-  if (byId('continue')) byId('continue').hidden = on;
+}
+
+function drawContext() {
+  const bar = byId('context-bar');
+  if (!bar) return;
+  bar.hidden = !contextPicked.length;
+  bar.replaceChildren();
+  if (contextPicked.length) bar.append('Context: ' + contextPicked.map(item => item.title || item.url).filter(Boolean).join(', ') + '. Use “Use as context” on a row. Nothing leaves until you approve.');
+}
+
+function hidePreview() {
+  pendingContext = null;
+  const box = byId('context-preview');
+  if (box) box.hidden = true;
+}
+
+function showPreview(preview, proceed) {
+  const box = byId('context-preview');
+  const body = byId('context-preview-body');
+  if (!box || !body) {
+    report.textContent = 'The context preview is missing, so nothing was placed. Nothing was sent.';
+    return;
+  }
+  pendingContext = proceed;
+  body.replaceChildren(...previewLines(preview).map(text => element('div', text)));
+  box.hidden = false;
+}
+
+async function paste(item, prompt) {
+  const items = pickedContext(contextPicked, contextKey(item));
+  const run = async composed => {
+    report.textContent = 'Placing the prompt…';
+    try {
+      const { token, port } = await stored(['token', 'port']);
+      const settings = await readApps(port, token);
+      const result = await api.runtime.sendMessage({
+        type: 'prime', url: item.url, provider: item.provider, prompt: composed,
+        settingsKnown: typeof settings.insertDraft === 'boolean',
+        insertEnabled: settings.insertDraft === true,
+      });
+      report.textContent = result.report;
+    } catch {
+      report.textContent = 'Could not place the prompt. Nothing was sent.';
+    }
+  };
+  if (!items.length) {
+    await run(prompt);
+    return;
+  }
+  showPreview(previewContext({ items, recipient: recipientName(item.provider), destination: item.title || '', prompt }), async () => {
+    const released = releaseContext({ approved: true, prompt, items });
+    hidePreview();
+    if (!released.ok) {
+      report.textContent = released.report;
+      return;
+    }
+    await run(released.prompt);
+  });
+}
+
+function pasteButton(row) {
+  return [...(row?.children || [])].find(child =>
+    (child.tagName === 'BUTTON' || child.tag === 'button') && child.textContent === 'Open + paste');
+}
+
+function matchRow(item, index, pattern) {
+  const row = element('article', '');
+  row.className = 'result';
+  row.classList.toggle('selected', index === selected);
+  const name = NEW_CHATS.find(p => p.id === item.provider)?.name || item.provider;
+  const tags = item.tags || [];
+  const kind = tags.includes('bot') ? 'Bot' : item.type === 'project' ? 'Project' : 'Chat';
+  const url = hrefOf(item);
+  const path = url.slice(8).replace('/', ' › ');
+  const source = element('div', '');
+  source.className = 'source';
+  source.append(providerMark(item.provider), name + ' › ' + kind, element('small', path));
+  const heading = element('h2', '');
+  heading.className = 'title';
+  const link = element(url ? 'a' : 'span', '');
+  applyLink(link, item);
+  highlight(link, item.title || url || name, pattern);
+  heading.append(link);
+  const snippet = element('p', '');
+  highlight(snippet, [item.note, ...tags, name, url].filter(Boolean).join(' · '), pattern);
+  row.append(source, heading, snippet);
+  const context = element('button', contextPicked.some(picked => contextKey(picked) === contextKey(item)) ? 'Remove from context' : 'Use as context');
+  context.type = 'button';
+  context.addEventListener('click', () => {
+    contextPicked = togglePicked(contextPicked, item);
+    hidePreview();
+    drawContext();
+    render();
+  });
+  row.append(context);
+  if ((currentPrompt || pickedContext(contextPicked, contextKey(item)).length) && url && item.type !== 'project') {
+    const button = element('button', 'Open + paste');
+    button.type = 'button';
+    button.addEventListener('click', () => paste(item, currentPrompt));
+    row.append(button);
+  }
+  return row;
+}
+
+function shelfRow(shelf, index, pattern) {
+  const row = element('article', '');
+  row.className = 'result';
+  row.classList.toggle('selected', index === selected);
+  const source = element('div', '');
+  source.className = 'source';
+  for (const id of shelf.providers) source.append(providerMark(id));
+  source.append(shelf.providers.map(id => NEW_CHATS.find(p => p.id === id)?.name || id).join(' · ') + ' › Project');
+  const heading = element('h2', '');
+  heading.className = 'title';
+  highlight(heading, shelf.title || 'Saved', pattern);
+  const snippet = element('p', '');
+  snippet.append(...shelf.members.map(member => {
+    const name = NEW_CHATS.find(p => p.id === member.provider)?.name || member.provider;
+    const link = element(hrefOf(member) ? 'a' : 'span', name);
+    applyLink(link, member);
+    return link;
+  }));
+  const open = element('button', 'Open shelf');
+  open.type = 'button';
+  open.addEventListener('click', () => { void showShelf(shelf); });
+  row.append(source, heading, snippet, open);
+  return row;
+}
+
+async function showShelf(shelf) {
+  viewingShelf = shelf;
+  selected = -1;
+  count.textContent = 'Loading chats…';
+  try {
+    const port = await findOrbit();
+    const { token } = await stored(['token']);
+    if (!port || !token) {
+      showSurface(linkSurfaceState({ port, token }));
+      return;
+    }
+    const found = await searchChats(port, token, { q: shelf.title, provider: filters.provider, type: 'chat', limit: 40 });
+    if (viewingShelf !== shelf) return;
+    shelfChats = applyLocalFilters(chatsOfShelf(found.matches, shelf, filters.provider), filters);
+    count.textContent = shelfChats.length
+      ? shelfChats.length + (shelfChats.length === 1 ? ' chat' : ' chats') + ' on this shelf'
+      : 'No chats linked yet.';
+    render();
+  } catch (error) {
+    if (viewingShelf !== shelf) return;
+    count.textContent = String(error?.message ?? 'Orbiter could not search.');
+  }
+}
+
+function renderShelf(pattern) {
+  const back = element('button', 'All projects');
+  back.type = 'button';
+  back.addEventListener('click', () => { viewingShelf = null; shelfChats = []; render(); });
+  const rows = [back];
+  viewingShelf.members.forEach((member, index) => rows.push(matchRow(member, index, pattern)));
+  shelfChats.forEach((item, index) => rows.push(matchRow(item, viewingShelf.members.length + index, pattern)));
+  results.replaceChildren(...rows);
 }
 
 function render() {
   const pattern = highlightPattern(currentQuery);
-  results.replaceChildren(...matches.map((item, index) => {
-    const row = element('article', '');
-    row.className = 'result';
-    row.classList.toggle('selected', index === selected);
-    const name = NEW_CHATS.find(p => p.id === item.provider)?.name || item.provider;
-    const tags = item.tags || [];
-    const kind = tags.includes('bot') ? 'Bot' : item.type === 'project' ? 'Project' : 'Chat';
-    const url = hrefOf(item);
-    const path = url.slice(8).replace('/', ' › ');
-    const source = element('div', '');
-    source.className = 'source';
-    source.append(providerMark(item.provider), name + ' › ' + kind, element('small', path));
-    const heading = element('h2', '');
-    heading.className = 'title';
-    const link = element(url ? 'a' : 'span', '');
-    applyLink(link, item);
-    highlight(link, item.title || url || name, pattern);
-    heading.append(link);
-    const snippet = element('p', '');
-    highlight(snippet, [item.note, ...tags, name, url].filter(Boolean).join(' · '), pattern);
-    row.append(source, heading, snippet);
-    if (currentPrompt && url && item.type !== 'project') {
-      const button = element('button', 'Open + paste');
-      button.addEventListener('click', () => paste(item, currentPrompt));
-      row.append(button);
+  if (viewingShelf) {
+    renderShelf(pattern);
+    return;
+  }
+  if (filters.type === 'project') {
+    const { shelves, rest } = groupProjectMatches(matches);
+    const rows = [];
+    let index = 0;
+    for (const shelf of shelves) {
+      rows.push(shelf.members.length > 1 ? shelfRow(shelf, index, pattern) : matchRow(shelf.members[0], index, pattern));
+      index += 1;
     }
-    return row;
-  }));
+    for (const item of rest) {
+      rows.push(matchRow(item, index, pattern));
+      index += 1;
+    }
+    results.replaceChildren(...rows);
+    return;
+  }
+  results.replaceChildren(...matches.map((item, index) => matchRow(item, index, pattern)));
 }
 
 function rowLink(item, compact) {
@@ -243,7 +455,7 @@ function drawHome(model) {
     const projects = element('div', '');
     projects.className = 'projects';
     projects.append(element('h3', tile.noun || projectNoun(tile.provider.id)));
-    if (!tile.projects.length) projects.append(element('p', `No ${ (tile.noun || 'Projects').toLowerCase() } yet`));
+    if (!tile.projects.length) projects.append(element('p', `No ${(tile.noun || 'Projects').toLowerCase()} yet`));
     else tile.projects.forEach(item => projects.append(rowLink(item, true)));
     const toggle = element('div', '');
     toggle.className = 'switch';
@@ -331,8 +543,6 @@ async function loadHome(version) {
       sync.textContent = saved.import?.running ? 'Indexing…'
         : at ? `Synced ${relativeTime(at, Date.now(), false)}` : '';
     }
-    const signedOut = signedOutProvider((await api.tabs?.query?.({ active: true, lastFocusedWindow: true }).catch(() => []))?.[0]?.url)
-      ?? signedOutFromImport(saved.import);
     if (signIn) signIn.hidden = true;
   } catch (error) {
     if (version !== revision) return;
@@ -356,12 +566,15 @@ async function search(version) {
       return;
     }
     hideActions();
-    const found = await searchChats(port, token, { q: currentQuery, provider, type, limit: 40, facets: true });
+    const found = await searchChats(port, token, { q: currentQuery, provider: filters.provider, type: filters.type, limit: 40, facets: true });
     if (version !== revision) return;
-    matches = found.matches;
+    seenTags = tagsIn(found.matches);
+    matches = applyLocalFilters(found.matches, filters);
     facets = found.facets;
+    facetFor = { provider: filters.provider, type: filters.type };
     drawFacets();
-    const all = Math.max(matches.length, facets?.provider?.[provider] ?? 0);
+    paintFilterCount();
+    const all = Math.max(matches.length, (!filters.pinned && !filters.tag && facets?.provider?.[filters.provider]) || 0);
     count.textContent = !matches.length ? 'No results found.'
       : 'Showing ' + matches.length + (all > matches.length ? ' of ' + all : '') + (all === 1 ? ' result' : ' results');
     selected = matches.length ? 0 : -1;
@@ -382,7 +595,7 @@ async function search(version) {
       return;
     }
     if (/^Unknown type/.test(message)) {
-      count.textContent = 'This Orbiter cannot filter by ' + type + ' yet. Update Orbiter.';
+      count.textContent = 'This Orbiter cannot filter by ' + filters.type + ' yet. Update Orbiter.';
       return;
     }
     showSurface(linkSurfaceState({ port: null, token: null }));
@@ -398,6 +611,7 @@ function update(immediate = false) {
   const raw = input.value;
   writeSearchDraft(globalThis.sessionStorage, raw);
   const { query, prompt } = splitFindPrompt(raw);
+  if (pendingContext) hidePreview();
   stripQueryFromUrl();
   const at = raw.indexOf('>');
   mirror.replaceChildren(at < 0 ? raw : raw.slice(0, at));
@@ -407,14 +621,20 @@ function update(immediate = false) {
   mirror.scrollTop = input.scrollTop;
   byId('cue').textContent = prompt ? 'Prompt primed · paste only (never sends)' : '';
   report.textContent = '';
-  const changedMode = !!currentPrompt !== !!prompt;
+  const queryChanged = currentQuery !== query;
+  const promptChanged = currentPrompt !== prompt;
+  const wasSearching = searching();
   currentPrompt = prompt;
-  if (!immediate && currentQuery === query) {
-    if (changedMode) render();
+  // Same query and the same home-or-results view: redraw so Open + paste appears or leaves.
+  // A prompt with no search terms still has to leave home, and clearing it has to put home back.
+  if (!immediate && !queryChanged && wasSearching === searching()) {
+    if (promptChanged && wasSearching) render();
     return;
   }
   currentQuery = query;
   selected = -1;
+  viewingShelf = null;
+  shelfChats = [];
   matches = [];
   results.replaceChildren();
   hideActions();
@@ -422,7 +642,7 @@ function update(immediate = false) {
   clearTimeout(timer);
   const version = ++revision;
   if (immediate) drawFacets();
-  if (!query && !prompt) {
+  if (!searching()) {
     count.textContent = '';
     if (immediate) void loadHome(version);
     else timer = setTimeout(() => loadHome(version), 180);
@@ -457,11 +677,17 @@ function activate(item, background) {
 }
 
 function onKey(event) {
+  if (event.key === 'Escape' && advanced && advanced.hidden === false) {
+    event.preventDefault();
+    showAdvanced(false);
+    return;
+  }
+  if ((event.key === 'Enter') && defersEnter(event.target, input)) return;
   const action = keyboardAction(event, {
     mode: searching() ? 'search' : 'home',
     inField: event.target === input || document.activeElement === input,
     tileCount: tiles.length,
-    resultCount: matches.length,
+    resultCount: searching() ? results.children.length : tiles.length,
     selected: searching() ? selected : homeSelected,
   });
   if (!action) return;
@@ -487,11 +713,11 @@ function onKey(event) {
   if (action.type === 'move') {
     event.preventDefault();
     if (searching()) {
-      results.children[selected]?.classList.remove('selected');
+      results.children[selected]?.classList?.remove('selected');
       selected = action.selected;
       const row = results.children[selected];
-      row?.classList.add('selected');
-      row?.scrollIntoView({ block: 'nearest' });
+      row?.classList?.add('selected');
+      row?.scrollIntoView?.({ block: 'nearest' });
     } else {
       homeSelected = action.selected;
     }
@@ -501,15 +727,13 @@ function onKey(event) {
     event.preventDefault();
     if (searching()) {
       const row = results.children[Math.max(0, selected)];
-      if (action.type === 'resume' && currentPrompt) {
-        const button = row?.querySelector('button');
-        if (button) {
-          button.click();
+      if (action.type === 'resume') {
+        const paste = pasteButton(row);
+        if (paste) {
+          paste.click();
           return;
         }
-      }
-      if (action.type === 'resume') {
-        const link = row?.querySelector('a');
+        const link = row?.querySelector?.('a');
         if (link) {
           link.click();
           return;
@@ -520,9 +744,29 @@ function onKey(event) {
   }
 }
 
+function applyDraft() {
+  if (pinnedBox) draft.pinned = pinnedBox.checked === true;
+  filters = { ...draft };
+  paintFilterCount();
+  showAdvanced(false);
+  update(true);
+}
+
+byId('context-cancel')?.addEventListener('click', () => {
+  hidePreview();
+  report.textContent = 'Nothing was placed. Nothing was sent.';
+});
+byId('context-approve')?.addEventListener('click', () => {
+  const proceed = pendingContext;
+  if (proceed) void proceed();
+});
+
 input.addEventListener('scroll', () => { mirror.scrollTop = input.scrollTop; });
 input.addEventListener('input', () => update());
 retry.addEventListener('click', () => update(true));
+filtersButton?.addEventListener('click', () => showAdvanced(advanced.hidden !== false));
+applyButton?.addEventListener('click', applyDraft);
+pinnedBox?.addEventListener('change', () => { draft.pinned = pinnedBox.checked === true; });
 let windowId;
 void api.windows?.getCurrent?.().then(here => { windowId = here?.id; }, () => {});
 
@@ -558,7 +802,7 @@ document.addEventListener?.('keydown', event => {
 byId('hide-titles')?.addEventListener('click', async () => {
   hideTitles = !hideTitles;
   document.body?.classList?.toggle('hide-titles', hideTitles);
-  byId('hide-titles').setAttribute('aria-pressed', hideTitles ? 'true' : 'false');
+  byId('hide-titles')?.setAttribute('aria-pressed', hideTitles ? 'true' : 'false');
   await api.storage?.local?.set?.({ [HIDE_TITLES_KEY]: hideTitles });
 });
 
@@ -609,6 +853,7 @@ async function boot() {
   if (pending) await api.storage.local.remove('pendingSearch');
   writeSearchDraft(globalThis.sessionStorage, input.value);
   stripQueryFromUrl();
+  paintFilterCount();
   update(true);
 }
 

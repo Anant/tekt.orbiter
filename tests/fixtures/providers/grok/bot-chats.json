@@ -1,0 +1,13 @@
+{
+  "conversations": [
+    {
+      "conversationId": "55555555-5555-4555-8555-555555555555",
+      "title": "Fixture bot-only chat",
+      "createTime": "2026-07-02T00:00:00.000Z",
+      "modifyTime": "2026-12-06T00:00:00.000Z",
+      "kind": "CONVERSATION_KIND_BOT",
+      "botAgentId": "b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0"
+    }
+  ],
+  "textSearchMatches": []
+}

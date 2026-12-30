@@ -280,7 +280,9 @@ test('Orbiter Link claims and reports with the pairing token, and asks nothing w
 
 test('the desktop routes the Find result, the new-chat launch and a spoken open through the handoff', () => {
   const app = readSource(new URL('../src/App.tsx', import.meta.url));
-  assert.equal(app.match(/decision\.mode==='handoff'/g).length, 3);
+  assert.equal(app.match(/decision\.mode==='handoff'/g).length, 1);
+  assert.match(app, /decision\.mode==='handoff'\?handOff\(decision\.url,provider,prompt,open,say\)/);
+  assert.equal(app.match(/placePrimed\(/g).length, 3);
   assert.match(app, /if\(asked\.prompt&&results\[0\]\)void openItem\(results\[0\], asked\.prompt\)/);
   assert.match(app, /onOpen=\{item=>void openItem\(item, asked\.prompt\)\}/);
   assert.match(app, /listen<\{report\?:string\}>\('prime-result'/);

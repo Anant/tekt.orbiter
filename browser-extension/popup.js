@@ -10,11 +10,13 @@ import { linkSurfaceState, signedOutProvider } from './background/link-state.js'
 import { SURFACE_KEY, openPanel, panelKind } from './background/surface.js';
 import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannerOrigins, scannersFor } from './providers.js';
 import { splitFindPrompt, withoutHandoff } from './prime.js';
+import { contextKey, pickedContext, previewContext, previewLines, releaseContext, togglePicked } from './index-context.js';
 import { drainSaves, holdSave } from './queue.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
-import { launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
+import { DEFAULT_PROVIDER_KEY, launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest, withDefaultProvider } from './open.js';
 import { PANEL_REFRESH_MS, SETUP_KEY, createRail, draftKey, fieldForTab, isDraftKey, tellSliver, watchBrowser } from './panel.js';
 import { wireSliver } from './sliver-settings.js';
+import { chatsOfShelf, groupProjectMatches } from './virtual-projects.js';
 
 const el = id => document.querySelector(`#${id}`);
 const [title, message, statusText, dot, queueHint, progress, diagnostics] =
@@ -624,12 +626,24 @@ const findTools = el('find-tools');
 const results = el('results');
 const findHint = el('find-hint');
 const launch = el('launch');
+el('context-cancel')?.addEventListener('click', () => {
+  hidePreview();
+  findHint.textContent = 'Nothing was placed. Nothing was sent.';
+});
+el('context-approve')?.addEventListener('click', () => {
+  const proceed = pendingContext;
+  if (proceed) proceed();
+});
 let findProvider = 'all';
 let findTimer = null;
 let appState; // undefined while loading, null for offline defaults.
 let savedProviders = [];
+let linkDefault = ''; // This browser's New chat choice. Empty follows Orbiter.
 let selected = -1;
 let barePrompt = false;
+let contextPicked = [];
+let pendingContext = null;
+let foundItems = [];
 let query = '';
 
 // What the shared list holds. Voice hides that list without changing it, so a refresh there has to
@@ -692,21 +706,18 @@ el('settings').addEventListener('click', () => {
   showOptions(el('options').hidden);
 });
 
-void wireSliver(el, api, text => { message.textContent = text; });
+el('default-provider')?.addEventListener('change', () => {
+  const next = el('default-provider').value;
+  linkDefault = typeof next === 'string' ? next : '';
+  void api.storage.local.set({ [DEFAULT_PROVIDER_KEY]: linkDefault });
+  drawTools();
+});
+void stored(DEFAULT_PROVIDER_KEY).then(saved => {
+  linkDefault = typeof saved[DEFAULT_PROVIDER_KEY] === 'string' ? saved[DEFAULT_PROVIDER_KEY] : '';
+  if (appState !== undefined) drawTools();
+});
 
-const newTabChoice = el('newtab-home');
-if (newTabChoice) {
-  void stored('newTabHome').then(saved => { newTabChoice.checked = saved.newTabHome === true; });
-  newTabChoice.addEventListener('change', () => {
-    void api.storage.local.set({ newTabHome: newTabChoice.checked });
-    const hint = el('newtab-hint');
-    if (hint) {
-      hint.textContent = newTabChoice.checked
-        ? 'Install Orbiter Link New Tab, then open a new tab. Full search is still the Open full search page. The browser home page is unchanged.'
-        : 'Remove Orbiter Link New Tab to give the browser its own new tab back. Full search stays on Open full search.';
-    }
-  });
-}
+void wireSliver(el, api, text => { message.textContent = text; });
 
 const surfaceChoice = el('toolbar-surface');
 const openPanelButton = el('open-panel');
@@ -740,6 +751,7 @@ if (panelKind()) {
 
 el('full').addEventListener('click', async () => {
   const url = new URL(api.runtime.getURL('search.html'));
+  url.searchParams.set('full', '1');
   try {
     // Raw extension pages have no Vite environment.
     const available = import.meta.env?.HAS_SEARCH_PAGE ?? (await fetch(url)).ok;
@@ -761,12 +773,59 @@ function primeSettings() {
   };
 }
 
-async function openPrimed(url, provider) {
-  const { prompt } = splitFindPrompt(findInput.value);
-  if (!prompt) {
-    if (typeof url === 'string' && url.startsWith('https://')) void api.tabs.create({ url });
+function recipientName(provider) {
+  return NEW_CHATS.find(entry => entry.id === provider)?.name || provider || 'the destination';
+}
+
+function drawContext() {
+  const bar = el('context-bar');
+  if (!bar) return;
+  bar.hidden = !contextPicked.length;
+  bar.replaceChildren();
+  if (!contextPicked.length) return;
+  bar.append(`Context: ${contextPicked.map(item => item.title || item.url).filter(Boolean).join(', ')}. Shift-click a row to add or remove. Nothing leaves until you approve.`);
+}
+
+function hidePreview() {
+  pendingContext = null;
+  const box = el('context-preview');
+  if (box) box.hidden = true;
+}
+
+function showPreview(preview, proceed) {
+  const box = el('context-preview');
+  const body = el('context-preview-body');
+  if (!box || !body) {
+    findHint.textContent = 'The context preview is missing, so nothing was placed. Nothing was sent.';
     return;
   }
+  pendingContext = proceed;
+  body.replaceChildren(...previewLines(preview).map(text => {
+    const line = document.createElement('div');
+    line.textContent = text;
+    return line;
+  }));
+  box.hidden = false;
+}
+
+function gateContext(prompt, recipient, destination, exceptId, proceed) {
+  const items = pickedContext(contextPicked, exceptId);
+  if (!items.length) {
+    void proceed(prompt);
+    return;
+  }
+  showPreview(previewContext({ items, recipient, destination, prompt }), composed => {
+    const released = releaseContext({ approved: true, prompt, items });
+    hidePreview();
+    if (!released.ok) {
+      findHint.textContent = released.report;
+      return;
+    }
+    void proceed(released.prompt);
+  });
+}
+
+async function placePrompt(url, provider, prompt) {
   findHint.textContent = 'Placing the prompt…';
   try {
     const result = await api.runtime.sendMessage({ type: 'prime', url, provider, prompt, ...primeSettings() });
@@ -776,10 +835,21 @@ async function openPrimed(url, provider) {
   }
 }
 
+async function openPrimed(url, provider, destination = 'New chat') {
+  const { prompt } = splitFindPrompt(findInput.value);
+  const carrying = pickedContext(contextPicked).length > 0;
+  if (!prompt && !carrying) {
+    if (typeof url === 'string' && url.startsWith('https://')) void api.tabs.create({ url });
+    return;
+  }
+  gateContext(prompt, recipientName(provider), destination, '', composed => placePrompt(url, provider, composed));
+}
+
 async function openFound(item) {
   const { prompt } = splitFindPrompt(findInput.value);
   const url = typeof item?.url === 'string' && item.url.startsWith('https://') ? item.url : '';
-  if (!prompt) {
+  const carrying = pickedContext(contextPicked, contextKey(item)).length > 0;
+  if (!prompt && !carrying) {
     if (url) void api.tabs.create({ url });
     return;
   }
@@ -792,13 +862,13 @@ async function openFound(item) {
     findHint.textContent = 'This chat has no link, so the prompt was not placed. Nothing was sent.';
     return;
   }
-  await openPrimed(url, item.provider);
+  gateContext(prompt, recipientName(item.provider), item.title || '', contextKey(item), composed => placePrompt(url, item.provider, composed));
 }
 
 function openDefaultChat() {
   if (appState === undefined) return;
-  const provider = launchList(NEW_CHATS, appState)[0];
-  if (provider) void openPrimed(provider.url, provider.id);
+  const provider = launchList(NEW_CHATS, withDefaultProvider(appState, linkDefault))[0];
+  if (provider) void openPrimed(provider.url, provider.id, 'New chat');
 }
 
 el('new-chat')?.addEventListener('click', openDefaultChat);
@@ -814,11 +884,37 @@ function toolButton(label, selected, onClick, markId) {
   return button;
 }
 
+function drawDefaultProvider(list) {
+  const select = el('default-provider');
+  if (!select) return;
+  const follow = document.createElement('option');
+  follow.value = '';
+  follow.textContent = 'Follow Orbiter';
+  const options = [follow, ...list.map(provider => {
+    const option = document.createElement('option');
+    option.value = provider.id;
+    option.textContent = provider.name;
+    return option;
+  })];
+  // A saved choice Orbiter has turned off stays visible, so Follow Orbiter is still a choice
+  // the person can commit. Picking the already-shown Follow Orbiter would not fire change.
+  if (linkDefault && !list.some(provider => provider.id === linkDefault)) {
+    const held = document.createElement('option');
+    held.value = linkDefault;
+    held.textContent = `${NEW_CHATS.find(provider => provider.id === linkDefault)?.name || linkDefault} (off in Orbiter)`;
+    held.disabled = true;
+    options.push(held);
+  }
+  select.replaceChildren(...options);
+  select.value = linkDefault || '';
+}
+
 function drawTools() {
   drawScope();
   // The filter in use keeps its button while the probes decide whether it stays.
   const filters = findProviders(appState?.apps, [...savedProviders, findProvider]);
-  const list = appState === undefined ? [] : launchList(NEW_CHATS, appState);
+  const list = appState === undefined ? [] : launchList(NEW_CHATS, withDefaultProvider(appState, linkDefault));
+  drawDefaultProvider(list);
   findTools.replaceChildren(
     toolButton('All', findProvider === 'all', () => { findProvider = 'all'; drawTools(); void runFind(); }),
     ...filters.map(provider => toolButton(provider.name, findProvider === provider.id, () => {
@@ -842,37 +938,126 @@ function drawTools() {
 }
 
 let drawn = '[]';
+let viewingShelf = null;
+
+function matchButton(item, index) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'result-' + index;
+  button.setAttribute('role', 'option');
+  button.setAttribute('aria-selected', 'false');
+  const project = item.type === 'project';
+  button.className = 'result ui-result-row' + (project ? '' : ' chat');
+  const name = document.createElement('span');
+  name.textContent = (project && findType() === 'all' ? 'Project · ' : '') + (item.title || 'Saved');
+  const meta = document.createElement('small');
+  const source = item.sourceBrowser?.name || item.sourceBrowser;
+  const date = new Date(item.updated);
+  const when = Number.isFinite(date.getTime()) ? date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+  meta.title = source || 'Unknown browser';
+  meta.textContent = [source?.[0] || '?', when].filter(Boolean).join(' · ');
+  const bot = item.provider === 'grok' && item.tags?.includes('bot');
+  button.title = `${item.provider} · ${name.textContent}`;
+  button.append(providerMark(bot ? 'grok-bot' : item.provider), name, meta);
+  button.addEventListener('click', event => {
+    if (event?.shiftKey) {
+      contextPicked = togglePicked(contextPicked, item);
+      hidePreview();
+      drawContext();
+      return;
+    }
+    void openFound(item);
+  });
+  return button;
+}
+
+function shelfButton(shelf, index) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'result-' + index;
+  button.setAttribute('role', 'option');
+  button.setAttribute('aria-selected', 'false');
+  button.className = 'result ui-result-row';
+  const marks = document.createElement('span');
+  marks.className = 'stacked-marks';
+  for (const id of shelf.providers) marks.append(providerMark(id));
+  const name = document.createElement('span');
+  name.textContent = shelf.title || 'Saved';
+  const meta = document.createElement('small');
+  meta.textContent = shelf.providers.join(' · ');
+  button.title = `${shelf.title} · ${shelf.providers.join(', ')}`;
+  button.append(marks, name, meta);
+  button.addEventListener('click', () => { void openShelf(shelf); });
+  return button;
+}
+
+function backToProjects() {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'result ui-result-row';
+  button.textContent = 'All projects';
+  button.addEventListener('click', () => { viewingShelf = null; void runFind(); });
+  return button;
+}
+
+async function openShelf(shelf) {
+  viewingShelf = shelf;
+  el('heading').textContent = shelf.title || 'Saved';
+  findHint.textContent = 'Loading chats…';
+  if (!port || !token) {
+    paintLinkState();
+    results.replaceChildren();
+    return;
+  }
+  try {
+    const found = await searchChats(port, token, { q: shelf.title, provider: findProvider, type: 'chat', limit: 40 });
+    token = (await stored('token')).token ?? token;
+    if (viewingShelf !== shelf) return;
+    const chats = chatsOfShelf(found.matches, shelf, findProvider);
+    foundItems = [null, ...shelf.members, ...chats];
+    const rows = [backToProjects(), ...shelf.members.map((item, index) => matchButton(item, index))];
+    chats.forEach((item, index) => rows.push(matchButton(item, shelf.members.length + index)));
+    results.replaceChildren(...rows);
+    findHint.textContent = chats.length ? '' : 'No chats linked yet.';
+  } catch (failure) {
+    if (viewingShelf !== shelf) return;
+    findHint.textContent = failure.message;
+    if (!(await stored('token')).token) token = null;
+  }
+}
 
 function drawMatches(matches) {
   drawn = JSON.stringify(matches);
+  foundItems = matches;
   selected = -1;
   findInput.removeAttribute('aria-activedescendant');
-  results.replaceChildren(...matches.map((item, index) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.id = 'result-' + index;
-    button.setAttribute('role', 'option');
-    button.setAttribute('aria-selected', 'false');
-    const project = item.type === 'project';
-    button.className = 'result ui-result-row' + (project ? '' : ' chat');
-    const name = document.createElement('span');
-    name.textContent = (project && findType() === 'all' ? 'Project · ' : '') + (item.title || 'Saved');
-    const meta = document.createElement('small');
-    const source = item.sourceBrowser?.name || item.sourceBrowser;
-    const date = new Date(item.updated);
-    const when = Number.isFinite(date.getTime()) ? date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
-    meta.title = source || 'Unknown browser';
-    meta.textContent = [source?.[0] || '?', when].filter(Boolean).join(' · ');
-    const bot = item.provider === 'grok' && item.tags?.includes('bot');
-    button.title = `${item.provider} · ${name.textContent}`;
-    button.append(providerMark(bot ? 'grok-bot' : item.provider), name, meta);
-    button.addEventListener('click', () => { void openFound(item); });
-    return button;
-  }));
+  if (findType() === 'project') {
+    const { shelves, rest } = groupProjectMatches(matches);
+    const rows = [];
+    const items = [];
+    let index = 0;
+    for (const shelf of shelves) {
+      const single = shelf.members.length > 1 ? null : shelf.members[0];
+      rows.push(single ? matchButton(single, index) : shelfButton(shelf, index));
+      items.push(single);
+      index += 1;
+    }
+    for (const item of rest) {
+      rows.push(matchButton(item, index));
+      items.push(item);
+      index += 1;
+    }
+    foundItems = items;
+    results.replaceChildren(...rows);
+    return;
+  }
+  results.replaceChildren(...matches.map((item, index) => matchButton(item, index)));
 }
 
 /** `quiet` is the panel keeping up on its own: rows that have not changed stay put, and it throws. */
 async function runFind(quiet = false) {
+  if (viewingShelf && quiet) return;
+  viewingShelf = null;
   if (!quiet) drawMatches([]);
   el('heading').textContent = findType() === 'project' ? 'Projects'
     : findType() === 'bot' ? 'Bots'
@@ -908,6 +1093,7 @@ findInput.addEventListener('scroll', () => { mirror.scrollTop = findInput.scroll
 function updateInput() {
   const raw = findInput.value;
   const next = splitFindPrompt(raw);
+  if (pendingContext) hidePreview();
   const primed = Boolean(next.prompt);
   el('cue').hidden = !primed;
   el('search').classList.toggle('primed', primed);
@@ -926,6 +1112,7 @@ function updateInput() {
   // Editing the prompt alone must preserve selection and never send prompt text to search.
   if (query === next.query) return;
   query = next.query;
+  viewingShelf = null;
   drawMatches([]);
   clearTimeout(findTimer);
   findTimer = setTimeout(() => void runFind(), 200);
@@ -1043,6 +1230,10 @@ if (rail) {
       if (area === 'session' && changes[SETUP_KEY]?.newValue) void takeSetup();
       if (area !== 'local') return;
       if (changes[SURFACE_KEY]) surfaceChoice.value = changes[SURFACE_KEY].newValue === 'popup' ? 'popup' : 'panel';
+      if (changes[DEFAULT_PROVIDER_KEY]) {
+        linkDefault = typeof changes[DEFAULT_PROVIDER_KEY].newValue === 'string' ? changes[DEFAULT_PROVIDER_KEY].newValue : '';
+        drawTools();
+      }
       if (changes.queue) showQueue(changes.queue.newValue?.length ?? 0);
       if (changes.import) {
         renderImport(changes.import.newValue);
@@ -1069,7 +1260,7 @@ document.addEventListener('keydown', event => {
     return;
   }
   const { key, ctrlKey, metaKey, shiftKey, target } = event;
-  if (rail && key === 'Escape' && !el('options').hidden) {
+  if (key === 'Escape' && el('options').hidden === false) {
     event.preventDefault();
     return showOptions(false);
   }
@@ -1077,6 +1268,11 @@ document.addEventListener('keydown', event => {
   if (rail?.tab === 'voice') return;
   if (key === 'Escape') {
     event.preventDefault();
+    if (pendingContext) {
+      hidePreview();
+      findHint.textContent = 'Nothing was placed. Nothing was sent.';
+      return;
+    }
     // A docked panel is closed by the thing that docked it.
     if (!findInput.value) return rail ? undefined : window.close();
     findInput.value = findInput.value.includes('>') ? splitFindPrompt(findInput.value).query : '';
@@ -1092,7 +1288,15 @@ document.addEventListener('keydown', event => {
       return openDefaultChat();
     }
     const rows = results.children;
-    if (key === 'Enter') {
+    if (key === 'Enter' && shiftKey) {
+      event.preventDefault();
+      const item = foundItems[Math.max(0, selected)];
+      if (item) {
+        contextPicked = togglePicked(contextPicked, item);
+        hidePreview();
+        drawContext();
+      }
+    } else if (key === 'Enter') {
       event.preventDefault();
       rows[Math.max(0, selected)]?.click();
     } else if (rows.length && (key === 'ArrowDown' || key === 'ArrowUp')) {

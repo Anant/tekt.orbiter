@@ -47,7 +47,7 @@ body {
 .brand { font: 700 15px var(--font-heading, sans-serif); letter-spacing: -.03em; }
 .sync { margin: 0; color: var(--quiet); font-size: 13px; flex: 1; }
 .tools { display: flex; gap: 8px; }
-.tools button, #customize, #hide-titles, #retry, #pair, #sign-in, .reconnect, .order button {
+.tools button, #customize, #hide-titles, #retry, #pair, #sign-in, .reconnect, .order button, #filters, #apply-filters {
   border: 1px solid var(--line);
   background: var(--card);
   color: var(--ink);
@@ -66,13 +66,28 @@ h1 {
 }
 .field {
   position: relative;
-  max-width: 640px;
+  display: flex;
+  align-items: stretch;
+  max-width: 720px;
   margin: 0 auto 22px;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 999px;
   box-shadow: var(--shadow);
 }
+.query { position: relative; flex: 1; min-width: 0; }
+#filters { margin: 8px 4px 8px 0; border-radius: 999px; }
+#filter-count { align-self: center; padding-right: 14px; color: var(--accent); font-size: 12px; }
+#advanced { margin: 0 auto 12px; max-width: 920px; display: grid; gap: 10px; }
+#advanced[hidden] { display: none; }
+.pin { display: flex; align-items: center; gap: 8px; color: var(--quiet); }
+#tags { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+#tags button { color: var(--quiet); }
+#tags button[aria-pressed="true"] { color: var(--accent); }
+#apply-filters { justify-self: start; }
+#context-bar, #context-preview { font-size: 13px; color: var(--quiet); max-width: 920px; margin: 8px auto; }
+#context-preview { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--card); }
+#context-preview-body { color: var(--ink); white-space: pre-wrap; }
 .field:focus-within { border-color: var(--accent); }
 textarea, #mirror {
   display: block;
@@ -97,10 +112,10 @@ textarea::placeholder, #count, small, .quiet { color: var(--quiet); }
   color: var(--quiet);
   font: 12px var(--font-body, sans-serif);
 }
-#facets { margin: 0 auto 12px; max-width: 920px; }
+#facets { margin: 0; }
 #types, #providers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #providers { margin-top: 8px; }
-#facets button {
+#facets button, #tags button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -111,12 +126,16 @@ textarea::placeholder, #count, small, .quiet { color: var(--quiet); }
   padding: 5px 10px;
   cursor: pointer;
 }
-#facets button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+#facets button[aria-pressed="true"], #tags button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 #facets button:disabled { opacity: .45; cursor: default; }
+#facets button:focus-visible, #filters:focus-visible, #apply-filters:focus-visible, #tags button:focus-visible, #hide-titles:focus-visible, #customize:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 3px;
+}
 #facets small { font-size: 12px; }
 #cue, #report, #count { text-align: center; font-size: 13px; }
 #count { margin: 8px 0 16px; }
-#home[hidden], #results[hidden], #facets[hidden] { display: none; }
+#home[hidden], #results[hidden] { display: none; }
 .continue-label, .tile h2, .chats h3, .projects h3 {
   margin: 0;
   font: 650 11px/1 var(--font-heading, sans-serif);
@@ -214,6 +233,7 @@ body.hide-titles .title, body.hide-titles .continue-card h2, body.hide-titles .r
 .result .source { display: flex; flex-wrap: wrap; gap: 8px; color: var(--quiet); font-size: 13px; }
 .result h2 { white-space: normal; }
 .result p { -webkit-line-clamp: 2; }
+.result button { margin: 8px 8px 0 0; }
 mark { background: var(--mark); color: inherit; font-weight: 700; }
 .hints {
   position: fixed;
@@ -257,4 +277,11 @@ kbd {
 @media (forced-colors: active) {
   #mirror { display: none; }
   textarea { color: CanvasText; }
+}
+@media (prefers-color-scheme: light) {
+  body { background: #f7f8f8; color: #1b2428; --accent: #0f6f62; --quiet: #5b6b73; }
+  .field { background: #fff; border-color: #c5d0d4; }
+  textarea { caret-color: #1b2428; }
+  article p { color: #3d4c52; }
+  mark { color: #0f6f62; }
 }

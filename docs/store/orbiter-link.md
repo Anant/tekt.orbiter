@@ -46,7 +46,7 @@ Stripping happens when the zip is built.
 - `side_panel` and `sidebar_action` both open `panel.html`, the popup is still named, and the
   toolbar shortcut is there.
 - Manifest V3, no `update_url`.
-- No `chrome_url_overrides`. The optional new tab is a separate companion add-on, Orbiter Link New Tab, off until the person installs it.
+- `chrome_url_overrides.newtab` is `search.html`. Chrome, Edge and Firefox all honour that key in Manifest V3. Installing Orbiter Link replaces the browser new tab with this page. The browser home page is not overridden.
 
 The extension sources are plain scripts. They are not minified or bundled, so a Firefox source
 upload can be the Firefox zip.
@@ -109,7 +109,7 @@ and raise `DISCLOSURE_VERSION`, and everyone is asked again.
 
 **Long description:**
 
-> Orbiter Link is the browser extension for the Orbiter desktop app. It pairs this browser with Orbiter on this computer and catalogs chat and project titles and links from Claude, ChatGPT, Grok, Gemini, and Copilot. Save this chat sends the open tab's title and URL. Import existing chats reads those sites' own lists. Message content is not read. The index stays in the Orbiter app on this computer. The robot and preferences stay in the desktop app.
+> Orbiter Link is the browser extension for the Orbiter desktop app. It pairs this browser with Orbiter on this computer and catalogs chat and project titles and links from Claude, ChatGPT, Grok, Gemini, and Copilot. Save this chat sends the open tab's title and URL. Import existing chats reads those sites' own lists. Message content is not read. The index stays in the Orbiter app on this computer. The robot and preferences stay in the desktop app. Installing Orbiter Link replaces this browser's new tab with the search home. The browser home page is unchanged. Remove the extension to get the browser new tab back.
 
 This copy is for the Chrome Web Store and Firefox Add-ons. Edge has its own, below.
 
@@ -137,7 +137,7 @@ Do not submit without them.
 
 > **Requires the Orbiter desktop app.** Orbiter Link does not work on its own. Install the free Orbiter app for Windows, macOS or Linux on the same computer first, from https://github.com/Anant/tekt.orbiter/releases/latest, and keep it running while you import or search.
 >
-> Orbiter Link pairs this browser with Orbiter and catalogs chat and project titles and links from Claude, ChatGPT, Grok, Gemini, and Copilot. Save current tab sends the open chat's title and link. Import existing chats and projects reads those sites' own lists, after it shows you what it reads and you agree. Message content is not kept. The index stays in the Orbiter app on this computer.
+> Orbiter Link pairs this browser with Orbiter and catalogs chat and project titles and links from Claude, ChatGPT, Grok, Gemini, and Copilot. Save current tab sends the open chat's title and link. Import existing chats and projects reads those sites' own lists, after it shows you what it reads and you agree. Message content is not kept. The index stays in the Orbiter app on this computer. Installing Orbiter Link replaces this browser's new tab with the search home. The browser home page is unchanged.
 
 - **Notes for certification:**
 

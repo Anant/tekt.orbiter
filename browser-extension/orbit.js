@@ -1,33 +1,7 @@
 // Talking to the Orbiter companion service. Shared by the popup and the background scan.
 import { loadLinkBrowser, withLinkBrowser } from './background/browser.js';
-import { HOME_MESSAGE, MAIN_GECKO_ID, isCompanionManifest } from './search-home.js';
 
 export const api = globalThis.browser ?? globalThis.chrome;
-
-function companionPage() {
-  try {
-    return isCompanionManifest(api?.runtime?.getManifest?.());
-  } catch {
-    return false;
-  }
-}
-
-async function mainExtensionId() {
-  if (api.runtime?.id === MAIN_GECKO_ID || api.runtime?.getManifest?.()?.browser_specific_settings?.gecko?.id) {
-    return MAIN_GECKO_ID;
-  }
-  const installed = await api.management?.getAll?.() ?? [];
-  const main = installed.find(entry => entry.enabled !== false && entry.name === 'Orbiter Link');
-  if (!main?.id) throw Error('Orbiter Link is not installed. The new tab add-on reads the index through it.');
-  return main.id;
-}
-
-async function askMain(payload) {
-  const reply = await api.runtime.sendMessage(await mainExtensionId(), { type: HOME_MESSAGE, ...payload });
-  if (!reply) throw Error('Orbiter Link did not answer the new tab add-on.');
-  if (reply.error) throw Error(reply.error);
-  return reply;
-}
 
 // Orbiter binds the first free port in this list, so the extension probes the same range.
 const PORTS = [41479, 41480, 41481, 41482, 41483];
@@ -36,7 +10,6 @@ export const ORBIT_ORIGINS = ['http://127.0.0.1/*'];
 const PROBE_MS = 600;
 
 export async function stored(keys) {
-  if (companionPage()) return (await askMain({ op: 'stored', keys })).value ?? {};
   return api.storage.local.get(keys);
 }
 
@@ -49,7 +22,6 @@ export async function linkUrl(port, path) {
 
 /** Finds the port Orbiter is listening on, preferring the one that answered last time. */
 export async function findOrbit() {
-  if (companionPage()) return (await askMain({ op: 'findOrbit' })).port ?? null;
   const { port: last } = await stored('port');
   const order = last ? [last, ...PORTS.filter(port => port !== last)] : PORTS;
   for (const port of order) {
@@ -78,7 +50,6 @@ export function searchPath(query) {
 
 /** Which launcher apps are on. The desktop is the source of truth. */
 export async function readApps(port, token) {
-  if (companionPage()) return (await askMain({ op: 'apps' })).apps;
   const response = await fetch(await linkUrl(port, '/apps'), {
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(8000),
@@ -97,7 +68,6 @@ export async function readApps(port, token) {
 }
 
 export async function searchChats(port, token, query) {
-  if (companionPage()) return (await askMain({ op: 'search', query })).found;
   const response = await fetch(await linkUrl(port, searchPath(query)), {
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(8000),

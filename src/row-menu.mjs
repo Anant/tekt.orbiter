@@ -1,13 +1,15 @@
 /** Right-click actions for a saved chat or project. Pin is the extra one: it is already a row control.
  *  Open in… is the per-item browser. It stays closed until asked, then lists the same options as
- *  the Default browser setting. */
-export function rowMenu(item) {
+ *  the Default browser setting. Use as context marks the row for a later prompt; nothing leaves yet. */
+export function rowMenu(item, state = {}) {
   const link = typeof item?.url === 'string' ? item.url : '';
   return [
     { id: 'copy-name', label: 'Copy name', text: item?.title || '' },
     { id: 'copy-link', label: 'Copy link', text: link, disabled: !link },
     { id: 'open', label: 'Go to source', disabled: !link },
+    { id: 'prime-with', label: 'Prime with…', disabled: !link || item?.type === 'project' },
     { id: 'open-in', label: 'Open in…', disabled: !link, opens: true },
+    { id: 'context', label: state.context ? 'Remove from context' : 'Use as context' },
     { id: 'pin', label: item?.pinned ? 'Unpin' : 'Pin' },
   ];
 }
@@ -32,13 +34,13 @@ export function openInChoices(options, { native = true } = {}) {
 /**
  * The menu as shown. Choices sit under Open in… only while that list is open, and only when the link exists.
  * @param {any} item
- * @param {{ openIn?: boolean, native?: boolean, options?: { id?: string, label?: string }[] }} [state]
+ * @param {{ openIn?: boolean, native?: boolean, context?: boolean, options?: { id?: string, label?: string }[] }} [state]
  * @returns {{ id: string, label: string, text?: string, disabled?: boolean, opens?: boolean, choice?: boolean, browser?: string, title?: string }[]}
  */
 export function menuActions(item, state = {}) {
   const openIn = !!state.openIn;
   const options = Array.isArray(state.options) ? state.options : [];
-  const actions = rowMenu(item);
+  const actions = rowMenu(item, state);
   if (!openIn) return actions;
   const at = actions.findIndex(action => action.id === 'open-in');
   if (at < 0 || actions[at].disabled) return actions;

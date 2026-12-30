@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc && vite build",
-    "build:extension": "vite build --config vite.extension.config.ts && node scripts/build-newtab-companion.mjs",
+    "build:extension": "vite build --config vite.extension.config.ts",
     "watch:extension": "pnpm build:extension --watch",
     "package:extension": "pnpm build:extension && node scripts/package-extension.mjs",
     "preview": "vite preview --host 127.0.0.1",

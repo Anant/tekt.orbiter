@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  COMPANION_CHROME_ID, COMPANION_GECKO_ID, continueThreads, homeTiles, isNewTabPage,
+  continueThreads, defersEnter, homeTiles, isNewTabPage,
   keyboardAction, linkTarget, moveProvider, projectNoun, providerOrder, relativeTime, tileRows,
 } from '../browser-extension/search-home.js';
 
@@ -96,19 +96,27 @@ test('keyboard focuses, moves, resumes, opens a background tab, clears, and jump
     { type: 'move', selected: 1 });
 });
 
-test('new tab mode is the companion override or an explicit flag, and links stay in that tab', () => {
-  assert.equal(isNewTabPage({ href: 'chrome-extension://id/search.html' }, { name: 'Orbiter Link' }), false);
+test('the browser new tab is search.html, and Open full search stays a separate page', () => {
+  const override = { chrome_url_overrides: { newtab: 'search.html' } };
+  assert.equal(isNewTabPage({ href: 'chrome-extension://id/search.html' }, override), true);
+  assert.equal(isNewTabPage({ href: 'chrome-extension://id/search.html?full=1' }, override), false);
   assert.equal(isNewTabPage({ href: 'chrome-extension://id/search.html?newtab=1' }, { name: 'Orbiter Link' }), true);
-  assert.equal(isNewTabPage({ href: 'chrome-extension://id/search.html' }, { name: 'Orbiter Link New Tab' }), true);
+  assert.equal(isNewTabPage({ href: 'chrome-extension://id/search.html' }, { name: 'Orbiter Link' }), false);
   assert.equal(linkTarget(true), '_self');
   assert.equal(linkTarget(false), '_blank');
 });
 
-test('the main manifest does not override the new tab; the companion does', () => {
+test('Enter stays with a focused button or link', () => {
+  const field = { tag: 'textarea' };
+  assert.equal(defersEnter(field, field), false);
+  assert.equal(defersEnter({ tag: 'button' }, field), true);
+  assert.equal(defersEnter({ tagName: 'A' }, field), true);
+  assert.equal(defersEnter({ tag: 'article' }, field), false);
+});
+
+test('Orbiter Link overrides the new tab and does not talk to another add-on', () => {
   const main = JSON.parse(readFileSync(new URL('../browser-extension/manifest.json', import.meta.url)));
-  const companion = JSON.parse(readFileSync(new URL('../browser-extension/newtab/manifest.json', import.meta.url)));
-  assert.equal(main.chrome_url_overrides, undefined);
-  assert.equal(companion.chrome_url_overrides.newtab, 'search.html');
-  assert.deepEqual(main.externally_connectable.ids, [COMPANION_CHROME_ID, COMPANION_GECKO_ID]);
-  assert.equal(companion.browser_specific_settings.gecko.id, COMPANION_GECKO_ID);
+  assert.equal(main.chrome_url_overrides.newtab, 'search.html');
+  assert.equal(main.externally_connectable, undefined);
+  assert.equal(main.name, 'Orbiter Link');
 });

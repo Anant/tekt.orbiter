@@ -11,4 +11,3 @@ docs/screenshots/frames*/
 __pycache__/
 *.pyc
 /build-extension/
-/build-extension-newtab/

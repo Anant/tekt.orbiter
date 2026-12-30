@@ -81,10 +81,7 @@
       }
     }
   },
-  "externally_connectable": {
-    "ids": [
-      "ajoijgagkcpibajafpehoicgfjhjhnhd",
-      "orbit-newtab@anant.us"
-    ]
+  "chrome_url_overrides": {
+    "newtab": "search.html"
   }
 }

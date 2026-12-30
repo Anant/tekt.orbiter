@@ -4,28 +4,29 @@ export const TILE_ROWS = 4;
 export const CONTINUE_COUNT = 3;
 export const HOME_ORDER_KEY = 'homeProviderOrder';
 export const HIDE_TITLES_KEY = 'hideHomeTitles';
-export const NEW_TAB_KEY = 'newTabHome';
-export const COMPANION_NAME = 'Orbiter Link New Tab';
-export const COMPANION_CHROME_ID = 'ajoijgagkcpibajafpehoicgfjhjhnhd';
-export const COMPANION_GECKO_ID = 'orbit-newtab@anant.us';
-export const MAIN_GECKO_ID = 'orbit@anant.us';
-export const HOME_MESSAGE = 'orbiter-link-home';
 
 export function projectNoun(provider) {
   return provider === 'gemini' ? 'Gems' : 'Projects';
 }
 
-export function isCompanionManifest(manifest) {
-  return manifest?.name === COMPANION_NAME || !!manifest?.chrome_url_overrides?.newtab;
-}
-
+/** The browser new tab loads search.html. Open full search marks the tab with full=1. */
 export function isNewTabPage(locationLike, manifest) {
-  if (isCompanionManifest(manifest)) return true;
   try {
-    return new URL(locationLike?.href ?? '', 'https://orbiter.invalid').searchParams.get('newtab') === '1';
+    const params = new URL(locationLike?.href ?? '', 'https://orbiter.invalid').searchParams;
+    if (params.get('full') === '1') return false;
+    if (params.get('newtab') === '1') return true;
   } catch {
     return false;
   }
+  return manifest?.chrome_url_overrides?.newtab === 'search.html';
+}
+
+/** Enter belongs to a focused button or link. The search field keeps the resume shortcut. */
+export function defersEnter(target, field) {
+  if (!target || target === field) return false;
+  const tag = String(target.tagName || target.tag || '').toUpperCase();
+  return tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA'
+    || target.isContentEditable === true;
 }
 
 /** Compact in tiles (12m); longer on the Continue strip (12 min ago). */
@@ -172,9 +173,4 @@ export function keyboardAction(event, { mode, inField, tileCount = 0, resultCoun
     return { type: 'resume' };
   }
   return null;
-}
-
-export function companionSender(sender) {
-  const id = sender?.id;
-  return id === COMPANION_CHROME_ID || id === COMPANION_GECKO_ID;
 }
