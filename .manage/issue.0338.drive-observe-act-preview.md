@@ -34,8 +34,8 @@ else has to move.
 ## Where it works
 
 - **Windows**: the whole loop.
-- **Linux on X11, macOS**: opening and switching apps only. There is no tree reader there, so a
-  request that needs one is refused before anything is asked or sent.
+- **Linux on X11, macOS**: opening and switching apps only. The tree readers there
+  (#336) are not connected, so a request that needs one is refused before anything is asked or sent.
 
 ## What this rules out
 
@@ -83,7 +83,7 @@ else has to move.
 - "Text on screen can never change a step." The model reads screen text, quoted and bounded, so a
   hostile page can still influence what it *proposes*. It cannot approve anything.
 - Stop from the tray. Stop in the panel, double Esc, and taking the mouse or keyboard do work.
-- Tree readers for macOS and Linux.
+- Connecting the macOS and Linux tree readers (#336). The word lists have only met Windows apps.
 - An AI chat running inside a terminal. Drive sees a terminal, so Enter there is an approval that
   says the effect is unknown, not a refusal.
 

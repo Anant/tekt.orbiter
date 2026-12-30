@@ -126,8 +126,10 @@ pub fn window_switcher() -> Option<Box<dyn super::switcher::WindowSwitcher>> {
         .then(|| Box::new(switcher::linux_window_switcher(Session::current())) as _)
 }
 
-pub fn ui_tree_reader() -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
-    cfg!(target_os = "linux").then(a11y_tree::linux_ui_tree_reader)
+pub fn ui_tree_reader(
+    exclusions: super::capture::Exclusions,
+) -> Option<Box<dyn super::a11y_tree::UiTreeReader>> {
+    cfg!(target_os = "linux").then(|| a11y_tree::linux_ui_tree_reader(exclusions))
 }
 
 /// Linux has no Guide overlay yet (#228). The stub keeps this module answering on Linux CI.

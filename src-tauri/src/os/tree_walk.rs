@@ -1,5 +1,6 @@
-//! The order the accessibility tree is read in, and when reading stops. The UI Automation half is
-//! `a11y_tree.rs`; this part is the same on every OS so it can be tested without a window.
+//! The order the accessibility tree is read in, and when reading stops. UI Automation walks
+//! this way itself; AX and AT-SPI hand over lists, which `tree_rows` turns into the same walk. This part
+//! is the same on every OS so it can be tested without a window.
 
 use crate::os::a11y_tree::{deadline_exceeded, A11yError, TreeLimits, UiNode};
 use std::time::Instant;

@@ -4,13 +4,13 @@
 
 #![cfg(target_os = "windows")]
 
-use super::tree_walk::{read_window, Element};
 use super::{packaged, shell};
 use crate::os::a11y_tree::{
     bound_tree, check_exclusions, owner, A11yError, BoundingBox, TreeLimits, UiNode, UiTree,
     UiTreeReader,
 };
 use crate::os::capture::Exclusions;
+use crate::os::tree_walk::{read_window, Element};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
