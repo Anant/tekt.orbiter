@@ -1,8 +1,9 @@
-# Orbit roadmap
+# Orbiter working roadmap
 
-Milestone grouping, proposed for review: [ROADMAP.md](../ROADMAP.md).
+[Overview](../ROADMAP.md) · [Two-track plan](../docs/roadmap/2026-12-two-track-indexer-voice-roadmap.md)
 
-Never archived. Sequence and dependencies; the detail is in the issue file each line names.
+Keep this file active. Stages 2–3 cover Track A (index and explorer). Stage 4 covers Track B
+(voice and OS control). They run in parallel. Stages 0–1 support both. Stages 5–6 follow.
 
 ## Shipped
 
@@ -17,18 +18,15 @@ Never archived. Sequence and dependencies; the detail is in the issue file each 
 - [x] The index mirrors the provider: a renamed project is renamed here, and one that is gone or
       archived is removed — #8 and #9, under the `mirror-not-archive` decision. Confirmed on live
       data: 498 titles refreshed, 2 projects removed
-- [x] The extension is Orbit Link, attached to every release as a zip — `.archive/issue.0028`
+- [x] The extension is Orbiter Link, attached to every release as a zip — `.archive/issue.0028`
 - [x] The robot stays where it is put. It used to walk up the screen, 64px at a time, after any
       move — `.archive/issue.draft.the-robot-walks-up-the-screen.md`
 - [x] An end-to-end harness for Windows OS operations and Orbiter Link, run by `e2e.yml` and kept
       off CI Gate — `.archive/issue.draft.e2e-test-harness.md`
 
-## The sequence (2026-12-27)
+## The sequence through `dev` at 728c855 (2026-12-30)
 
-Re-sequenced on 2026-12-27 from a full read of the 65 issues then open, after 26 issues whose work
-was already on `dev` were closed. Stages run in order where one feeds the next. Stages 2, 3 and 4
-touch different files (extension and index, providers, voice and OS), so they can run side by
-side once stage 1 is moving. GitHub carries the same stage as a `stage:` label.
+Merged items stay here while a hand check or another acceptance criterion remains open.
 
 The order follows True North: a person has to be able to install it and trust it before the
 explorer matters, the explorer has to be whole before more providers are worth adding, and the OS
@@ -39,10 +37,7 @@ is complete without them.
 
 Nothing here is new work. It is the checking the merged work still owes.
 
-1. **Cut a release from `dev`.** `main` was promoted on 27 December (#407, 132 commits since
-   alpha.6) and passed on Linux, Windows and macOS Apple Silicon. Owed: the `v0.3.0-alpha.7` tag
-   on `4b8e168`, which starts the four release builds including macOS Intel. The first Mac run
-   since #397 failed in the installer test; fixed in #408.
+1. **Released** — [alpha.7](https://github.com/Anant/tekt.orbiter/releases/tag/v0.3.0-alpha.7) followed the #407 promotion.
 2. #333 app launcher and window switcher — connected on Windows by #387, #388 and #390. Owed: the
    hand check, and the 700 ms end-of-speech-to-action line.
 3. #367 shared docked rail — both halves merged (#369, #376). Owed: confirm desktop and side panel
@@ -51,8 +46,7 @@ Nothing here is new work. It is the checking the merged work still owes.
    providers, in a tab that was open and one that was not.
 5. #275 outer border — #370 removed the transparent halo. What can still draw a line is the
    rail's own edge or the Windows 11 border round an undecorated window. Owed: a look on Windows.
-6. #348 housekeeping — 78 finished issue files archived and the `manage` path corrected with this
-   change. The root `ROADMAP.md` still lags.
+6. #348 housekeeping — #399 archived the closed numbered specs. Keep unfinished checks visible.
 
 Hand checks owed on closed issues, recorded on each: a Linux reboot for #340, a fresh install for
 #341, a clean-machine restore for #326, a signed-in Copilot account for #170, and the Windows
@@ -79,10 +73,11 @@ D-U-N-S number (#162), and the distribution decision (#102).
 Extension:
 
 1. #396 a Bots filter in Orbiter Link — merged (#402). Owed: a look in a real browser.
-2. #395 the full-page search — filters with counts merged (#404). The home page is the remaining
-   half. On 2026-12-30 the owner put the new tab on Orbiter Link itself and dropped the companion.
-3. #268 settings behind the gear, advanced filters, and the Chrome, Edge and Firefox pass. It
-   overlaps #394, #395 and #396, so it goes last and closes #263.
+2. #395 full-page search — facets (#404) and resume home (#424) merged. Link itself replaces
+   the new tab. Verify navigation and keyboard behavior in all three browsers.
+3. #268 Settings and advanced filters merged (#414). Check alongside pairing and Bots in
+   Chrome, Edge and Firefox before closing #263. Store work remains under #114.
+   Follow-ups cover the footer (#429), provider button contrast (#430) and themes and filters (#431).
 4. #368 what is left of the edge handle: the browser sliver and Windows AppBar reservation.
 
 Index:
@@ -90,10 +85,8 @@ Index:
 5. #96 an import that says what it could not read, per provider and account.
 6. #31 accounts are on rows, and Find and Projects filter by them (#405). Left: a display name,
    the same filter in Orbiter Link, and an honest `kind`.
-7. #34 virtual projects by shared name, which needs #31's account to say which sources a combined
-   row came from.
-8. #35 start a chat inside a project from its row. Stands alone until #34, then has to ask which
-   provider.
+7. #34 virtual projects by shared name merged (#418). Verify live imported names across accounts.
+8. #35 start a chat from a project row. Ask which member to use for a combined shelf.
 9. #63, first half: run Orbiter on Anant's own inventory and write down what it cannot do. It is
    the test of everything above.
 
@@ -103,11 +96,11 @@ In the owner's stated order: Grok Bot, then Dots, then Duet.
 
 1. #83 Grok projects and Grok Bot. #20 is the same work and closes into it.
 2. #398 Gemini notebooks, filed under Projects or Bots.
-3. #168 ChatGPT Dots.
+3. #168 ChatGPT Dots, including retired links under #428.
 4. #169 Claude Duet.
 5. #95 conversations started through custom bots and agents. The general case of the four above,
    so it is checked last and closes when they do.
-6. #174 parity fixtures and the signed-in checklist. Written once the shapes above are known.
+6. #174 parity fixtures and the signed-in checklist. Offline tests merged (#413). Live checks remain.
 7. #135 open a chat in the provider's desktop app when it is installed.
 8. #76 apply queued renames in the person's own browser.
 9. #90 the parity umbrella. Closes when its table is filled in.
@@ -117,19 +110,18 @@ account once.
 
 ### Stage 4 — Operate the OS, safely first
 
-1. #338 Drive safety — the risk classifier, sensitive targets, exclusions, tray Stop and click
+1. #338 Drive safety — merged (#412). The risk classifier, sensitive targets, exclusions, tray Stop and click
    takeover are built and tested. Owed: a run on a real Windows desktop, listed in the issue file.
    Drive keeps its preview label until that is done.
 2. #332 hold-to-talk on macOS and X11 — connected (#406). Owed: holding the key on a Mac and on
    an X11 session.
-3. #336 the accessibility-tree reader — macOS AX and Linux AT-SPI built behind the Windows trait, not
-   connected to Drive. Owed: a read on a Mac and on a Wayland session. Connecting it waits for #338.
+3. #336 the accessibility-tree reader — macOS AX and Linux AT-SPI merged (#415) behind the Windows trait, not
+   connected to Drive. Owed: a read on a Mac and on a Wayland session. Wait for Windows safety verification before connecting it.
 4. #237 macOS capture and input. After #162, or permissions reset on every build.
 5. #335 cloud streaming transcription with the user's own key.
 6. #314 the parity umbrella. Left after the above: one low-latency realtime or grounding path.
-7. #343 context from the index, with a preview and approval for each use.
-8. #344 saved prompts and spoken routines.
-9. #243 rename what still says Freefall, keeping the MIT credit.
+7. #343 per-use index context preview and approval merged (#417). Verify alongside #11.
+8. #344 saved prompts and spoken routines merged (#416). Verify Stop and composer behavior.
 
 ### Stage 5 — Portable memory at scale
 
@@ -196,7 +188,7 @@ Not sequenced. Each is an idea, a polish pass, or held by decision.
 
 ## Longer-lived
 
-- [ ] Database upgrades and versioned backups — a prerequisite for the storage migration
+- [ ] Verify backup and restore on a clean machine (#326)
 - [ ] Edit saved chats and re-link moved project folders
 - [ ] Signed installers, so there is no first-launch warning
 
@@ -210,13 +202,12 @@ Not sequenced. Each is an idea, a polish pass, or held by decision.
 - [ ] `issue.draft.saas-spider-sync.md` — MCP↔disk file sync first, then document
       names/metadata via computer-use (tekt.observer-style) or purpose-built shadow-DB
       connectors; local copy and/or team cloud copy.
-- [ ] `issue.draft.extension-surface-sidebar-newtab.md` — order chats/projects in tools you
-      already use: popup Find (#10) → optional new-tab search + frequent chats → provider-only
-      side panel later. Sticky notes on links = Linkwarden in Konotree, not Orbit.
+- Link surface history lives in `issue.draft.extension-surface-sidebar-newtab.md`.
+  See stage 2 for the current implementation and remaining checks.
 
 - [ ] `2026.12.12.parity-roadmap.plan.md` — #158: parity across threads, projects, bots, message
       counts and named artifacts; move chat as a scoped exception under #62. Fourteen proposals
-      (P-1…P-14) specced in `docs/issues/158-*.md`, awaiting triage before any is filed.
+      (P-1…P-14) in `docs/issues/158-*.md`. P-3 became #174. Triage the rest before scheduling.
 
 ## Raised here, held for a decision
 
@@ -237,7 +228,7 @@ Not sequenced. Each is an idea, a polish pass, or held by decision.
   (#62, #206). #211 FTS5 search indexes L0 only.
 - An Orbiter account as a requirement for local use. Local-only stays complete —
   `.knowledge/orbit.principles.md` principles 3 and 4, `.knowledge/accounts.sync.md` (#229).
-- API keys, ever. Principle 1.
+- Requiring an API key for local use. Optional cloud features use the person’s own key.
 - Submitting a prompt on the user's behalf. Principle 5.
 - Becoming a shared-memory / RAG vault for ChatGPT and Claude (Konotree's lane). See the
   draft above for what was reviewed and ruled out.

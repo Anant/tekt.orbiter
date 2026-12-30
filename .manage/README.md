@@ -19,7 +19,7 @@ The number is the join to GitHub. `issue.0005.code-tools-in-launcher.md` is
 `https://github.com/Anant/tekt.orbiter/issues/5`.
 
 The **file is the source of truth** for work we raised ourselves; the issue carries a copy of it so
-that it reads on its own for someone who only ever sees GitHub. `./manage sync <number>` pushes the
+that it reads on its own for someone who only ever sees GitHub. `.manage/manage sync <number>` pushes the
 file's title and body into the issue when GitHub still holds what was last synced.
 
 `sync` reads the issue before it writes. The body it last pushed or pulled is remembered as a hash
@@ -36,7 +36,7 @@ out an older copy stops instead of being pushed over the issue. Detached HEAD is
 commit, for the same reason. A note added on GitHub after the generated footer is part of the
 issue body, not discarded with the footer.
 
-`./manage sync --dry-run` prints push, pull, or stop, and does not write the file, the state, or
+`.manage/manage sync --dry-run` prints push, pull, or stop, and does not write the file, the state, or
 the issue. `owner: github` files are still skipped.
 
 An issue someone else raised is marked `owner: github`, and `sync` refuses to touch it — their
@@ -57,7 +57,7 @@ state: open              # open | in-progress | done
 opened: 2026-10-19
 closed:                  # filled in when it moves to .archive/
 github: https://github.com/Anant/tekt.orbiter/issues/5
-owner: file              # file | github — only `file` may be overwritten by `manage sync`
+owner: file              # file | github — only `file` may be overwritten by `.manage/manage sync`
 arkitype: [03, 04]       # which layers it changes
 prerequisites: []        # other files here that must land first
 ---
@@ -73,18 +73,18 @@ helpfully puts it back.
 intake (GitHub, or a conversation)
   -> .manage/issue.NNNN.slug.md        state: open
   -> state: in-progress                while it is being built
-  -> ./manage done <number>            moves it to .archive/, stamps `closed:`
+  -> .manage/manage done <number>     moves it to .archive/, stamps `closed:`
 ```
 
-Use `./manage` for the mechanics:
+Run these commands from the repository root.
 
 ```sh
-./manage status              # repository health, and what is open here
-./manage new 7 some-slug     # start an issue file from the template (or: new draft some-slug)
-./manage done 4              # close it out and move it to .archive/
-./manage sync [n] [--dry-run]  # push a file, pull a GitHub-only edit, or stop if both changed
-./manage archive "message"   # snapshot everything but ROADMAP.md into .archive/.manage.<stamp>/
-./manage clean [--dry-run]   # temporary files and caches
+.manage/manage status              # repository health, and what is open here
+.manage/manage new 7 some-slug     # start an issue file from the template (or: new draft some-slug)
+.manage/manage done 4              # close it out and move it to .archive/
+.manage/manage sync [n] [--dry-run]  # push a file, pull a GitHub-only edit, or stop if both changed
+.manage/manage archive "message"   # snapshot Markdown except README.md and ROADMAP.md into .archive/.manage.<stamp>/
+.manage/manage clean [--dry-run]   # temporary files and caches
 ```
 
 ## Related

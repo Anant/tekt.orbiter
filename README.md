@@ -348,7 +348,7 @@ layout, so the thinking travels with the source even though GitHub is where work
 | `.manage/` | What is to be done, one file per GitHub issue, plus `ROADMAP.md` |
 | `.archive/` | What was done |
 
-`./manage status` shows what is open. `CLAUDE.md` is the short version for an agent opening the
+`.manage/manage status` shows what is open. `CLAUDE.md` is the short version for an agent opening the
 checkout.
 
 ## Build from source
@@ -398,15 +398,16 @@ macOS signing and notarization switch on automatically once the repo has the `AP
 - [x] Import your existing Claude, ChatGPT, Grok, Gemini, and Copilot web chats, Claude and ChatGPT projects, and Gemini gems, in one click
 - [x] Voice search, dictation, and Guide and Drive previews
 - [x] Export to Markdown, CSV and JSON, and restore
-- [ ] Per-item storage, so a renamed or deleted conversation can be kept in step
+- [x] Per-item storage, so a renamed or deleted conversation can be kept in step
 - [ ] Edit saved chats and re-link moved project folders
-- [ ] One workspace API, and a workspace you can host and share
+- [x] One workspace API
+- [ ] A workspace you can host and share
 - [ ] A read-only phone client, paired by QR
 - [ ] Signed installers (no first-launch warnings)
 
 The sequenced version, with dependencies and the reasoning behind each item, is
 [`.manage/ROADMAP.md`](.manage/ROADMAP.md).
-The milestone grouping, proposed for review, is [ROADMAP.md](ROADMAP.md).
+The two-track overview is [ROADMAP.md](ROADMAP.md).
 
 ## License
 

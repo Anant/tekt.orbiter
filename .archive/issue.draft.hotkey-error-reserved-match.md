@@ -1,9 +1,9 @@
 ---
 issue: draft
 title: Cover HotkeyError::Reserved, unflake the FTS drop test, and skip docs-only CI
-state: in-progress
+state: done
 opened: 2026-12-21
-closed:
+closed: 2026-12-30
 github:
 owner: file
 arkitype: [01, 03]

@@ -1,9 +1,9 @@
 ---
 issue: draft
 title: Dev-channel prereleases and silent in-app self-updates
-state: in-progress
+state: done
 opened: 2026-12-21
-closed:
+closed: 2026-12-30
 github:
 owner: file
 arkitype: [01, 04]
