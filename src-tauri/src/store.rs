@@ -106,6 +106,25 @@ fn database_file(conn: &Connection) -> Result<PathBuf, String> {
     Ok(PathBuf::from(path))
 }
 
+// Match only the old scanner's id and direct URL together. Real projects use g-p-*.
+const RETIRED_GPTS: &str = "SELECT id FROM items
+    WHERE id GLOB 'chatgpt-g-?*' AND id NOT GLOB 'chatgpt-g-p-*'
+      AND provider = 'chatgpt' AND type = 'project'
+      AND url = 'https://chatgpt.com/g/' || substr(id, 9)";
+
+fn retire_gpts(conn: &Connection) -> Result<(), String> {
+    let mut query = conn.prepare(RETIRED_GPTS).map_err(|e| e.to_string())?;
+    let ids = query
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    for id in ids {
+        bury(conn, &id, "retired", now_ms())?;
+    }
+    Ok(())
+}
+
 /// Creates the row tables and, once, copies the old JSON document into them.
 /// The backup file is written before any row is inserted. A second call does nothing.
 pub fn migrate(conn: &Connection) -> Result<(), String> {
@@ -119,7 +138,12 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    if version.as_deref() == Some("2") {
+    if version.as_deref() == Some("2")
+        && !conn
+            .prepare_cached(RETIRED_GPTS)
+            .and_then(|mut query| query.exists([]))
+            .map_err(|e| e.to_string())?
+    {
         return crate::index::ensure_fts_schema(conn);
     }
     // Take the write lock before reading the old document. Otherwise the desktop and the stdio
@@ -136,7 +160,8 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
             .optional()
             .map_err(|e| e.to_string())?;
         if version.as_deref() == Some("2") {
-            return Ok(());
+            crate::index::ensure_fts_schema(conn)?;
+            return retire_gpts(conn);
         }
         let blob: Option<String> = conn
             .query_row("SELECT json FROM workspace WHERE id = 1", [], |row| {
@@ -185,7 +210,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
         crate::index::ensure_fts_schema(conn)?;
-        Ok(())
+        retire_gpts(conn)
     })();
     if let Err(error) = locked {
         let _ = conn.execute_batch("ROLLBACK");
@@ -889,23 +914,30 @@ mod tests {
     }
 
     #[test]
-    fn a_new_bot_project_keeps_the_bot_tag() {
+    fn loading_retires_only_legacy_gpts_and_detaches_their_chats() {
         let (_dir, conn) = db();
-        let mut item = entry("chatgpt-g-abc", "project", "", 10);
-        item["provider"] = json!("chatgpt");
-        item["url"] = json!("https://chatgpt.com/g/g-abc");
-        item["title"] = json!("A custom GPT");
-        item["tags"] = json!(["bot"]);
-        save_import(&conn, &[item], &[]).unwrap();
-        let loaded = load_value(&conn).unwrap();
-        let saved = loaded["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["id"] == "chatgpt-g-abc")
-            .unwrap();
-        assert_eq!(saved["tags"], json!(["bot"]));
-        assert_eq!(saved["type"], "project");
+        let mut bot = entry("chatgpt-g-abc", "project", "", 10);
+        bot["provider"] = json!("chatgpt");
+        bot["url"] = json!("https://chatgpt.com/g/g-abc");
+        bot["tags"] = json!(["bot"]);
+        let mut chat = entry("chatgpt-c1", "chat", "chatgpt-g-abc", 11);
+        chat["provider"] = json!("chatgpt");
+        chat["url"] = json!("https://chatgpt.com/c/c1");
+        let mut project = entry("chatgpt-g-p-live", "project", "", 12);
+        project["provider"] = json!("chatgpt");
+        project["url"] = json!("https://chatgpt.com/g/g-p-live/project");
+        let mut other = entry("other", "project", "", 13);
+        other["tags"] = json!(["bot"]);
+        save_import(&conn, &[bot, chat, project, other], &[]).unwrap();
+        for _ in 0..2 {
+            let loaded = load_value(&conn).unwrap();
+            let items = loaded["items"].as_array().unwrap();
+            assert_eq!(items.len(), 3);
+            assert_eq!(items[0]["tags"], json!(["bot"]));
+            assert_eq!(items[1]["id"], "chatgpt-g-p-live");
+            assert_eq!(items[2]["url"], "https://chatgpt.com/c/c1");
+            assert_eq!(items[2]["projectId"], "");
+        }
     }
 
     #[test]
