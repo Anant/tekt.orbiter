@@ -12,7 +12,7 @@ import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, p
 import { splitFindPrompt, withoutHandoff } from './prime.js';
 import { drainSaves, holdSave } from './queue.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
-import { launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest } from './open.js';
+import { DEFAULT_PROVIDER_KEY, launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest, withDefaultProvider } from './open.js';
 import { PANEL_REFRESH_MS, SETUP_KEY, createRail, draftKey, fieldForTab, isDraftKey, tellSliver, watchBrowser } from './panel.js';
 import { wireSliver } from './sliver-settings.js';
 
@@ -628,6 +628,7 @@ let findProvider = 'all';
 let findTimer = null;
 let appState; // undefined while loading, null for offline defaults.
 let savedProviders = [];
+let linkDefault = ''; // This browser's New chat choice. Empty follows Orbiter.
 let selected = -1;
 let barePrompt = false;
 let query = '';
@@ -690,6 +691,17 @@ el('settings').addEventListener('click', () => {
   setupOpened = false;
   setupDismissed = true;
   showOptions(el('options').hidden);
+});
+
+el('default-provider')?.addEventListener('change', () => {
+  const next = el('default-provider').value;
+  linkDefault = typeof next === 'string' ? next : '';
+  void api.storage.local.set({ [DEFAULT_PROVIDER_KEY]: linkDefault });
+  drawTools();
+});
+void stored(DEFAULT_PROVIDER_KEY).then(saved => {
+  linkDefault = typeof saved[DEFAULT_PROVIDER_KEY] === 'string' ? saved[DEFAULT_PROVIDER_KEY] : '';
+  if (appState !== undefined) drawTools();
 });
 
 void wireSliver(el, api, text => { message.textContent = text; });
@@ -783,7 +795,7 @@ async function openFound(item) {
 
 function openDefaultChat() {
   if (appState === undefined) return;
-  const provider = launchList(NEW_CHATS, appState)[0];
+  const provider = launchList(NEW_CHATS, withDefaultProvider(appState, linkDefault))[0];
   if (provider) void openPrimed(provider.url, provider.id);
 }
 
@@ -800,11 +812,37 @@ function toolButton(label, selected, onClick, markId) {
   return button;
 }
 
+function drawDefaultProvider(list) {
+  const select = el('default-provider');
+  if (!select) return;
+  const follow = document.createElement('option');
+  follow.value = '';
+  follow.textContent = 'Follow Orbiter';
+  const options = [follow, ...list.map(provider => {
+    const option = document.createElement('option');
+    option.value = provider.id;
+    option.textContent = provider.name;
+    return option;
+  })];
+  // A saved choice Orbiter has turned off stays visible, so Follow Orbiter is still a choice
+  // the person can commit. Picking the already-shown Follow Orbiter would not fire change.
+  if (linkDefault && !list.some(provider => provider.id === linkDefault)) {
+    const held = document.createElement('option');
+    held.value = linkDefault;
+    held.textContent = `${NEW_CHATS.find(provider => provider.id === linkDefault)?.name || linkDefault} (off in Orbiter)`;
+    held.disabled = true;
+    options.push(held);
+  }
+  select.replaceChildren(...options);
+  select.value = linkDefault || '';
+}
+
 function drawTools() {
   drawScope();
   // The filter in use keeps its button while the probes decide whether it stays.
   const filters = findProviders(appState?.apps, [...savedProviders, findProvider]);
-  const list = appState === undefined ? [] : launchList(NEW_CHATS, appState);
+  const list = appState === undefined ? [] : launchList(NEW_CHATS, withDefaultProvider(appState, linkDefault));
+  drawDefaultProvider(list);
   findTools.replaceChildren(
     toolButton('All', findProvider === 'all', () => { findProvider = 'all'; drawTools(); void runFind(); }),
     ...filters.map(provider => toolButton(provider.name, findProvider === provider.id, () => {
@@ -1029,6 +1067,10 @@ if (rail) {
       if (area === 'session' && changes[SETUP_KEY]?.newValue) void takeSetup();
       if (area !== 'local') return;
       if (changes[SURFACE_KEY]) surfaceChoice.value = changes[SURFACE_KEY].newValue === 'popup' ? 'popup' : 'panel';
+      if (changes[DEFAULT_PROVIDER_KEY]) {
+        linkDefault = typeof changes[DEFAULT_PROVIDER_KEY].newValue === 'string' ? changes[DEFAULT_PROVIDER_KEY].newValue : '';
+        drawTools();
+      }
       if (changes.queue) showQueue(changes.queue.newValue?.length ?? 0);
       if (changes.import) {
         renderImport(changes.import.newValue);
@@ -1055,7 +1097,7 @@ document.addEventListener('keydown', event => {
     return;
   }
   const { key, ctrlKey, metaKey, shiftKey, target } = event;
-  if (rail && key === 'Escape' && !el('options').hidden) {
+  if (key === 'Escape' && el('options').hidden === false) {
     event.preventDefault();
     return showOptions(false);
   }

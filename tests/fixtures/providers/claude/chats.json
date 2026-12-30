@@ -1,0 +1,26 @@
+[
+  {
+    "uuid": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "name": "Fixture chat 1",
+    "updated_at": "2026-12-04T00:00:00.000Z",
+    "project_uuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "summary": "DO NOT STORE THIS CHAT SUMMARY"
+  },
+  {
+    "uuid": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    "name": "Fixture chat 2",
+    "created_at": "2026-12-05T00:00:00.000Z",
+    "project": { "uuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }
+  },
+  {
+    "uuid": "ffffffff-ffff-4fff-8fff-ffffffffffff",
+    "name": "Fixture coordinator chat",
+    "updated_at": "2026-12-06T00:00:00.000Z",
+    "project_uuid": "chan_fixturecoord0001"
+  },
+  {
+    "uuid": "99999999-9999-4999-8999-999999999999",
+    "name": "Fixture loose chat",
+    "updated_at": "2026-12-07T00:00:00.000Z"
+  }
+]
