@@ -14,6 +14,7 @@ use freefall_lines::keys::{flags_for, is_modifier, key_code};
 
 pub const NOT_TRUSTED: &str = "Orbiter may not use other apps' windows. Turn it on in System Settings, Privacy & Security, Accessibility, then start Orbiter again. Until then the Drive preview can only open an app.";
 pub const NOT_LISTENING: &str = "Orbiter could not notice you taking over, so Drive did not start. Turn Orbiter on in System Settings, Privacy & Security, Input Monitoring, then start it again. Until then the Drive preview can only open an app.";
+pub const KEYS_WITHHELD: &str = "An app is keeping the keyboard to itself, as a password field or a terminal's Secure Keyboard Entry does. Orbiter could not notice you pressing Escape, so Drive did not go on.";
 
 const LEFT_DOWN: u32 = 1;
 const LEFT_UP: u32 = 2;
@@ -220,6 +221,7 @@ mod quartz {
         a11y_tree::ax::{self, Cf, Live, Ref},
         focus::app_id_from_path,
     };
+    use crate::session::CancelToken;
     use freefall_lines::Command;
     use std::cell::RefCell;
     use std::ffi::c_void;
@@ -331,6 +333,14 @@ mod quartz {
         if !unsafe { CGPreflightListenEventAccess() } {
             return Err(NOT_LISTENING);
         }
+        heard_everywhere()
+    }
+
+    /// The permission does not help while an app has secure input on: the tap lives and hears no keys.
+    fn heard_everywhere() -> Result<(), &'static str> {
+        if unsafe { IsSecureEventInputEnabled() } {
+            return Err(KEYS_WITHHELD);
+        }
         Ok(())
     }
 
@@ -339,7 +349,13 @@ mod quartz {
         window: u64,
         parameters: F,
         held: Held,
+        /// The controls `resolve` last answered for. `play` compares that answer with the approved
+        /// one right before each event, so these are the approved ones.
+        approved: Vec<(Option<(i32, i32)>, Control)>,
+        token: CancelToken,
     }
+
+    type Control = ((usize, usize), String);
 
     impl<F> MacDesktop<F> {
         pub fn new(parameters: F) -> Self {
@@ -348,6 +364,19 @@ mod quartz {
                 window: 0,
                 parameters,
                 held: Held::default(),
+                approved: Vec::new(),
+                token: CancelToken::default(),
+            }
+        }
+
+        /// Another control can have moved under the point since it was resolved.
+        fn still_there(&self, at: (i32, i32), until: Instant) -> Result<(), Stop> {
+            let live = self.live(Some(at), until)?;
+            let now = (Some(at), (live.id, live.name));
+            if self.approved.contains(&now) {
+                Ok(())
+            } else {
+                Err(Stop::Changed)
             }
         }
 
@@ -486,6 +515,10 @@ mod quartz {
                 if made.send(listening).is_ok() && listening {
                     while !stopped.load(Ordering::Acquire) && monitor.borrow().is_some() {
                         unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0) };
+                        if heard_everywhere().is_err() {
+                            // Drive may not go on unwatched here either.
+                            *monitor.borrow_mut() = None;
+                        }
                     }
                 }
                 // The callback must be unable to run again before `monitor` goes.
@@ -607,6 +640,7 @@ mod quartz {
                 return Err(Stop::Interrupted);
             }
             self.held = Held::default();
+            self.token = monitor.token();
             ready().map_err(|why| Stop::Refused(why.into()))?;
             watch(monitor)
         }
@@ -629,10 +663,11 @@ mod quartz {
             if points.is_empty() {
                 points.push(None);
             }
-            let element = points
+            self.approved = points
                 .into_iter()
-                .map(|at| self.live(at, until).map(|live| (live.id, live.name)))
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(|at| self.live(at, until).map(|live| (at, (live.id, live.name))))
+                .collect::<Result<_, _>>()?;
+            let element: Vec<&Control> = self.approved.iter().map(|(_, control)| control).collect();
             Ok(Target {
                 app,
                 window: self.window.to_string(),
@@ -650,26 +685,24 @@ mod quartz {
                     return Err(Stop::Changed);
                 }
                 match event {
-                    Event::Move(to) => {
-                        self.live(Some(place(*to)?), until)?;
-                    }
+                    Event::Move(to) => self.still_there(place(*to)?, until)?,
                     Event::MouseDown(_, at) | Event::MouseUp(_, at) | Event::Scroll(at, ..) => {
                         let at = place(*at)?;
                         if cursor() != Some(at) {
                             return Err(Stop::Changed);
                         }
-                        self.live(Some(at), until)?;
-                    }
-                    // macOS keeps these from everyone but the password field that asked for it.
-                    Event::KeyDown(_) | Event::Type(_)
-                        if unsafe { IsSecureEventInputEnabled() } =>
-                    {
-                        return Err(Stop::Invalid);
+                        self.still_there(at, until)?;
                     }
                     _ => {}
                 }
             }
-            deliver(&self.held.plan(event, key_for)?)?;
+            let post = self.held.plan(event, key_for)?;
+            if expected.is_some() {
+                heard_everywhere().map_err(|why| Stop::Refused(why.into()))?;
+                // Asking the app took a while, and Stop may have been pressed meanwhile.
+                self.token.check().map_err(|_| Stop::Interrupted)?;
+            }
+            deliver(&post)?;
             self.held.posted(event);
             if let Event::Move(to) = event {
                 // Posting does not wait for the pointer, and the next event checks where it is.

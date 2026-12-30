@@ -57,6 +57,10 @@ impl Monitor {
             signal: Signal::Continue,
         }
     }
+    /// For hands whose last look at the target takes long enough to press Stop.
+    pub fn token(&self) -> CancelToken {
+        self.session.token.clone()
+    }
     pub fn observe(&mut self, event: Physical, tag: u32) -> Signal {
         self.at(event, tag, Instant::now())
     }

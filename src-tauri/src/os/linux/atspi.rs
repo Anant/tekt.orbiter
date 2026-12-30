@@ -107,8 +107,13 @@ pub(super) fn inspect(pid: u32, place: BoundingBox, points: Vec<Point>) -> Resul
     if points.is_empty() {
         let mut stack = vec![frame.clone()];
         while let Some(node) = stack.pop() {
-            if node.0 != frame.0 || stack.len() > 1024 {
+            if stack.len() > 1024 {
                 return Err(Stop::Invalid);
+            }
+            // A page drawn by another process, or no child at all. The tree leaves both out as well,
+            // so a focus in there is found nowhere and the step is refused.
+            if node.0 != frame.0 {
+                continue;
             }
             let flags = state(&node)?;
             if flags & FOCUSED != 0 {

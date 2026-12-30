@@ -45,6 +45,10 @@ and the user scripted. It found what the fakes could not:
 - **GTK 4 hit tests answer with parts it lists nowhere.** Inside a text field it names an unlisted
   piece without a role. The field it belongs to is the control.
 - **The label in a greyed-out GTK 4 button looks usable.** Its parent is asked too.
+- **A WebKitGTK page belongs to another process.** Looking for the focus refused the whole window over
+  it, so nothing could be typed in the app around the page. The page is skipped, as the tree does.
+- **X11 can only type what the keyboard has a key for.** "café" on a US layout stopped at "caf". The
+  whole text is checked first, and refused whole.
 
 ## Ruled out
 
@@ -55,6 +59,8 @@ and the user scripted. It found what the fakes could not:
 - **Asking for the macOS permissions from Drive.** It names the setting to turn on (principle 8).
 - **Starting on macOS without Input Monitoring.** The tap can be made without it and then hears no
   keys, so Escape and typing would not stop Drive.
+- **Going on while an app has secure input on.** A password field, or a terminal with Secure Keyboard
+  Entry, keeps every key from the tap, permission or not. Drive does not start, and stops if it begins.
 - **Key codes from a US keyboard for letters.** On a French one the code for Z types W, and Command
   and W closes the window. The key is found by what it types, or the step is refused.
 - **Watching the tap time out and turning it on again.** What happened in between is unknown. Drive
@@ -63,6 +69,14 @@ and the user scripted. It found what the fakes could not:
   stays that way, and the consent does not mention a picture.
 - **Menus and pop-ups outside the front window on macOS.** They are not in the tree that was read, so
   a click on one is refused as changed.
+
+## For Rahul to decide
+
+- **Paste counts down.** #338 lists Control and V as routine, and Command and V follows it. What was on
+  the clipboard is then on the screen, and the next look sends it to the model.
+- **A hidden field in GTK 4 that is not a `GtkPasswordEntry`** looks like any other (#336), so Drive can
+  click and type in it unless its name says what it is. Asking there means asking for all typing in
+  GTK 4 apps.
 
 ## Done when
 

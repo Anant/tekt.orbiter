@@ -221,6 +221,18 @@ fn cancel_during_a_countdown_leaves_a_real_window_alone() {
 
 #[test]
 #[ignore = "requires an isolated Xvfb display, a session bus, a window manager and python3-gi"]
+fn text_the_keyboard_cannot_type_is_refused_whole() {
+    let app = App::open("3.0");
+    let mut user = User::default();
+    let steps = vec!["click Draft", "type \"café\""];
+    let (result, report) = drive(steps, &mut user);
+    assert!(matches!(result, Err(Stop::Refused(_))), "{report}");
+    assert!(report.contains('é'), "{report}");
+    assert_eq!(app.said().unwrap(), "untouched");
+}
+
+#[test]
+#[ignore = "requires an isolated Xvfb display, a session bus, a window manager and python3-gi"]
 fn a_greyed_out_button_and_a_password_field_are_refused_before_anyone_is_asked() {
     for toolkit in ["3.0", "4.0"] {
         let app = App::open(toolkit);
