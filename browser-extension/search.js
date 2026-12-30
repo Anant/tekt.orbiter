@@ -27,6 +27,7 @@ const filtersButton = byId('filters');
 const advanced = byId('advanced');
 const filterCount = byId('filter-count');
 const applyButton = byId('apply-filters');
+const clearButton = byId('clear-filters');
 const pinnedBox = byId('pinned');
 if (advanced) advanced.hidden = true;
 let matches = [];
@@ -178,6 +179,19 @@ function hrefOf(item) {
   return item?.url?.startsWith('https://') ? item.url : '';
 }
 
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
+}
+
+function stamp(item, compact) {
+  const time = element('time', relativeTime(item?.updated, Date.now(), compact));
+  if (item?.updated) {
+    time.dateTime = new Date(item.updated).toISOString();
+    time.title = new Date(item.updated).toLocaleString();
+  }
+  return time;
+}
+
 function applyLink(link, item) {
   const url = hrefOf(item);
   if (!url) return;
@@ -261,9 +275,17 @@ async function paste(item, prompt) {
   });
 }
 
+function buttonsIn(node) {
+  const found = [];
+  for (const child of node?.children || []) {
+    if (child.tagName === 'BUTTON' || child.tag === 'button') found.push(child);
+    else found.push(...buttonsIn(child));
+  }
+  return found;
+}
+
 function pasteButton(row) {
-  return [...(row?.children || [])].find(child =>
-    (child.tagName === 'BUTTON' || child.tag === 'button') && child.textContent === 'Open + paste');
+  return buttonsIn(row).find(child => child.textContent === 'Open + paste');
 }
 
 function matchRow(item, index, pattern) {
@@ -274,19 +296,28 @@ function matchRow(item, index, pattern) {
   const tags = item.tags || [];
   const kind = tags.includes('bot') ? 'Bot' : item.type === 'project' ? 'Project' : 'Chat';
   const url = hrefOf(item);
-  const path = url.slice(8).replace('/', ' › ');
+  const host = hostOf(url);
   const source = element('div', '');
   source.className = 'source';
-  source.append(providerMark(item.provider), name + ' › ' + kind, element('small', path));
+  source.append(providerMark(item.provider), name + ' › ' + kind);
+  if (host) source.append(element('small', host));
+  source.append(stamp(item, false));
   const heading = element('h2', '');
   heading.className = 'title';
   const link = element(url ? 'a' : 'span', '');
   applyLink(link, item);
-  highlight(link, item.title || url || name, pattern);
+  if (url) link.title = url;
+  highlight(link, item.title || name + ' ' + kind, pattern);
   heading.append(link);
-  const snippet = element('p', '');
-  highlight(snippet, [item.note, ...tags, name, url].filter(Boolean).join(' · '), pattern);
-  row.append(source, heading, snippet);
+  row.append(source, heading);
+  const detail = [item.note, ...tags].filter(Boolean);
+  if (detail.length) {
+    const snippet = element('p', '');
+    highlight(snippet, detail.join(' · '), pattern);
+    row.append(snippet);
+  }
+  const actions = element('div', '');
+  actions.className = 'actions';
   const context = element('button', contextPicked.some(picked => contextKey(picked) === contextKey(item)) ? 'Remove from context' : 'Use as context');
   context.type = 'button';
   context.addEventListener('click', () => {
@@ -295,13 +326,14 @@ function matchRow(item, index, pattern) {
     drawContext();
     render();
   });
-  row.append(context);
+  actions.append(context);
   if ((currentPrompt || pickedContext(contextPicked, contextKey(item)).length) && url && item.type !== 'project') {
     const button = element('button', 'Open + paste');
     button.type = 'button';
     button.addEventListener('click', () => paste(item, currentPrompt));
-    row.append(button);
+    actions.append(button);
   }
+  row.append(actions);
   return row;
 }
 
@@ -323,10 +355,13 @@ function shelfRow(shelf, index, pattern) {
     applyLink(link, member);
     return link;
   }));
+  const actions = element('div', '');
+  actions.className = 'actions';
   const open = element('button', 'Open shelf');
   open.type = 'button';
   open.addEventListener('click', () => { void showShelf(shelf); });
-  row.append(source, heading, snippet, open);
+  actions.append(open);
+  row.append(source, heading, snippet, actions);
   return row;
 }
 
@@ -396,10 +431,7 @@ function rowLink(item, compact) {
   const title = element('span', item.title || hrefOf(item) || 'Saved');
   title.className = 'title';
   link.append(title);
-  const time = element('time', relativeTime(item.updated, Date.now(), compact));
-  if (item.updated) time.dateTime = new Date(item.updated).toISOString();
-  time.title = item.updated ? new Date(item.updated).toLocaleString() : '';
-  row.append(link, time);
+  row.append(link, stamp(item, compact));
   return row;
 }
 
@@ -421,7 +453,7 @@ function drawHome(model) {
       card.className = 'continue-card' + (index === 0 ? ' primary' : '');
       const head = element('header', '');
       const name = NEW_CHATS.find(p => p.id === item.provider)?.name || item.provider;
-      head.append(providerMark(item.provider), element('span', name), element('span', relativeTime(item.updated, Date.now(), false)));
+      head.append(providerMark(item.provider), element('span', name), stamp(item, false));
       const heading = element('h2', '');
       heading.className = 'title';
       const link = element(hrefOf(item) ? 'a' : 'span', '');
@@ -752,6 +784,15 @@ function applyDraft() {
   update(true);
 }
 
+function clearFilters() {
+  draft = emptyFilters();
+  filters = emptyFilters();
+  if (pinnedBox) pinnedBox.checked = false;
+  paintFilterCount();
+  showAdvanced(false);
+  update(true);
+}
+
 byId('context-cancel')?.addEventListener('click', () => {
   hidePreview();
   report.textContent = 'Nothing was placed. Nothing was sent.';
@@ -766,6 +807,7 @@ input.addEventListener('input', () => update());
 retry.addEventListener('click', () => update(true));
 filtersButton?.addEventListener('click', () => showAdvanced(advanced.hidden !== false));
 applyButton?.addEventListener('click', applyDraft);
+clearButton?.addEventListener('click', clearFilters);
 pinnedBox?.addEventListener('change', () => { draft.pinned = pinnedBox.checked === true; });
 let windowId;
 void api.windows?.getCurrent?.().then(here => { windowId = here?.id; }, () => {});

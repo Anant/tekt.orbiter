@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Orbiter Link</title>
   <link rel="stylesheet" href="search.css">
   <script type="module" src="search.js"></script>
@@ -31,12 +32,30 @@
     </div>
     <section id="advanced" hidden aria-label="Advanced search">
       <nav id="facets" aria-label="Filters">
-        <div id="types" role="group" aria-label="What to search"></div>
-        <div id="providers" role="group" aria-label="Provider"></div>
+        <div class="filter-group">
+          <p class="filter-label" id="types-label">Type</p>
+          <div id="types" class="segmented" role="group" aria-labelledby="types-label"></div>
+        </div>
+        <div class="filter-group">
+          <p class="filter-label" id="providers-label">Provider</p>
+          <div id="providers" class="chips" role="group" aria-labelledby="providers-label"></div>
+        </div>
       </nav>
-      <label class="pin"><input id="pinned" type="checkbox"> Pinned only</label>
-      <div id="tags" role="group" aria-label="Tags"></div>
-      <button id="apply-filters" type="button">Apply filters</button>
+      <div class="filter-row">
+        <label class="pin">
+          <input id="pinned" type="checkbox">
+          <span class="pin-switch" aria-hidden="true"></span>
+          Pinned only
+        </label>
+      </div>
+      <div class="filter-group">
+        <p class="filter-label" id="tags-label">Tags</p>
+        <div id="tags" class="chips" role="group" aria-labelledby="tags-label"></div>
+      </div>
+      <div class="filter-actions">
+        <button id="apply-filters" type="button">Apply filters</button>
+        <button id="clear-filters" type="button">Clear filters</button>
+      </div>
     </section>
     <div id="cue" role="status"></div>
     <div id="context-bar" hidden></div>
