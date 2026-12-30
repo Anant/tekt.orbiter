@@ -10,6 +10,7 @@ import { linkSurfaceState, signedOutProvider } from './background/link-state.js'
 import { SURFACE_KEY, openPanel, panelKind } from './background/surface.js';
 import { NEW_CHATS, NOT_INDEXED, copilotChatUrl, findProviders, importSummary, providerMark, scanOrigins, scannerOrigins, scannersFor } from './providers.js';
 import { splitFindPrompt, withoutHandoff } from './prime.js';
+import { contextKey, pickedContext, previewContext, previewLines, releaseContext, togglePicked } from './index-context.js';
 import { drainSaves, holdSave } from './queue.js';
 import { bodyOf, queuedRenameCount, renameSummary } from './renames.js';
 import { DEFAULT_PROVIDER_KEY, launchList, grantProvidersLabel, isRecentList, missingHostOrigins, openPopup, refreshBridge, sameQuery, selectionAfterApps, sendVoiceRequest, withDefaultProvider } from './open.js';
@@ -625,6 +626,14 @@ const findTools = el('find-tools');
 const results = el('results');
 const findHint = el('find-hint');
 const launch = el('launch');
+el('context-cancel')?.addEventListener('click', () => {
+  hidePreview();
+  findHint.textContent = 'Nothing was placed. Nothing was sent.';
+});
+el('context-approve')?.addEventListener('click', () => {
+  const proceed = pendingContext;
+  if (proceed) proceed();
+});
 let findProvider = 'all';
 let findTimer = null;
 let appState; // undefined while loading, null for offline defaults.
@@ -632,6 +641,9 @@ let savedProviders = [];
 let linkDefault = ''; // This browser's New chat choice. Empty follows Orbiter.
 let selected = -1;
 let barePrompt = false;
+let contextPicked = [];
+let pendingContext = null;
+let foundItems = [];
 let query = '';
 
 // What the shared list holds. Voice hides that list without changing it, so a refresh there has to
@@ -760,12 +772,59 @@ function primeSettings() {
   };
 }
 
-async function openPrimed(url, provider) {
-  const { prompt } = splitFindPrompt(findInput.value);
-  if (!prompt) {
-    if (typeof url === 'string' && url.startsWith('https://')) void api.tabs.create({ url });
+function recipientName(provider) {
+  return NEW_CHATS.find(entry => entry.id === provider)?.name || provider || 'the destination';
+}
+
+function drawContext() {
+  const bar = el('context-bar');
+  if (!bar) return;
+  bar.hidden = !contextPicked.length;
+  bar.replaceChildren();
+  if (!contextPicked.length) return;
+  bar.append(`Context: ${contextPicked.map(item => item.title || item.url).filter(Boolean).join(', ')}. Shift-click a row to add or remove. Nothing leaves until you approve.`);
+}
+
+function hidePreview() {
+  pendingContext = null;
+  const box = el('context-preview');
+  if (box) box.hidden = true;
+}
+
+function showPreview(preview, proceed) {
+  const box = el('context-preview');
+  const body = el('context-preview-body');
+  if (!box || !body) {
+    findHint.textContent = 'The context preview is missing, so nothing was placed. Nothing was sent.';
     return;
   }
+  pendingContext = proceed;
+  body.replaceChildren(...previewLines(preview).map(text => {
+    const line = document.createElement('div');
+    line.textContent = text;
+    return line;
+  }));
+  box.hidden = false;
+}
+
+function gateContext(prompt, recipient, destination, exceptId, proceed) {
+  const items = pickedContext(contextPicked, exceptId);
+  if (!items.length) {
+    void proceed(prompt);
+    return;
+  }
+  showPreview(previewContext({ items, recipient, destination, prompt }), composed => {
+    const released = releaseContext({ approved: true, prompt, items });
+    hidePreview();
+    if (!released.ok) {
+      findHint.textContent = released.report;
+      return;
+    }
+    void proceed(released.prompt);
+  });
+}
+
+async function placePrompt(url, provider, prompt) {
   findHint.textContent = 'Placing the prompt…';
   try {
     const result = await api.runtime.sendMessage({ type: 'prime', url, provider, prompt, ...primeSettings() });
@@ -775,10 +834,21 @@ async function openPrimed(url, provider) {
   }
 }
 
+async function openPrimed(url, provider, destination = 'New chat') {
+  const { prompt } = splitFindPrompt(findInput.value);
+  const carrying = pickedContext(contextPicked).length > 0;
+  if (!prompt && !carrying) {
+    if (typeof url === 'string' && url.startsWith('https://')) void api.tabs.create({ url });
+    return;
+  }
+  gateContext(prompt, recipientName(provider), destination, '', composed => placePrompt(url, provider, composed));
+}
+
 async function openFound(item) {
   const { prompt } = splitFindPrompt(findInput.value);
   const url = typeof item?.url === 'string' && item.url.startsWith('https://') ? item.url : '';
-  if (!prompt) {
+  const carrying = pickedContext(contextPicked, contextKey(item)).length > 0;
+  if (!prompt && !carrying) {
     if (url) void api.tabs.create({ url });
     return;
   }
@@ -791,13 +861,13 @@ async function openFound(item) {
     findHint.textContent = 'This chat has no link, so the prompt was not placed. Nothing was sent.';
     return;
   }
-  await openPrimed(url, item.provider);
+  gateContext(prompt, recipientName(item.provider), item.title || '', contextKey(item), composed => placePrompt(url, item.provider, composed));
 }
 
 function openDefaultChat() {
   if (appState === undefined) return;
   const provider = launchList(NEW_CHATS, withDefaultProvider(appState, linkDefault))[0];
-  if (provider) void openPrimed(provider.url, provider.id);
+  if (provider) void openPrimed(provider.url, provider.id, 'New chat');
 }
 
 el('new-chat')?.addEventListener('click', openDefaultChat);
@@ -888,7 +958,15 @@ function matchButton(item, index) {
   const bot = item.provider === 'grok' && item.tags?.includes('bot');
   button.title = `${item.provider} · ${name.textContent}`;
   button.append(providerMark(bot ? 'grok-bot' : item.provider), name, meta);
-  button.addEventListener('click', () => { void openFound(item); });
+  button.addEventListener('click', event => {
+    if (event?.shiftKey) {
+      contextPicked = togglePicked(contextPicked, item);
+      hidePreview();
+      drawContext();
+      return;
+    }
+    void openFound(item);
+  });
   return button;
 }
 
@@ -935,6 +1013,7 @@ async function openShelf(shelf) {
     token = (await stored('token')).token ?? token;
     if (viewingShelf !== shelf) return;
     const chats = chatsOfShelf(found.matches, shelf, findProvider);
+    foundItems = [null, ...shelf.members, ...chats];
     const rows = [backToProjects(), ...shelf.members.map((item, index) => matchButton(item, index))];
     chats.forEach((item, index) => rows.push(matchButton(item, shelf.members.length + index)));
     results.replaceChildren(...rows);
@@ -948,20 +1027,26 @@ async function openShelf(shelf) {
 
 function drawMatches(matches) {
   drawn = JSON.stringify(matches);
+  foundItems = matches;
   selected = -1;
   findInput.removeAttribute('aria-activedescendant');
   if (findType() === 'project') {
     const { shelves, rest } = groupProjectMatches(matches);
     const rows = [];
+    const items = [];
     let index = 0;
     for (const shelf of shelves) {
-      rows.push(shelf.members.length > 1 ? shelfButton(shelf, index) : matchButton(shelf.members[0], index));
+      const single = shelf.members.length > 1 ? null : shelf.members[0];
+      rows.push(single ? matchButton(single, index) : shelfButton(shelf, index));
+      items.push(single);
       index += 1;
     }
     for (const item of rest) {
       rows.push(matchButton(item, index));
+      items.push(item);
       index += 1;
     }
+    foundItems = items;
     results.replaceChildren(...rows);
     return;
   }
@@ -1007,6 +1092,7 @@ findInput.addEventListener('scroll', () => { mirror.scrollTop = findInput.scroll
 function updateInput() {
   const raw = findInput.value;
   const next = splitFindPrompt(raw);
+  if (pendingContext) hidePreview();
   const primed = Boolean(next.prompt);
   el('cue').hidden = !primed;
   el('search').classList.toggle('primed', primed);
@@ -1181,6 +1267,11 @@ document.addEventListener('keydown', event => {
   if (rail?.tab === 'voice') return;
   if (key === 'Escape') {
     event.preventDefault();
+    if (pendingContext) {
+      hidePreview();
+      findHint.textContent = 'Nothing was placed. Nothing was sent.';
+      return;
+    }
     // A docked panel is closed by the thing that docked it.
     if (!findInput.value) return rail ? undefined : window.close();
     findInput.value = findInput.value.includes('>') ? splitFindPrompt(findInput.value).query : '';
@@ -1196,7 +1287,15 @@ document.addEventListener('keydown', event => {
       return openDefaultChat();
     }
     const rows = results.children;
-    if (key === 'Enter') {
+    if (key === 'Enter' && shiftKey) {
+      event.preventDefault();
+      const item = foundItems[Math.max(0, selected)];
+      if (item) {
+        contextPicked = togglePicked(contextPicked, item);
+        hidePreview();
+        drawContext();
+      }
+    } else if (key === 'Enter') {
       event.preventDefault();
       rows[Math.max(0, selected)]?.click();
     } else if (rows.length && (key === 'ArrowDown' || key === 'ArrowUp')) {

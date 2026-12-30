@@ -8,6 +8,9 @@ body {
 }
 main { max-width: 680px; margin: 6vh 20px 12vh clamp(20px, 12vw, 180px); }
 h1 { font: 700 21px var(--font-heading, sans-serif); letter-spacing: -.04em; }
+#context-bar, #context-preview { font-size: 13px; color: var(--quiet); }
+#context-preview { border: 1px solid #40545c; border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+#context-preview-body { color: #deeaed; white-space: pre-wrap; }
 .field {
   position: sticky;
   top: 8px;

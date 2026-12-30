@@ -30,6 +30,9 @@ button:hover, button[aria-pressed=true] { color: var(--accent) }
 #search { position: relative; border: 1px solid #39484e; background: var(--panel,#182126); border-radius: 10px; overflow: hidden }
 #search:focus-within { border-color: #647c80 }
 #search.primed { border-color: var(--accent) }
+#context-bar, #context-preview { font-size: 12px; color: var(--dim); }
+#context-preview { border: var(--edge); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+#context-preview-body { color: #e3edee; white-space: pre-wrap; }
 #find, #mirror {
   display: block; width: 100%; padding: 10px 12px; margin: 0;
   white-space: pre-wrap; overflow-wrap: break-word; font: 14px/20px var(--font-body,system-ui);

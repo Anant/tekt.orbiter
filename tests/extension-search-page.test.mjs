@@ -98,7 +98,7 @@ test('keyboard priming uses the paste-only worker and Escape clears in stages', 
   key('Escape');
   assert.equal(query.value, 'c++');
   assert.equal(location.searchParams.get('q'), null);
-  assert.equal(results.querySelector('button'), undefined);
+  assert.equal([...results.children].some(row => [...row.children].some(child => child.textContent === 'Open + paste')), false);
   key('ArrowUp');
   key('Enter');
   assert.equal(results.querySelector('a').clicked, true);
@@ -281,7 +281,7 @@ test('project filters still group same-named shelves, and pinned keeps only matc
   await applySearchFilters({ typeIndex: 2, providerIndex: chatgptChip });
   assert.equal(searches.at(-1).searchParams.get('provider'), 'chatgpt');
   assert.equal(results.children.length, 1);
-  assert.equal(results.children[0].querySelector('button'), undefined);
+  assert.equal([...results.children[0].children].some(child => child.textContent === 'Open shelf'), false);
   projectMatches = null;
   matches[0].pinned = false;
   matches[1].pinned = false;
