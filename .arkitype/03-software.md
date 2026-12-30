@@ -122,7 +122,8 @@ commands:
       Drive. Stop is the panel, the tray (`voice_host::stop_everything`), double Esc, or a key,
       scroll or click outside Orbiter. A window with too
       few controls may be planned from one in-memory picture (`drive::sight::frame_if_thin`). The
-      Windows adapter requires a pinned foreground window and live application parameters.
+      Windows, X11 and macOS adapters require a pinned foreground window and live application
+      parameters. `platform::drive_ready` says whether this session has one, before consent.
       Consent, approvals and input state stay in memory and end with the session.
   guide_look:
     args: { request }

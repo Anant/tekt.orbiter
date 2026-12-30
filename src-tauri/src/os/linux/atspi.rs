@@ -1,7 +1,9 @@
 //! PID-scoped traversal and state checks adapted from Freefall clients/linux/src/atspi.rs (67d3757).
 //! Copyright (c) 2026 Freefall contributors. MIT, THIRD_PARTY_LICENSES/freefall-MIT.txt.
+use super::a11y_tree::{origin, Origin, COMPONENT, SCREEN, WINDOW};
 use super::x11::probe;
 use crate::assist::drive::Stop;
+use crate::os::a11y_tree::BoundingBox;
 use dbus::{
     blocking::{stdintf::org_freedesktop_dbus::Properties, Connection},
     Path,
@@ -15,15 +17,17 @@ type Node = (String, Path<'static>);
 type Point = (i16, i16);
 
 const ACTIVE: u32 = 1 << 1;
-const ENABLED: u32 = 1 << 8;
 const FOCUSED: u32 = 1 << 12;
 const SENSITIVE: u32 = 1 << 24;
 const SHOWING: u32 = 1 << 25;
 const PASSWORD_TEXT: u32 = 40;
+const NOT_A_CONTROL: u32 = 0;
 
+/// ENABLED is not asked for: GTK 4 sets it on nothing. SENSITIVE is what every toolkit takes away
+/// from a control that cannot be used.
 fn safe(state: u32, role: u32) -> bool {
-    let required = ENABLED | SENSITIVE | SHOWING;
-    state & required == required && role != PASSWORD_TEXT
+    let required = SENSITIVE | SHOWING;
+    state & required == required && !matches!(role, PASSWORD_TEXT | NOT_A_CONTROL)
 }
 
 pub(super) fn bus() -> Option<Connection> {
@@ -36,7 +40,8 @@ pub(super) fn bus() -> Option<Connection> {
     Connection::new_address(&address).ok()
 }
 
-pub(super) fn inspect(pid: u32, points: Vec<Point>) -> Result<String, Stop> {
+/// `place` is where X11 has the window. The points are on the screen.
+pub(super) fn inspect(pid: u32, place: BoundingBox, points: Vec<Point>) -> Result<String, Stop> {
     let bus = probe(bus).ok_or(Stop::Unavailable)?;
     let deadline = Instant::now() + Duration::from_secs(1);
     let proxy = |n: &Node| bus.with_proxy(n.0.clone(), n.1.clone(), TIMEOUT);
@@ -54,6 +59,22 @@ pub(super) fn inspect(pid: u32, points: Vec<Point>) -> Result<String, Stop> {
             .method_call(ACCESSIBLE, "GetState", ())
             .map_err(|_| Stop::Stale)?;
         bits.first().copied().ok_or(Stop::Invalid)
+    };
+    let role = |n: &Node| -> Result<u32, Stop> {
+        let (role,) = proxy(n)
+            .method_call(ACCESSIBLE, "GetRole", ())
+            .map_err(|_| Stop::Stale)?;
+        Ok(role)
+    };
+    let parent = |n: &Node| -> Result<Node, Stop> {
+        let parent: Node = proxy(n)
+            .get(ACCESSIBLE, "Parent")
+            .map_err(|_| Stop::Stale)?;
+        if parent.0 == n.0 {
+            Ok(parent)
+        } else {
+            Err(Stop::Invalid)
+        }
     };
     let registry = (
         "org.a11y.atspi.Registry".into(),
@@ -99,18 +120,31 @@ pub(super) fn inspect(pid: u32, points: Vec<Point>) -> Result<String, Stop> {
             return Err(Stop::Invalid);
         }
     } else {
+        let extents = |from: u32| {
+            let answer: Result<((i32, i32, i32, i32),), _> =
+                proxy(&frame).method_call(COMPONENT, "GetExtents", (from,));
+            answer.ok().map(|((x, y, width, height),)| BoundingBox {
+                x,
+                y,
+                width,
+                height,
+            })
+        };
+        // Asked the way the tree was read, or GTK 4 answers for a control somewhere else.
+        let origin = origin(extents(SCREEN), extents(WINDOW), place);
         for (x, y) in points {
+            let (x, y, from) = match origin {
+                Origin::Screen => (i32::from(x), i32::from(y), SCREEN),
+                Origin::Window(left, top) => (i32::from(x) - left, i32::from(y) - top, WINDOW),
+                Origin::Unknown => return Err(Stop::Unavailable),
+            };
             let mut node = frame.clone();
             for depth in 0..32 {
                 if Instant::now() >= deadline {
                     return Err(Stop::Unavailable);
                 }
                 let (next,): (Node,) = proxy(&node)
-                    .method_call(
-                        "org.a11y.atspi.Component",
-                        "GetAccessibleAtPoint",
-                        (i32::from(x), i32::from(y), 0u32),
-                    )
+                    .method_call(COMPONENT, "GetAccessibleAtPoint", (x, y, from))
                     .map_err(|_| Stop::Unavailable)?;
                 if &*next.1 == "/org/a11y/atspi/null" || next == node {
                     break;
@@ -120,7 +154,16 @@ pub(super) fn inspect(pid: u32, points: Vec<Point>) -> Result<String, Stop> {
                 }
                 node = next;
             }
-            if node == frame {
+            // GTK 4 answers with a part of the text field that it lists in no tree and gives no
+            // role. The field it belongs to is the one that was read.
+            for _ in 0..8 {
+                if node == frame || role(&node)? != NOT_A_CONTROL {
+                    break;
+                }
+                node = parent(&node)?;
+            }
+            // The label of a greyed-out GTK 4 button does not say that it is.
+            if node == frame || state(&parent(&node)?)? & SENSITIVE == 0 {
                 return Err(Stop::Invalid);
             }
             targets.push(node);
@@ -128,9 +171,7 @@ pub(super) fn inspect(pid: u32, points: Vec<Point>) -> Result<String, Stop> {
     }
     let mut ids = Vec::new();
     for node in targets {
-        let (role,): (u32,) = proxy(&node)
-            .method_call(ACCESSIBLE, "GetRole", ())
-            .map_err(|_| Stop::Stale)?;
+        let role = role(&node)?;
         if !safe(state(&node)?, role) {
             return Err(Stop::Invalid);
         }
@@ -147,10 +188,14 @@ mod tests {
     use super::*;
     #[test]
     fn password_disabled_and_hidden_are_refused() {
-        let flags = ENABLED | SENSITIVE | SHOWING;
+        let flags = SENSITIVE | SHOWING;
         assert!(safe(flags, 43));
         assert!(!safe(flags, PASSWORD_TEXT));
-        for bit in [ENABLED, SENSITIVE, SHOWING] {
+        assert!(!safe(flags, NOT_A_CONTROL));
+        // A GTK 4 button in use, then the same one greyed out.
+        assert!(safe(0x4300_0800, 43));
+        assert!(!safe(0x4200_0800, 43));
+        for bit in [SENSITIVE, SHOWING] {
             assert!(!safe(flags ^ bit, 43));
         }
     }

@@ -175,7 +175,7 @@ OpenRouter with your own key. Settings → **AI & Voice** says which one is in u
 | | Guide Preview | Drive Preview |
 | --- | --- | --- |
 | What it does | Points at the control and explains | Opens apps and does the steps |
-| Works on | Windows | Windows. On Linux (X11) and macOS it only opens and switches apps. |
+| Works on | Windows | Windows, Linux (X11) and macOS. A Mac needs Accessibility and Input Monitoring turned on for Orbiter, and has not been tried on real hardware yet. On Wayland it only opens apps. |
 | Asks first | Before it takes its one picture | Before it opens the app, and before anything that may send, delete, pay, install, close or sign in |
 | Runs by itself | Nothing | Routine clicks and typing in the app you named, after a 3-second countdown you can cancel |
 | Stop it | Stop, or Esc twice | Stop, **Stop voice, Guide and Drive** in the tray, Esc twice, or use the mouse or keyboard |

@@ -118,7 +118,9 @@ fn identify(role: Said, subrole: &Said) -> Option<(&'static str, bool)> {
         "AXToolbar" => "tool bar",
         "AXSplitter" => "separator",
         "AXHelpTag" => "tool tip",
-        "AXGroup" | "AXScrollArea" | "AXSplitGroup" | "AXLayoutArea" | "AXRadioGroup" => "group",
+        "AXGroup" | "AXScrollArea" | "AXSplitGroup" | "AXLayoutArea" | "AXRadioGroup"
+        | "AXPopover" | "AXColumn" => "group",
+        // Every step on it or inside it asks.
         _ => "element",
     };
     Some((name, false))
@@ -160,7 +162,7 @@ fn bundle_path(path: &str) -> Option<&str> {
 }
 
 #[cfg(target_os = "macos")]
-mod ax {
+pub(super) mod ax {
     use super::*;
     use crate::os::a11y_tree::{bound_tree, BoundingBox};
     use crate::os::tree_rows::{read_listed, Facts, Source, MAX_ROW, MAX_TEXT};
@@ -169,12 +171,12 @@ mod ax {
     use std::ptr;
     use std::time::Instant;
 
-    type Ref = *const c_void;
-    type Element = *mut c_void;
+    pub type Ref = *const c_void;
+    pub type Element = *mut c_void;
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
-        fn AXIsProcessTrusted() -> bool;
+        pub fn AXIsProcessTrusted() -> bool;
         fn AXUIElementCreateSystemWide() -> Element;
         fn AXUIElementCreateApplication(pid: i32) -> Element;
         fn AXUIElementCopyAttributeValue(element: Element, attribute: Ref, value: *mut Ref) -> i32;
@@ -185,6 +187,12 @@ mod ax {
             values: *mut Ref,
         ) -> i32;
         fn AXUIElementGetPid(element: Element, pid: *mut i32) -> i32;
+        fn AXUIElementCopyElementAtPosition(
+            element: Element,
+            x: f32,
+            y: f32,
+            found: *mut Element,
+        ) -> i32;
         fn AXUIElementSetMessagingTimeout(element: Element, seconds: f32) -> i32;
         fn AXUIElementGetTypeID() -> usize;
         fn AXValueGetTypeID() -> usize;
@@ -197,6 +205,10 @@ mod ax {
         fn CFRetain(cf: Ref) -> Ref;
         fn CFRelease(cf: Ref);
         fn CFGetTypeID(cf: Ref) -> usize;
+        fn CFEqual(one: Ref, other: Ref) -> u8;
+        fn CFHash(cf: Ref) -> usize;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFBooleanGetValue(boolean: Ref) -> u8;
         fn CFStringGetTypeID() -> usize;
         fn CFStringCreateWithBytes(
             alloc: Ref,
@@ -257,17 +269,17 @@ mod ax {
     const CANNOT_COMPLETE: i32 = -25204;
 
     /// A Core Foundation object this holds one reference to.
-    struct Cf(Ref);
+    pub struct Cf(pub Ref);
 
     impl Cf {
         /// From a function that hands its reference over ("Create" and "Copy").
-        fn owned(object: Ref) -> Option<Self> {
+        pub fn owned(object: Ref) -> Option<Self> {
             // Not `then_some`: that builds and drops one around null, and `CFRelease(null)` aborts.
             (!object.is_null()).then(|| Self(object))
         }
 
         /// From one that lends it ("Get").
-        fn lent(object: Ref) -> Option<Self> {
+        pub fn lent(object: Ref) -> Option<Self> {
             Self::owned(if object.is_null() {
                 object
             } else {
@@ -325,7 +337,7 @@ mod ax {
             Some((String::from_utf8(buffer).ok()?, all > length))
         }
 
-        fn number(&self) -> Option<i64> {
+        pub fn number(&self) -> Option<i64> {
             let mut out = 0i64;
             let read = self.is(CFNumberGetTypeID)
                 && unsafe { CFNumberGetValue(self.0, NUMBER_I64, (&raw mut out).cast()) } != 0;
@@ -348,7 +360,7 @@ mod ax {
         }
 
         /// The first `limit` members, and whether there were more.
-        fn members(&self, limit: usize) -> Option<(Vec<Cf>, bool)> {
+        pub fn members(&self, limit: usize) -> Option<(Vec<Cf>, bool)> {
             if !self.is(CFArrayGetTypeID) {
                 return None;
             }
@@ -391,6 +403,9 @@ mod ax {
         "AXNumberOfCharacters",
     ];
 
+    /// Where a control's name is looked for, in order.
+    const NAMES: [&str; 3] = [ATTRIBUTES[2], ATTRIBUTES[3], ATTRIBUTES[4]];
+
     struct Tree {
         until: Instant,
         attributes: Cf,
@@ -428,7 +443,7 @@ mod ax {
         Cf::string(text).ok_or_else(|| A11yError::Backend("CFStringCreateWithBytes failed".into()))
     }
 
-    fn executable(pid: i32) -> String {
+    pub fn executable(pid: i32) -> String {
         let mut path = [0u8; 4096];
         let used = unsafe { proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
         String::from_utf8_lossy(&path[..used.max(0) as usize]).into_owned()
@@ -474,8 +489,7 @@ mod ax {
         let app_id = check(exclusions, pid as u32, &path, bundle_id(&path).as_deref())?;
         let app = Cf::owned(unsafe { AXUIElementCreateApplication(pid) })
             .ok_or_else(|| A11yError::Backend("AXUIElementCreateApplication failed".into()))?;
-        let window = attribute(&app, &string("AXFocusedWindow")?, until)
-            .or_else(|_| attribute(&app, &string("AXMainWindow").map_err(|_| NO_VALUE)?, until))
+        let window = front_window(&app, until)
             .map_err(|e| failed(&format!("{app_id} has no window to read"), e, until))?;
         if !window.is(AXUIElementGetTypeID) {
             return Err(A11yError::Backend(format!(
@@ -514,6 +528,81 @@ mod ax {
             },
             limits,
         )
+    }
+
+    /// The window an application would type into.
+    fn front_window(app: &Cf, until: Instant) -> Result<Cf, i32> {
+        let named = |name| attribute(app, &Cf::string(name).ok_or(NO_VALUE)?, until);
+        named("AXFocusedWindow").or_else(|_| named("AXMainWindow"))
+    }
+
+    /// What Drive is about to act on, asked of the system and not of the tree that was read.
+    pub struct Live {
+        pub pid: i32,
+        /// AX has no id for a control. The hash is the same for the same control and changes with
+        /// it. Should an application answer with a new one each time, every step stops as changed.
+        pub id: (usize, usize),
+        pub name: String,
+        /// `false` for a password field, one that would not say whether it is, and a disabled one.
+        pub usable: bool,
+        /// In the window the tree is read from, not in another of the application's.
+        pub in_front_window: bool,
+    }
+
+    /// The process that has the keyboard.
+    pub fn front_pid(until: Instant) -> Option<i32> {
+        focused(until).ok()
+    }
+
+    /// The control at a point on the screen, whichever application it belongs to, or the one that
+    /// has the keyboard. Named the way the tree names it, because Drive looks it up there.
+    pub fn live(at: Option<(f32, f32)>, until: Instant) -> Option<Live> {
+        let system = Cf::owned(unsafe { AXUIElementCreateSystemWide() })?;
+        let node = match at {
+            Some((x, y)) => {
+                hurry(&system, until);
+                let mut found = ptr::null_mut();
+                let error =
+                    unsafe { AXUIElementCopyElementAtPosition(system.element(), x, y, &mut found) };
+                Cf::owned(found).filter(|_| error == 0)?
+            }
+            None => attribute(&system, &Cf::string("AXFocusedUIElement")?, until).ok()?,
+        };
+        if !node.is(AXUIElementGetTypeID) {
+            return None;
+        }
+        let mut pid = 0;
+        if unsafe { AXUIElementGetPid(node.element(), &mut pid) } != 0 || pid <= 0 {
+            return None;
+        }
+        let ask = |name: &str| attribute(&node, &Cf::string(name).ok_or(NO_VALUE)?, until);
+        let said = |name: &str| ask(name).map_or_else(refused, |value| value.said());
+        let app = Cf::owned(unsafe { AXUIElementCreateApplication(pid) })?;
+        let front = front_window(&app, until).ok()?;
+        // A window has no window of its own.
+        let window = ask("AXWindow").unwrap_or_else(|_| node.clone());
+        let identity = identify(said("AXRole"), &said("AXSubrole"));
+        let (role, password) = identity.unwrap_or(("", true));
+        let enabled = match ask("AXEnabled") {
+            Ok(value) => value.is(CFBooleanGetTypeID) && unsafe { CFBooleanGetValue(value.0) } != 0,
+            // Text and groups have no such thing.
+            Err(error) => refused(error) == Said::Nothing,
+        };
+        let mut name = NAMES
+            .iter()
+            .map(|name| said(name).text())
+            .find(|name| !name.is_empty())
+            .unwrap_or_default();
+        if !password && text_of(role, &name) == Text::Name {
+            name = said("AXValue").text();
+        }
+        Some(Live {
+            pid,
+            id: unsafe { (CFHash(front.0), CFHash(node.0)) },
+            name,
+            usable: enabled && !password,
+            in_front_window: unsafe { CFEqual(window.0, front.0) } != 0,
+        })
     }
 
     fn focused(until: Instant) -> Result<i32, A11yError> {

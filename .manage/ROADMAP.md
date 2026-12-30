@@ -122,9 +122,10 @@ account once.
    Drive keeps its preview label until that is done.
 2. #332 hold-to-talk on macOS and X11 — connected (#406). Owed: holding the key on a Mac and on
    an X11 session.
-3. #336 the accessibility-tree reader — macOS AX and Linux AT-SPI built behind the Windows trait, not
-   connected to Drive. Owed: a read on a Mac and on a Wayland session. Connecting it waits for #338.
-4. #237 macOS capture and input. After #162, or permissions reset on every build.
+3. #336 the accessibility-tree reader — macOS AX and Linux AT-SPI built behind the Windows trait, and
+   connected to Drive (`issue.draft.drive-observe-macos-linux.md`). Owed: Drive on a Mac, where its
+   hands have never run, and on a real X11 desktop; a read on a Wayland session.
+4. #237 macOS capture. Input came with item 3. After #162, or permissions reset on every build.
 5. #335 cloud streaming transcription with the user's own key.
 6. #314 the parity umbrella. Left after the above: one low-latency realtime or grounding path.
 7. #343 context from the index, with a preview and approval for each use.
@@ -190,7 +191,7 @@ Not sequenced. Each is an idea, a polish pass, or held by decision.
 - Starting sync or shared workspaces before install, pairing and signing work. A shared orbit
   nobody can install is not a product.
 - Adding Perplexity, or anything in Parked, ahead of the four providers already promised.
-- Widening Drive to macOS before its safety work (#338) lands on the platform it already runs on.
+- Widening Drive to another system without the safety work of #338. It is the same code on all three.
 - Building sign-in for its own sake. Local use needs no account (principles 3 and 4), and the
   first sync target needs none either.
 

@@ -1,0 +1,77 @@
+---
+issue: draft
+title: "Drive reads and acts in windows on Linux (X11) and macOS"
+state: in-progress
+opened: 2026-12-30
+closed:
+github:
+owner: file
+arkitype: [03]
+prerequisites: [336, 338]
+---
+
+# Drive reads and acts in windows on Linux (X11) and macOS
+
+The loop of #338 ran on Windows only. #336 built the readers for the other two and left them
+unconnected. This connects them.
+
+## What
+
+- `platform::READS_WINDOWS` is gone. `platform::drive_ready()` answers for this session, now: yes on
+  Windows and on X11, yes on macOS with both permissions, otherwise the reason. It is asked before
+  consent and before a model is sent anything, and it opens no system prompt.
+- **Linux (X11)** uses the hands it had. Their hit test now asks AT-SPI the way the tree was read.
+- **macOS** had no hands at all, so observing alone would have sent the window to a model and then
+  refused every step. `os/macos/drive.rs` adds them: a listen-only event tap for the user's own input,
+  the live control from AX, and Quartz events.
+- **The rules of #338 are the same code on all three.** Routine steps count down with Cancel, and
+  risky or unknown ones ask. Two things were added to them:
+  - On a Mac, Command is what Control is elsewhere: Command and S counts down, Command and W, Q, Return
+    or Backspace ask. Command and O asks, because in Finder it opens whatever is selected.
+  - "element" is what both new readers say for a role they do not know. It was on the list of known
+    harmless roles, so a control nobody recognised could count down. It asks now.
+
+## Why it matters
+
+True North 3 and 4: Orbiter acts from the accessibility tree, and it does so on all three systems.
+
+## What was learned
+
+`assist/drive/live.rs` runs the whole loop against real GTK 3 and GTK 4 windows, with only the model
+and the user scripted. It found what the fakes could not:
+
+- **GTK 4 never says ENABLED.** It takes SENSITIVE away from a control that cannot be used. Asking for
+  both refused every step in every GTK 4 app.
+- **GTK 4 hit tests answer with parts it lists nowhere.** Inside a text field it names an unlisted
+  piece without a role. The field it belongs to is the control.
+- **The label in a greyed-out GTK 4 button looks usable.** Its parent is asked too.
+
+## Ruled out
+
+- **One constant per operating system.** Whether Drive works depends on the session (Wayland) and on
+  permissions (macOS), and both can change while Orbiter runs.
+- **Reading on Wayland without acting.** Wayland lets nobody list or type into another app's window.
+  The scene would go to a model for steps that can never run. Drive opens apps there and says why.
+- **Asking for the macOS permissions from Drive.** It names the setting to turn on (principle 8).
+- **Starting on macOS without Input Monitoring.** The tap can be made without it and then hears no
+  keys, so Escape and typing would not stop Drive.
+- **Key codes from a US keyboard for letters.** On a French one the code for Z types W, and Command
+  and W closes the window. The key is found by what it types, or the step is refused.
+- **Watching the tap time out and turning it on again.** What happened in between is unknown. Drive
+  stops.
+- **Pictures on Linux and macOS.** There is no capture there yet, so a window with too few controls
+  stays that way, and the consent does not mention a picture.
+- **Menus and pop-ups outside the front window on macOS.** They are not in the tree that was read, so
+  a click on one is refused as changed.
+
+## Done when
+
+- [x] The whole loop runs against real GTK 3 and GTK 4 windows on X11: it reads, clicks, types, counts
+      down for routine steps, asks for Delete, and touches nothing after Cancel, on a greyed-out button
+      or on a password field. `cargo test -- --ignored drive::live` in an isolated Xvfb and D-Bus
+      session with a window manager.
+- [x] macOS is type-checked for Apple silicon, and what does not need a Mac is tested on every OS.
+- [ ] Run on a Mac: with each permission off and on; open Notes and type a line; Stop halfway; a click
+      in Notes during a countdown, and on Now; a keyboard that is not US; Escape twice. **No line of the
+      macOS hands has ever run.** Grants only last once builds are signed (#162).
+- [ ] Run on a real X11 desktop, in a Qt app and Firefox.

@@ -663,4 +663,6 @@ pub(crate) fn wait_for_yes(
 }
 
 #[cfg(test)]
+mod live;
+#[cfg(test)]
 mod tests;

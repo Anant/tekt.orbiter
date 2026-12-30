@@ -53,8 +53,12 @@ with Cancel, and everything else asks.
 ## Where it works
 
 - **Windows**: the whole loop.
-- **Linux on X11, macOS**: opening and switching apps only. The tree readers there
-  (#336) are not connected, so a request that needs one is refused before anything is asked or sent.
+- **Linux on X11**: the whole loop, run there against real GTK windows.
+- **macOS**: the whole loop, once Accessibility and Input Monitoring are on. Never run on a Mac.
+- **Linux on Wayland**: opening apps only. A request that needs more is refused before anything is
+  asked or sent.
+
+`issue.draft.drive-observe-macos-linux.md` connected the last three.
 
 ## What this rules out
 
@@ -113,7 +117,8 @@ with Cancel, and everything else asks.
 - Names come from the app. A button that deletes and is called "Continue" counts down.
 - Role names are matched in English. On a Windows in another language that translates them, every step
   asks: slower, not less safe.
-- Connecting the macOS and Linux tree readers (#336). The word lists have only met Windows apps.
+- The word lists have met Windows apps and small GTK windows, not real macOS or Linux apps. A browser
+  they do not name is not taken for one.
 - An AI chat running inside a terminal. Drive sees a terminal, so Enter there is an approval that
   says the effect is unknown, not a refusal.
 

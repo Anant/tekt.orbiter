@@ -2,6 +2,7 @@
 //! Copyright (c) 2026 Freefall contributors. MIT, THIRD_PARTY_LICENSES/freefall-MIT.txt.
 use super::{focus::parse_wm_class, Session};
 use crate::os::{
+    a11y_tree::BoundingBox,
     capture::{AppIdentity, CaptureSource},
     CaptureError as Error, CaptureFrame, CaptureTarget,
 };
@@ -141,6 +142,19 @@ impl X11 {
             .filter(|_| class.bytes_after == 0)
             .ok_or_else(|| Error::ExclusionUnknown("missing WM_CLASS".into()))?;
         Ok(AppIdentity { pid, app_id })
+    }
+
+    /// Where the window's own content is on the screen, without the frame a window manager adds.
+    pub fn place(&self, w: u32) -> Option<BoundingBox> {
+        let size = self.conn.get_geometry(w).ok()?;
+        let at = self.conn.translate_coordinates(w, self.root, 0, 0).ok()?;
+        let (size, at) = (size.reply().ok()?, at.reply().ok()?);
+        Some(BoundingBox {
+            x: at.dst_x.into(),
+            y: at.dst_y.into(),
+            width: size.width.into(),
+            height: size.height.into(),
+        })
     }
 
     fn monitor(&self, index: u32) -> Result<(i16, i16, u16, u16), Error> {

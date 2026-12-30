@@ -6,6 +6,7 @@ use super::{
 };
 use crate::assist::drive::{
     input::{Event, Monitor, Physical, EVENT_TAG},
+    stage::Hands,
     Desktop, Effect, Stop, Target,
 };
 use freefall_lines::Command;
@@ -389,7 +390,9 @@ impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Desktop for LinuxDesk
         for p in &points {
             x.hit(self.pid, self.window, *p)?;
         }
-        let element = atspi::inspect(self.pid, points)?;
+        let window = u32::try_from(self.window).map_err(|_| Stop::Invalid)?;
+        let place = x.place(window).ok_or(Stop::Stale)?;
+        let element = atspi::inspect(self.pid, place, points)?;
         Ok(Target {
             app,
             window: self.window.to_string(),
@@ -433,6 +436,22 @@ impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Desktop for LinuxDesk
     }
 }
 
+impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Hands for LinuxDesktop<F> {
+    fn pin(&mut self, pid: u32, window: u64) {
+        (self.pid, self.window) = (pid, window);
+    }
+}
+
+/// Wayland lets no client list, read or type into another's window, so Drive says so before it asks
+/// for consent or sends anything.
+pub fn ready(session: Session) -> Result<(), &'static str> {
+    match session {
+        Session::X11 => Ok(()),
+        Session::Wayland => Err("Wayland does not let Orbiter use another app's window, so here the Drive preview can only open an app. Say “open” and the app's name, or sign in with an X11 session."),
+        Session::Unknown => Err("Orbiter could not tell which kind of desktop session this is, so the Drive preview can only open an app. Say “open” and the app's name."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,6 +471,13 @@ mod tests {
             assert_eq!(keysym(&key), Ok(sym), "{name}");
         }
         assert_eq!(point((65536, 0)), Err(Stop::Invalid));
+    }
+    #[test]
+    fn only_x11_is_ready_and_the_others_say_what_still_works() {
+        assert_eq!(ready(Session::X11), Ok(()));
+        for session in [Session::Wayland, Session::Unknown] {
+            assert!(ready(session).unwrap_err().contains("open an app"));
+        }
     }
     #[test]
     fn no_untagged_or_unbound_press() {
