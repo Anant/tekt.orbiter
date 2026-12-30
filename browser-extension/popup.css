@@ -8,8 +8,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  background: var(--canvas,#10171c);
-  color: #e3edee;
+  background: var(--ol-bg, var(--canvas,#10171c));
+  color: var(--ol-text, #e3edee);
   font: 14px/1.45 var(--font-body,system-ui);
   color-scheme: dark;
   --accent: var(--cyan,#9be6d5);
@@ -88,8 +88,221 @@ body.disclosing > :not(#disclosure) { display: none !important }
 .answers { display: flex; gap: 8px; margin-top: 12px }
 .answers button { flex: 1; background: var(--panel,#182126); border: var(--edge) }
 @media (prefers-color-scheme: light) {
-  body { background: #f4f7f8; color: #1a2428; color-scheme: light; --accent: #0f6f62; --dim: #5b6b73; --edge: 1px solid #d5dee2 }
+  body { background: var(--ol-bg, #f4f7f8); color: var(--ol-text, #1a2428); color-scheme: light; --accent: #0f6f62; --dim: #5b6b73; --edge: 1px solid #d5dee2 }
   #search { background: #fff; border-color: #c5d0d4 }
   #launch button, #options button, #save, #connect, #pair, #default-provider { background: #fff }
   .settings-block h3 { color: #1a2428 }
+}
+
+/* Toolbar popup follows the same tokens as the side panel (#431). panel.html loads this
+   file too, so these rules stay off .rail. Fallbacks keep the popup usable until theme.css lands. */
+body.popup {
+  --popup-bg: #10171c;
+  --popup-surface: #182126;
+  --popup-surface-2: #1e2a30;
+  --popup-text: #e3edee;
+  --popup-muted: #8d9da6;
+  --popup-border: #39484e;
+  --popup-accent: #9be6d5;
+  --popup-accent-text: #10171c;
+  --popup-focus: #9be6d5;
+  --popup-danger: #e7b36a;
+  --popup-radius: 0px;
+  --popup-radius-sm: 0px;
+  --popup-space-1: 4px;
+  --popup-space-2: 8px;
+  --popup-space-3: 12px;
+  --popup-space-4: 16px;
+  --popup-font: var(--font-body, system-ui);
+  --popup-font-size: 14px;
+  --popup-font-size-sm: 12px;
+  width: 520px;
+  max-height: 580px;
+  padding: 0;
+  gap: 0;
+  background: var(--ol-bg, var(--popup-bg));
+  color: var(--ol-text, var(--popup-text));
+  font: var(--ol-font-size, var(--popup-font-size))/1.45 var(--ol-font, var(--popup-font));
+  color-scheme: dark;
+  --accent: var(--ol-accent, var(--popup-accent));
+  --dim: var(--ol-muted, var(--popup-muted));
+  --edge: 1px solid var(--ol-border, var(--popup-border));
+}
+body.popup > * { padding-left: var(--ol-space-3, var(--popup-space-3)); padding-right: var(--ol-space-3, var(--popup-space-3)) }
+body.popup header {
+  height: 44px;
+  margin: 0;
+  padding: 0 var(--ol-space-2, var(--popup-space-2)) 0 var(--ol-space-3, var(--popup-space-3));
+  background: var(--ol-surface, var(--popup-surface));
+  border-bottom: 1px solid var(--ol-border, var(--popup-border));
+  font: 700 16px var(--font-heading, var(--ol-font, var(--popup-font)));
+}
+body.popup .mark, body.popup #cue, body.popup #full, body.popup #open-panel,
+body.popup .result:hover, body.popup .result.selected { color: var(--ol-accent, var(--popup-accent)) }
+body.popup button, body.popup input, body.popup textarea, body.popup select {
+  color: inherit;
+  border-radius: var(--ol-radius-sm, var(--popup-radius-sm));
+}
+body.popup button { padding: 6px 10px }
+body.popup button:hover, body.popup button[aria-pressed=true] { color: var(--ol-accent, var(--popup-accent)) }
+body.popup :focus-visible { outline: 1px solid var(--ol-focus, var(--popup-focus)); outline-offset: -1px }
+body.popup #settings { color: var(--ol-muted, var(--popup-muted)) }
+body.popup #search {
+  margin: var(--ol-space-3, var(--popup-space-3)) var(--ol-space-3, var(--popup-space-3)) 0;
+  padding-left: 0;
+  padding-right: 0;
+  border: 1px solid var(--ol-border, var(--popup-border));
+  background: var(--ol-surface, var(--popup-surface));
+  border-radius: var(--ol-radius, var(--popup-radius));
+}
+body.popup #search:focus-within, body.popup #search.primed { border-color: var(--ol-accent, var(--popup-accent)) }
+body.popup #find, body.popup #mirror {
+  font: var(--ol-font-size, var(--popup-font-size))/20px var(--ol-font, var(--popup-font));
+}
+body.popup #find::placeholder, body.popup h2, body.popup small, body.popup #find-hint,
+body.popup #options, body.popup #message, body.popup #context-bar, body.popup #context-preview {
+  color: var(--ol-muted, var(--popup-muted));
+}
+body.popup #context-preview {
+  margin: var(--ol-space-2, var(--popup-space-2)) var(--ol-space-3, var(--popup-space-3)) 0;
+  border: 1px solid var(--ol-border, var(--popup-border));
+  border-radius: var(--ol-radius, var(--popup-radius));
+  background: var(--ol-surface, var(--popup-surface));
+}
+body.popup #context-preview-body { color: var(--ol-text, var(--popup-text)) }
+body.popup .actions { padding-top: var(--ol-space-2, var(--popup-space-2)); padding-bottom: var(--ol-space-2, var(--popup-space-2)) }
+body.popup .split {
+  border: 1px solid var(--ol-border, var(--popup-border));
+  border-radius: var(--ol-radius, var(--popup-radius));
+  background: var(--ol-surface, var(--popup-surface));
+  font-size: var(--ol-font-size-sm, var(--popup-font-size-sm));
+}
+body.popup #new-chat {
+  color: var(--ol-accent, var(--popup-accent));
+  background: var(--ol-surface, var(--popup-surface));
+}
+body.popup #new-chat:hover { background: var(--ol-surface-2, var(--popup-surface-2)) }
+body.popup #toggle { border-left: 1px solid var(--ol-border, var(--popup-border)); border-radius: 0; color: var(--ol-muted, var(--popup-muted)) }
+body.popup #launch { padding-top: var(--ol-space-1, var(--popup-space-1)); padding-bottom: var(--ol-space-2, var(--popup-space-2)); gap: var(--ol-space-1, var(--popup-space-1)) }
+body.popup #launch button, body.popup #options button, body.popup #save, body.popup #connect, body.popup #pair,
+body.popup #retry, body.popup #sign-in, body.popup .answers button {
+  background: var(--ol-surface, var(--popup-surface));
+  border: 1px solid var(--ol-border, var(--popup-border));
+  border-radius: var(--ol-radius, var(--popup-radius));
+  color: var(--ol-text, var(--popup-text));
+}
+body.popup #launch button:first-child { color: var(--ol-accent, var(--popup-accent)) }
+body.popup #launch button:hover, body.popup #options button:hover, body.popup #save:hover {
+  border-color: var(--ol-accent, var(--popup-accent));
+}
+body.popup #find-scope {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0;
+  padding: 0;
+  background: var(--ol-surface, var(--popup-surface));
+  border-top: 1px solid var(--ol-border, var(--popup-border));
+  border-bottom: 1px solid var(--ol-border, var(--popup-border));
+}
+body.popup #find-scope button {
+  min-width: 0;
+  height: 38px;
+  padding: 0 var(--ol-space-1, var(--popup-space-1));
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ol-muted, var(--popup-muted));
+  font-size: 13px;
+}
+body.popup #find-scope button + button { border-left: 1px solid var(--ol-border, var(--popup-border)) }
+body.popup #find-scope button:hover { color: var(--ol-text, var(--popup-text)) }
+body.popup #find-scope button[aria-pressed=true] {
+  background: var(--ol-bg, var(--popup-bg));
+  border-bottom-color: var(--ol-accent, var(--popup-accent));
+  color: var(--ol-accent, var(--popup-accent));
+}
+body.popup #find-tools {
+  gap: var(--ol-space-1, var(--popup-space-1));
+  padding-top: var(--ol-space-2, var(--popup-space-2));
+}
+body.popup #find-tools button {
+  padding: 4px 8px;
+  border: 1px solid var(--ol-border, var(--popup-border));
+  border-radius: var(--ol-radius-sm, var(--popup-radius-sm));
+  background: transparent;
+  color: var(--ol-text, var(--popup-text));
+  font-size: var(--ol-font-size-sm, var(--popup-font-size-sm));
+}
+body.popup #find-tools button[aria-pressed=true] {
+  border-color: var(--ol-accent, var(--popup-accent));
+  color: var(--ol-accent, var(--popup-accent));
+}
+body.popup h2 { padding-top: var(--ol-space-2, var(--popup-space-2)); font-size: 11px }
+body.popup #results {
+  min-height: 148px;
+  border-top: 1px solid var(--ol-border, var(--popup-border));
+  padding-left: 0;
+  padding-right: 0;
+}
+body.popup #results:empty { border-top: 0 }
+body.popup .result {
+  padding: 10px var(--ol-space-3, var(--popup-space-3));
+  border-radius: 0;
+  border-bottom: 1px solid var(--ol-border, var(--popup-border));
+  color: var(--ol-text, var(--popup-text));
+}
+body.popup .result:hover { background: var(--ol-surface, var(--popup-surface)); color: var(--ol-accent, var(--popup-accent)) }
+body.popup .result.selected { outline: 1px solid var(--ol-focus, var(--popup-focus)); outline-offset: -1px }
+body.popup .result::after, body.popup .result small { color: var(--ol-muted, var(--popup-muted)) }
+body.popup:has(.primed) .result.chat::after { color: var(--ol-accent, var(--popup-accent)) }
+body.popup #find-hint, body.popup #retry, body.popup #sign-in, body.popup #message,
+body.popup #connect, body.popup #pair { margin-top: var(--ol-space-2, var(--popup-space-2)) }
+body.popup .links {
+  display: flex;
+  gap: 18px;
+  margin-top: auto;
+  padding-top: var(--ol-space-2, var(--popup-space-2));
+  padding-bottom: var(--ol-space-2, var(--popup-space-2));
+  background: var(--ol-surface, var(--popup-surface));
+  border-top: 1px solid var(--ol-border, var(--popup-border));
+}
+body.popup #full, body.popup #open-panel {
+  align-self: center;
+  padding: 3px 0;
+  font-size: var(--ol-font-size-sm, var(--popup-font-size-sm));
+  color: var(--ol-accent, var(--popup-accent));
+  background: transparent;
+  border: 0;
+}
+body.popup footer, body.popup #options {
+  border-top: 1px solid var(--ol-border, var(--popup-border));
+  padding-top: var(--ol-space-2, var(--popup-space-2));
+  padding-bottom: var(--ol-space-2, var(--popup-space-2));
+}
+body.popup .settings-block h3, body.popup #disclosure h1 { color: var(--ol-text, var(--popup-text)) }
+body.popup #default-provider, body.popup #toolbar-surface, body.popup #voice-text, body.popup #title, body.popup #diagnostics {
+  background: var(--ol-surface, var(--popup-surface));
+  border: 1px solid var(--ol-border, var(--popup-border));
+  color: var(--ol-text, var(--popup-text));
+  border-radius: var(--ol-radius-sm, var(--popup-radius-sm));
+}
+body.popup #auto-import, body.popup #edge-sliver { accent-color: var(--ol-accent, var(--popup-accent)) }
+body.popup .dot.ok { background: #62da98 }
+body.popup .dot.warn { background: var(--ol-danger, var(--popup-danger)) }
+body.popup #disclosure dt, body.popup #disclosure a { color: var(--ol-accent, var(--popup-accent)) }
+@media (prefers-color-scheme: light) {
+  body.popup {
+    --popup-bg: #f4f7f8;
+    --popup-surface: #ffffff;
+    --popup-surface-2: #e8eef0;
+    --popup-text: #1a2428;
+    --popup-muted: #4d5c64;
+    --popup-border: #b7c4c9;
+    --popup-accent: #0f6f62;
+    --popup-accent-text: #ffffff;
+    --popup-focus: #0f6f62;
+    --popup-danger: #9a4d12;
+    color-scheme: light;
+  }
 }

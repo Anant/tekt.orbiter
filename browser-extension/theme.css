@@ -1,0 +1,92 @@
+/* Shared Orbiter Link tokens. Light is the default; OS dark and data-theme restate every name
+   so a page never inherits a mixed palette. Colours follow the teal accent and the dark rail. */
+:root {
+  color-scheme: light;
+  --ol-bg: #f4f7f8;
+  --ol-surface: #ffffff;
+  --ol-surface-2: #e8eef0;
+  --ol-text: #1a2428;
+  --ol-muted: #5b6b73;
+  --ol-border: #c5d0d4;
+  --ol-accent: #0f6f62;
+  --ol-accent-text: #ffffff;
+  --ol-focus: #0f6f62;
+  --ol-danger: #b42318;
+  --ol-radius: 8px;
+  --ol-radius-sm: 4px;
+  --ol-space-1: 4px;
+  --ol-space-2: 8px;
+  --ol-space-3: 12px;
+  --ol-space-4: 16px;
+  --ol-font: 'DM Sans', system-ui, sans-serif;
+  --ol-font-size: 14px;
+  --ol-font-size-sm: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --ol-bg: #10171c;
+    --ol-surface: #182126;
+    --ol-surface-2: #1e2a30;
+    --ol-text: #e3edee;
+    --ol-muted: #8d9da6;
+    --ol-border: #39484e;
+    --ol-accent: #9be6d5;
+    --ol-accent-text: #10211e;
+    --ol-focus: #9be6d5;
+    --ol-danger: #ffb4ab;
+    --ol-radius: 8px;
+    --ol-radius-sm: 4px;
+    --ol-space-1: 4px;
+    --ol-space-2: 8px;
+    --ol-space-3: 12px;
+    --ol-space-4: 16px;
+    --ol-font: 'DM Sans', system-ui, sans-serif;
+    --ol-font-size: 14px;
+    --ol-font-size-sm: 12px;
+  }
+}
+:root[data-theme=light] {
+  color-scheme: light;
+  --ol-bg: #f4f7f8;
+  --ol-surface: #ffffff;
+  --ol-surface-2: #e8eef0;
+  --ol-text: #1a2428;
+  --ol-muted: #5b6b73;
+  --ol-border: #c5d0d4;
+  --ol-accent: #0f6f62;
+  --ol-accent-text: #ffffff;
+  --ol-focus: #0f6f62;
+  --ol-danger: #b42318;
+  --ol-radius: 8px;
+  --ol-radius-sm: 4px;
+  --ol-space-1: 4px;
+  --ol-space-2: 8px;
+  --ol-space-3: 12px;
+  --ol-space-4: 16px;
+  --ol-font: 'DM Sans', system-ui, sans-serif;
+  --ol-font-size: 14px;
+  --ol-font-size-sm: 12px;
+}
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --ol-bg: #10171c;
+  --ol-surface: #182126;
+  --ol-surface-2: #1e2a30;
+  --ol-text: #e3edee;
+  --ol-muted: #8d9da6;
+  --ol-border: #39484e;
+  --ol-accent: #9be6d5;
+  --ol-accent-text: #10211e;
+  --ol-focus: #9be6d5;
+  --ol-danger: #ffb4ab;
+  --ol-radius: 8px;
+  --ol-radius-sm: 4px;
+  --ol-space-1: 4px;
+  --ol-space-2: 8px;
+  --ol-space-3: 12px;
+  --ol-space-4: 16px;
+  --ol-font: 'DM Sans', system-ui, sans-serif;
+  --ol-font-size: 14px;
+  --ol-font-size-sm: 12px;
+}
