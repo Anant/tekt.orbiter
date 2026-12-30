@@ -120,6 +120,7 @@ const PROJECT_PATHS = [
   'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar',
   'https://chatgpt.com/backend-api/gizmos/bootstrap',
 ];
+
 function chatgptProject(row) {
   const gizmo = row?.gizmo?.gizmo ?? row?.gizmo ?? row?.resource?.gizmo ?? row;
   const id = gizmo?.id ?? row?.id;
@@ -174,7 +175,7 @@ async function walkGizmos(ask, path, headers, found, seen, onProgress, context) 
       rememberLinks(context, item.id, row);
     }
     onProgress(found.length);
-    if (await pageIsKnown(context, listed)) return false;
+    if (listed.length && await pageIsKnown(context, listed)) return false;
     const next = parsed.cursor;
     if (!next || used.has(next)) {
       more = Boolean(next);

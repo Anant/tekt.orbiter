@@ -119,8 +119,29 @@ fn retire_gpts(conn: &Connection) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    // Keep personal annotations recoverable locally, outside the index and without dead URLs.
+    ensure_tags(conn)?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS retired_gpt_annotations (
+            item_id TEXT, account_id TEXT, title TEXT, folder TEXT, note TEXT, pinned INTEGER,
+            tags TEXT, retired_at INTEGER
+        )",
+    )
+    .map_err(|e| e.to_string())?;
+    let at = now_ms();
     for id in ids {
-        bury(conn, &id, "retired", now_ms())?;
+        conn.execute(
+            "INSERT INTO retired_gpt_annotations
+             SELECT id, account_id, title, folder, note, pinned,
+                    (SELECT json_group_array(tag) FROM item_tags WHERE item_id = ?1 AND tag != 'bot'), ?2
+             FROM items WHERE id = ?1 AND (note != '' OR folder != '' OR pinned OR title_edited_by_user
+                 OR EXISTS (SELECT 1 FROM item_tags WHERE item_id = ?1 AND tag != 'bot'))",
+            params![id, at],
+        ).map_err(|e| e.to_string())?;
+        bury(conn, &id, "retired", at)?;
     }
     Ok(())
 }
@@ -919,7 +940,8 @@ mod tests {
         let mut bot = entry("chatgpt-g-abc", "project", "", 10);
         bot["provider"] = json!("chatgpt");
         bot["url"] = json!("https://chatgpt.com/g/g-abc");
-        bot["tags"] = json!(["bot"]);
+        bot["tags"] = json!(["bot", "tax-work"]);
+        bot["note"] = json!("Keep this");
         let mut chat = entry("chatgpt-c1", "chat", "chatgpt-g-abc", 11);
         chat["provider"] = json!("chatgpt");
         chat["url"] = json!("https://chatgpt.com/c/c1");
@@ -938,6 +960,15 @@ mod tests {
             assert_eq!(items[2]["url"], "https://chatgpt.com/c/c1");
             assert_eq!(items[2]["projectId"], "");
         }
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM retired_gpt_annotations WHERE item_id = 'chatgpt-g-abc'
+             AND note = 'Keep this' AND tags = ?1",
+                [json!(["tax-work"]).to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]

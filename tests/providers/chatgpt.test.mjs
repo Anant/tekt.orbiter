@@ -76,6 +76,17 @@ test('bootstrap skips retired GPTs and never requests the GPT catalog', async ()
   assert.equal(calls.length, 3);
 });
 
+test('automatic import continues past a page of only retired GPTs', async () => {
+  const context = newContext();
+  context.savePage = async items => items.length > 0;
+  const found = await scanner('chatgpt-projects').scan(async url => {
+    if (url.endsWith('/session')) return { accessToken: 'tok' };
+    if (url.includes('cursor=next')) return { items: [{ id: 'g-p-live' }] };
+    return { items: [{ id: 'g-old' }], cursor: 'next' };
+  }, nothing, context);
+  assert.deepEqual(found.map(item => item.id), ['chatgpt-g-p-live']);
+});
+
 test('historical GPT chats stay accessible without a retired parent', async () => {
   const rows = {
     'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
