@@ -1,0 +1,24 @@
+[
+  null,
+  "",
+  [
+    [
+      "c_aaaafixture0001",
+      "Fixture chat 1",
+      "DO NOT STORE THIS MESSAGE",
+      null,
+      null,
+      [1760000000, 0],
+      null,
+      "gemfixture01"
+    ],
+    [
+      "c_aaaafixture0002",
+      "Fixture loose chat",
+      "DO NOT STORE THIS MESSAGE",
+      null,
+      null,
+      [1760000100, 0]
+    ]
+  ]
+]

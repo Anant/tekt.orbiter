@@ -1,0 +1,24 @@
+{
+  "agents": [
+    {
+      "agentId": "b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0",
+      "name": "Fixture bot 1",
+      "status": "idle",
+      "viewerIsOwner": true,
+      "lastTurnAt": 1765324800000,
+      "avatarColor": "#ccd4dc",
+      "avatarShape": "rounded",
+      "hiddenFromSidebar": false,
+      "hasCustomImage": false,
+      "instructions": "DO NOT STORE THIS BOT PROMPT"
+    },
+    {
+      "agentId": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+      "name": "Fixture hidden bot",
+      "status": "idle",
+      "viewerIsOwner": true,
+      "hiddenFromSidebar": true
+    }
+  ],
+  "rememberedAtMs": 1765324800000
+}

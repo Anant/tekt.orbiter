@@ -8,11 +8,19 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **cargo-deny on `tiny_http` and a yanked `field-offset`**. The companion HTTP crate is 0.12.2
+  (RUSTSEC-2026-0729 and RUSTSEC-2026-0730). `field-offset` is 0.3.8.
+
 ### Added
 
 - **Accessibility-tree readers for macOS and Linux** ([#336](https://github.com/Anant/tekt.orbiter/issues/336)).
   They read a window's controls through AX and AT-SPI as the Windows one does, without passwords or
   excluded apps. Drive does not use them yet.
+- **Orbiter Link Settings and Advanced Search** ([#268](https://github.com/Anant/tekt.orbiter/issues/268)).
+  Pairing, chat-site access, import and diagnostics sit behind the gear. Full-page search has a
+  filter toggle for provider, type, pinned and tags, with a count of the filters in use.
 - **Filter by account** ([#31](https://github.com/Anant/tekt.orbiter/issues/31)). When a provider has two or
   more accounts in the index, choosing it offers a chip per account, and its rows say which
   account they came from.
@@ -51,8 +59,6 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ### Security
 
-- **The local HTTP server no longer accepts smuggled headers.** `tiny_http` 0.12.2 fixes
-  RUSTSEC-2026-0729 and RUSTSEC-2026-0730.
 - **The workspace API needs a token** ([#323](https://github.com/Anant/tekt.orbiter/issues/323)).
   Any local program, or any page served from `localhost`, could read or replace the whole index on
   ports 41489–41493. Now every request but the port check is refused without one, and

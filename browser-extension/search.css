@@ -11,11 +11,23 @@ h1 { font: 700 21px var(--font-heading, sans-serif); letter-spacing: -.04em; }
 .field {
   position: sticky;
   top: 8px;
+  display: flex;
+  align-items: stretch;
   background: var(--panel, #182126);
   border: 1px solid #40545c;
   border-radius: 24px;
   overflow: hidden;
 }
+.query { position: relative; flex: 1; min-width: 0; }
+#filters { padding: 12px 10px; color: var(--quiet); }
+#filter-count { align-self: center; padding-right: 14px; color: var(--accent); font-size: 12px; }
+#advanced { margin-top: 12px; display: grid; gap: 10px; }
+#advanced[hidden] { display: none; }
+.pin { display: flex; align-items: center; gap: 8px; color: var(--quiet); }
+#tags { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+#tags button { color: var(--quiet); }
+#tags button[aria-pressed="true"] { color: var(--accent); }
+#apply-filters { justify-self: start; }
 .field:focus-within { border-color: var(--accent); }
 textarea, #mirror {
   display: block;
@@ -50,7 +62,7 @@ textarea::placeholder, #count, small { color: var(--quiet); }
 #facets button[aria-pressed="true"] { color: var(--accent); }
 #types button[aria-pressed="true"] { border-bottom-color: var(--accent); }
 #facets button:disabled { opacity: .45; cursor: default; text-decoration: none; }
-#facets button:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
+#facets button:focus-visible, #filters:focus-visible, #apply-filters:focus-visible, #tags button:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
 #facets small { font-size: 12px; }
 #cue, #report, #count, button { font-size: 13px; }
 #cue:not(:empty), #report:not(:empty) { margin-top: 10px; }
@@ -74,4 +86,11 @@ button { padding: 5px 0; border: none; background: none; cursor: pointer; }
 @media (forced-colors: active) {
   #mirror { display: none; }
   textarea { color: CanvasText; }
+}
+@media (prefers-color-scheme: light) {
+  body { background: #f7f8f8; color: #1b2428; --accent: #0f6f62; --quiet: #5b6b73; }
+  .field { background: #fff; border-color: #c5d0d4; }
+  textarea { caret-color: #1b2428; }
+  article p { color: #3d4c52; }
+  mark { color: #0f6f62; }
 }

@@ -5,8 +5,8 @@
 <header>
   <svg class="mark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
   <span class="name">Orbiter Link</span>
-  <span id="dot" class="dot"></span>
-  <button id="settings" aria-label="Settings" aria-controls="options" aria-expanded="false">⚙︎</button>
+  <span id="dot" class="dot" role="status" aria-label="Connection status"></span>
+  <button id="settings" type="button" aria-label="Settings" aria-controls="options" aria-expanded="false">⚙︎</button>
 </header>
 <div id="search">
   <div id="mirror" aria-hidden="true"></div>
@@ -14,58 +14,73 @@
 </div>
 <div class="actions">
   <small id="cue" hidden>Prompt primed · paste only (never sends)</small>
-  <div class="split">
-    <button id="new-chat" disabled>New chat</button>
-    <button id="toggle" disabled aria-label="Choose provider" aria-expanded="false" aria-controls="launch">▾</button>
+  <div class="split" role="group" aria-label="New chat">
+    <button id="new-chat" type="button" disabled>New chat</button>
+    <button id="toggle" type="button" disabled aria-label="Choose provider" aria-expanded="false" aria-controls="launch" aria-haspopup="true">▾</button>
   </div>
 </div>
-<div id="launch" hidden></div>
+<div id="launch" hidden role="group" aria-label="Providers"></div>
+<div id="find-scope" role="group" aria-label="What to search"></div>
+<div id="find-tools" role="group" aria-label="Provider"></div>
 <h2 id="heading">Recent chats</h2>
 <div id="results" role="listbox" aria-labelledby="heading"></div>
 <div id="find-hint" role="status">Loading saved chats…</div>
-<button id="retry" hidden>Retry</button>
-<button id="sign-in" hidden>Sign in to provider</button>
+<button id="retry" type="button" hidden>Retry</button>
+<button id="sign-in" type="button" hidden>Sign in to provider</button>
 <div class="links">
-  <button id="full">Open full search ↗</button>
-  <button id="open-panel" hidden>Open in side panel</button>
+  <button id="full" type="button">Open full search ↗</button>
+  <button id="open-panel" type="button" hidden>Open in side panel</button>
 </div>
 <footer id="current" hidden>
   <div><input id="title" aria-label="Current tab title" maxlength="120"><small id="service"></small></div>
-  <button id="save">Save current tab</button>
+  <button id="save" type="button">Save current tab</button>
 </footer>
 <div id="message" role="status"></div>
-<button id="connect" hidden>Allow Orbiter access</button>
-<button id="pair" hidden>Pair this browser</button>
-<section id="options" hidden>
-<div id="status-text">Looking for Orbiter…</div>
-<div id="find-scope" role="group" aria-label="What to search"></div>
-<div id="find-tools"></div>
-<label id="surface-choice" hidden>Toolbar icon opens <select id="toolbar-surface"><option value="panel">Side panel</option><option value="popup">Popup</option></select></label>
-<label id="sliver-choice"><input type="checkbox" id="edge-sliver"> Edge handle on chat sites</label>
-<small class="hint">A thin handle at the edge of the chat sites Orbiter Link may see. Click it to open Orbiter, drag it up or down, or right-click it to move or hide it.</small>
-<button id="sliver-again" class="secondary" hidden></button>
-<small id="queue" class="hint" hidden></small>
-<small id="renames" class="hint" hidden></small>
-<hr>
-<button id="grant-providers" class="secondary" hidden>Allow access to all chat sites</button>
-<button id="import" class="secondary" hidden>Import existing chats and projects</button>
-<small id="progress" class="hint" role="status" hidden></small>
-<button id="report" class="secondary" hidden>Copy import report</button>
-<textarea id="diagnostics" hidden readonly rows="6" aria-label="Import report"></textarea>
-<div id="auto-import-choice" hidden>
-  <label><input id="auto-import" type="checkbox" aria-describedby="auto-import-hint"> Import new chats automatically</label>
-  <small id="auto-import-hint" class="hint">While a chat site is open in a tab, reads the newest titles and links on its lists about every 15 minutes. It never removes anything.</small>
-  <small id="auto-import-status" class="hint" role="status" hidden></small>
-</div>
-<button id="import-privacy" class="secondary" hidden>What import reads, and turning it off</button>
-<small class="hint">Imports titles and links for the apps that are on, including a ChatGPT custom bot the project list already names. Message content is never read.</small>
-<details><summary>Voice commands</summary>
-<p>Choose Pair a browser in Orbiter, then approve voice access on desktop. Pair again after restarting Orbiter or your browser.</p>
-<button id="voice-pair" class="secondary">Pair voice commands</button>
-<label>Dictated text<textarea id="voice-text" maxlength="4000"></textarea></label>
-<small class="hint">Inserting dictated text sends it to the provider page. The provider may retain it under its own terms, even if you never submit it.</small>
-<button id="voice-insert" class="secondary">Insert into focused chat without sending</button>
-<small id="voice-status" role="status"></small></details>
+<button id="connect" type="button" hidden>Allow Orbiter access</button>
+<button id="pair" type="button" hidden>Pair this browser</button>
+<section id="options" hidden aria-label="Settings">
+  <h2>Settings</h2>
+  <div id="status-text">Looking for Orbiter…</div>
+  <div class="settings-block" aria-labelledby="settings-connection">
+    <h3 id="settings-connection">Connection</h3>
+    <small class="hint">Pairing and loopback access live here once this browser is connected. Until then the buttons above stay on the main view.</small>
+  </div>
+  <div class="settings-block" aria-labelledby="settings-access">
+    <h3 id="settings-access">Access</h3>
+    <button id="grant-providers" class="secondary" type="button" hidden>Allow access to all chat sites</button>
+    <label id="surface-choice" hidden>Toolbar icon opens <select id="toolbar-surface"><option value="panel">Side panel</option><option value="popup">Popup</option></select></label>
+    <label id="sliver-choice"><input type="checkbox" id="edge-sliver"> Edge handle on chat sites</label>
+    <small class="hint">A thin handle at the edge of the chat sites Orbiter Link may see. Click it to open Orbiter, drag it up or down, or right-click it to move or hide it.</small>
+    <button id="sliver-again" class="secondary" type="button" hidden></button>
+  </div>
+  <div class="settings-block" aria-labelledby="settings-import">
+    <h3 id="settings-import">Import</h3>
+    <small id="queue" class="hint" hidden></small>
+    <small id="renames" class="hint" hidden></small>
+    <button id="import" class="secondary" type="button" hidden>Import existing chats and projects</button>
+    <small id="progress" class="hint" role="status" hidden></small>
+    <button id="report" class="secondary" type="button" hidden>Copy import report</button>
+    <textarea id="diagnostics" hidden readonly rows="6" aria-label="Import report"></textarea>
+    <div id="auto-import-choice" hidden>
+      <label><input id="auto-import" type="checkbox" aria-describedby="auto-import-hint"> Import new chats automatically</label>
+      <small id="auto-import-hint" class="hint">While a chat site is open in a tab, reads the newest titles and links on its lists about every 15 minutes. It never removes anything.</small>
+      <small id="auto-import-status" class="hint" role="status" hidden></small>
+    </div>
+    <button id="import-privacy" class="secondary" type="button" hidden>What import reads, and turning it off</button>
+    <small class="hint">Imports titles and links for the apps that are on, including a ChatGPT custom bot the project list already names. Message content is never read.</small>
+  </div>
+  <div class="settings-block" aria-labelledby="settings-default">
+    <h3 id="settings-default">Default provider</h3>
+    <label>New chat opens <select id="default-provider" aria-label="Default provider"></select></label>
+    <small class="hint">This browser remembers the choice. Orbiter's own default is used when this is left as Follow Orbiter.</small>
+  </div>
+  <details><summary>Voice commands</summary>
+  <p>Choose Pair a browser in Orbiter, then approve voice access on desktop. Pair again after restarting Orbiter or your browser.</p>
+  <button id="voice-pair" class="secondary" type="button">Pair voice commands</button>
+  <label>Dictated text<textarea id="voice-text" maxlength="4000"></textarea></label>
+  <small class="hint">Inserting dictated text sends it to the provider page. The provider may retain it under its own terms, even if you never submit it.</small>
+  <button id="voice-insert" class="secondary" type="button">Insert into focused chat without sending</button>
+  <small id="voice-status" role="status"></small></details>
 </section>
 <script type="module" src="popup.js"></script>
 </body>

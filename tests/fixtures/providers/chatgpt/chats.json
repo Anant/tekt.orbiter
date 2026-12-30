@@ -1,0 +1,31 @@
+{
+  "items": [
+    {
+      "id": "fixture-chat-1",
+      "title": "Fixture chat 1",
+      "update_time": 1760000000,
+      "gizmo_id": "g-p-fixtureproj1",
+      "mapping": { "text": "DO NOT STORE THIS MESSAGE" }
+    },
+    {
+      "id": "fixture-chat-2",
+      "title": "Fixture chat 2",
+      "create_time": 1760000100,
+      "gizmo_id": "g-fixturebot1"
+    },
+    {
+      "id": "fixture-chat-3",
+      "title": "Fixture chat 3",
+      "update_time": 1760000200,
+      "conversation_origin": { "gizmo_id": "g-fixturebot2" }
+    },
+    {
+      "id": "fixture-chat-4",
+      "title": "Fixture loose chat",
+      "update_time": 1760000300
+    }
+  ],
+  "total": 4,
+  "limit": 100,
+  "offset": 0
+}

@@ -272,6 +272,9 @@ export async function refreshBridge(env, shell, paint) {
   return timings;
 }
 
+/** This browser's New chat default. Empty means follow Orbiter's own defaultApp. */
+export const DEFAULT_PROVIDER_KEY = 'linkDefaultProvider';
+
 /** Put the configured default first, falling back to the first enabled provider. */
 export function launchList(providers, appState) {
   const apps = appState?.apps;
@@ -279,6 +282,14 @@ export function launchList(providers, appState) {
   const index = list.findIndex(app => app.id === appState?.defaultApp);
   if (index > 0) list.unshift(...list.splice(index, 1));
   return list;
+}
+
+/** A Link choice wins when that app is still on. Otherwise Orbiter's defaultApp stays. */
+export function withDefaultProvider(appState, stored) {
+  // Offline still has a New chat list. The saved browser choice has to apply there too.
+  if (appState === undefined || typeof stored !== 'string' || !stored) return appState;
+  if (appState?.apps?.[stored] === false) return appState;
+  return { ...(appState ?? {}), defaultApp: stored };
 }
 
 // Only a confirmed insertion consumes the submitted draft. The user can keep
