@@ -80,7 +80,7 @@ pub struct VoiceHost {
     db_path: Mutex<PathBuf>,
     /// The window says whether Drive is open. Off until it does, so the screen stays shut.
     drive: AtomicBool,
-    /// A Drive that voice asked for and that has no session yet: `HANDOFF_STARTING`, then
+    /// A Drive that was asked for and that has no session yet: `HANDOFF_STARTING`, then
     /// `HANDOFF_STOPPED` if Stop came first. The panel shows Stop before the session exists.
     handoff: AtomicU8,
     models_root: Mutex<PathBuf>,
@@ -99,7 +99,7 @@ pub struct VoiceHost {
     transcript: Arc<Mutex<Option<(SessionId, String)>>>,
     /// Shared with the worker that hears a spoken stop.
     guide: Arc<guide::Desk>,
-    /// What Guide never looks at. A capture in progress reads it too, so an app added now counts now.
+    /// What Guide and Drive never touch. A capture in progress reads it too, so an app added now counts now.
     guide_excluded: Exclusions,
     /// Serializes store reads with applying them, so a slower refresh cannot restore an older row.
     refresh: Mutex<()>,
@@ -385,6 +385,11 @@ impl VoiceHost {
 
     fn handoff_starts(&self) {
         self.handoff.store(HANDOFF_STARTING, Ordering::SeqCst);
+    }
+
+    /// Stop was pressed while the app was still being looked up. Leaves the mark for the session.
+    pub(crate) fn stopped_early(&self) -> bool {
+        self.handoff.load(Ordering::SeqCst) == HANDOFF_STOPPED
     }
 
     /// Ends the handoff and says whether Stop was pressed while it had no session.
@@ -879,7 +884,7 @@ pub fn refresh_from_store(app: &AppHandle) {
     let _refresh = lock(&host.refresh);
     let voice = db.0.lock().ok().and_then(|conn| {
         let voice = crate::voice_settings::load_voice(&conn).ok()?;
-        guide::exclude(&host, &voice);
+        guide::exclude(&host, &voice.guide_excluded);
         Some(voice)
     });
     let Some(voice) = voice else {
@@ -1147,7 +1152,7 @@ fn hand_to_drive(app: &AppHandle, text: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let result = drive::drive_start(window, app.clone(), request).await;
+        let result = drive::from_panel(window, &app, request).await;
         // A start refused before it had a session leaves the mark behind.
         app.state::<VoiceHost>().handoff_stopped();
         let ok = result.is_ok();
@@ -1720,7 +1725,13 @@ pub fn voice_status(host: tauri::State<VoiceHost>) -> VoiceStatus {
 }
 
 #[tauri::command]
-pub fn voice_stop(host: tauri::State<VoiceHost>, app: AppHandle) -> VoiceStatus {
+pub fn voice_stop(app: AppHandle) -> VoiceStatus {
+    stop_everything(&app)
+}
+
+/// The Stop in the window and the one in the tray: voice, Guide, Drive and any model call.
+pub fn stop_everything(app: &AppHandle) -> VoiceStatus {
+    let host = app.state::<VoiceHost>();
     host.stop(StopReason::Indicator);
     if let Some(models) = app.try_state::<crate::model_clients::InFlight>() {
         models.cancel_all();
@@ -1993,8 +2004,11 @@ mod tests {
         host.stop(StopReason::Indicator);
         assert!(!host.handoff_stopped());
         host.handoff_starts();
+        assert!(!host.stopped_early());
         assert_eq!(host.stop(StopReason::Indicator), None);
+        assert!(host.stopped_early() && host.stopped_early());
         assert!(host.handoff_stopped());
+        assert!(!host.stopped_early());
         // Read once: the next Drive is not stopped by the last one's Stop.
         assert!(!host.handoff_stopped());
         host.handoff_starts();

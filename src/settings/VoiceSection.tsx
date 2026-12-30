@@ -103,13 +103,13 @@ export function GuideExclusions() {
     .then(() => { setError(''); return true; }, reason => { setError(String(reason)); return false; });
   const add = () => { if (name.trim()) void keep([...apps, name.trim()]).then(saved => { if (saved) setName(''); }); };
   return <div className="vm-under">
-    <span><strong>Apps Guide never looks at</strong>
-      <small>Password managers and system sign-in windows are always on this list. Add any other app by its program name, such as outlook.exe. Guide also shows the name when it asks to look.</small></span>
+    <span><strong>Apps Guide and Drive never touch</strong>
+      <small>Password managers and system sign-in windows are always on this list. Add any other app by its program name, such as outlook.exe. Guide never looks at these apps, and Drive never opens, reads or clicks in them. Guide also shows the name when it asks to look.</small></span>
     {apps.map(app => <div key={app} className="vm-line"><span>{app}</span>
-      <button type="button" className="outline-button" aria-label={'Let Guide look at ' + app + ' again'}
+      <button type="button" className="outline-button" aria-label={'Let Guide and Drive use ' + app + ' again'}
         onClick={() => void keep(apps.filter(other => other !== app))}>Remove</button></div>)}
     <div className="vm-line">
-      <input type="text" aria-label="App Guide never looks at" placeholder="outlook.exe" maxLength={260} value={name}
+      <input type="text" aria-label="App Guide and Drive never touch" placeholder="outlook.exe" maxLength={260} value={name}
         onChange={event => setName(event.target.value)}
         // Preferences is a form, and Enter in it would save and close.
         onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); add(); } }} />

@@ -27,6 +27,8 @@ pub enum Effect {
     SignIn,
     /// The classifier could not tell. Treated as risky, never as routine.
     Unknown,
+    /// Types something that is on the screen and that the user did not ask for.
+    Copied,
     Other,
 }
 
@@ -41,6 +43,9 @@ impl Effect {
             Self::Close => "This may close something and lose unsaved work.",
             Self::SignIn => "This may sign you in or out.",
             Self::Unknown => "Orbiter cannot tell what this does. Check it yourself.",
+            Self::Copied => {
+                "This text came from the screen, not from your request. Check it yourself."
+            }
             Self::Other => return None,
         })
     }
@@ -164,6 +169,8 @@ pub trait Scene: Desktop {
         approved: &Target,
         token: &super::CancelToken,
     ) -> Result<(), Stop>;
+    /// The user's own words, before anything on screen is read.
+    fn asked(&mut self, _words: &str) {}
     /// The app that was just opened is the one the user named.
     fn arrived(&mut self) {}
     /// Whether this resolved step lands in the window opened by the user's own words. A desktop
@@ -286,6 +293,7 @@ impl<D: Scene> Drive<D> {
             return Err(Stop::Invalid);
         }
         request.drive_consent = false;
+        desktop.asked(&request.request);
         let session = controller
             .begin(SessionKind::Drive)
             .map_err(|_| Stop::Busy)?;
@@ -575,11 +583,8 @@ impl<D: Scene> Drive<D> {
         self.settle()?;
         // A countdown stood in for an approval, on a tree read before the model answered. A page
         // can change the button around a control and leave the control as it was, so the tree is
-        // read again and the click must still be routine in it.
-        let counted = safe
-            && self.request.leading.is_some()
-            && matches!(command.verb.as_str(), "click" | "double");
-        if counted {
+        // read again and the step must still be routine in it.
+        if safe {
             self.desktop.look(&self.session.token)?;
         }
         let now = if opens {
@@ -590,7 +595,7 @@ impl<D: Scene> Drive<D> {
         if now.as_ref().is_some_and(|now| *now != target) {
             return Err(Stop::Changed);
         }
-        if counted && !self.desktop.in_named_app(&command, &target) {
+        if safe && self.request.leading.is_some() && !self.desktop.in_named_app(&command, &target) {
             return Err(Stop::Changed);
         }
         self.watch();

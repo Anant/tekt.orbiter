@@ -88,14 +88,14 @@ test('Guide requires confirmation and excludes even CLI entries marked vision ca
   assert.equal(preview.selected.intent, null);
 });
 
-test('the apps Guide never looks at are listed, editable and kept by every other change', async () => {
-  assert.match(voice(), /Apps Guide never looks at.*Password managers.*App Guide never looks at/);
+test('the apps Guide and Drive never touch are listed, editable and kept by every other change', async () => {
+  assert.match(voice(), /Apps Guide and Drive never touch.*Password managers.*App Guide and Drive never touch/);
   await preview.save({ guide_excluded: ['outlook.exe'] });
   await preview.save({ dictation: false });
   await preview.consent(true);
   await preview.consent(false);
   assert.deepEqual(preview.voice.guide_excluded, ['outlook.exe']);
-  assert.match(voice(), /outlook\.exe.*Let Guide look at outlook\.exe again.*Remove/);
+  assert.match(voice(), /outlook\.exe.*Let Guide and Drive use outlook\.exe again.*Remove/);
   const { sanitizeData } = await server.ssrLoadModule('/src/storage.ts');
   const kept = sanitizeData({ settings: { voice: { guide_excluded: ['outlook.exe', 7] } } });
   assert.deepEqual(kept.settings.voice.guide_excluded, ['outlook.exe']);

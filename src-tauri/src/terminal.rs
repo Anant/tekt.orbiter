@@ -494,12 +494,15 @@ mod tests {
         };
         for &term in LINUX_TERMINALS {
             if let Ok(plan) = linux_plan(term, &job) {
+                // xterm has no folder flag; it starts in the directory it is spawned in.
+                assert_eq!(plan.cwd.as_deref(), Some(dir.as_path()), "{term:?}");
                 assert!(
-                    plan.args
-                        .iter()
-                        .any(|a| a.to_string_lossy().ends_with("/tmp/a b;$(x)")),
-                    "{:?}",
-                    term
+                    term == Terminal::Xterm
+                        || plan
+                            .args
+                            .iter()
+                            .any(|a| a.to_string_lossy().ends_with("/tmp/a b;$(x)")),
+                    "{term:?}"
                 );
                 assert!(plan.args.iter().any(|a| a == "/usr/bin/claude"));
             }

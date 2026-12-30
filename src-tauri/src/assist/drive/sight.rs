@@ -1,7 +1,7 @@
 //! One picture of the pinned window, for an app whose controls the tree reader cannot name: a canvas,
 //! a game, a page with accessibility off. Taken only then, held in memory, and never written or
 //! logged. Any doubt is `None`, and Drive goes on with the tree it has. Names no platform.
-use super::safety::{names_one, permitted, PreviewSafety, Safety};
+use super::safety::{names_one, permitted, Classifier, Safety};
 use crate::assist::frame_encode::capture_to_screen_context;
 use crate::model_clients::PermittedScreenContext;
 use crate::os::a11y_tree::{BoundingBox, UiNode, UiTree};
@@ -45,7 +45,7 @@ pub fn frame_if_thin(
     take(
         tree,
         target,
-        &PreviewSafety::default(),
+        &Classifier::default(),
         platform::guide_capture,
     )
 }
@@ -178,7 +178,7 @@ mod tests {
         source: &FakeCaptureSource,
     ) -> Option<PermittedScreenContext> {
         let opener = source.clone();
-        take(tree, target, &PreviewSafety::default(), |exclusions| {
+        take(tree, target, &Classifier::default(), |exclusions| {
             AssistCapture::new(Box::new(move || opener.open()), exclusions)
         })
     }

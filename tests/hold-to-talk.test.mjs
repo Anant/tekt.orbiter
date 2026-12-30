@@ -16,3 +16,18 @@ test('hold-to-talk asks each OS for its own adapter, and Wayland for none', () =
   assert.match(settings, /Wayland does not/);
   assert.doesNotMatch(settings, /Windows push-to-talk adapter is the one built/);
 });
+
+// #338: Stop has to be reachable while Orbiter is hidden or behind the app Drive is working in.
+test('the tray can stop voice, Guide and Drive, the same way the window does', () => {
+  const main = readSource(new URL('../src-tauri/src/main.rs', import.meta.url));
+  const tray = main.slice(main.indexOf('fn build_tray('));
+  assert.match(tray, /item\("stop", "Stop voice, Guide and Drive"\)/);
+  assert.match(tray, /&stop,/);
+  assert.match(tray, /"stop" => drop\(voice_host::stop_everything\(app\)\)/);
+  const host = readSource(new URL('../src-tauri/src/voice_host.rs', import.meta.url));
+  assert.match(host, /pub fn voice_stop\(app: AppHandle\) -> VoiceStatus \{\s*stop_everything\(&app\)/);
+  // Before the first lookup, so Stop also reaches a request that has no session yet.
+  const drive = readSource(new URL('../src-tauri/src/voice_host/drive.rs', import.meta.url));
+  assert.match(drive, /handoff_starts\(\);\s*let result = from_panel\(window, &app, request\)\.await;/);
+  assert.match(drive, /if host\.stopped_early\(\) \{\s*return Err\(Stop::Interrupted\.to_string\(\)\);\s*\}\s*let mut drive = Drive::begin/);
+});

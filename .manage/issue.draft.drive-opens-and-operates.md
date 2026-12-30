@@ -45,13 +45,13 @@ and the app is not excluded. The session consent stays, and it says this.
 - Trusting the innermost control alone. The icon inside Send is called "arrow", so every button
   around the point has to be routine.
 - A picture of a window that holds a password or card field, or of an app on the user's "Apps Guide
-  never looks at" list.
+  and Drive never touch" list.
 
 ## Known limit
 
-`Other` comes from English word lists in `safety.rs` until #338's classifier replaces them. A risky
-button they do not name, or one in another language, counts down instead of asking. Cancel is then the
-only thing in the way.
+#338's classifier replaced the English word lists: a control it cannot vouch for asks. What is left is
+in `issue.0338.drive-observe-act-preview.md`: a risky button the app itself names harmlessly still
+counts down.
 
 ## Done when
 
@@ -63,4 +63,5 @@ through routine steps, and still asks at Clear, Delete, Send and Close.
 Merged to `dev` in #388. Review fixes went in with it: a key or the wheel during a countdown pauses
 Drive, the controls are read again before a click the countdown let through, and "switch to" an
 installed app that is not open says so instead of asking the model. That last one has no test. The
-Windows check above has not been done. Open: `issue.draft.drive-countdown-click-takeover.md`.
+Windows check above has not been done. A click
+outside Orbiter during a countdown takes over since #338.

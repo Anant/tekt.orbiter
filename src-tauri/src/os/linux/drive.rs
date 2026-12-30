@@ -207,6 +207,8 @@ impl X11 {
                         r.sourceid,
                         if (4..=7).contains(&r.detail) {
                             Physical::Scroll
+                        } else if self.over_orbiter() {
+                            Physical::OwnClick
                         } else {
                             Physical::MouseDown
                         },
@@ -225,6 +227,25 @@ impl X11 {
             })
             .map_err(unavailable)?;
         Ok(Observer(tx))
+    }
+
+    /// A raw press carries no position, so the pointer is asked where it is. No answer means the
+    /// click was not in Orbiter, which stops Drive.
+    fn over_orbiter(&self) -> bool {
+        let mut parent = self.root;
+        for _ in 0..32 {
+            let Ok(Ok(at)) = self.conn.query_pointer(parent).map(|sent| sent.reply()) else {
+                return false;
+            };
+            if at.child == 0 {
+                return false;
+            }
+            if self.verify_pid(at.child, std::process::id()).is_ok() {
+                return true;
+            }
+            parent = at.child;
+        }
+        false
     }
 
     fn fake(&self, kind: u8, detail: u8, (x, y): Point) -> Result<(), Stop> {

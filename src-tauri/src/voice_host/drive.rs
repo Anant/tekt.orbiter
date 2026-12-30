@@ -2,7 +2,7 @@
 use crate::assist::{
     drive::{
         inline::{Controls, Inline},
-        safety::{PreviewSafety, Safety},
+        safety::{permitted, Classifier, Safety},
         sight,
         stage::{leading_open, names_an_app, Eyes, Hands, NoHands, Opening, Stage},
         Drive, Scene, Stop, Window,
@@ -10,7 +10,9 @@ use crate::assist::{
     Leading, Mode, NamedApp, OfferedModel, PlanRequest, PlannerModel,
 };
 use crate::model_clients;
-use crate::os::{a11y_tree, launcher, platform, switcher, CaptureTarget, PermittedCapture};
+use crate::os::{
+    a11y_tree, capture::Exclusions, launcher, platform, switcher, CaptureTarget, PermittedCapture,
+};
 use crate::session::StopReason;
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
@@ -50,6 +52,19 @@ pub async fn drive_start(
     app: tauri::AppHandle,
     request: String,
 ) -> Result<String, String> {
+    // The panel shows Stop at once, and so does the tray. Looking the app up can take seconds.
+    app.state::<super::VoiceHost>().handoff_starts();
+    let result = from_panel(window, &app, request).await;
+    app.state::<super::VoiceHost>().handoff_stopped();
+    result
+}
+
+/// `drive_start` for a caller that has already marked the handoff.
+pub(super) async fn from_panel(
+    window: tauri::WebviewWindow,
+    app: &tauri::AppHandle,
+    request: String,
+) -> Result<String, String> {
     if window.label() != "main" {
         return Err("Drive is available in the companion only.".into());
     }
@@ -59,7 +74,7 @@ pub async fn drive_start(
         task: None,
         origin: Origin::Panel,
     };
-    Ok(drive(&app, request).await?)
+    Ok(drive(app, request).await?)
 }
 
 /// Where a request came from. It changes nothing about consent, risk or what Drive may do.
@@ -174,11 +189,12 @@ async fn drive(app: &tauri::AppHandle, req: DriveRequest) -> Result<String, Driv
     })
     .await
     .map_err(|_| "Drive ended unexpectedly. Check the app before you continue.".to_string())??;
-    let safety: Arc<dyn Safety> = Arc::new(PreviewSafety::default());
+    let excluded = excluded(app)?;
+    let safety: Arc<dyn Safety> = Arc::new(Classifier::with(excluded.clone()));
     let mut plan = PlanRequest::new(text);
     plan.mode = Mode::Drive;
     plan.platform = freefall_gate::Platform::host();
-    plan.sensitive_targets = safety.sensitive().iter().map(|s| s.to_string()).collect();
+    plan.sensitive_targets = safety.never_typed().iter().map(|s| s.to_string()).collect();
     if let Some(only) = opening.as_ref().filter(|opening| opening.task.is_empty()) {
         plan.open_only = true;
         let desktop = stage(NoHands, safety, only.may_launch)?;
@@ -192,11 +208,6 @@ async fn drive(app: &tauri::AppHandle, req: DriveRequest) -> Result<String, Driv
             .try_state::<crate::Database>()
             .ok_or("Settings are not ready yet.")?;
         let conn = db.0.lock().map_err(|e| e.to_string())?;
-        // Read now, because a picture of the app may be taken and this list is about pictures. An
-        // unreadable list leaves the one already loaded, and none loaded refuses every picture.
-        if let Ok(voice) = crate::voice_settings::load_voice(&conn) {
-            super::guide::exclude(&app.state::<super::VoiceHost>(), &voice);
-        }
         crate::voice_settings::load_models(&conn)?.guide
     }
     .ok_or("Choose a Guide & Drive model in Settings first.")?;
@@ -242,10 +253,25 @@ async fn drive(app: &tauri::AppHandle, req: DriveRequest) -> Result<String, Driv
     let eyes = sees.then(|| Eyes {
         target: pinned,
         frame: sight::frame_if_thin,
-        exclusions: app.state::<super::VoiceHost>().guide_excluded.clone(),
+        exclusions: excluded,
     });
     let desktop = stage(platform::drive_hands(), safety, launches)?.with_eyes(eyes);
     Ok(run_inline(app.clone(), plan, desktop, model).await?)
+}
+
+/// The user's list counts for every step, opening an app included, so an unreadable one stops here.
+/// It is the live list: an app added in Settings while Drive runs is refused from then on.
+fn excluded(app: &tauri::AppHandle) -> Result<Exclusions, String> {
+    let db = app
+        .try_state::<crate::Database>()
+        .ok_or("Settings are not ready yet.")?;
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let apps = crate::voice_settings::excluded_apps(&conn).map_err(|error| {
+        format!("Drive could not read the apps you excluded, so it did not start: {error}")
+    })?;
+    let host = app.state::<super::VoiceHost>();
+    super::guide::exclude(&host, &apps);
+    Ok(host.guide_excluded.clone())
 }
 
 /// The capture that shows this window, from the metadata Guide uses. It is known only for the app
@@ -263,7 +289,7 @@ fn disclosure(recipient: &model_clients::Recipient, pictures: bool) -> String {
         recipient.name, recipient.destination, recipient.billing_note
     );
     if pictures {
-        text.push_str(" When an app lists too few controls to work from, that step also sends one picture of the app's window, with everything visible in it. The apps Guide never looks at are never pictured, and the picture is not saved on this computer.");
+        text.push_str(" When an app lists too few controls to work from, that step also sends one picture of the app's window, with everything visible in it. The apps Guide and Drive never touch are never pictured, and the picture is not saved on this computer.");
     }
     if recipient.billing != model_clients::Billing::Local {
         let shown = if pictures {
@@ -321,13 +347,15 @@ where
         let mut window = Inline::new(controls, escape.armed, move |entry| {
             emitter.emit_to("main", "drive:action", entry).is_ok()
         });
+        let host = app.state::<crate::voice_host::VoiceHost>();
+        // Stopped while the app was looked up: nothing is asked for a request that is over.
+        if host.stopped_early() {
+            return Err(Stop::Interrupted.to_string());
+        }
         let mut drive = Drive::begin(controller.clone(), request, desktop, &mut window)
             .map_err(|e| e.to_string())?;
-        // Voice showed Stop before this session existed. A Stop pressed then found nothing to cancel.
-        if app
-            .state::<crate::voice_host::VoiceHost>()
-            .handoff_stopped()
-        {
+        // Stop was on screen before this session existed. Pressed then, it found nothing to cancel.
+        if host.handoff_stopped() {
             controller.stop(StopReason::Indicator);
         }
         let result = drive.run_turn(&model, &mut window);
@@ -355,6 +383,16 @@ fn ensure_controls(app: &tauri::AppHandle) -> Result<(), Stop> {
     Ok(())
 }
 
+/// `drive_browser` only ever opens Chrome. `program` is what would be run, for a list that names it.
+fn browser_allowed(safety: &dyn Safety, program: &str) -> Result<(), String> {
+    let program = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    let names: Vec<&str> = ["Chrome", program]
+        .into_iter()
+        .filter(|name| !name.is_empty())
+        .collect();
+    permitted(safety, &names, 0).map_err(|stop| stop.to_string())
+}
+
 // A single external launch has no desktop input or planner. Resolve a fixed
 // provider home locally and use the same cancellable inline approval as Drive.
 #[tauri::command]
@@ -377,6 +415,8 @@ pub async fn drive_browser(
         .ok_or("Choose a supported provider.")?;
     let url = crate::openable_url(&format!("https://{host}/"))?;
     ensure_controls(&app).map_err(|_| "Drive controls unavailable.")?;
+    let safety = Classifier::with(excluded(&app)?);
+    browser_allowed(&safety, "")?;
     let controller = app.state::<super::VoiceHost>().controller.clone();
     let session = controller
         .begin(SessionKind::Drive)
@@ -421,6 +461,8 @@ pub async fn drive_browser(
             if plan.system_default {
                 return Err("Chrome is not installed. No page was opened.".into());
             }
+            // Again, with the program found: Settings were open all the while.
+            browser_allowed(&safety, &plan.program)?;
             if !controller.is_live(&session) {
                 return Err("Browser launch cancelled.".to_string());
             }
@@ -488,6 +530,22 @@ mod tests {
         }
         recipient.billing = Billing::Local;
         assert!(!disclosure(&recipient, false).contains("retain"));
+    }
+
+    #[test]
+    fn an_excluded_browser_is_not_opened_for_a_provider_page() {
+        let excluded = Exclusions::default();
+        let safety = Classifier::with(excluded.clone());
+        assert!(browser_allowed(&safety, "").is_err(), "no list was read");
+        excluded.set(["outlook.exe"]);
+        assert_eq!(browser_allowed(&safety, "/usr/bin/google-chrome"), Ok(()));
+        for listed in ["chrome.exe", "Google Chrome", "chrome"] {
+            excluded.set([listed]);
+            let refused = browser_allowed(&safety, "").unwrap_err();
+            assert_eq!(refused, "Chrome is excluded from Drive.", "{listed}");
+        }
+        excluded.set(["google-chrome"]);
+        assert!(browser_allowed(&safety, "/usr/bin/google-chrome").is_err());
     }
 
     /// On a computer where no name with "and" in it is an app's.

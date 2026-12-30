@@ -318,19 +318,29 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 }
 unsafe extern "system" fn pointer(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == 0 {
+        let info = &*(l.0 as *const MSLLHOOKSTRUCT);
         let event = match w.0 as u32 {
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
-                Some(Physical::MouseDown)
+                Some(if over_orbiter(info.pt) {
+                    Physical::OwnClick
+                } else {
+                    Physical::MouseDown
+                })
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => Some(Physical::Scroll),
             WM_MOUSEMOVE => Some(Physical::Move),
             _ => None,
         };
         if let Some(event) = event {
-            observe(event, (*(l.0 as *const MSLLHOOKSTRUCT)).dwExtraInfo);
+            observe(event, info.dwExtraInfo);
         }
     }
     CallNextHookEx(None, code, w, l)
+}
+/// The page in Orbiter's window belongs to the web view's process, so the top window is what counts.
+fn over_orbiter(pt: POINT) -> bool {
+    let root = unsafe { GetAncestor(WindowFromPoint(pt), GA_ROOT) };
+    shell::win(root).pid == std::process::id()
 }
 fn observe(event: Physical, extra: usize) {
     ACTIVE.with(|slot| {
