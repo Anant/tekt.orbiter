@@ -1,68 +1,264 @@
 /* The rail as a browser panel. rail.css is the shell shared with the desktop, popup.css the
    controls shared with the popup. This file only says how those controls sit in a full-height
-   column. The browser owns the panel's width and which side it is on. */
-html { height: 100% }
-body.rail { width: auto; height: 100%; min-height: 0; max-height: none; padding: 0; gap: 0; overflow: hidden }
-.rail > .rail-view { flex: 1 1 0 }
+   column. The browser owns the panel's width and which side it is on.
+   Packaged panel.html loads popup.css after this file, so these rules outrank the popup size
+   cap and the light-mode white button paint. Theme tokens come from theme.css when that file
+   is present; the fallbacks are today's rail colours. */
+html:has(body.rail) { height: 100%; height: 100dvh }
+html body.rail,
+html body.rail:has(#options:not([hidden])) {
+  --rail-canvas: var(--ol-bg, #10171c);
+  --rail-panel: var(--ol-surface, #182126);
+  --rail-line: var(--ol-border, #344148);
+  --rail-edge: var(--ol-border, #39484e);
+  --rail-accent: var(--ol-accent, #9be6d5);
+  --rail-text: var(--ol-text, #e3edee);
+  --rail-muted: var(--ol-muted, #8d9da6);
+  width: auto;
+  height: 100%;
+  height: 100dvh;
+  min-height: 0;
+  max-height: none;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: var(--ol-bg, #10171c);
+  color: var(--ol-text, #e3edee);
+  color-scheme: dark;
+  font: var(--ol-font-size, 14px)/1.45 var(--ol-font, system-ui);
+}
+html body.rail > .rail-header,
+html body.rail > .rail-tabs,
+html body.rail > #message,
+html body.rail > #current,
+html body.rail > .rail-footer { flex: none }
+html body.rail > .rail-view,
+html body.rail > #options,
+html body.rail > #disclosure { flex: 1 1 0; min-height: 0; overflow: auto }
+html body.rail > .rail-footer {
+  margin-top: auto;
+  background: var(--ol-surface, #182126);
+  border-top: 1px solid var(--ol-border, #39484e);
+  color: var(--ol-muted, #8d9da6);
+}
+html body.rail .rail-header,
+html body.rail .rail-tabs { background: var(--ol-surface, #182126); border-color: var(--ol-border, #39484e) }
+html body.rail .rail-tab { color: var(--ol-muted, #8d9da6) }
+html body.rail .rail-tab:hover { color: var(--ol-text, #e3edee) }
+html body.rail .rail-tab:is([aria-selected="true"], [aria-current="page"]) {
+  background: var(--ol-bg, #10171c);
+  border-bottom-color: var(--ol-accent, #9be6d5);
+  color: var(--ol-accent, #9be6d5);
+}
+/* Settings is its own screen: the last tab stays selected in the DOM, but it must not look current. */
+html body.rail:has(#options:not([hidden])) .rail-tab[aria-selected="true"] {
+  background: transparent;
+  border-bottom-color: transparent;
+  color: var(--ol-muted, #8d9da6);
+}
+
 .rail #robot, .rail #voice-robot { display: contents }
-.rail section { display: flex; flex-direction: column; gap: 8px }
+.rail section { display: flex; flex-direction: column; gap: var(--ol-space-2, 8px) }
 .rail #compose { margin-bottom: 10px; flex: none }
-.rail #search { border-color: var(--rail-edge); background: var(--rail-panel); border-radius: 0 }
-.rail #search:focus-within, .rail #search.primed { border-color: var(--rail-accent) }
+.rail #search { border-color: var(--ol-border, #39484e); background: var(--ol-surface, #182126); border-radius: var(--ol-radius-sm, 0) }
+.rail #search:focus-within, .rail #search.primed { border-color: var(--ol-accent, #9be6d5) }
+.rail #find, .rail #mirror { color: var(--ol-text, #e3edee) }
+.rail #find::placeholder { color: var(--ol-muted, #8d9da6) }
 
 .rail #new-view, .rail #list-view { min-height: 0 }
-.rail #new-view { overflow: auto }
-.rail #launch { grid-template-columns: 1fr }
-.rail #launch button { justify-content: flex-start; padding: 10px 12px; border-color: var(--rail-line) }
-.rail #launch button:hover { border-color: var(--rail-accent) }
+.rail #new-view, .rail #list-view { overflow: auto }
+.rail #launch { grid-template-columns: 1fr; gap: var(--ol-space-2, 8px) }
+.rail #launch button,
+.rail #options button,
+.rail #notices button,
+.rail #voice-view button,
+.rail #save,
+.rail #connect,
+.rail #pair {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--ol-space-2, 8px);
+  min-height: 40px;
+  padding: 10px 12px;
+  background: var(--ol-surface, #182126);
+  border: 1px solid var(--ol-border, #39484e);
+  border-radius: var(--ol-radius-sm, 0);
+  color: var(--ol-text, #e3edee);
+  font-size: var(--ol-font-size, 14px);
+}
+.rail #launch button:first-child { grid-column: auto; border-color: var(--ol-accent, #9be6d5); color: var(--ol-text, #e3edee) }
+.rail #launch svg, .rail #launch .provider-glyph {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: currentColor;
+}
+.rail #launch button:hover,
+.rail #options button:hover,
+.rail #notices button:hover,
+.rail #voice-view button:hover,
+.rail #save:hover {
+  background: var(--ol-surface-2, #1e2a30);
+  border-color: var(--ol-accent, #9be6d5);
+  color: var(--ol-text, #e3edee);
+}
+.rail #launch button:focus-visible,
+.rail #options button:focus-visible,
+.rail #notices button:focus-visible,
+.rail #voice-view button:focus-visible,
+.rail :is(#find-tools, #find-scope) button:focus-visible,
+.rail #full:focus-visible,
+.rail #settings:focus-visible {
+  outline: 2px solid var(--ol-focus, #9be6d5);
+  outline-offset: 1px;
+}
+.rail #launch button:disabled,
+.rail #options button:disabled,
+.rail #notices button:disabled,
+.rail #voice-view button:disabled,
+.rail #save:disabled {
+  opacity: 1;
+  background: var(--ol-surface, #182126);
+  border-style: dashed;
+  border-color: var(--ol-border, #39484e);
+  color: var(--ol-muted, #8d9da6);
+  cursor: default;
+}
+.rail #launch button:disabled .provider-glyph { color: var(--ol-muted, #8d9da6) }
 
-.rail :is(#find-tools, #find-scope) button { padding: 4px 8px; border: 1px solid var(--rail-line); font-size: 12px }
-.rail :is(#find-tools, #find-scope) button[aria-pressed="true"] { border-color: var(--rail-accent) }
+.rail :is(#find-tools, #find-scope) button { padding: 4px 8px; border: 1px solid var(--ol-border, #344148); font-size: var(--ol-font-size-sm, 12px); color: var(--ol-text, #e3edee); background: var(--ol-surface, #182126) }
+.rail :is(#find-tools, #find-scope) button[aria-pressed="true"] { border-color: var(--ol-accent, #9be6d5); color: var(--ol-accent, #9be6d5) }
 .rail #find-scope { margin-bottom: 6px }
-.rail #results { border-top: 1px solid var(--rail-line) }
+.rail #results { border-top: 1px solid var(--ol-border, #344148) }
 .rail #results:empty { border-top: 0 }
-.rail .result { border-bottom: 1px solid var(--rail-line) }
+.rail .result { border-bottom: 1px solid var(--ol-border, #344148); color: var(--ol-text, #e3edee) }
 .rail .result + .result { border-top: 0 }
-.rail .result:hover { background: var(--rail-panel) }
-.rail #find-hint { font-size: 12px }
-.rail #message { padding: 8px 12px; border-top: 1px solid var(--rail-line); font-size: 12px }
+.rail .result:hover { background: var(--ol-surface, #182126) }
+.rail #find-hint { font-size: var(--ol-font-size-sm, 12px); color: var(--ol-muted, #8d9da6) }
+.rail #message { padding: 8px 12px; border-top: 1px solid var(--ol-border, #344148); font-size: var(--ol-font-size-sm, 12px); color: var(--ol-muted, #8d9da6) }
 .rail:has(#voice-view:not([hidden])) #find-hint { display: none }
 
-.rail #voice-view { overflow: auto; color: var(--rail-muted); font-size: 12px }
+.rail #voice-view { overflow: auto; color: var(--ol-muted, #8d9da6); font-size: var(--ol-font-size-sm, 12px) }
 .rail #voice-view .rail-robot { align-self: center; margin: 12px 0 }
-.rail #voice-view h2 { color: var(--rail-text); font-size: 14px }
+.rail #voice-view h2 { color: var(--ol-text, #e3edee); font-size: 14px }
 .rail #voice-view p { margin: 0 }
-.rail #voice-view button { background: var(--rail-panel); border: 1px solid var(--rail-edge); color: var(--rail-text) }
-.rail #voice-text { margin-top: 4px; padding: 8px; border-color: var(--rail-edge); background: var(--rail-panel); color: var(--rail-text) }
+.rail #voice-text { margin-top: 4px; padding: 8px; border: 1px solid var(--ol-border, #39484e); background: var(--ol-surface, #182126); color: var(--ol-text, #e3edee) }
 
 /* Settings takes the view's place. A strip under the list would scroll in a 175px window. */
-.rail #options { flex: 1 1 0; min-height: 0; max-height: none; align-content: start; padding: 12px; border: 0; font-size: 12px }
+.rail #options { max-height: none; align-content: start; padding: 12px; border: 0; font-size: var(--ol-font-size-sm, 12px); color: var(--ol-muted, #8d9da6) }
 .rail:has(#options:not([hidden])) #view { display: none }
-.rail #options h2 { color: var(--rail-text); font-size: 14px }
-.rail #setup { display: grid; gap: 7px; padding-bottom: 12px; border-bottom: 1px solid var(--rail-line) }
-.rail .settings-block { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--rail-line) }
-.rail .settings-block h3 { margin: 0; color: var(--rail-text); font-size: 12px }
-.rail #default-provider { font: inherit; padding: 4px 6px; background: var(--rail-panel); border: 1px solid var(--rail-edge); color: var(--rail-text) }
-.rail #setup strong { color: var(--rail-text); font-size: 12px }
+.rail #options h2 { color: var(--ol-text, #e3edee); font-size: 14px }
+.rail #setup { display: grid; gap: 7px; padding-bottom: 12px; border-bottom: 1px solid var(--ol-border, #344148) }
+.rail .settings-block { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--ol-border, #344148) }
+.rail .settings-block h3 { margin: 0; color: var(--ol-text, #e3edee); font-size: 12px }
+.rail #default-provider, .rail #toolbar-surface { font: inherit; padding: 4px 6px; background: var(--ol-surface, #182126); border: 1px solid var(--ol-border, #39484e); color: var(--ol-text, #e3edee) }
+.rail #setup strong { color: var(--ol-text, #e3edee); font-size: 12px }
 .rail #surface-choice { display: flex; align-items: center; justify-content: space-between }
-.rail #toolbar-surface { font: inherit; padding: 4px 6px; background: var(--rail-panel); border: 1px solid var(--rail-edge); color: var(--rail-text) }
+.rail #options .hint, .rail #options small, .rail #options label { color: var(--ol-muted, #8d9da6) }
 
 /* The question before the first import has the panel to itself, and scrolls in a short window. */
-.rail #disclosure { flex: 1 1 0; min-height: 0; overflow: auto; padding: 12px }
+.rail #disclosure { padding: 12px }
 
 /* What is wrong and the button that fixes it, together, above whatever it is holding up. */
 .rail #notices { flex: none }
 .rail #notices > * { width: 100%; margin-bottom: 10px }
-.rail #notices button { background: var(--rail-panel); border: 1px solid var(--rail-edge); padding: 8px 10px; align-self: stretch }
 .rail #grant { display: flex; flex-direction: column; gap: 6px }
 .rail #draft-text { display: block; margin-bottom: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .rail #draft-offer .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px }
 .rail #grant:has(> button[hidden]) { display: none }
 
-.rail #current { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--rail-line) }
+.rail #current { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--ol-border, #344148); background: var(--ol-bg, #10171c) }
 .rail #current > div { flex: 1; min-width: 0 }
-.rail #status-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--rail-muted); font-size: 12px }
-.rail #dot { flex: none; width: 7px; height: 7px; border-radius: 0; background: var(--rail-muted) }
+.rail #title { color: var(--ol-text, #e3edee) }
+.rail #status-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ol-muted, #8d9da6); font-size: var(--ol-font-size-sm, 12px) }
+.rail #dot { flex: none; width: 7px; height: 7px; border-radius: 0; background: var(--ol-muted, #8d9da6) }
 .rail #dot.ok { background: #62da98 }
 .rail #dot.warn { background: #e7b36a }
-.rail #full { flex: none; align-self: center }
+.rail #full { flex: none; align-self: center; color: var(--ol-accent, #9be6d5) }
+.rail #settings { color: var(--ol-muted, #8d9da6) }
+.rail .name { color: var(--ol-text, #e3edee) }
+
+@media (prefers-color-scheme: light) {
+  html body.rail,
+  html body.rail:has(#options:not([hidden])) {
+    --rail-canvas: var(--ol-bg, #f4f7f8);
+    --rail-panel: var(--ol-surface, #ffffff);
+    --rail-line: var(--ol-border, #d5dee2);
+    --rail-edge: var(--ol-border, #c5d0d4);
+    --rail-accent: var(--ol-accent, #0f6f62);
+    --rail-text: var(--ol-text, #1a2428);
+    --rail-muted: var(--ol-muted, #5b6b73);
+    background: var(--ol-bg, #f4f7f8);
+    color: var(--ol-text, #1a2428);
+    color-scheme: light;
+  }
+  html body.rail > .rail-footer { background: var(--ol-surface, #ffffff); border-top-color: var(--ol-border, #c5d0d4); color: var(--ol-muted, #5b6b73) }
+  html body.rail .rail-header,
+  html body.rail .rail-tabs { background: var(--ol-surface, #ffffff); border-color: var(--ol-border, #c5d0d4) }
+  html body.rail .rail-tab { color: var(--ol-muted, #5b6b73) }
+  html body.rail .rail-tab:hover { color: var(--ol-text, #1a2428) }
+  html body.rail .rail-tab:is([aria-selected="true"], [aria-current="page"]) {
+    background: var(--ol-bg, #f4f7f8);
+    border-bottom-color: var(--ol-accent, #0f6f62);
+    color: var(--ol-accent, #0f6f62);
+  }
+  html body.rail:has(#options:not([hidden])) .rail-tab[aria-selected="true"] {
+    background: transparent;
+    border-bottom-color: transparent;
+    color: var(--ol-muted, #5b6b73);
+  }
+  .rail #search { border-color: var(--ol-border, #c5d0d4); background: var(--ol-surface, #ffffff) }
+  .rail #search:focus-within, .rail #search.primed { border-color: var(--ol-accent, #0f6f62) }
+  .rail #find, .rail #mirror { color: var(--ol-text, #1a2428) }
+  .rail #find::placeholder { color: var(--ol-muted, #5b6b73) }
+  .rail #launch button,
+  .rail #options button,
+  .rail #notices button,
+  .rail #voice-view button,
+  .rail #save,
+  .rail #connect,
+  .rail #pair {
+    background: var(--ol-surface, #ffffff);
+    border-color: var(--ol-border, #c5d0d4);
+    color: var(--ol-text, #1a2428);
+  }
+  .rail #launch button:first-child { border-color: var(--ol-accent, #0f6f62); color: var(--ol-text, #1a2428) }
+  .rail #launch button:hover,
+  .rail #options button:hover,
+  .rail #notices button:hover,
+  .rail #voice-view button:hover,
+  .rail #save:hover {
+    background: var(--ol-surface-2, #eef3f4);
+    border-color: var(--ol-accent, #0f6f62);
+    color: var(--ol-text, #1a2428);
+  }
+  .rail #launch button:focus-visible,
+  .rail #options button:focus-visible,
+  .rail #notices button:focus-visible,
+  .rail #voice-view button:focus-visible,
+  .rail :is(#find-tools, #find-scope) button:focus-visible,
+  .rail #full:focus-visible,
+  .rail #settings:focus-visible { outline-color: var(--ol-focus, #0f6f62) }
+  .rail #launch button:disabled,
+  .rail #options button:disabled,
+  .rail #notices button:disabled,
+  .rail #voice-view button:disabled,
+  .rail #save:disabled {
+    background: var(--ol-surface-2, #eef3f4);
+    border-color: var(--ol-border, #c5d0d4);
+    color: var(--ol-muted, #5b6b73);
+  }
+  .rail :is(#find-tools, #find-scope) button { border-color: var(--ol-border, #d5dee2); color: var(--ol-text, #1a2428); background: var(--ol-surface, #ffffff) }
+  .rail :is(#find-tools, #find-scope) button[aria-pressed="true"] { border-color: var(--ol-accent, #0f6f62); color: var(--ol-accent, #0f6f62) }
+  .rail #results, .rail .result, .rail #message, .rail #setup, .rail .settings-block, .rail #current { border-color: var(--ol-border, #d5dee2) }
+  .rail .result { color: var(--ol-text, #1a2428) }
+  .rail .result:hover { background: var(--ol-surface, #ffffff) }
+  .rail #find-hint, .rail #message, .rail #voice-view, .rail #options, .rail #options .hint, .rail #options small, .rail #options label, .rail #status-text { color: var(--ol-muted, #5b6b73) }
+  .rail #voice-view h2, .rail #options h2, .rail .settings-block h3, .rail #setup strong, .rail #title, .rail .name { color: var(--ol-text, #1a2428) }
+  .rail #voice-text, .rail #default-provider, .rail #toolbar-surface { background: var(--ol-surface, #ffffff); border-color: var(--ol-border, #c5d0d4); color: var(--ol-text, #1a2428) }
+  .rail #current { background: var(--ol-bg, #f4f7f8) }
+  .rail #full { color: var(--ol-accent, #0f6f62) }
+  .rail #settings { color: var(--ol-muted, #5b6b73) }
+  .rail #dot { background: var(--ol-muted, #5b6b73) }
+}
