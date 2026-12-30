@@ -80,5 +80,8 @@
         "default": "Alt+Shift+O"
       }
     }
+  },
+  "chrome_url_overrides": {
+    "newtab": "search.html"
   }
 }

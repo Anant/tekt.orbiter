@@ -3,18 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Search · Orbiter Link</title>
+  <title>Orbiter Link</title>
   <link rel="stylesheet" href="search.css">
   <script type="module" src="search.js"></script>
 </head>
 <body>
+  <div class="orbit" aria-hidden="true"></div>
+  <header class="top">
+    <strong class="brand">Orbiter Link</strong>
+    <p id="sync" class="sync" role="status"></p>
+    <div class="tools">
+      <button type="button" id="hide-titles" aria-pressed="false">Hide titles</button>
+      <button type="button" id="customize">Customize this page</button>
+    </div>
+  </header>
   <main>
-    <h1>Orbiter Link</h1>
+    <h1>Pick up where you left off</h1>
     <div class="field">
       <div class="query">
         <div id="mirror" aria-hidden="true"></div>
-        <textarea id="query" rows="1" aria-label="Search saved chats" autofocus maxlength="4200"
-          spellcheck="false" placeholder="Search saved chats, then > to add a prompt"></textarea>
+        <textarea id="query" rows="1" aria-label="Search all chats and projects" autofocus maxlength="4200"
+          spellcheck="false" placeholder="Search all chats and projects, then > to add a prompt"></textarea>
+        <kbd class="slash" aria-hidden="true">/</kbd>
       </div>
       <button id="filters" type="button" aria-label="Advanced search filters" aria-expanded="false" aria-controls="advanced">Filters</button>
       <span id="filter-count" hidden></span>
@@ -43,7 +53,21 @@
     <button id="retry" type="button" hidden>Retry</button>
     <button id="pair" type="button" hidden>Pair this browser</button>
     <button id="sign-in" type="button" hidden>Sign in to provider</button>
-    <section id="results" aria-label="Search results"></section>
+    <section id="home" aria-label="Recent work">
+      <section id="continue" aria-label="Continue"></section>
+      <section id="tiles" aria-label="Providers"></section>
+      <section id="disconnected" aria-label="Not connected"></section>
+    </section>
+    <section id="results" aria-label="Search results" hidden></section>
+    <section id="order" hidden aria-label="Provider order"></section>
   </main>
+  <footer class="hints">
+    <span><kbd>/</kbd> Search</span>
+    <span><kbd>↑</kbd><kbd>↓</kbd> Move</span>
+    <span><kbd>↵</kbd> Resume</span>
+    <span><kbd>⌘</kbd><kbd>↵</kbd> Open in a background tab</span>
+    <span><kbd>Esc</kbd> Clear</span>
+    <span><kbd>1</kbd> to <kbd>6</kbd></span>
+  </footer>
 </body>
 </html>

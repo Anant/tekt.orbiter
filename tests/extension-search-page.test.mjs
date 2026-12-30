@@ -7,7 +7,10 @@ class Element extends EventTarget {
   constructor(tag) { super(); this.tag = tag; }
   children = [];
   dataset = {};
+  className = '';
+  hidden = false;
   classList = { toggle() {}, remove() {}, add() {} };
+  focus() {}
   setAttribute(name, value) { this[name] = value; }
   scrollIntoView() {}
   append(...items) { this.children.push(...items); }
@@ -23,10 +26,13 @@ class Element extends EventTarget {
 }
 
 const nodes = {};
+const documentKeys = [];
 globalThis.document = {
   getElementById: id => nodes[id] ??= new Element(id),
   createElement: tag => new Element(tag),
   createElementNS: (_, tag) => new Element(tag),
+  addEventListener(type, fn) { if (type === 'keydown') documentKeys.push(fn); },
+  dispatchEvent(event) { for (const fn of documentKeys) fn(event); },
 };
 const raw = 'c++ > a & b\nnext';
 globalThis.location = new URL('chrome-extension://id/search.html?' + new URLSearchParams({ q: raw }));
@@ -40,7 +46,10 @@ const messages = [];
 const storageState = { token: 'paired', port: 41479 };
 globalThis.chrome = {
   storage: { local: { get: async () => ({ ...storageState }), set() {}, remove() {} } },
-  runtime: { sendMessage(message) { messages.push(message); return { report: 'Placed' }; } },
+  runtime: {
+    sendMessage(message) { messages.push(message); return { report: 'Placed' }; },
+    getManifest() { return { name: 'Orbiter Link' }; },
+  },
 };
 const matches = ['Z', 'A'].map(id => ({
   provider: 'claude', title: id + ' C++', tags: ['code'], url: 'https://claude.ai/chat/' + id,
@@ -109,6 +118,7 @@ test('keyboard priming uses the paste-only worker and Escape clears in stages', 
 });
 
 test('offline state offers a retry and clears on recovery', async () => {
+  query.value = 'C++';
   offline = true;
   retry.click();
   await settle();
@@ -286,4 +296,36 @@ test('project filters still group same-named shelves, and pinned keeps only matc
   matches[0].pinned = false;
   matches[1].pinned = false;
   await applySearchFilters();
+});
+
+test('a prompt with no search terms leaves home, and clearing it puts home back', async () => {
+  query.value = '> summarize this';
+  retry.click();
+  await settle();
+  await settle();
+  assert.equal(nodes.home.hidden, true);
+  assert.equal(results.hidden, false);
+  assert.equal(results.children.length, 2);
+  assert.equal([...results.children[0].children].some(child => child.textContent === 'Open + paste'), true);
+  query.value = '';
+  retry.click();
+  await settle();
+  await settle();
+  assert.equal(nodes.home.hidden, false);
+  assert.equal(results.hidden, true);
+});
+
+test('Enter on a focused filter does not open the selected chat', async () => {
+  query.value = 'C++';
+  retry.click();
+  await settle();
+  await settle();
+  const link = results.querySelector('a');
+  link.clicked = false;
+  nodes.filters.tagName = 'BUTTON';
+  document.dispatchEvent({ type: 'keydown', key: 'Enter', target: nodes.filters, preventDefault() {} });
+  assert.equal(link.clicked, false);
+  nodes.filters.clicked = false;
+  nodes.filters.click();
+  assert.equal(nodes.filters.clicked, true);
 });
