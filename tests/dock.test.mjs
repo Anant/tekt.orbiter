@@ -100,7 +100,6 @@ function play() {
       sides: [...app.classList].filter(name => name.startsWith('dock-')), edge: getComputedStyle(app).borderWidth,
       toggle: one('.rail-side')?.getAttribute('aria-label') ?? null, grips: !!one('.resize-grips'),
       header: one('.rail-header')?.offsetHeight ?? null,
-      // Beside the work the edge takes one pixel, so the four are equal to within one.
       tabs: tabs.map(tab => tab.textContent), even: tabs.every(tab => Math.abs(tab.offsetWidth - tabs[0].offsetWidth) <= 1 && tab.offsetHeight === 38),
       cut: tabs.filter(tab => [...tab.querySelectorAll('span')].some(span => span.scrollWidth > span.clientWidth || getComputedStyle(span).maxWidth !== 'none')).length,
       here: tabs.filter(tab => tab.getAttribute('aria-current')).map(tab => tab.textContent),
