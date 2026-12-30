@@ -7,6 +7,7 @@ export function rowMenu(item) {
     { id: 'copy-name', label: 'Copy name', text: item?.title || '' },
     { id: 'copy-link', label: 'Copy link', text: link, disabled: !link },
     { id: 'open', label: 'Go to source', disabled: !link },
+    { id: 'prime-with', label: 'Prime with…', disabled: !link || item?.type === 'project' },
     { id: 'open-in', label: 'Open in…', disabled: !link, opens: true },
     { id: 'pin', label: item?.pinned ? 'Unpin' : 'Pin' },
   ];

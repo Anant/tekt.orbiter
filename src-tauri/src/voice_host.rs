@@ -103,6 +103,8 @@ pub struct VoiceHost {
     guide_excluded: Exclusions,
     /// Serializes store reads with applying them, so a slower refresh cannot restore an older row.
     refresh: Mutex<()>,
+    /// Stop ends a spoken routine between steps. Principle 9.
+    routine_cancel: AtomicBool,
 }
 
 /// Who needs the Esc-Esc hook. It observes keys everywhere, so it is on while voice is, or while a
@@ -226,6 +228,7 @@ impl VoiceHost {
             guide: Arc::default(),
             guide_excluded: Exclusions::default(),
             refresh: Mutex::new(()),
+            routine_cancel: AtomicBool::new(false),
         }
     }
 
@@ -376,6 +379,7 @@ impl VoiceHost {
             Ordering::SeqCst,
             Ordering::SeqCst,
         );
+        self.routine_cancel.store(true, Ordering::SeqCst);
         self.controller.stop(reason)
     }
 
@@ -1293,6 +1297,85 @@ pub fn voice_run(
         )),
         outcome => publish_outcome(&app, outcome).map(|()| false),
     }
+}
+
+fn routines_file(app: &AppHandle) -> Result<PathBuf, String> {
+    let host = app
+        .try_state::<VoiceHost>()
+        .ok_or("Voice is not running, so saved prompts cannot be read.")?;
+    let db_path = lock(&host.db_path).clone();
+    if db_path.as_os_str().is_empty() {
+        return Err("Orbiter has no data folder yet, so saved prompts cannot be read.".into());
+    }
+    Ok(crate::routines::book_path(&db_path))
+}
+
+fn companion_or_settings(window: &tauri::WebviewWindow) -> Result<(), String> {
+    match window.label() {
+        "main" | "settings" => Ok(()),
+        _ => Err("Saved prompts are available in Orbiter only.".into()),
+    }
+}
+
+#[tauri::command]
+pub fn routines_load(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<crate::routines::Book, String> {
+    companion_or_settings(&window)?;
+    crate::routines::load(&routines_file(&app)?)
+}
+
+#[tauri::command]
+pub fn routines_save(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    book: crate::routines::Book,
+) -> Result<crate::routines::Book, String> {
+    companion_or_settings(&window)?;
+    crate::routines::save(&routines_file(&app)?, book)
+}
+
+#[tauri::command]
+pub fn routines_path(window: tauri::WebviewWindow, app: AppHandle) -> Result<String, String> {
+    companion_or_settings(&window)?;
+    Ok(routines_file(&app)?.display().to_string())
+}
+
+#[tauri::command]
+pub fn routines_begin(
+    window: tauri::WebviewWindow,
+    host: tauri::State<VoiceHost>,
+) -> Result<(), String> {
+    companion_or_settings(&window)?;
+    host.routine_cancel.store(false, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn routines_cancelled(
+    window: tauri::WebviewWindow,
+    host: tauri::State<VoiceHost>,
+) -> Result<bool, String> {
+    companion_or_settings(&window)?;
+    Ok(host.routine_cancel.load(Ordering::SeqCst))
+}
+
+/// Asks the companion window to run the routine one step at a time, so Stop can land between steps.
+#[tauri::command]
+pub fn routines_run(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    name: String,
+) -> Result<String, String> {
+    companion_or_settings(&window)?;
+    let host = app.state::<VoiceHost>();
+    host.routine_cancel.store(false, Ordering::SeqCst);
+    let book = crate::routines::load(&routines_file(&app)?)?;
+    let routine = crate::routines::find_routine(&book, &name)?;
+    app.emit_to("main", "routine-run", routine.name.clone())
+        .map_err(|error| error.to_string())?;
+    Ok(format!("Routine {} started.", routine.name))
 }
 
 /// The window reports whether its Drive panel is open.

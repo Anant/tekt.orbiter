@@ -172,6 +172,10 @@ pub enum Command {
         spoken: String,
     },
     Unresolved,
+    /// A named routine in `routines.json`. The window runs each step through the same gates.
+    Routine {
+        name: String,
+    },
 }
 
 /// What running a command produced. Every variant is local; none of them is a model reply.
@@ -577,6 +581,38 @@ fn prompt_text(words: &[String]) -> String {
     joined.unwrap_or(text).to_string()
 }
 
+/// "run morning", "run routine morning", "routine morning", "start routine morning".
+fn parse_routine(text: &str) -> Option<Command> {
+    let rest = strip_phrase(text, "start routine")
+        .or_else(|| strip_phrase(text, "run routine"))
+        .or_else(|| strip_word(text, "routine"))
+        .or_else(|| strip_word(text, "run"))?;
+    let name = tidy(rest);
+    Some(if name.is_empty() {
+        Command::Empty { verb: "run" }
+    } else {
+        Command::Routine {
+            name: name.to_string(),
+        }
+    })
+}
+
+/// "ask GTM with Summarise risks": the words after the last " with " may name a saved prompt.
+/// The lookup stays with the caller, which has the file. Here only the spoken name is split.
+fn split_with_prompt(request: &str) -> (String, Option<String>) {
+    let words = to_words(request);
+    let Some(at) = words.iter().rposition(|word| bare(word) == "with") else {
+        return (request.to_string(), None);
+    };
+    if at == 0 || at + 1 >= words.len() {
+        return (request.to_string(), None);
+    }
+    (
+        words[..at].join(" "),
+        Some(format!("with {}", words[at + 1..].join(" "))),
+    )
+}
+
 /// "new chat", "start a new chat in Claude about pricing", "new Gemini chat". "open new chat" is
 /// left to `open`, because providers title untitled chats "New chat".
 fn parse_new_chat(said: &str) -> Option<Command> {
@@ -705,11 +741,14 @@ pub fn parse(utterance: &str) -> Command {
     if strip_word(text, "drive").is_some() || strip_phrase(text, "do it in").is_some() {
         return Command::Drive;
     }
+    if let Some(command) = parse_routine(text) {
+        return command;
+    }
     // A prompt keeps its own punctuation, and its words are never read as commands.
     if let Some(command) = parse_new_chat(heard) {
         return command;
     }
-    if let Some(request) = strip_word(heard, "ask") {
+    if let Some(request) = strip_word(heard, "ask").or_else(|| strip_word(heard, "prime")) {
         return if tidy(request).is_empty() {
             Command::Empty { verb: "ask" }
         } else {
@@ -1110,6 +1149,66 @@ fn run_open(
 /// Bots first, by the longest name that starts the request; then a provider, which starts a
 /// chat; then any saved item. The prompt is typed, never sent.
 fn run_ask(memory: Option<&dyn MemoryIndex>, request: &str) -> Result<Outcome, String> {
+    let first = run_ask_words(memory, request)?;
+    let (asked, with) = split_with_prompt(request);
+    let Some(prompt) = with else {
+        return Ok(first);
+    };
+    // A unique match of the whole request wins, including a title that contains "with".
+    if matches!(
+        first,
+        Outcome::Prime { .. }
+            | Outcome::Open { .. }
+            | Outcome::NewChat { .. }
+            | Outcome::MissingUrl { .. }
+    ) {
+        return Ok(first);
+    }
+    // A search that already split off a prompt keeps that prompt.
+    if matches!(&first, Outcome::Search { prompt, .. } if !prompt.is_empty()) {
+        return Ok(first);
+    }
+    if matches!(first, Outcome::ZeroHits { .. } | Outcome::Search { .. }) {
+        let second = run_ask_words(memory, &asked)?;
+        if matches!(
+            second,
+            Outcome::Prime { .. }
+                | Outcome::Open { .. }
+                | Outcome::NewChat { .. }
+                | Outcome::Search { .. }
+        ) {
+            return Ok(with_ask_prompt(second, prompt));
+        }
+    }
+    Ok(first)
+}
+
+fn with_ask_prompt(outcome: Outcome, prompt: String) -> Outcome {
+    match outcome {
+        Outcome::Open { hit, .. } | Outcome::Prime { hit, .. } => Outcome::Prime { hit, prompt },
+        Outcome::NewChat { provider, .. } => Outcome::NewChat { provider, prompt },
+        Outcome::Search {
+            query,
+            provider,
+            scope,
+            browser,
+            by_name,
+            hits,
+            ..
+        } => Outcome::Search {
+            query,
+            provider,
+            scope,
+            prompt,
+            browser,
+            by_name,
+            hits,
+        },
+        other => other,
+    }
+}
+
+fn run_ask_words(memory: Option<&dyn MemoryIndex>, request: &str) -> Result<Outcome, String> {
     let words = to_words(request);
     if let Some(index) = memory {
         let bots = search(index, "", None, Scope::Bot, EVERY_HIT)?;
@@ -1207,6 +1306,9 @@ pub fn execute(command: Command, utterance: &str, host: &Host) -> Outcome {
         }
         Command::Ask { request } => run_ask(memory, &request),
         Command::NewChat { provider, prompt } => Ok(Outcome::NewChat { provider, prompt }),
+        Command::Routine { .. } => Ok(Outcome::Handoff {
+            utterance: collapse(utterance),
+        }),
         Command::Screen if !host.drive => Ok(Outcome::ScreenControlOff {
             message: SCREEN_CONTROL_OFF.into(),
         }),
@@ -1216,6 +1318,8 @@ pub fn execute(command: Command, utterance: &str, host: &Host) -> Outcome {
         Command::Empty { verb } => Ok(Outcome::EmptyQuery {
             message: if verb == "ask" {
                 "Say ask, then who, then what to ask.".into()
+            } else if verb == "run" {
+                "Say run and then the routine name.".into()
             } else {
                 format!("Say {verb} and then what to look for.")
             },
@@ -2117,6 +2221,25 @@ mod tests {
             pair("a1", "delete it then send")
         );
         assert_eq!(opened("ask roadmap"), "b1");
+        assert_eq!(
+            primed("ask GTM with Summarise risks"),
+            pair("b2", "with Summarise risks")
+        );
+        let link = |id: &str| format!("https://claude.ai/chat/{id}");
+        let with_title = host(&FakeIndex::new(vec![
+            item("chat", "r1", "Roadmap", "claude", &link("r1")),
+            item("chat", "r2", "Roadmap with notes", "claude", &link("r2")),
+        ]));
+        match resolve("ask Roadmap with notes", &with_title) {
+            Outcome::Open { hit, .. } => assert_eq!(hit.id, "r2"),
+            other => panic!("a title that contains with was split: {other:?}"),
+        }
+        assert_eq!(
+            parse("run morning"),
+            Command::Routine {
+                name: "morning".into()
+            }
+        );
         assert_eq!(
             say("ask Claude to write a haiku"),
             Outcome::NewChat {
