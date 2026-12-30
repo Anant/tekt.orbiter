@@ -551,18 +551,20 @@ export async function pages(ask, url, map, onProgress, into, seen, context) {
       ? payload.total
       : null;
     offset += step;
-    if (total !== null) {
-      if (offset >= total) return into;
-    } else if (rows.length < step) {
-      return into;
-    }
+    // Before the end is accepted: a page that repeats up to `total` would otherwise be a finished list,
+    // and a sweep would remove what it never showed. With no `total`, a short page is the end, and more
+    // rows than were asked for means `limit` is ignored too and the first answer was the whole list.
     if (repeated) {
-      // More rows than were asked for: `limit` is ignored as well, and the first answer was the whole list.
-      if (rows.length > step) return into;
+      if (total !== null ? listedBefore.size >= total : rows.length !== step) return into;
       return markIncomplete(annotate(
         into,
         `listed ${into.length} and got the same page again instead of the next one, so later entries were not indexed`,
       ));
+    }
+    if (total !== null) {
+      if (offset >= total) return into;
+    } else if (rows.length < step) {
+      return into;
     }
     await pause();
   }

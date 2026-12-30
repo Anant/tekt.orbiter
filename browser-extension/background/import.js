@@ -10,7 +10,7 @@ import { api, findOrbit, readApps, sendInBatches, stored } from '../orbit.js';
 import { NOT_AGREED, TURNED_OFF, importAgreed, watchAgreement } from './disclosure.js';
 import { buildImportReport } from './import-report.js';
 import { IMPORT_HEARTBEAT_MS, createImportWriter, staleImportState } from './import-lock.js';
-import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, annotate, asker, coverImport, isIncomplete, isThrottled, isThrottleError, markIncomplete, markThrottled, newContext, notesOf, projectSweep, restoreContext, rethrowCancel, scannerOrigins, scannersFor, snapshotContext, upgradeImportStamp } from '../providers.js';
+import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, annotate, asker, coverImport, isIncomplete, isThrottled, isThrottleError, markIncomplete, markThrottled, newContext, notesOf, projectSweep, restoreContext, rethrowCancel, scannerOrigins, scannersFor, snapshotContext, throttleError, upgradeImportStamp } from '../providers.js';
 import { onMessage } from './messages.js';
 import { direct, inPage, providerTab } from './page.js';
 
@@ -233,7 +233,7 @@ async function readList(scanner, onProgress, context, trace, check) {
           found = pageFound;
           failure = null;
           adopted = true;
-        }
+        } else if (isThrottled(pageFound)) pageSlow = throttleError();
       } catch (error) {
         rethrowCancel(error);
         keep(error);

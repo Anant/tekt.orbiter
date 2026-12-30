@@ -180,3 +180,50 @@ test('a chat list whose id field moved is named, not reported as empty', async (
   assert.equal(sessionRow(state).retry, true);
   assert.match(sessionRow(state).reason, /Could not find an id in that response \(it held: id_moved, title\)/);
 });
+
+test('a page that repeats up to the advertised total is unfinished, and nothing is swept', async () => {
+  const rows = chatgptRows(PAGE);
+  for (const [total, first] of [[200, rows], [300, []]]) {
+    const { state, sweeps } = await run('chatgpt', chatgptSite(offset => ({
+      body: { items: offset === 0 ? first : rows, total, limit: PAGE, offset },
+    })));
+    assert.deepEqual(sweeps.filter(sweep => sweep.type === 'chat'), [], `swept against ${PAGE} of ${total}`);
+    assert.match(sessionRow(state).reason, /same page again/);
+  }
+});
+
+test('a finished chat list is still swept', async () => {
+  const rows = chatgptRows(150);
+  const { sweeps } = await run('chatgpt', chatgptSite(offset => ({
+    body: { items: rows.slice(offset, offset + PAGE), total: 150, limit: PAGE, offset },
+  })));
+  assert.equal(sweeps.filter(sweep => sweep.type === 'chat').length, 1);
+});
+
+test('a second read cut short keeps the project the first one filed a chat under', async () => {
+  const rows = chatgptRows(150);
+  const site = chatgptSite((offset, read) => (read === 2 && offset > 0
+    ? { status: 429 }
+    : { body: { items: rows.slice(offset, offset + PAGE), total: 150, limit: PAGE, offset } }));
+  const { saved } = await run('chatgpt', href => (href.includes('/gizmos/g-p-fixtureproj1/')
+    ? { body: { items: [rows[0]] } }
+    : site(href)));
+  assert.equal(saved.find(item => item.id === 'chatgpt-fixture-long-0').projectId, 'chatgpt-g-p-fixtureproj1');
+});
+
+test('a tab that is told to slow down stops the import, even when its own list was empty', async () => {
+  const rows = chatgptRows(250);
+  let reads = 0;
+  const { saved, state } = await importOne('chatgpt', {
+    worker: chatgptSite(offset => {
+      if (offset === 0) reads += 1;
+      return offset === 200 ? { status: 500 } : { body: { items: rows.slice(offset, offset + PAGE), total: 250, limit: PAGE, offset } };
+    }),
+    inTab: href => (href.includes('/gizmos/g-p-fixtureproj1/')
+      ? { status: 429 }
+      : chatgptSite(() => ({ body: { items: [], total: 0 } }))(href)),
+  });
+  assert.equal(savedLong(saved), 200);
+  assert.equal(reads, 1, 'asked again after the 429');
+  assert.equal(sessionRow(state).throttle, true);
+});
