@@ -33,6 +33,9 @@ Later restyles need one set of names.
 - Restyling panel, popup or search components in this change. Other work is rewriting those
   files against the `--ol-*` names.
 - Changing `rail.css`. The desktop imports that file; a light rail there would change the app.
+- Painting the side panel body with light `--ol-text` while the rail still uses dark
+  `--rail-panel` surfaces. That pairing is unreadable, so the panel keeps the rail palette
+  until its components move together.
 - Putting the tokens in `src/ui/tokens.css`. That file is dark-only and shared with the desktop
   window.
 

@@ -90,4 +90,6 @@ test('panel, popup and search load theme.css before their own CSS', () => {
     assert.ok(theme >= 0, `${page} does not link theme.css`);
     assert.ok(next > theme, `${page} does not load theme.css before ${own}`);
   }
+  // The rail still paints dark surfaces. Light --ol-text on those surfaces is unreadable.
+  assert.doesNotMatch(readSource('browser-extension/panel.css'), /body\.rail \{[^}]*--ol-text/);
 });
