@@ -18,6 +18,7 @@ import ProviderMark from './provider-mark';
 import VoiceSection from './settings/VoiceSection';
 import ModelsSection, {ModelPickers} from './settings/ModelsSection';
 import MessageTextSection from './settings/MessageTextSection';
+import RoutinesSection from './settings/RoutinesSection';
 
 import type { DockSide, Item, LaunchId, PillPlace, Settings } from './types';
 
@@ -32,7 +33,7 @@ type SettingsFocus = { tab?: string; section: string; nonce: number } | null;
 
 const pages = [
   {name:'Setup Wizard', sections:[]},
-  {name:'AI & Voice', sections:['voice','ai-models','shortcuts']},
+  {name:'AI & Voice', sections:['voice','ai-models','shortcuts','routines']},
   {name:'Providers & Sync', sections:['providers','sync','message-text','behavior']},
   {name:'Browser & MCP', sections:['pairing','connection']},
   {name:'Window & Robot', sections:['appearance']},
@@ -358,6 +359,7 @@ export default function Preferences({
     if (id === 'voice') return <>
       <VoiceSection><ModelPickers/></VoiceSection>
     </>;
+    if (id === 'routines') return <RoutinesSection onNotice={onNotice}/>;
     if (id === 'shortcuts') return <>
       <div className="setting"><span><strong>Microphone</strong><small>{settings.microphoneConsent === 'granted' ? 'On. Hold to talk opens the microphone. Esc twice stops listening. A red indicator shows while the mic is open.' : 'Off. Orbiter does not open the microphone until you allow it. Screen capture is not requested.'}</small></span><button type="button" role="switch" aria-checked={settings.microphoneConsent === 'granted'} aria-label="Microphone" disabled={!ready} className={`toggle ${settings.microphoneConsent === 'granted' ? 'on' : ''}`} onClick={() => onMicrophone(settings.microphoneConsent !== 'granted')}><span /></button></div>
       <p className="pref-note">Esc Esc stops listening and dictation. A single Esc still reaches the app you are using. Stop never waits on speech recognition or a model.</p>

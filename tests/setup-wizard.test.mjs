@@ -33,6 +33,8 @@ function play() {
     settings_snapshot: () => ({ voice, models: { intent: null, guide: null }, lines: [], catalog: { models: [] }, keys: {}, setup_dismissed: disk.dismissed }),
     setup_dismiss: () => { disk.dismissed = true; emit('settings-refreshed'); },
     microphones: () => disk.plugged,
+    routines_load: () => ({ version: 1, prompts: [], routines: [] }),
+    routines_path: () => '',
     voice_settings_save: ({ settings }) => { saves.push(settings); return Object.assign(voice, settings); },
     disclosure_lines: () => [],
   };
