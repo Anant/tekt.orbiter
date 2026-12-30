@@ -74,6 +74,7 @@ test('Firefox and Chromium packages keep their own panel keys', () => {
   assert.equal(firefox.side_panel, undefined);
   assert.equal(firefox.permissions.includes('sidePanel'), false);
   assert.equal(firefox.permissions.includes('storage'), true);
+  assert.equal(firefox.chrome_url_overrides.newtab, 'search.html');
   for (const manifest of [chrome, edge]) {
     assert.equal(manifest.browser_specific_settings, undefined);
     assert.equal(manifest.sidebar_action, undefined);
@@ -82,6 +83,7 @@ test('Firefox and Chromium packages keep their own panel keys', () => {
     assert.equal(manifest.side_panel.default_path, 'panel.html');
     assert.equal(manifest.permissions.includes('sidePanel'), true);
     assert.equal(manifest.action.default_popup, 'popup.html');
+    assert.equal(manifest.chrome_url_overrides.newtab, 'search.html');
   }
   assert.deepEqual(chrome, edge);
 });
