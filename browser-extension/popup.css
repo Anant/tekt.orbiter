@@ -8,8 +8,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  background: var(--canvas,#10171c);
-  color: #e3edee;
+  background: var(--ol-bg, var(--canvas,#10171c));
+  color: var(--ol-text, #e3edee);
   font: 14px/1.45 var(--font-body,system-ui);
   color-scheme: dark;
   --accent: var(--cyan,#9be6d5);
@@ -88,7 +88,7 @@ body.disclosing > :not(#disclosure) { display: none !important }
 .answers { display: flex; gap: 8px; margin-top: 12px }
 .answers button { flex: 1; background: var(--panel,#182126); border: var(--edge) }
 @media (prefers-color-scheme: light) {
-  body { background: #f4f7f8; color: #1a2428; color-scheme: light; --accent: #0f6f62; --dim: #5b6b73; --edge: 1px solid #d5dee2 }
+  body { background: var(--ol-bg, #f4f7f8); color: var(--ol-text, #1a2428); color-scheme: light; --accent: #0f6f62; --dim: #5b6b73; --edge: 1px solid #d5dee2 }
   #search { background: #fff; border-color: #c5d0d4 }
   #launch button, #options button, #save, #connect, #pair, #default-provider { background: #fff }
   .settings-block h3 { color: #1a2428 }

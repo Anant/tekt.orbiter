@@ -2,7 +2,7 @@
    controls shared with the popup. This file only says how those controls sit in a full-height
    column. The browser owns the panel's width and which side it is on. */
 html { height: 100% }
-body.rail { width: auto; height: 100%; min-height: 0; max-height: none; padding: 0; gap: 0; overflow: hidden }
+body.rail { width: auto; height: 100%; min-height: 0; max-height: none; padding: 0; gap: 0; overflow: hidden; background: var(--ol-bg, var(--rail-canvas)); color: var(--ol-text, var(--rail-text)); color-scheme: inherit }
 .rail > .rail-view { flex: 1 1 0 }
 .rail #robot, .rail #voice-robot { display: contents }
 .rail section { display: flex; flex-direction: column; gap: 8px }

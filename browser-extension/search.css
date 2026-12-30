@@ -25,8 +25,8 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; }
 body {
-  background: var(--ground);
-  color: var(--ink);
+  background: var(--ol-bg, var(--ground));
+  color: var(--ol-text, var(--ink));
   font: 15px/1.45 var(--font-body, sans-serif);
 }
 .orbit {
@@ -279,7 +279,7 @@ kbd {
   textarea { color: CanvasText; }
 }
 @media (prefers-color-scheme: light) {
-  body { background: #f7f8f8; color: #1b2428; --accent: #0f6f62; --quiet: #5b6b73; }
+  body { background: var(--ol-bg, #f7f8f8); color: var(--ol-text, #1b2428); --accent: #0f6f62; --quiet: #5b6b73; }
   .field { background: #fff; border-color: #c5d0d4; }
   textarea { caret-color: #1b2428; }
   article p { color: #3d4c52; }
