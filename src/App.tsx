@@ -7,7 +7,9 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { availableMonitors, currentMonitor, cursorPosition, getCurrentWindow, LogicalPosition, LogicalSize, PhysicalPosition, primaryMonitor } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { accountLabel, accountsOf, appSettings, chatSort, filterApps, inAccount, isBot, launchApps, providers, searchItems, validateChatUrl } from './providers.mjs';
+import { canonicalKey, chatsOfShelf, filingMember, shelfByKey, virtualShelves } from './virtual-projects.mjs';
 import { decidePrime } from '../browser-extension/prime.js';
+import { contextItems, previewContext, releaseContext, toggleContext } from '../browser-extension/index-context.js';
 import { chosenRows, findRequest, retyped, spokenFind, type Spoken } from './voice-find.mjs';
 import { handOffPrime } from './prime-handoff.mjs';
 import ProviderMark from './provider-mark';
@@ -117,6 +119,9 @@ export default function App() {
   const declinedUpdate=useRef('');
   const declinedExtension=useRef('');
   const [project,setProject]=useState<Item|null>(null);
+  const [shelf,setShelf]=useState<string|null>(null);
+  const [shelfMode,setShelfMode]=useState<'tool'|'virtual'>('virtual');
+  const [shelfProvider,setShelfProvider]=useState('all');
   const [remove,setRemove]=useState<string|null>(null);
   const [menu,setMenu]=useState<{x:number;y:number;id:string;openIn?:boolean;rows:number}|null>(null);
   const [primePick,setPrimePick]=useState<{item?:Item;provider?:{id:string;url:string}}|null>(null);
@@ -124,6 +129,8 @@ export default function App() {
   const routineWait=useRef<(()=>void)|null>(null);
   const routineRunning=useRef(false);
   const driveOpen=useRef(false);
+  const [contextIds,setContextIds]=useState<string[]>([]);
+  const [pendingContext,setPendingContext]=useState<null|{preview:ReturnType<typeof previewContext>;prompt:string;items:ReturnType<typeof contextItems>;place:(prompt:string)=>Promise<void>}>(null);
   const menuOpener=useRef<HTMLElement|null>(null);
   const menuPopup=useRef<HTMLDivElement>(null);
   const [loadingError,setLoadingError]=useState(false);
@@ -260,8 +267,8 @@ export default function App() {
     const timer=setTimeout(()=>{setNotice('');setFallback('');},fallback?12000:6000); return()=>clearTimeout(timer);
   },[notice,fallback]);
   useEffect(()=>{if(native)void invoke<typeof caps>('capabilities').then(setCaps).catch(()=>{});},[]);
-  const uiRef=useRef({modal:null as 'chat'|'project'|null,remove:null as string|null,project:null as Item|null,query:'',expanded:false,view:'new' as View,pillHeld:false,pillHidden:false});
-  uiRef.current={modal,remove,project,query,expanded,view,pillHeld,pillHidden};
+  const uiRef=useRef({modal:null as 'chat'|'project'|null,remove:null as string|null,project:null as Item|string|null,query:'',expanded:false,view:'new' as View,pillHeld:false,pillHidden:false});
+  uiRef.current={modal,remove,project:project||shelf,query,expanded,view,pillHeld,pillHidden};
   // Set while the window is up only because the microphone came on.
   const cameForVoice=useRef(false);
   const showFound=(words:string,provider:string,target:typeof scope,prompt='',ids:string[]=[],browser='')=>{
@@ -269,7 +276,7 @@ export default function App() {
     voiceProvider.current=provider;
     setSpoken(spokenFind({provider,scope:target,prompt,ids,browser}));
     setQuery(words);setFilter(provider);setScope(target);
-    setProject(null);setView(target==='project'?'projects':'find');setExpanded(true);
+    setProject(null);setShelf(null);setView(target==='project'?'projects':'find');setExpanded(true);
   };
   const drawer=useVoiceDrawer({query,filter,preferred:data.settings.defaultApp},()=>setExpanded(true),(target,words,provider,onlyAName,strict)=>{
     if(!data.items.length)setNotice(NO_SAVED_CHATS);
@@ -313,6 +320,7 @@ export default function App() {
     if(!dismissEscape(event)||seenEscape.current===event.timeStamp)return;
     seenEscape.current=event.timeStamp;
     if(drawer.mode)return;
+    if(pendingContext){event.preventDefault();event.stopPropagation();setPendingContext(null);return;}
     const ui=uiRef.current;
     const companion=document.querySelector('.companion');
     const step=escapeStep({
@@ -330,7 +338,7 @@ export default function App() {
     setPillHidden(step.state.hidden);
     if(step.action==='close-modal')setModal(null);
     else if(step.action==='close-remove')setRemove(null);
-    else if(step.action==='close-project')setProject(null);
+    else if(step.action==='close-project'){setProject(null);setShelf(null);}
     else if(step.action==='clear-search')editQuery('');
     else if(step.action==='hide-search')collapse();
     else if(step.action==='hide-pill'){
@@ -344,7 +352,7 @@ export default function App() {
     const key=(e:KeyboardEvent)=>{
       const ui=uiRef.current;
       const scopeKey=searchScopeShortcut(e,!!(ui.modal||ui.remove));
-      if(scopeKey){e.preventDefault();setScope(scopeKey);setExpanded(true);setProject(null);setView(scopeKey==='project'?'projects':'find');setTimeout(()=>focusFilter(searchRef.current),30);return;}
+      if(scopeKey){e.preventDefault();setScope(scopeKey);setExpanded(true);setProject(null);setShelf(null);setView(scopeKey==='project'?'projects':'find');setTimeout(()=>focusFilter(searchRef.current),30);return;}
       if(findShortcut(e,!!(ui.modal||ui.remove))){e.preventDefault();setScope('all');setExpanded(true);setView('find');setTimeout(()=>focusFilter(searchRef.current),30);return;}
       if(e.key==='Escape')onEscapeRef.current(e);
     };
@@ -375,7 +383,7 @@ export default function App() {
         document.querySelector('[role="dialog"]:not(.voice-consent), [role="menu"]'))return;
       event.preventDefault();
       if(native)openDesktop();
-      else {setView('settings');setExpanded(true);setProject(null);setFilter('all');}
+      else {setView('settings');setExpanded(true);setProject(null);setShelf(null);setFilter('all');}
     };
     window.addEventListener('keydown',shortcut);
     return()=>window.removeEventListener('keydown',shortcut);
@@ -740,7 +748,7 @@ export default function App() {
   },[]);
   useEffect(()=>{
     if(!native)return;
-    const subscription=listen('open-launcher',()=>{onSummon.current();setExpanded(true);setView('find');setScope('all');setProject(null);setTimeout(()=>focusFilter(searchRef.current),60);});
+    const subscription=listen('open-launcher',()=>{onSummon.current();setExpanded(true);setView('find');setScope('all');setProject(null);setShelf(null);setTimeout(()=>focusFilter(searchRef.current),60);});
     const settle=()=>{routineWait.current?.();routineWait.current=null;};
     const found=listen<{query?:string;provider?:string|null;scope?:typeof scope;prompt?:string;ids?:string[];browser?:string|null}>('voice-find',({payload})=>{
       drawer.close();
@@ -817,20 +825,20 @@ export default function App() {
     // Panel changes do not blur the window, so the shortcut still thinks All search
     // is open unless this reports the screen that is actually showing.
     let current=true;
-    const open=allSearchOpen({expanded,view,scope,project,drawer:!!drawer.mode&&!drawer.busy});
+    const open=allSearchOpen({expanded,view,scope,project:project||shelf,drawer:!!drawer.mode&&!drawer.busy});
     void invoke('set_all_search_open',{open}).catch(error=>{
       if(!current)return;
       const message=error instanceof Error&&error.message?error.message:typeof error==='string'?error:'';
       setNotice(message?`Could not tell the shortcut whether All search is open: ${message}`:'Could not tell the shortcut whether All search is open.');
     });
     return()=>{current=false;};
-  },[expanded,view,scope,project,drawer.mode,drawer.busy]);
+  },[expanded,view,scope,project,shelf,drawer.mode,drawer.busy]);
   useEffect(()=>{
     if(!native)return;
     // The tray menu opens the companion straight onto a panel.
     const subscription=listen<View>('open-view',event=>{
       if(!['new','find','projects','settings'].includes(event.payload))return;
-      if(event.payload==='settings')setDesktopOpen(true);else {setExpanded(true);setView(event.payload);setProject(null);setFilter('all');}
+      if(event.payload==='settings')setDesktopOpen(true);else {setExpanded(true);setView(event.payload);setProject(null);setShelf(null);setFilter('all');}
       if(event.payload==='projects')setScope('project');else if(event.payload==='find')setScope('all');
       if(event.payload==='settings')void refreshService().then(info=>{if((info?.pairing_seconds??0)>0){pairNonce.current+=1;setSettingsFocus({section:PAIR_BADGE_SECTION,nonce:pairNonce.current});}}).catch(()=>{});
     });
@@ -1015,13 +1023,13 @@ export default function App() {
     return()=>clearInterval(timer);
   },[pairing>0]);
   const updateItems=(fn:(items:Item[])=>Item[])=>setData(current=>({...current,items:fn(current.items)}));
-  const navigate=(next:View)=>{if(native&&next==='settings'){openDesktop();return;}setView(next);setExpanded(true);setProject(null);setFilter('all');if(next==='projects')setScope('project');else if(next==='find')setScope('all');};
+  const navigate=(next:View)=>{if(native&&next==='settings'){openDesktop();return;}setView(next);setExpanded(true);setProject(null);setShelf(null);setFilter('all');if(next==='projects')setScope('project');else if(next==='find')setScope('all');};
   useEffect(()=>{
-    if(!filterWantsFocus({expanded,view,projectOpen:!!project,dialogOpen:!!(modal||remove)}))return;
+    if(!filterWantsFocus({expanded,view,projectOpen:!!(project||shelf),dialogOpen:!!(modal||remove)}))return;
     // The box is rendered in this commit; focusing on the next frame avoids a layout scroll.
     const timer=window.setTimeout(()=>focusFilter(searchRef.current),0);
     return()=>window.clearTimeout(timer);
-  },[expanded,view,project,modal,remove]);
+  },[expanded,view,project,shelf,modal,remove]);
   const filterSeen=useRef(new Set<string>());
   useEffect(()=>{
     const visible=new Set(filterApps(data.settings, data.items).map(provider=>provider.id));
@@ -1085,35 +1093,57 @@ export default function App() {
     setLaunchPrompt(pick.provider?fillPrompt(prompt.text,{provider:pick.provider.id}):prompt.text);
     if(pick.provider)void launchPrimed(pick.provider, fillPrompt(prompt.text,{provider:pick.provider.id}));
   };
+  const recipientName=(id:string)=>providers.find(entry=>entry.id===id)?.name||id||'the destination';
+  const askContext=(prompt:string,recipient:string,destination:string,exceptId:string,place:(prompt:string)=>Promise<void>)=>{
+    const items=contextItems(data.items,contextIds,exceptId);
+    if(!items.length){void place(prompt);return;}
+    setPendingContext({preview:previewContext({items,recipient,destination,prompt}),prompt,items,place});
+  };
+  const placePrimed=async(provider:string,url:string,prompt:string,open:(url:string)=>Promise<boolean>,say:(text:string)=>void=setNotice)=>{
+    const decision=decidePrime({provider,url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
+    if(!decision.open){say(decision.report);return false;}
+    const opened=await(decision.mode==='handoff'?handOff(decision.url,provider,prompt,open,say):open(decision.url));
+    if(opened&&decision.report)say(decision.report);
+    return opened;
+  };
   const openItem=async(item:Item, promptText='')=>{
     const prompt=await expandSpoken(fillPrompt(promptText, item), item);
+    const carrying=contextItems(data.items,contextIds,item.id).length>0;
     // Choosing a match finishes what was said, so it opens as it would have on its own.
-    if(spoken&&item.url&&(prompt||spoken.browser)){onVoice.current.open(item.id,item.url,prompt,spoken.browser);return;}
+    if(spoken&&item.url&&(prompt||spoken.browser||carrying)){onVoice.current.open(item.id,item.url,prompt,spoken.browser);return;}
     if(item.type==='project'){
-      if(prompt)setNotice('Projects do not have a composer, so the prompt was not placed. Nothing was sent.');
+      if(prompt||carrying)setNotice('Projects do not have a composer, so the prompt was not placed. Nothing was sent.');
+      if(shelfMode==='virtual'&&!isBot(item)&&(view==='projects'||scope==='project')){
+        setShelf(canonicalKey(item.title)||`id:${item.id}`);
+        setProject(null);
+        setShelfProvider('all');
+        return;
+      }
+      setShelf(null);
       setProject(item);
       return;
     }
-    if(!prompt){
+    if(!prompt&&!carrying){
       if(await openLink(item.url,item.provider)) updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
       return;
     }
-    const decision=decidePrime({provider:item.provider,url:item.url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
-    if(!decision.open){setNotice(decision.report);return;}
-    const open=(url:string)=>openLink(url,item.provider);
-    const opened=await(decision.mode==='handoff'?handOff(decision.url,item.provider,prompt,open):open(decision.url));
-    if(!opened)return;
-    updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
-    if(decision.report)setNotice(decision.report);
+    askContext(prompt,recipientName(item.provider),item.title,item.id,async composed=>{
+      const opened=await placePrimed(item.provider,item.url,composed,url=>openLink(url,item.provider));
+      if(!opened)return;
+      updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
+    });
   };
   const launchPrimed=async(provider:{id:string;url:string},prompt=launchPrompt)=>{
     prompt=fillPrompt(prompt,{provider:provider.id});
-    const decision=decidePrime({provider:provider.id,url:provider.url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
-    if(!decision.open){setNotice(decision.report);return;}
-    const open=(url:string)=>openChosen(url,openingBrowser(data.settings,provider.id));
-    if(decision.mode==='handoff'){await handOff(decision.url,provider.id,prompt,open);return;}
-    const opened=await open(decision.url);
-    if(opened&&decision.report)setNotice(decision.report);
+    const carrying=contextItems(data.items,contextIds).length>0;
+    if(!prompt&&!carrying){
+      const opened=await openChosen(provider.url,openingBrowser(data.settings,provider.id));
+      if(opened)return;
+      return;
+    }
+    askContext(prompt,recipientName(provider.id),'New chat','',async composed=>{
+      await placePrimed(provider.id,provider.url,composed,url=>openChosen(url,openingBrowser(data.settings,provider.id)));
+    });
   };
   // A spoken prompt is placed where that is known to be safe and never sent. Otherwise it stays
   // on screen, because it was only ever said once.
@@ -1124,19 +1154,27 @@ export default function App() {
       const item=data.items.find(row=>row.id===id)??data.items.find(row=>row.url===url);
       const provider=item?.provider||'';
       const prompt=await expandSpoken(spokenPrompt, item);
-      const decision=decidePrime({provider,url,prompt,insertEnabled:data.settings.insertDraft===true,surface:'desktop'});
       setSpoken(current=>current&&{...current,browser:''});
-      if(prompt&&decision.mode!=='prefill')showFound(item?.title||'','all','all',prompt,item?[item.id]:[]);
-      if(!decision.open){setNotice(decision.report);return;}
+      const carrying=contextItems(data.items,contextIds,item?.id||id).length>0;
+      if((prompt||carrying)&&item?.type!=='project')showFound(item?.title||'','all','all',prompt,item?[item.id]:[]);
       const browser=spokenBrowser(named,sources[item?.id||id]);
       // "Firefox is not installed" stays in front of whatever is said about the prompt.
       let launched='';
       const say=(text:string)=>setNotice([launched,text].filter(Boolean).join(' '));
       const go=(next:string)=>openLink(next,provider,browser,text=>{launched=text;setNotice(text);},browser!==undefined);
-      const opened=await(decision.mode==='handoff'?handOff(decision.url,provider,prompt,go,say):go(decision.url));
-      if(!opened)return;
-      if(item&&item.type!=='project')updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
-      if(decision.report)say(decision.report);
+      if(item?.type==='project'){
+        if(prompt||carrying)setNotice('Projects do not have a composer, so the prompt was not placed. Nothing was sent.');
+        void go(url);
+        return;
+      }
+      const run=async(composed:string)=>{
+        if(!composed){const opened=await go(url);if(opened&&item&&item.type!=='project')updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));return;}
+        const opened=await placePrimed(provider,url,composed,go,say);
+        if(!opened)return;
+        if(item&&item.type!=='project')updateItems(items=>items.map(i=>i.id===item.id?{...i,updated:Date.now()}:i));
+      };
+      if(!prompt&&!carrying){void run('');return;}
+      askContext(prompt,recipientName(provider),item?.title||'',item?.id||id,run);
     },
     newChat:async(id,prompt)=>{
       if(native&&await invoke<boolean>('routines_cancelled').catch(()=>false))return;
@@ -1189,14 +1227,23 @@ export default function App() {
   const showAdd=(type:'chat'|'project')=>{
     const open=launchApps(data.settings);
     const fallback=appSettings(data.settings).defaultApp||open[0]?.id||'claude';
-    const provider=project?.provider&&open.some(app=>app.id===project.provider)?project.provider:fallback;
-    setModal(type);setDraft({...blank,projectId:project?.id||'',provider});setError('');
+    const currentShelf=shelf?shelfByKey(data.items,shelf):null;
+    const filing=project??filingMember(currentShelf,shelfProvider);
+    const preferred=filing?.provider||(shelfProvider!=='all'?shelfProvider:'');
+    const provider=preferred&&open.some(app=>app.id===preferred)?preferred:fallback;
+    setModal(type);setDraft({...blank,projectId:filing?.id||'',provider});setError('');
+  };
+  const fileUnder=(provider:string,projectId:string)=>{
+    const filed=data.items.find(item=>item.id===projectId);
+    if(!shelf||filed?.provider===provider)return projectId;
+    return filingMember(shelfByKey(data.items,shelf),provider)?.id||'';
   };
   const submit=(event:FormEvent)=>{
     event.preventDefault(); if(!ready){setError('Wait for your saved data to load.');return;}
     const title=draft.title.trim(); if(!title){setError('Give this a name.');return;}
     const url=modal==='chat'?validateChatUrl(draft.url.trim(),draft.provider):'';
     if(modal==='chat'&&!url){setError('Use an HTTPS chat link from the selected service.');return;}
+    if(modal==='chat'&&draft.projectId){const filed=data.items.find(item=>item.id===draft.projectId);if(filed&&filed.provider!==draft.provider){setError('File this chat under a project from the same service.');return;}}
     const item:Item={...draft,title,url:url||'',folder:draft.folder.trim(),id:crypto.randomUUID(),type:modal!,pinned:false,updated:Date.now()};
     updateItems(items=>[item,...items]);setModal(null);setNotice(modal==='chat'?'Chat saved. You can find it here anytime.':'Project created. Add its related chats next.');
   };
@@ -1256,7 +1303,7 @@ export default function App() {
     void getCurrentWindow().startDragging();
   };
   const dragWindow=(event:ReactMouseEvent)=>{if(native&&event.button===0&&!(event.target as Element).closest('button'))startDrag();};
-  const askPair=(event:ReactMouseEvent)=>{event.preventDefault();event.stopPropagation();const next=pairBadgeTarget();pairNonce.current+=1;setSettingsFocus({section:next.section,nonce:pairNonce.current});if(native){openDesktop();return;}setView(next.view as View);setExpanded(next.expanded);setProject(null);setFilter('all');setSettle(n=>n+1);};
+  const askPair=(event:ReactMouseEvent)=>{event.preventDefault();event.stopPropagation();const next=pairBadgeTarget();pairNonce.current+=1;setSettingsFocus({section:next.section,nonce:pairNonce.current});if(native){openDesktop();return;}setView(next.view as View);setExpanded(next.expanded);setProject(null);setShelf(null);setFilter('all');setSettle(n=>n+1);};
   const asked=findRequest(query,spoken);
   const localResults:Item[]=searchItems(data.items,asked.query,filter,view==='find'||view==='projects'?scope:'all',sort);
   useEffect(()=>{
@@ -1267,6 +1314,11 @@ export default function App() {
     return()=>{cancelled=true;};
   },[native,view,asked.query,filter,scope,sort,data.items]);
   const results:Item[]=(chosenRows(data.items,spoken,filter,scope)??(rankedIds?rankedIds.map(id=>data.items.find(item=>item.id===id)).filter((item):item is Item=>!!item):localResults)).filter(item=>inAccount(item,accountInUse));
+  const projectsList=scope==='project'||view==='projects';
+  const virtualOn=projectsList&&shelfMode==='virtual'&&scope!=='bot';
+  const shelves=virtualOn?virtualShelves(results.filter(item=>item.type==='project'&&!isBot(item)),sort):[];
+  const openShelf:{key:string;title:string;members:Item[];providers:string[];sources:{provider:string;accountId:string}[];pinned:boolean;updated:number}|null=shelf?shelfByKey(data.items,shelf):null;
+  const shelfChats:Item[]=openShelf?(chatsOfShelf(data.items,openShelf,shelfProvider) as Item[]).filter(item=>inAccount(item,accountInUse)).sort((a,b)=>sort==='alpha'?a.title.localeCompare(b.title):b.updated-a.updated):[];
   const findKey=(event:ReactKeyboardEvent)=>{
     if(event.key==='Escape'){onEscapeRef.current(event.nativeEvent);return;}
     if(event.key!=='Enter'||event.shiftKey||event.altKey||event.ctrlKey||event.metaKey||event.nativeEvent.isComposing)return;
@@ -1275,12 +1327,12 @@ export default function App() {
   };
   const add=listAdd(view,scope);
   // Find and Projects are the list itself: no heading, so the default window opens on saved rows.
-  const listView=!project&&(view==='find'||view==='projects');
+  const listView=!project&&!shelf&&(view==='find'||view==='projects');
   const narrowed=!!query||filter!=='all'||scope!=='all';
   const linked=data.items.filter(i=>i.type==='chat'&&i.projectId===project?.id);
   const openRowMenu=(item:Item,x:number,y:number,opener:HTMLElement|null)=>{
     menuOpener.current=opener;
-    const rows=rowMenu(item).length;
+    const rows=rowMenu(item,{context:contextIds.includes(item.id)}).length;
     const box=menuBox(rows,window.innerHeight);
     setMenu({...menuPosition(x,y,window.innerWidth,window.innerHeight,box.width,box.height),id:item.id,rows});
   };
@@ -1300,7 +1352,7 @@ export default function App() {
     {(updateOffer||extensionNotice||updateError)&&<div className="toast" role="status"><span>{updateError&&<>{updateError} <button type="button" className="text-button" disabled={checking||updating} onClick={()=>void (updateOffer?installUpdate():checkRef.current(true))}>Retry</button> <button type="button" className="text-button" onClick={()=>setUpdateError('')}>Dismiss</button> </>}{updateOffer&&<>Orbiter {updateOffer} is ready. <button type="button" className="text-button" disabled={updating} onClick={()=>void installUpdate()}>{updating?'Installing…':'Install and restart'}</button> <button type="button" className="text-button" disabled={updating} onClick={()=>{declinedUpdate.current=updateOffer;setUpdateOffer('');}}>Not now</button> </>}{extensionNotice&&<>{extensionNotice.startsWith('unknown/invalid')?<>Orbiter Link version is {extensionNotice}. The update feed's extensionVersion could not be read. </>:<>Orbiter Link {extensionNotice} is on this release. Open Preferences, then Install Orbiter Link, and load the new zip or xpi. The extension does not update by itself. </>}<button type="button" className="text-button" onClick={()=>{declinedExtension.current=extensionNotice;setExtensionNotice('');}}>Dismiss</button></>}</span></div>}
     {notice&&<div className="toast" role="status"><span>{notice}{fallback&&<> <button type="button" className="text-button" onClick={()=>{void tryOpen(fallback);setNotice('');setFallback('');}}>Open web version <ArrowUpRight size={12}/></button></>}</span><button type="button" className="icon-button" aria-label="Dismiss message" onClick={()=>{setNotice('');setFallback('');}}><X size={14}/></button></div>}
   </>;
-  const preferences=<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={key=>setData(d=>({...d,settings:{...d.settings,[key]:!d.settings[key]}}))} onInsertDraft={()=>setData(d=>({...d,settings:{...d.settings,insertDraft:d.settings.insertDraft!==true}}))} onMicrophone={granted=>{const next=granted?'granted':'denied';setData(d=>({...d,settings:{...d.settings,microphoneConsent:next}}));if(native)void invoke('set_microphone_consent',{granted}).catch(()=>{});}} onDock={dockTo} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} installed={installedBrowsers} installedKnown={installedKnown} onBrowser={browser=>setData(d=>{const next=keptDefaultBrowser(browser);return d.settings.defaultBrowser===next?d:{...d,settings:{...d.settings,defaultBrowser:next}};})} onProviderBrowser={(provider,browser)=>setData(d=>{const next=withProviderBrowser(d.settings.providerBrowsers,provider,browser);return JSON.stringify(next)===JSON.stringify(d.settings.providerBrowsers)?d:{...d,settings:{...d.settings,providerBrowsers:next}};})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={format=>void exportData(format)} onImport={importData} onOpen={(url,provider)=>void(provider?openLink(url,provider):tryOpen(url))} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);return refreshIndex();}} onReleaseChannel={channel=>setData(d=>d.settings.updateChannel===channel?d:{...d,settings:{...d.settings,updateChannel:channel}})} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>;
+  const preferences=<Preferences focus={settingsFocus} native={native} ready={ready} mac={mac} caps={caps} settings={data.settings} service={service} pairing={pairing} extensionNotice={extensionNotice} items={data.items} index={index} indexError={indexError} version={version} availableUpdate={availableUpdate} updateError={updateError} checking={checking} checkedAt={checkedAt} updating={updating} onToggle={key=>setData(d=>({...d,settings:{...d.settings,[key]:!d.settings[key]}}))} onInsertDraft={()=>setData(d=>({...d,settings:{...d.settings,insertDraft:d.settings.insertDraft!==true}}))} onMicrophone={granted=>{const next=granted?'granted':'denied';setData(d=>({...d,settings:{...d.settings,microphoneConsent:next}}));if(native)void invoke('set_microphone_consent',{granted}).catch(()=>{});}} onDock={dockTo} onPlace={place=>setData(d=>d.settings.pillPlace===place?d:{...d,settings:{...d.settings,pillPlace:place}})} installed={installedBrowsers} installedKnown={installedKnown} onBrowser={browser=>setData(d=>{const next=keptDefaultBrowser(browser);return d.settings.defaultBrowser===next?d:{...d,settings:{...d.settings,defaultBrowser:next}};})} onProviderBrowser={(provider,browser)=>setData(d=>{const next=withProviderBrowser(d.settings.providerBrowsers,provider,browser);return JSON.stringify(next)===JSON.stringify(d.settings.providerBrowsers)?d:{...d,settings:{...d.settings,providerBrowsers:next}};})} onApps={result=>{if(!result.ok){setNotice(result.reason);return;}setData(d=>({...d,settings:{...d.settings,apps:result.apps,defaultApp:result.defaultApp,grok:result.grok}}));}} onExport={format=>void exportData(format)} onImport={importData} onOpen={(url,provider)=>void(provider?openLink(url,provider):tryOpen(url))} onNotice={setNotice} onPairing={setPairing} onRefresh={refreshService} checkNote={checkNote} onResync={async()=>{if(!native)return countIndex(dataRef.current.items);await persistQueue.current;if(persistFailed.current)throw Error('Your latest change has not been saved, so the index was not re-read.');const loaded=sanitizeData(JSON.parse(await invoke<string>('load_data')));const items=itemsAfterResync(dataRef.current.items,loaded.items,removedIds.current);setData(current=>({...current,items}));setProject(open=>open&&!items.some(item=>item.id===open.id)?null:open);setShelf(open=>open&&!shelfByKey(items,open)?null:open);return refreshIndex();}} onReleaseChannel={channel=>setData(d=>d.settings.updateChannel===channel?d:{...d,settings:{...d.settings,updateChannel:channel}})} onCheck={()=>void checkRef.current(true)} onInstall={()=>void installUpdate()}/>;
   const pairBadge=showPair?<button type="button" className="pair-badge pair-badge-bot" aria-label="Pair Orbiter Link" onMouseDown={event=>event.stopPropagation()} onClick={askPair}>{PAIR_BADGE_LABEL}</button>:null;
   const paintedHeight=native&&floating?shellHeight({expanded,settings:settingsOpen,nativeHeight,collapsed:frameHeights.collapsed,open:frameHeights.open,settingsHeight:frameHeights.settings}):null;
   return <div className={`${native?`app native${layout==='normal'?'':layout==='tiny'?' compact tiny':' compact'}`:'app browser'}${floating?'':' rail'}${placeable?` dock-${dockSide}`:''}${data.settings.robot?'':' flat'}`} style={paintedHeight?{'--native-frame-height':`${paintedHeight}px`} as CSSProperties:undefined}>
@@ -1314,7 +1366,7 @@ export default function App() {
       :<header className="rail-header" onMouseDown={dragWindow}><RobotGlyph/><strong>Orbiter</strong>{pairBadge}<span className="rail-actions">{placeable&&<button type="button" className="icon-button rail-side" aria-label={`Dock to the ${otherSide} edge`} title={`Dock to the ${otherSide} edge`} onClick={()=>dockTo(otherSide)}><OtherSide size={16}/></button>}<button type="button" className="icon-button" aria-label="Settings" title="Settings" onClick={()=>navigate('settings')}><SettingsIcon size={16}/></button>{placeable&&edgeSliver&&<button type="button" className="icon-button rail-collapse" aria-label="Collapse to the edge" title="Collapse to the edge (Esc)" onClick={()=>hideWindow('collapse')}><Collapse size={16}/></button>}{native&&<button type="button" className="icon-button rail-hide" aria-label="Hide Orbiter" title={`Hide in the ${caps?.tray===false?'taskbar':'tray'}${placeable&&edgeSliver?'':' (Esc)'}`} onClick={()=>hideWindow('hide')}><X size={16}/></button>}</span></header>}
       <nav className={`pill ${expanded?'open':''}${floating?'':` rail-tabs${drawer.mode?' voice-open':''}`}`} aria-label="Companion actions" style={{'--row-height':rowHeight+'px'} as CSSProperties}>
         {voice.mic}
-        {RAIL_TABS.filter(tab=>tab.id!=='voice').map(({id,label})=>{const Icon=TAB_ICONS[id],here=!drawer.mode&&view===id&&expanded;return <button key={id} aria-label={label} aria-current={here?'page':undefined} className={`rail-tab${here?' selected':''}`} onClick={()=>{if(drawer.mode){leaveDrawer();navigate(id as View);}else if(floating&&view===id&&expanded&&!project)setExpanded(false);else navigate(id as View);}}><Icon size={17}/><span>{label}</span></button>;})}{rowHeight ? <div className="voice-row" onMouseDown={e=>e.preventDefault()}>
+        {RAIL_TABS.filter(tab=>tab.id!=='voice').map(({id,label})=>{const Icon=TAB_ICONS[id],here=!drawer.mode&&view===id&&expanded;return <button key={id} aria-label={label} aria-current={here?'page':undefined} className={`rail-tab${here?' selected':''}`} onClick={()=>{if(drawer.mode){leaveDrawer();navigate(id as View);}else if(floating&&view===id&&expanded&&!project&&!shelf)setExpanded(false);else navigate(id as View);}}><Icon size={17}/><span>{label}</span></button>;})}{rowHeight ? <div className="voice-row" onMouseDown={e=>e.preventDefault()}>
           {!drawer.mode&&<b>In Orbiter</b>}
           <VoiceBars phase={voice.view.phase}/>
           <div role="status" aria-live="polite" ref={element=>{if(element)element.scrollTop=element.scrollHeight;}}>{voiceBarLine({phase:voice.view.phase,liveText:voice.liveText,drawerMode:!!drawer.mode,drawerStatus:drawer.status,clarify:drawer.clarify,line:voice.view.line})}</div>
@@ -1324,26 +1376,34 @@ export default function App() {
       </nav>
       {expanded&&drawer.mode&&drawer.panel(voice.liveText,leaveDrawer,voice.stop)}
       {!drawer.mode&&panelMounted(expanded)&&<section className={`panel${listView?' list-panel':''}`} aria-label={listView?(scope==='project'?'Projects':'Find'):undefined} onMouseDown={e=>{if(native&&e.button===0&&!(e.target as Element).closest('button,a,input,select,textarea,label,summary,.result-row'))startDrag();}}>
-        {!listView&&<div className="panel-heading"><div><div className="eyebrow">{project?'PROJECT SPACE':view==='settings'?'MAKE IT YOURS':'PICK YOUR NEXT CONVERSATION'}</div><h2>{project?project.title:view==='new'?'Where shall we begin?':'Preferences.'}</h2></div>{floating&&<button className="icon-button" aria-label="Collapse panel" onClick={()=>setExpanded(false)}><Minimize2 size={17}/></button>}</div>}
+        {!listView&&<div className="panel-heading"><div><div className="eyebrow">{project||shelf?'PROJECT SPACE':view==='settings'?'MAKE IT YOURS':'PICK YOUR NEXT CONVERSATION'}</div><h2>{project?project.title:shelf?(openShelf?.title||shelf):view==='new'?'Where shall we begin?':'Preferences.'}</h2></div>{floating&&<button className="icon-button" aria-label="Collapse panel" onClick={()=>setExpanded(false)}><Minimize2 size={17}/></button>}</div>}
         <div className="panel-body">
         {!ready&&<div className="inline-error">{loadingError?'Saved data could not be loaded. Reload before making changes.':'Loading your workspace…'}</div>}
-        {project?<div className="project-detail"><button className="text-button" onClick={()=>setProject(null)}><ArrowLeft size={14}/> All projects</button><p>{project.note||'A home for related chats and coding work.'}</p>{project.folder&&<div className="folder-path"><Folder size={16}/><span>{project.folder}</span>{native&&<button className="icon-button" aria-label="Open project folder" onClick={()=>void invoke('open_folder',{folder:project.folder}).catch(()=>setNotice('Could not open this folder.'))}><ArrowUpRight size={15}/></button>}</div>}<div className="project-actions"><button className="primary-button" onClick={()=>showAdd('chat')} disabled={!ready}><Plus size={15}/> Add related chat</button>{project.url&&<button className="outline-button" onClick={()=>void openLink(project.url,project.provider)}><ArrowUpRight size={15}/> Open {isBot(project)?'bot':'project'}</button>}{['codex','claude-code'].includes(project.provider)&&<button className="outline-button" disabled={busy} onClick={()=>void launchCode(project.provider,project.folder)}><Terminal size={15}/> Open coding tool</button>}</div><div className="section-label">RELATED CHATS <span>{linked.length}</span></div><div className="results">{linked.map(item=><SavedRow item={item} source={sources[item.id]} account={accountOf(item)} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!linked.length&&<div className="empty compact-empty">No chats linked yet. Add a chat to keep this project together.</div>}</div></div>
-        :view==='new'?(()=>{const cue=firstRunCue(data.items.length,ready);const start=cue.paths.find(path=>path.id==='start');const bring=cue.paths.find(path=>path.id==='import');return <><p className="panel-description">Choose a tool. Continue with your own signed-in account.</p><label className="launch-prompt">Prompt for the new chat <span className="muted">(optional, not sent)</span><textarea aria-label="Prompt for the new chat" maxLength={4000} rows={3} value={launchPrompt} placeholder="Typed into the composer. Line breaks stay. You still press Enter there." onChange={event=>setLaunchPrompt(event.target.value)}/></label><button type="button" className="text-button" onClick={()=>void offerPrime({})}>Prime with…</button>{cue.ready&&<div className="first-run" role="status" aria-live="polite">{cue.empty&&start&&bring?<><p className="first-run-status"><strong>{cue.status}</strong></p><div className="first-run-paths"><button type="button" className="primary-button" title="Choose a tool below." onClick={()=>{document.querySelector('.provider-grid')?.scrollIntoView({block:'nearest'});(document.querySelector('.provider-grid .provider-launch') as HTMLButtonElement|null)?.focus();}}>{start.label}</button><button type="button" className="outline-button" title="Opens Browser &amp; MCP in Settings." onClick={()=>{pairNonce.current+=1;setSettingsFocus({section:bring.section,nonce:pairNonce.current});navigate('settings');}}>{bring.label}</button></div></>:<button type="button" className="text-button first-run-find" onClick={()=>navigate('find')}>{cue.findLabel}</button>}</div>}<div className="provider-grid">{shown.map(provider=><div className={`provider-card${provider.id===chosen?' is-default':''}`} key={provider.id}><button className="provider-launch" onClick={()=>void launchPrimed(provider)}><ProviderMark id={provider.id}/><span><strong>{provider.name}</strong><small>{provider.id===chosen?'Default · new conversation':'New conversation'}</small></span><ArrowUpRight size={16}/></button>{provider.kind==='code'&&<button className="local-launch" disabled={busy} onClick={()=>void launchCode(provider.id,'')}><Terminal size={12}/> {native?'Open local terminal':'Local tool · desktop app'}</button>}</div>)}</div>{cue.ready&&!cue.empty&&<div className="save-callout"><span><MessageSquare size={19}/><span><strong>Already have a conversation?</strong><small>Save its link so you can find it again.</small></span></span><button className="icon-button" aria-label="Save a chat link" disabled={!ready} onClick={()=>showAdd('chat')}><Plus size={19}/></button></div>}<div className="account-note"><ShieldCheck size={14}/> No API keys. Provider usage limits still apply.</div></>;})()
+        {shelf&&openShelf?<div className="project-detail"><button className="text-button" onClick={()=>{setShelf(null);setShelfProvider('all');}}><ArrowLeft size={14}/> All projects</button><p>One shelf across {openShelf.sources.length} source{openShelf.sources.length===1?'':'s'}. Each link still opens in its own tool.</p><div className="virtual-members">{openShelf.members.map(member=>{const name=providers.find(p=>p.id===member.provider)?.name||member.provider;const account=splitProviders.has(member.provider)?accountLabel(member.accountId??''):'';return <div className="virtual-member" key={member.id}><ProviderMark id={member.provider} size={14}/><span>{name}{account?` · ${account}`:''} · {member.title}</span>{member.url&&<button className="outline-button" onClick={()=>void openLink(member.url,member.provider)}><ArrowUpRight size={15}/> Open</button>}{member.folder&&native&&<button className="icon-button" aria-label={`Open ${member.title} folder`} onClick={()=>void invoke('open_folder',{folder:member.folder}).catch(()=>setNotice('Could not open this folder.'))}><Folder size={15}/></button>}</div>;})}</div><div className="project-actions"><button className="primary-button" onClick={()=>showAdd('chat')} disabled={!ready}><Plus size={15}/> Add related chat</button></div>{openShelf.providers.length>1&&<div className="scope-switch" role="group" aria-label="Filter shelf chats by tool"><button type="button" className={shelfProvider==='all'?'active':''} aria-pressed={shelfProvider==='all'} onClick={()=>setShelfProvider('all')}>All tools</button>{openShelf.providers.map(id=><button key={id} type="button" className={shelfProvider===id?'active':''} aria-pressed={shelfProvider===id} onClick={()=>setShelfProvider(id)}>{providers.find(p=>p.id===id)?.name||id}</button>)}</div>}<div className="section-label">RELATED CHATS <span>{shelfChats.length}</span></div><div className="results">{shelfChats.map(item=><SavedRow item={item} source={sources[item.id]} account={accountOf(item)} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!shelfChats.length&&<div className="empty compact-empty">No chats linked yet. Add a chat to keep this project together.</div>}</div></div>
+        :project?<div className="project-detail"><button className="text-button" onClick={()=>setProject(null)}><ArrowLeft size={14}/> All projects</button><p>{project.note||'A home for related chats and coding work.'}</p>{project.folder&&<div className="folder-path"><Folder size={16}/><span>{project.folder}</span>{native&&<button className="icon-button" aria-label="Open project folder" onClick={()=>void invoke('open_folder',{folder:project.folder}).catch(()=>setNotice('Could not open this folder.'))}><ArrowUpRight size={15}/></button>}</div>}<div className="project-actions"><button className="primary-button" onClick={()=>showAdd('chat')} disabled={!ready}><Plus size={15}/> Add related chat</button>{project.url&&<button className="outline-button" onClick={()=>void openLink(project.url,project.provider)}><ArrowUpRight size={15}/> Open {isBot(project)?'bot':'project'}</button>}{['codex','claude-code'].includes(project.provider)&&<button className="outline-button" disabled={busy} onClick={()=>void launchCode(project.provider,project.folder)}><Terminal size={15}/> Open coding tool</button>}</div><div className="section-label">RELATED CHATS <span>{linked.length}</span></div><div className="results">{linked.map(item=><SavedRow item={item} source={sources[item.id]} account={accountOf(item)} key={item.id} onOpen={item=>void openItem(item)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!linked.length&&<div className="empty compact-empty">No chats linked yet. Add a chat to keep this project together.</div>}</div></div>
+        :view==='new'?(()=>{const cue=firstRunCue(data.items.length,ready);const start=cue.paths.find(path=>path.id==='start');const bring=cue.paths.find(path=>path.id==='import');return <><p className="panel-description">Choose a tool. Continue with your own signed-in account.</p><label className="launch-prompt">Prompt for the new chat <span className="muted">(optional, not sent)</span><textarea aria-label="Prompt for the new chat" maxLength={4000} rows={3} value={launchPrompt} placeholder="Typed into the composer. Line breaks stay. You still press Enter there." onChange={event=>setLaunchPrompt(event.target.value)}/></label><button type="button" className="text-button" onClick={()=>void offerPrime({})}>Prime with…</button>{contextIds.length>0&&<div className="context-bar" role="status"><span>Context for the next prompt: {contextIds.map(id=>data.items.find(item=>item.id===id)?.title).filter(Boolean).join(', ')}. Nothing leaves until you approve.</span><button type="button" className="text-button" onClick={()=>setContextIds([])}>Clear</button></div>}{cue.ready&&<div className="first-run" role="status" aria-live="polite">{cue.empty&&start&&bring?<><p className="first-run-status"><strong>{cue.status}</strong></p><div className="first-run-paths"><button type="button" className="primary-button" title="Choose a tool below." onClick={()=>{document.querySelector('.provider-grid')?.scrollIntoView({block:'nearest'});(document.querySelector('.provider-grid .provider-launch') as HTMLButtonElement|null)?.focus();}}>{start.label}</button><button type="button" className="outline-button" title="Opens Browser &amp; MCP in Settings." onClick={()=>{pairNonce.current+=1;setSettingsFocus({section:bring.section,nonce:pairNonce.current});navigate('settings');}}>{bring.label}</button></div></>:<button type="button" className="text-button first-run-find" onClick={()=>navigate('find')}>{cue.findLabel}</button>}</div>}<div className="provider-grid">{shown.map(provider=><div className={`provider-card${provider.id===chosen?' is-default':''}`} key={provider.id}><button className="provider-launch" onClick={()=>void launchPrimed(provider)}><ProviderMark id={provider.id}/><span><strong>{provider.name}</strong><small>{provider.id===chosen?'Default · new conversation':'New conversation'}</small></span><ArrowUpRight size={16}/></button>{provider.kind==='code'&&<button className="local-launch" disabled={busy} onClick={()=>void launchCode(provider.id,'')}><Terminal size={12}/> {native?'Open local terminal':'Local tool · desktop app'}</button>}</div>)}</div>{cue.ready&&!cue.empty&&<div className="save-callout"><span><MessageSquare size={19}/><span><strong>Already have a conversation?</strong><small>Save its link so you can find it again.</small></span></span><button className="icon-button" aria-label="Save a chat link" disabled={!ready} onClick={()=>showAdd('chat')}><Plus size={19}/></button></div>}<div className="account-note"><ShieldCheck size={14}/> No API keys. Provider usage limits still apply.</div></>;})()
         :view==='settings'?preferences
-        :<><div className="find-row"><div className="search-box"><Search size={18}/><textarea ref={searchRef} rows={1} aria-label="Search saved chats, projects, and bots" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats, then > and a prompt':scope==='bot'?'Search bots…':'Search, then > and a prompt'} value={query} onChange={e=>editQuery(e.target.value)} onKeyDown={findKey}/>{ready&&<span className="result-count" title={`${results.length} of ${data.items.length} saved. Searches saved links. Older history stays in each service.`}>{results.length}<span className="wide-label">{narrowed?` of ${data.items.length}`:' saved'}</span></span>}{query?<button className="icon-button" aria-label="Clear search" onClick={()=>editQuery('')}><X size={14}/></button>:<kbd className="wide-label">{mac?'⌘K':'Ctrl K'}</kbd>}</div>{floating&&<button className="icon-button" aria-label="Collapse panel" onClick={()=>setExpanded(false)}><Minimize2 size={15}/></button>}</div>{spoken&&spoken.prompt!==null&&<div className="search-box spoken-prompt"><MessageSquare size={16}/><textarea rows={1} aria-label="Prompt you said" placeholder="Prompt" value={spoken.prompt} onChange={e=>setSpoken({...spoken,prompt:e.target.value})} onKeyDown={findKey}/><button className="icon-button" aria-label="Discard prompt" onClick={()=>setSpoken({...spoken,prompt:null})}><X size={14}/></button></div>}{asked.prompt&&<p className="prime-hint" role="status">Enter types it into the first result, not sent.<span className="wide-label"> Shift+Enter adds a line.</span></p>}<div className="find-bar"><div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P'],['bot','Bots',mac?'⌘⇧B':'Ctrl Shift B']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);}}>{label}</button>)}</div><div className="find-tools"><div className="scope-switch sort-switch" role="group" aria-label="Sort chats">{([['recent','Recent','Most recently updated first',Clock],['alpha','A–Z','Alphabetical by title',ArrowDownAZ]] as const).map(([id,label,hint,Icon])=><button key={id} type="button" className={sort===id?'active':''} aria-label={`${label}: ${hint}`} aria-pressed={sort===id} title={hint} onClick={()=>setData(d=>d.settings.chatSort===id?d:{...d,settings:{...d.settings,chatSort:id}})}><Icon size={13}/><span className="wide-label">{label}</span></button>)}</div>{add&&<button className="find-add" aria-label={add.label} title={add.label} onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/><span className="wide-label">{add.label}</span></button>}</div></div><div className="results">{results.map(item=><SavedRow item={item} source={sources[item.id]} account={accountOf(item)} key={item.id} onOpen={item=>void openItem(item, asked.prompt)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!results.length&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:scope==='bot'?<Bot size={26}/>:<Search size={26}/>}</span><strong>{(query||filter!=='all')&&scope==='chat'?'No chats match.':query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':scope==='bot'?'Room for the bots you use.':'Your work starts here.'}</strong>{query&&<button className="outline-button" onClick={()=>drawer.show('Drive', 'Do it in Chrome')}>Do it in Chrome</button>}<p>{emptyDetail(view,Boolean(query)||filter!=='all',scope)}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div></>}
-        </div>
+        :<><div className="find-row"><div className="search-box"><Search size={18}/><textarea ref={searchRef} rows={1} aria-label="Search saved chats, projects, and bots" placeholder={scope==='project'?'Search projects…':scope==='chat'?'Search chats, then > and a prompt':scope==='bot'?'Search bots…':'Search, then > and a prompt'} value={query} onChange={e=>editQuery(e.target.value)} onKeyDown={findKey}/>{ready&&<span className="result-count" title={`${virtualOn?shelves.length:results.length} of ${data.items.length} saved. Searches saved links. Older history stays in each service.`}>{virtualOn?shelves.length:results.length}<span className="wide-label">{narrowed?` of ${data.items.length}`:' saved'}</span></span>}{query?<button className="icon-button" aria-label="Clear search" onClick={()=>editQuery('')}><X size={14}/></button>:<kbd className="wide-label">{mac?'⌘K':'Ctrl K'}</kbd>}</div>{floating&&<button className="icon-button" aria-label="Collapse panel" onClick={()=>setExpanded(false)}><Minimize2 size={15}/></button>}</div>{spoken&&spoken.prompt!==null&&<div className="search-box spoken-prompt"><MessageSquare size={16}/><textarea rows={1} aria-label="Prompt you said" placeholder="Prompt" value={spoken.prompt} onChange={e=>setSpoken({...spoken,prompt:e.target.value})} onKeyDown={findKey}/><button className="icon-button" aria-label="Discard prompt" onClick={()=>setSpoken({...spoken,prompt:null})}><X size={14}/></button></div>}{asked.prompt&&<p className="prime-hint" role="status">Enter types it into the first result, not sent.<span className="wide-label"> Shift+Enter adds a line.</span></p>}{contextIds.length>0&&<div className="context-bar" role="status"><span>Context for the next prompt: {contextIds.map(id=>data.items.find(item=>item.id===id)?.title).filter(Boolean).join(', ')}. Right-click a row to add or remove. Nothing leaves until you approve.</span><button type="button" className="text-button" onClick={()=>setContextIds([])}>Clear</button></div>}<div className="find-bar"><div className="scope-switch" role="group" aria-label="What to search">{([['all','All',mac?'⌘⇧Space':'Ctrl Shift Space'],['chat','Chats',mac?'⌘⇧C':'Ctrl Shift C'],['project','Projects',mac?'⌘⇧P':'Ctrl Shift P'],['bot','Bots',mac?'⌘⇧B':'Ctrl Shift B']] as const).map(([id,label,keys])=><button key={id} type="button" className={scope===id?'active':''} aria-pressed={scope===id} title={keys} onClick={()=>{setScope(id);setView(id==='project'?'projects':'find');setProject(null);setShelf(null);}}>{label}</button>)}</div><div className="find-tools">{projectsList&&scope!=='bot'&&<div className="scope-switch shelf-switch" role="group" aria-label="How to list projects">{([['tool','By tool'],['virtual','Virtual']] as const).map(([id,label])=><button key={id} type="button" className={shelfMode===id?'active':''} aria-pressed={shelfMode===id} onClick={()=>setShelfMode(id)}>{label}</button>)}</div>}<div className="scope-switch sort-switch" role="group" aria-label="Sort chats">{([['recent','Recent','Most recently updated first',Clock],['alpha','A–Z','Alphabetical by title',ArrowDownAZ]] as const).map(([id,label,hint,Icon])=><button key={id} type="button" className={sort===id?'active':''} aria-label={`${label}: ${hint}`} aria-pressed={sort===id} title={hint} onClick={()=>setData(d=>d.settings.chatSort===id?d:{...d,settings:{...d.settings,chatSort:id}})}><Icon size={13}/><span className="wide-label">{label}</span></button>)}</div>{add&&<button className="find-add" aria-label={add.label} title={add.label} onClick={()=>showAdd(add.type)} disabled={!ready}><Plus size={13}/><span className="wide-label">{add.label}</span></button>}</div></div><div className="results">{virtualOn?shelves.map(group=><VirtualRow shelf={group} splitProviders={splitProviders} key={group.key} onOpen={()=>{setShelf(group.key);setProject(null);setShelfProvider('all');}}/>):results.map(item=><SavedRow item={item} source={sources[item.id]} account={accountOf(item)} key={item.id} onOpen={item=>void openItem(item, asked.prompt)} onPin={id=>updateItems(items=>items.map(i=>i.id===id?{...i,pinned:!i.pinned}:i))} onDelete={setRemove} onMenu={openRowMenu}/>)}{!(virtualOn?shelves.length:results.length)&&<div className="empty"><span className="empty-icon">{scope==='project'?<Folder size={26}/>:scope==='bot'?<Bot size={26}/>:<Search size={26}/>}</span><strong>{(query||filter!=='all')&&scope==='chat'?'No chats match.':query||filter!=='all'?'Nothing matches yet.':scope==='project'?'Room for your next idea.':scope==='bot'?'Room for the bots you use.':'Your work starts here.'}</strong>{query&&<button className="outline-button" onClick={()=>drawer.show('Drive', 'Do it in Chrome')}>Do it in Chrome</button>}<p>{emptyDetail(view,Boolean(query)||filter!=='all',scope)}</p>{add&&!query&&filter==='all'&&<button className="outline-button" disabled={!ready} onClick={()=>showAdd(add.type)}><Plus size={15}/>{add.emptyLabel}</button>}</div>}</div></>}        </div>
         {hasToast&&<div className="panel-toasts">{toasts}</div>}
         <footer className={`panel-footer${floating?'':' rail-footer'}`}>{listView?<div className="apps-section"><div className="filters" role="group" aria-label="Apps"><button className={filter==='all'?'active':''} aria-pressed={filter==='all'} onClick={()=>setFilter('all')}>All tools</button>{filters.flatMap(p=>[<button key={p.id} className={filter===p.id?'active':''} aria-label={p.name} aria-pressed={filter===p.id} title={p.name} onClick={()=>setFilter(p.id)}><ProviderMark id={p.id} size={12}/><span className="wide-label">{p.name}</span></button>,...(filter===p.id?accounts.map(entry=><button key={`${p.id}:${entry.id}`} className={`account${accountInUse===entry.id?' active':''}`} aria-label={`${p.name}, ${entry.label}`} aria-pressed={accountInUse===entry.id} title={`${entry.label} · ${entry.count} saved`} onClick={()=>setAccount(accountInUse===entry.id?'all':entry.id)}>{entry.id?`…${entry.id.slice(-4)}`:'none'}</button>):[])])}</div></div>:<span><span className="status-dot"/> {native?'LOCAL WORKSPACE':'BROWSER PREVIEW'}</span>}<span>{!listView&&<>{data.items.length} saved {floating&&<span className="footer-divider">/</span>} </>}{floating&&<button type="button" onClick={()=>navigate('settings')}>Settings</button>}</span></footer>
       </section>}
       {!expanded&&hasToast&&<div className="toast-stack">{toasts}</div>}
-      {menu&&(()=>{const item=data.items.find(entry=>entry.id===menu.id);if(!item)return null;const options=defaultBrowserOptions({paired:service?.paired??[],installed:installedBrowsers,selected:data.settings.defaultBrowser});const actions=menuActions(item,{openIn:!!menu.openIn,options,native});const box=menuBox(actions.length,window.innerHeight);return <div ref={menuPopup} className="row-menu" role="menu" style={{left:menu.x,top:menu.y,maxHeight:box.height}} onMouseDown={event=>event.stopPropagation()} onBlur={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;closeRowMenu(false);}} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeRowMenu(true);return;}if(event.key==='Tab'){event.preventDefault();const opener=menuOpener.current;closeRowMenu(false);const tabbables=[...document.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])')].filter(el=>el.tabIndex>=0&&!el.hidden);(tabNeighbor(opener,tabbables,event.shiftKey)||opener)?.focus();return;}const buttons=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];const active=buttons.indexOf(document.activeElement as HTMLButtonElement);if(event.key==='ArrowRight'&&actions[active]?.id==='open-in'){event.preventDefault();toggleOpenIn(item);return;}if(event.key==='ArrowLeft'&&menu.openIn){event.preventDefault();toggleOpenIn(item);return;}const index=nextMenuIndex(actions,active,event.key);if(index===null)return;event.preventDefault();buttons[index]?.focus({preventScroll:true});buttons[index]?.scrollIntoView({block:'nearest'});}}>{actions.map(action=><button key={action.id} type="button" role="menuitem" tabIndex={-1} disabled={!!action.disabled} title={action.title||undefined} data-choice={action.choice?'' :undefined} data-open-in={action.id==='open-in'?'' :undefined} className={action.choice?'is-choice':undefined} onClick={()=>{if(action.id==='open-in'){toggleOpenIn(item);return;}closeRowMenu(true);if(action.id==='copy-name'||action.id==='copy-link'){void writeClipboard(action.text||'').then(()=>setNotice('Copied.')).catch(()=>setNotice('Could not copy that.'));}else if(action.id==='open'){void openLink(item.url,item.provider);}else if(action.choice){void openLink(item.url,item.provider,action.browser||'');}else if(action.id==='prime-with'){void offerPrime({item});}else if(action.id==='pin'){updateItems(items=>items.map(entry=>entry.id===item.id?{...entry,pinned:!entry.pinned}:entry));}}}>{action.label}</button>)}</div>;})()}
-    </main>
+      {menu&&(()=>{const item=data.items.find(entry=>entry.id===menu.id);if(!item)return null;const options=defaultBrowserOptions({paired:service?.paired??[],installed:installedBrowsers,selected:data.settings.defaultBrowser});const actions=menuActions(item,{openIn:!!menu.openIn,options,native,context:contextIds.includes(item.id)});const box=menuBox(actions.length,window.innerHeight);return <div ref={menuPopup} className="row-menu" role="menu" style={{left:menu.x,top:menu.y,maxHeight:box.height}} onMouseDown={event=>event.stopPropagation()} onBlur={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;closeRowMenu(false);}} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeRowMenu(true);return;}if(event.key==='Tab'){event.preventDefault();const opener=menuOpener.current;closeRowMenu(false);const tabbables=[...document.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])')].filter(el=>el.tabIndex>=0&&!el.hidden);(tabNeighbor(opener,tabbables,event.shiftKey)||opener)?.focus();return;}const buttons=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];const active=buttons.indexOf(document.activeElement as HTMLButtonElement);if(event.key==='ArrowRight'&&actions[active]?.id==='open-in'){event.preventDefault();toggleOpenIn(item);return;}if(event.key==='ArrowLeft'&&menu.openIn){event.preventDefault();toggleOpenIn(item);return;}const index=nextMenuIndex(actions,active,event.key);if(index===null)return;event.preventDefault();buttons[index]?.focus({preventScroll:true});buttons[index]?.scrollIntoView({block:'nearest'});}}>{actions.map(action=><button key={action.id} type="button" role="menuitem" tabIndex={-1} disabled={!!action.disabled} title={action.title||undefined} data-choice={action.choice?'' :undefined} data-open-in={action.id==='open-in'?'' :undefined} className={action.choice?'is-choice':undefined} onClick={()=>{if(action.id==='open-in'){toggleOpenIn(item);return;}closeRowMenu(true);if(action.id==='copy-name'||action.id==='copy-link'){void writeClipboard(action.text||'').then(()=>setNotice('Copied.')).catch(()=>setNotice('Could not copy that.'));}else if(action.id==='open'){void openLink(item.url,item.provider);}else if(action.choice){void openLink(item.url,item.provider,action.browser||'');}else if(action.id==='prime-with'){void offerPrime({item});}else if(action.id==='pin'){updateItems(items=>items.map(entry=>entry.id===item.id?{...entry,pinned:!entry.pinned}:entry));}else if(action.id==='context'){setContextIds(ids=>toggleContext(ids,item.id));}}}>{action.label}</button>)}</div>;})()}    </main>
     {!desktopOpen&&!settingsOpen&&voice.consentDialog}
     {!native&&<footer className="page-footer"><span>Built to stay out of your way.</span><span>LOCAL FIRST <span>·</span> SUBSCRIPTION FRIENDLY</span></footer>}
-    {modal&&<div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-header"><h2 id="modal-title">{modal==='chat'?'Save a conversation':'Create a project'}</h2><button className="icon-button" aria-label="Close dialog" onClick={()=>setModal(null)}><X size={19}/></button></div><form onSubmit={submit}><label>Name<input autoFocus required maxLength={120} value={draft.title} placeholder={modal==='chat'?'e.g. Robot camera design':'e.g. Mini bot firmware'} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><label>{modal==='project'?'Preferred tool':'Service'}<select value={draft.provider} onChange={e=>setDraft({...draft,provider:e.target.value})}>{shown.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>{modal==='chat'?<><label>Conversation link<input required type="url" value={draft.url} placeholder="https://…" onChange={e=>setDraft({...draft,url:e.target.value})}/></label><label>Project<select value={draft.projectId} onChange={e=>setDraft({...draft,projectId:e.target.value})}><option value="">No project</option>{data.items.filter(i=>i.type==='project').map(i=><option key={i.id} value={i.id}>{i.title}</option>)}</select></label></>:<label>Local folder <span className="muted">(optional)</span><div className="folder-input"><input value={draft.folder} placeholder={caps?.os==='windows'?'C:\\Projects\\my-robot':caps?.os==='macos'?'/Users/you/Projects/my-robot':'/home/you/projects/my-robot'} onChange={e=>setDraft({...draft,folder:e.target.value})}/>{native&&<button type="button" className="icon-button" aria-label="Choose folder" onClick={()=>void chooseFolder()}><Folder size={18}/></button>}</div></label>}<label>Note <span className="muted">(optional)</span><input maxLength={240} value={draft.note} placeholder="A little context for later" onChange={e=>setDraft({...draft,note:e.target.value})}/></label>{error&&<p className="inline-error" role="alert">{error}</p>}<div className="form-actions"><button type="button" className="outline-button" onClick={()=>setModal(null)}>Cancel</button><button className="primary-button" type="submit">{modal==='chat'?'Save chat':'Create project'}<ChevronRight size={15}/></button></div></form></section></div>}
+    {modal&&<div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-header"><h2 id="modal-title">{modal==='chat'?'Save a conversation':'Create a project'}</h2><button className="icon-button" aria-label="Close dialog" onClick={()=>setModal(null)}><X size={19}/></button></div><form onSubmit={submit}><label>Name<input autoFocus required maxLength={120} value={draft.title} placeholder={modal==='chat'?'e.g. Robot camera design':'e.g. Mini bot firmware'} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><label>{modal==='project'?'Preferred tool':'Service'}<select value={draft.provider} onChange={e=>{const provider=e.target.value;setDraft(d=>({...d,provider,projectId:fileUnder(provider,d.projectId)}));}}>{shown.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>{modal==='chat'?<><label>Conversation link<input required type="url" value={draft.url} placeholder="https://…" onChange={e=>setDraft({...draft,url:e.target.value})}/></label><label>Project<select value={draft.projectId} onChange={e=>setDraft({...draft,projectId:e.target.value})}><option value="">No project</option>{data.items.filter(i=>i.type==='project').map(i=><option key={i.id} value={i.id}>{i.title} · {providers.find(p=>p.id===i.provider)?.name||i.provider}</option>)}</select></label></>:<label>Local folder <span className="muted">(optional)</span><div className="folder-input"><input value={draft.folder} placeholder={caps?.os==='windows'?'C:\\Projects\\my-robot':caps?.os==='macos'?'/Users/you/Projects/my-robot':'/home/you/projects/my-robot'} onChange={e=>setDraft({...draft,folder:e.target.value})}/>{native&&<button type="button" className="icon-button" aria-label="Choose folder" onClick={()=>void chooseFolder()}><Folder size={18}/></button>}</div></label>}<label>Note <span className="muted">(optional)</span><input maxLength={240} value={draft.note} placeholder="A little context for later" onChange={e=>setDraft({...draft,note:e.target.value})}/></label>{error&&<p className="inline-error" role="alert">{error}</p>}<div className="form-actions"><button type="button" className="outline-button" onClick={()=>setModal(null)}>Cancel</button><button className="primary-button" type="submit">{modal==='chat'?'Save chat':'Create project'}<ChevronRight size={15}/></button></div></form></section></div>}
     {primePick&&<div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="prime-title"><div className="modal-header"><h2 id="prime-title">Prime with…</h2><button className="icon-button" aria-label="Close dialog" onClick={()=>setPrimePick(null)}><X size={19}/></button></div><p className="panel-description">The prompt is filled in and never sent. You still press Enter there.</p><div className="prime-pick">{savedPrompts.map(prompt=><button key={prompt.id} type="button" className="outline-button" onClick={()=>placeSavedPrompt(prompt)}>{prompt.name}</button>)}</div></section></div>}
     {remove&&<div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="delete-title"><h2 id="delete-title">Remove saved entry?</h2><p>This removes “{data.items.find(i=>i.id===remove)?.title}” from Orbiter. Your original conversation and files remain in their service.</p><div className="form-actions"><button autoFocus className="outline-button" onClick={()=>setRemove(null)}>Keep it</button><button className="primary-button danger" onClick={()=>{removedIds.current=[...removedIds.current,remove];updateItems(items=>items.filter(i=>i.id!==remove).map(i=>i.projectId===remove?{...i,projectId:''}:i));setRemove(null);}}>Remove entry</button></div></section></div>}
+    {pendingContext&&<div className="modal-backdrop"><section className="modal context-preview" role="dialog" aria-modal="true" aria-labelledby="context-title"><h2 id="context-title">Approve this use of index context</h2><p>Recipient: {pendingContext.preview.recipient}{pendingContext.preview.destination?` · ${pendingContext.preview.destination}`:''}</p>{pendingContext.preview.prompt&&<p className="muted">Prompt: {pendingContext.preview.prompt}</p>}<ul className="context-list">{pendingContext.preview.items.map(item=><li key={item.id||item.title}><strong>{item.title||'(none)'}</strong><small>{item.url||'(none)'}</small><small>{item.note||'(none)'}</small></li>)}</ul><p className="muted">{pendingContext.preview.disclosure}</p><p className="muted">Nothing is sent. The composer is filled and left.</p><div className="form-actions"><button autoFocus type="button" className="outline-button" onClick={()=>setPendingContext(null)}>Cancel</button><button type="button" className="primary-button" onClick={()=>{const pending=pendingContext;const released=releaseContext({approved:true,prompt:pending.prompt,items:pending.items});setPendingContext(null);if(!released.ok){setNotice(released.report);return;}void pending.place(released.prompt);}}>Approve this use</button></div></section></div>}
   </div>;
+}
+
+function VirtualRow({shelf,splitProviders,onOpen}:{shelf:{key:string;title:string;members:Item[];providers:string[];sources:{provider:string;accountId:string}[];pinned:boolean};splitProviders:Set<string>;onOpen:()=>void}){
+  const names=shelf.sources.map(source=>{
+    const name=providers.find(p=>p.id===source.provider)?.name||source.provider;
+    return splitProviders.has(source.provider)?`${name} · ${accountLabel(source.accountId)}`:name;
+  });
+  return <div className="result-row"><button className="result-main" title={`${shelf.title}\n${names.join(' · ')}`} onClick={onOpen}><span className="item-icon project stacked-marks">{shelf.providers.map(id=><ProviderMark key={id} id={id} size={12}/>)}</span><span><strong>{shelf.title}</strong><small><span>{names.join(' · ')}</span></small></span><ChevronRight size={16}/></button></div>;
 }
 
 function SavedRow({item,source,account,onOpen,onPin,onDelete,onMenu}:{item:Item;source?:{name:string;profile:string;label:string};account?:string;onOpen:(item:Item)=>void;onPin:(id:string)=>void;onDelete:(id:string)=>void;onMenu:(item:Item,x:number,y:number,opener:HTMLElement|null)=>void}){

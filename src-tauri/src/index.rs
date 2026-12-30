@@ -700,7 +700,7 @@ fn fts_hits(conn: &Connection, query: &SearchQuery, text: &str) -> Result<Vec<Hi
         if !keeps(&item, query) {
             continue;
         }
-        if !matches_text(&item, text, query) {
+        if !matches_text_in(&item, text, query, None) {
             continue;
         }
         let tags = item["tags"]
@@ -749,10 +749,14 @@ fn scan_hits(conn: &Connection, query: &SearchQuery, text: &str) -> Result<Vec<H
             }))
         })
         .map_err(|e| e.to_string())?;
-    let mut kept = Vec::new();
+    let mut loaded = Vec::new();
     for row in rows {
-        let item = row.map_err(|e| e.to_string())?;
-        if keeps(&item, query) && matches_text(&item, text, query) {
+        loaded.push(row.map_err(|e| e.to_string())?);
+    }
+    let projects = project_titles(&loaded);
+    let mut kept = Vec::new();
+    for item in loaded {
+        if keeps(&item, query) && matches_text_in(&item, text, query, Some(&projects)) {
             kept.push(item);
         }
     }
@@ -821,8 +825,13 @@ fn is_bot(item: &Value) -> bool {
         .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some("bot")))
 }
 
-fn matches_text(item: &Value, text: &str, query: &SearchQuery) -> bool {
-    let hay = haystack(item, query.include_folder);
+fn matches_text_in(
+    item: &Value,
+    text: &str,
+    query: &SearchQuery,
+    projects: Option<&std::collections::HashMap<String, String>>,
+) -> bool {
+    let hay = haystack_in(item, query.include_folder, projects);
     match query.mode {
         MatchMode::Substring => hay.contains(&text.to_lowercase()),
         MatchMode::AllWords => text
@@ -830,6 +839,49 @@ fn matches_text(item: &Value, text: &str, query: &SearchQuery) -> bool {
             .map(str::to_lowercase)
             .all(|word| hay.contains(&word)),
     }
+}
+
+/// Shelf key for virtual projects (#34). Same rules as `browser-extension/virtual-projects.js`.
+pub fn canonical_key(title: &str) -> String {
+    let trimmed = title.trim().to_lowercase();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut slashed = String::new();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '/' {
+            while slashed.ends_with(' ') {
+                slashed.pop();
+            }
+            slashed.push('/');
+            i += 1;
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            continue;
+        }
+        slashed.push(chars[i]);
+        i += 1;
+    }
+    slashed.split_whitespace().collect::<Vec<_>>().join("-")
+}
+
+fn project_titles(rows: &[Value]) -> std::collections::HashMap<String, String> {
+    let mut titles = std::collections::HashMap::new();
+    for item in rows {
+        if item["type"].as_str() != Some("project") {
+            continue;
+        }
+        if let Some(id) = item["id"].as_str() {
+            titles.insert(
+                id.to_string(),
+                item["title"].as_str().unwrap_or("").to_string(),
+            );
+        }
+    }
+    titles
 }
 
 fn substring_only(text: &str) -> bool {
@@ -931,7 +983,11 @@ fn fold_title(title: &str) -> String {
         .collect()
 }
 
-fn haystack(item: &Value, include_folder: bool) -> String {
+fn haystack_in(
+    item: &Value,
+    include_folder: bool,
+    projects: Option<&std::collections::HashMap<String, String>>,
+) -> String {
     let tags = item["tags"]
         .as_array()
         .map(|tags| {
@@ -946,14 +1002,36 @@ fn haystack(item: &Value, include_folder: bool) -> String {
     } else {
         ""
     };
+    let title = item["title"].as_str().unwrap_or_default();
+    let mut shelf = String::new();
+    if item["type"].as_str() == Some("project") {
+        let key = canonical_key(title);
+        if !key.is_empty() {
+            shelf.push(' ');
+            shelf.push_str(&key);
+        }
+    } else if let Some(projects) = projects {
+        if let Some(project_id) = item["projectId"].as_str() {
+            if let Some(project_title) = projects.get(project_id) {
+                shelf.push(' ');
+                shelf.push_str(project_title);
+                let key = canonical_key(project_title);
+                if !key.is_empty() {
+                    shelf.push(' ');
+                    shelf.push_str(&key);
+                }
+            }
+        }
+    }
     format!(
-        "{} {} {} {} {} {}",
-        item["title"].as_str().unwrap_or_default(),
+        "{} {} {} {} {} {} {}",
+        title,
         item["note"].as_str().unwrap_or_default(),
         item["url"].as_str().unwrap_or_default(),
         item["provider"].as_str().unwrap_or_default(),
         tags,
-        folder
+        folder,
+        shelf
     )
     .to_lowercase()
 }
@@ -1884,5 +1962,59 @@ mod tests {
             .map(|hit| hit.item["title"].as_str().unwrap())
             .collect();
         assert_eq!(titles, ["echo", "Éclair", "Zebra"]);
+    }
+
+    #[test]
+    fn canonical_key_keeps_leading_dot_shelves_and_slash_paths() {
+        assert_eq!(canonical_key("  .Inbox  "), ".inbox");
+        assert_eq!(canonical_key(".inbox"), ".inbox");
+        assert_eq!(canonical_key("Inbox"), "inbox");
+        assert_eq!(canonical_key("RD / Tekt / Arkitype"), "rd/tekt/arkitype");
+        assert_eq!(canonical_key("rd/tekt/arkitype"), "rd/tekt/arkitype");
+        assert_eq!(canonical_key("Mini bot firmware"), "mini-bot-firmware");
+        assert_eq!(canonical_key(""), "");
+    }
+
+    #[test]
+    fn find_lists_chats_filed_under_a_matching_project_name() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspace (id INTEGER PRIMARY KEY, json TEXT NOT NULL);")
+            .unwrap();
+        store::save_window(
+            &conn,
+            &json!({
+                "items": [
+                    {"id":"claude-inbox","type":"project","title":".inbox","provider":"claude","url":"https://claude.ai/project/inbox","note":"","pinned":false,"updated":2},
+                    {"id":"chatgpt-inbox","type":"project","title":".Inbox","provider":"chatgpt","url":"https://chatgpt.com/g/g-p-inbox/project","note":"","pinned":false,"updated":3},
+                    {"id":"plain-inbox","type":"project","title":"Inbox","provider":"claude","url":"https://claude.ai/project/plain","note":"","pinned":false,"updated":1},
+                    {"id":"c1","type":"chat","title":"Standup notes","provider":"claude","url":"https://claude.ai/chat/c1","note":"","pinned":false,"updated":4,"projectId":"claude-inbox"},
+                    {"id":"c2","type":"chat","title":"Vendor mail","provider":"chatgpt","url":"https://chatgpt.com/c/c2","note":"","pinned":false,"updated":5,"projectId":"chatgpt-inbox"},
+                    {"id":"c3","type":"chat","title":"Unrelated","provider":"claude","url":"https://claude.ai/chat/c3","note":"","pinned":false,"updated":6,"projectId":"plain-inbox"}
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+        let found = find(&conn, ".inbox", None, None, 30).unwrap();
+        let ids: Vec<_> = found
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"claude-inbox"), "{ids:?}");
+        assert!(ids.contains(&"chatgpt-inbox"), "{ids:?}");
+        assert!(ids.contains(&"c1"), "{ids:?}");
+        assert!(ids.contains(&"c2"), "{ids:?}");
+        assert!(
+            !ids.contains(&"c3"),
+            "Inbox must not pull .inbox chats: {ids:?}"
+        );
+        assert!(!ids.contains(&"plain-inbox"), "{ids:?}");
+        let chats = find(&conn, ".inbox", None, Some("chat"), 30).unwrap();
+        let chat_ids: Vec<_> = chats
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(chat_ids.len(), 2, "{chat_ids:?}");
+        assert!(chat_ids.contains(&"c1") && chat_ids.contains(&"c2"));
     }
 }
