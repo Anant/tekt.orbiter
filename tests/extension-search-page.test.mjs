@@ -281,7 +281,7 @@ test('project filters still group same-named shelves, and pinned keeps only matc
   await applySearchFilters({ typeIndex: 2, providerIndex: chatgptChip });
   assert.equal(searches.at(-1).searchParams.get('provider'), 'chatgpt');
   assert.equal(results.children.length, 1);
-  assert.equal(results.children[0].querySelector('button'), undefined);
+  assert.equal([...results.children[0].children].some(child => child.textContent === 'Open shelf'), false);
   projectMatches = null;
   matches[0].pinned = false;
   matches[1].pinned = false;
