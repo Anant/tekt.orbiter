@@ -150,22 +150,22 @@ test('the docked window draws the shared rail, says its side, and never sizes or
   const { error, docked, unplaced, floating } = await inApp(t, play);
   assert.equal(error, undefined);
   const tabs = RAIL_TABS.map(tab => tab.label);
-  const rail = { grips: false, header: 44, tabs, even: true, cut: 0, here: ['New chat'], overflow: 0 };
-  assert.deepEqual(docked.at, { ...rail, sides: ['dock-left'], edge: '0px 1px 0px 0px', toggle: 'Dock to the right edge' });
+  const rail = { edge: '0px', grips: false, header: 44, tabs, even: true, cut: 0, here: ['New chat'], overflow: 0 };
+  assert.deepEqual(docked.at, { ...rail, sides: ['dock-left'], toggle: 'Dock to the right edge' });
   assert.deepEqual(docked.told, ['left']);
   assert.deepEqual(docked.sized, []);
   // The release is watched for before the drag starts, wherever it starts from. A button starts none.
   const followed = 'dock_drag, plugin:window|start_dragging';
   assert.deepEqual(docked.drag, [followed, followed, '']);
   // The place kept for the floating robot survives a change of side.
-  assert.deepEqual(docked.toggled, { ...rail, sides: ['dock-right'], edge: '0px 0px 0px 1px', toggle: 'Dock to the left edge', saved: ['right', 700, 300] });
+  assert.deepEqual(docked.toggled, { ...rail, sides: ['dock-right'], toggle: 'Dock to the left edge', saved: ['right', 700, 300] });
   assert.deepEqual(docked.dragged, { sides: ['dock-left'], told: ['right', 'left'] });
   assert.deepEqual([docked.notice, docked.projects, docked.settings, docked.sizedAfter], [true, ['Projects'], true, []]);
-  // No edge is the screen's own there, so the window keeps a line all round.
-  assert.deepEqual(unplaced.at, { ...rail, sides: [], edge: '1px', toggle: null });
+  assert.deepEqual(unplaced.at, { ...rail, sides: [], toggle: null });
   assert.deepEqual(unplaced.sized, []);
   assert.deepEqual(unplaced.drag, ['plugin:window|start_dragging', 'plugin:window|start_dragging', '']);
 
+  assert.equal(floating.at.edge, '0px');
   assert.deepEqual(floating.told, ['left, floating']);
   assert.deepEqual(floating.sized, ['plugin:window|set_position', 'plugin:window|set_size']);
   assert.deepEqual([floating.at.sides, floating.at.toggle, floating.at.grips, floating.at.header], [[], null, true, null]);
