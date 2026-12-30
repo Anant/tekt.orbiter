@@ -79,8 +79,8 @@ D-U-N-S number (#162), and the distribution decision (#102).
 Extension:
 
 1. #396 a Bots filter in Orbiter Link — merged (#402). Owed: a look in a real browser.
-2. #395 the full-page search — filters with counts merged (#404). Left: the home page / new tab
-   half, which is the owner's call, and a visual pass.
+2. #395 the full-page search — filters with counts merged (#404). The home page is the remaining
+   half. On 2026-12-30 the owner put the new tab on Orbiter Link itself and dropped the companion.
 3. #268 settings behind the gear, advanced filters, and the Chrome, Edge and Firefox pass. It
    overlaps #394, #395 and #396, so it goes last and closes #263.
 4. #368 what is left of the edge handle: the browser sliver and Windows AppBar reservation.

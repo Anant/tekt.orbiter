@@ -48,10 +48,12 @@ test('the source manifest stays Firefox-shaped and store-short', () => {
   assert.equal(chrome.name, 'Orbiter Link');
   assert.equal(chrome.sidebar_action, undefined);
   assert.equal(chrome.side_panel.default_path, 'panel.html');
+  assert.equal(chrome.chrome_url_overrides.newtab, 'search.html');
   const firefox = firefoxManifest(sourceManifest);
   assert.equal(firefox.side_panel, undefined);
   assert.equal(firefox.permissions.includes('sidePanel'), false);
   assert.equal(firefox.sidebar_action.default_panel, 'panel.html');
+  assert.equal(firefox.chrome_url_overrides.newtab, 'search.html');
 });
 
 test('packaging refuses a manifest that lost the docked panel or the popup behind it', () => {
@@ -66,6 +68,7 @@ test('packaging refuses a manifest that lost the docked panel or the popup behin
   assert.throws(without(m => { m.permissions = ['activeTab', 'alarms', 'scripting', 'storage']; }), /sidePanel/);
   assert.throws(without(m => { delete m.action.default_popup; }), /default_popup/);
   assert.throws(without(m => { delete m.commands; }), /_execute_action/);
+  assert.throws(without(m => { delete m.chrome_url_overrides; }), /chrome_url_overrides/);
 });
 
 test('a deflated zip round-trips names, text, and bytes', () => {
@@ -158,6 +161,7 @@ test('store zips drop Firefox keys and the Firefox zip keeps them', async () => 
   assert.equal(firefox.browser_specific_settings.gecko.id, 'orbit@anant.us');
   assert.deepEqual(firefox.background.scripts, ['background.js']);
   assert.equal(firefox.background.service_worker, 'background.js');
+  assert.equal(firefox.chrome_url_overrides.newtab, 'search.html');
   assert.ok(firefox.optional_host_permissions.includes('https://m365.cloud.microsoft/*'));
 
   // Firefox MV3 does not support world: 'MAIN' in scripting.executeScript (#171).
@@ -173,6 +177,7 @@ test('store zips drop Firefox keys and the Firefox zip keeps them', async () => 
     assert.equal(manifest.name, 'Orbiter Link');
     assert.equal(Object.hasOwn(manifest, 'sidebar_action'), false);
     assert.equal(manifest.side_panel.default_path, 'panel.html');
+    assert.equal(manifest.chrome_url_overrides.newtab, 'search.html');
   }
 });
 

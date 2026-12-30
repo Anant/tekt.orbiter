@@ -751,6 +751,7 @@ if (panelKind()) {
 
 el('full').addEventListener('click', async () => {
   const url = new URL(api.runtime.getURL('search.html'));
+  url.searchParams.set('full', '1');
   try {
     // Raw extension pages have no Vite environment.
     const available = import.meta.env?.HAS_SEARCH_PAGE ?? (await fetch(url)).ok;
