@@ -1,13 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { agreedChatSweep, asker as makeAsker, isThrottled, newContext, notesOf, isIncomplete, projectSweep } from '../../browser-extension/providers.js';
+import { agreedChatSweep, asker as makeAsker, newContext, notesOf, isIncomplete, projectSweep } from '../../browser-extension/providers.js';
 import { scanner, nothing, asker } from './_helpers.mjs';
 
 test('a ChatGPT gizmo cursor is not copied into the import report', async () => {
   const trace = [];
   const transport = async url => {
     if (url.includes('/api/auth/session')) return { status: 200, data: { accessToken: 'tok' } };
-    if (url.includes('/discovery/mine')) return { status: 200, data: { items: [] } };
     if (url.includes('cursor=')) return { status: 200, data: { items: [] } };
     return {
       status: 200,
@@ -46,7 +45,7 @@ test('a signed-out ChatGPT session asks the person to sign in', async () => {
   await assert.rejects(() => scanner('chatgpt-chats').scan(ask, nothing), /sign in/);
 });
 
-test('a ChatGPT project stays a project, and a custom GPT in that same list is a bot', async () => {
+test('the sidebar lists projects and skips retired custom GPTs', async () => {
   const ask = asker({
     'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
     'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar': {
@@ -62,92 +61,33 @@ test('a ChatGPT project stays a project, and a custom GPT in that same list is a
   const found = await scanner('chatgpt-projects').scan(ask, nothing);
   assert.deepEqual(found.map(item => [item.title, item.url, item.tags]), [
     ['Intelcraft', 'https://chatgpt.com/g/g-p-123/project', undefined],
-    ['A custom GPT', 'https://chatgpt.com/g/g-abc', ['bot']],
   ]);
 });
 
-test('a custom GPT on the mine list is catalogued beside projects', async () => {
+test('bootstrap skips retired GPTs and never requests the GPT catalog', async () => {
+  const calls = [];
+  const found = await scanner('chatgpt-projects').scan(makeAsker(async url => {
+    calls.push(url);
+    if (url.endsWith('/session')) return { status: 200, data: { accessToken: 'tok' } };
+    if (url.endsWith('/sidebar')) return { status: 404 };
+    return { status: 200, data: { items: [{ id: 'g-old' }, { id: 'g-p-live' }] } };
+  }, [], 'sign in'), nothing);
+  assert.deepEqual(found.map(item => item.id), ['chatgpt-g-p-live']);
+  assert.equal(calls.length, 3);
+});
+
+test('automatic import continues past a page of only retired GPTs', async () => {
   const context = newContext();
-  const ask = asker({
-    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
-    'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar': {
-      body: { items: [{ gizmo: { id: 'g-p-123', display: { name: 'Intelcraft' } } }] },
-    },
-    'https://chatgpt.com/backend-api/gizmos/discovery/mine': url => {
-      const cursor = new URL(url).searchParams.get('cursor');
-      if (cursor === 'next') {
-        return { body: { list: { items: [{ resource: { gizmo: { id: 'g-second', display: { name: 'Second bot' } } } }] } } };
-      }
-      return {
-        body: {
-          list: {
-            items: [
-              { resource: { gizmo: { id: 'g-helper', display: { name: 'Helper' }, updated_at: '2026-12-01T00:00:00Z', instructions: 'SECRET PROMPT' } } },
-              { resource: { gizmo: { id: 'g-p-123', display: { name: 'Intelcraft' } } } },
-            ],
-            cursor: 'next',
-          },
-        },
-      };
-    },
-  });
-  const found = await scanner('chatgpt-projects').scan(ask, nothing, context);
-  assert.deepEqual(found.map(item => [item.title, item.url, item.tags]), [
-    ['Intelcraft', 'https://chatgpt.com/g/g-p-123/project', undefined],
-    ['Helper', 'https://chatgpt.com/g/g-helper', ['bot']],
-    ['Second bot', 'https://chatgpt.com/g/g-second', ['bot']],
-  ]);
-  assert.equal(context.bots.has('chatgpt-g-helper'), true);
-  assert.equal(isIncomplete(found), false);
-  assert.equal(JSON.stringify(found).includes('SECRET'), false);
-  assert.deepEqual(
-    projectSweep(scanner('chatgpt-projects').sweeps, found),
-    scanner('chatgpt-projects').sweeps,
-  );
-  const chats = asker({
-    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
-    'https://chatgpt.com/backend-api/conversations': {
-      body: { items: [{ id: 'c2', title: 'Started in a GPT', gizmo_id: 'g-helper' }] },
-    },
-  });
-  const filed = await scanner('chatgpt-chats').scan(chats, nothing, context);
-  assert.equal(filed[0].projectId, 'chatgpt-g-helper');
+  context.savePage = async items => items.length > 0;
+  const found = await scanner('chatgpt-projects').scan(async url => {
+    if (url.endsWith('/session')) return { accessToken: 'tok' };
+    if (url.includes('cursor=next')) return { items: [{ id: 'g-p-live' }] };
+    return { items: [{ id: 'g-old' }], cursor: 'next' };
+  }, nothing, context);
+  assert.deepEqual(found.map(item => item.id), ['chatgpt-g-p-live']);
 });
 
-test('custom GPTs fall back to the public list, and a failed bot list is not swept', async () => {
-  const fallback = asker({
-    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
-    'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar': {
-      body: { items: [{ gizmo: { id: 'g-p-1', display: { name: 'One' } } }] },
-    },
-    'https://chatgpt.com/backend-api/gizmos/discovery/mine': { status: 404 },
-    'https://chatgpt.com/public-api/gizmos/discovery/mine': {
-      body: { items: [{ resource: { gizmo: { id: 'g-pub', display: { name: 'Public bot' } } } }] },
-    },
-  });
-  const found = await scanner('chatgpt-projects').scan(fallback, nothing, newContext());
-  assert.deepEqual(found.map(item => [item.title, item.tags]), [
-    ['One', undefined],
-    ['Public bot', ['bot']],
-  ]);
-  assert.equal(isIncomplete(found), false);
-
-  const broken = asker({
-    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
-    'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar': {
-      body: { items: [{ gizmo: { id: 'g-p-1', display: { name: 'One' } } }] },
-    },
-    'https://chatgpt.com/backend-api/gizmos/discovery/mine': { status: 404 },
-    'https://chatgpt.com/public-api/gizmos/discovery/mine': { status: 404 },
-  });
-  const held = await scanner('chatgpt-projects').scan(broken, nothing, newContext());
-  assert.equal(held[0].title, 'One');
-  assert.equal(isIncomplete(held), true);
-  assert.equal(projectSweep(scanner('chatgpt-projects').sweeps, held), null);
-  assert.match(notesOf(held).join(' '), /custom GPTs/);
-});
-
-test('a ChatGPT chat is filed under its project, and under a custom bot only when that bot was listed', async () => {
+test('historical GPT chats stay accessible without a retired parent', async () => {
   const rows = {
     'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
     'https://chatgpt.com/backend-api/conversations': {
@@ -168,12 +108,8 @@ test('a ChatGPT chat is filed under its project, and under a custom bot only whe
     ['chatgpt-c3', ''],
     ['chatgpt-c4', 'chatgpt-g-p-9'],
   ]);
-  assert.match(notesOf(unlisted).join(' '), /not filed under a bot/);
-  const context = newContext();
-  context.bots.add('chatgpt-g-abc');
-  const listed = await scanner('chatgpt-chats').scan(asker(rows), nothing, context);
-  assert.equal(listed.find(item => item.id === 'chatgpt-c2').projectId, 'chatgpt-g-abc');
-  assert.equal(notesOf(listed).length, 0);
+  assert.equal(unlisted[1].url, 'https://chatgpt.com/c/c2');
+  assert.deepEqual(notesOf(unlisted), []);
 });
 
 test('every page of ChatGPT projects is read, not just the first', async () => {
@@ -236,48 +172,6 @@ test('a repeated cursor ends the list instead of looping', async () => {
   assert.ok(calls <= 2, `asked ${calls} times`);
   assert.equal(isIncomplete(found), true);
   assert.equal(projectSweep(scanner('chatgpt-projects').sweeps, found), null);
-});
-
-test('a repeated custom-GPT cursor does not sweep, and a slow-down stops the walk', async () => {
-  const repeated = asker({
-    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
-    'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar': {
-      body: { items: [{ gizmo: { id: 'g-p-1', display: { name: 'One' } } }] },
-    },
-    'https://chatgpt.com/backend-api/gizmos/discovery/mine': () => ({
-      body: {
-        list: {
-          items: [{ resource: { gizmo: { id: 'g-a', display: { name: 'A' } } } }],
-          cursor: 'next',
-        },
-      },
-    }),
-  });
-  const stuck = await scanner('chatgpt-projects').scan(repeated, nothing, newContext());
-  assert.deepEqual(stuck.map(item => item.title), ['One', 'A']);
-  assert.equal(isIncomplete(stuck), true);
-  assert.equal(projectSweep(scanner('chatgpt-projects').sweeps, stuck), null);
-
-  let mine = 0;
-  const slowed = asker({
-    'https://chatgpt.com/api/auth/session': { body: { accessToken: 'tok' } },
-    'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar': {
-      body: { items: [{ gizmo: { id: 'g-p-1', display: { name: 'One' } } }] },
-    },
-    'https://chatgpt.com/backend-api/gizmos/discovery/mine': () => {
-      mine += 1;
-      throw Error('that service asked us to slow down. Try again in a minute.');
-    },
-    'https://chatgpt.com/public-api/gizmos/discovery/mine': () => {
-      throw Error('the public list was asked for');
-    },
-  });
-  const held = await scanner('chatgpt-projects').scan(slowed, nothing, newContext());
-  assert.equal(held[0].title, 'One');
-  assert.equal(mine, 1);
-  assert.equal(isThrottled(held), true);
-  assert.equal(isIncomplete(held), true);
-  assert.equal(slowed.seen.some(url => url.includes('/public-api/')), false);
 });
 
 test('a project that lists its own conversations files them', async () => {
