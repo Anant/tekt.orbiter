@@ -10,7 +10,7 @@ import { api, findOrbit, readApps, sendInBatches, stored } from '../orbit.js';
 import { NOT_AGREED, TURNED_OFF, importAgreed, watchAgreement } from './disclosure.js';
 import { buildImportReport } from './import-report.js';
 import { IMPORT_HEARTBEAT_MS, createImportWriter, staleImportState } from './import-lock.js';
-import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, annotate, asker, coverImport, isIncomplete, isThrottled, isThrottleError, markIncomplete, markThrottled, newContext, notesOf, projectSweep, restoreContext, rethrowCancel, scannerOrigins, scannersFor, snapshotContext, upgradeImportStamp } from '../providers.js';
+import { IMPORT_EPOCH, NEW_CHATS, SCANNERS, agreedChatSweep, annotate, asker, coverImport, isIncomplete, isThrottled, isThrottleError, markIncomplete, markThrottled, newContext, notesOf, projectSweep, restoreContext, rethrowCancel, scannerOrigins, scannersFor, snapshotContext, throttleError, upgradeImportStamp } from '../providers.js';
 import { onMessage } from './messages.js';
 import { direct, inPage, providerTab } from './page.js';
 
@@ -168,10 +168,16 @@ async function scan(scanner, onProgress, context, check) {
 async function readList(scanner, onProgress, context, trace, check) {
   let found = [];
   let failure = null;
+  // The longest walk that failed part way, from the worker or the tab. Used only if neither finishes.
+  let kept = [];
+  const keep = error => {
+    if (error?.kept?.length > kept.length) kept = error.kept;
+  };
   try {
     found = await scanner.scan(asker(direct, trace, scanner.signIn, check), onProgress, context);
   } catch (error) {
     rethrowCancel(error);
+    keep(error);
     failure = error;
   }
   // A 429 is the service asking to stop. Retrying it in the page, or walking the next list, spends the same limit.
@@ -220,15 +226,17 @@ async function readList(scanner, onProgress, context, trace, check) {
         // The page is the signed-in session. An empty list from it is an answer, including when
         // the worker failed first (the bot socket needs wss, which an older grant may not have)
         // or when the tab discovered hidden Grok bots that aren't saved as bot rows themselves.
-        // A page that throws must not replace a worker read that already finished empty.
+        // A page that throws must not replace a worker read that already finished empty, and an
+        // empty page must not replace rows the worker did list.
         const discoveredHidden = (context.grokHiddenBots?.length ?? 0) > (saved.grokHiddenBots?.length ?? 0);
-        if (pageFound.length || failure || discoveredHidden) {
+        if (pageFound.length || (failure && !kept.length) || discoveredHidden) {
           found = pageFound;
           failure = null;
           adopted = true;
-        }
+        } else if (isThrottled(pageFound)) pageSlow = throttleError();
       } catch (error) {
         rethrowCancel(error);
+        keep(error);
         if (trace.length === beforePage) {
           trace.push({ status: 0, url: 'in-page', held: `in-page error: ${error?.message || String(error)}` });
         }
@@ -246,7 +254,14 @@ async function readList(scanner, onProgress, context, trace, check) {
       }
     }
   }
-  if (!found.length && failure) throw failure;
+  if (!found.length && failure) {
+    if (!kept.length) throw failure;
+    found = markIncomplete(annotate(
+      kept,
+      `listed ${kept.length} and stopped part way (${failure.message}), so later chats were not indexed`,
+    ));
+    if (slowedMessage(failure)) markThrottled(found);
+  }
   scanner.settle?.(found, unread, retried, context);
   return found;
 }

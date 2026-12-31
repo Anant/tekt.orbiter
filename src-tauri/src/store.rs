@@ -106,6 +106,46 @@ fn database_file(conn: &Connection) -> Result<PathBuf, String> {
     Ok(PathBuf::from(path))
 }
 
+// Match only the old scanner's id and direct URL together. Real projects use g-p-*.
+const RETIRED_GPTS: &str = "SELECT id FROM items
+    WHERE id GLOB 'chatgpt-g-?*' AND id NOT GLOB 'chatgpt-g-p-*'
+      AND provider = 'chatgpt' AND type = 'project'
+      AND url = 'https://chatgpt.com/g/' || substr(id, 9)";
+
+fn retire_gpts(conn: &Connection) -> Result<(), String> {
+    let mut query = conn.prepare(RETIRED_GPTS).map_err(|e| e.to_string())?;
+    let ids = query
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    // Keep personal annotations recoverable locally, outside the index and without dead URLs.
+    ensure_tags(conn)?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS retired_gpt_annotations (
+            item_id TEXT, account_id TEXT, title TEXT, folder TEXT, note TEXT, pinned INTEGER,
+            tags TEXT, retired_at INTEGER
+        )",
+    )
+    .map_err(|e| e.to_string())?;
+    let at = now_ms();
+    for id in ids {
+        conn.execute(
+            "INSERT INTO retired_gpt_annotations
+             SELECT id, account_id, title, folder, note, pinned,
+                    (SELECT json_group_array(tag) FROM item_tags WHERE item_id = ?1 AND tag != 'bot'), ?2
+             FROM items WHERE id = ?1 AND (note != '' OR folder != '' OR pinned OR title_edited_by_user
+                 OR EXISTS (SELECT 1 FROM item_tags WHERE item_id = ?1 AND tag != 'bot'))",
+            params![id, at],
+        ).map_err(|e| e.to_string())?;
+        bury(conn, &id, "retired", at)?;
+    }
+    Ok(())
+}
+
 /// Creates the row tables and, once, copies the old JSON document into them.
 /// The backup file is written before any row is inserted. A second call does nothing.
 pub fn migrate(conn: &Connection) -> Result<(), String> {
@@ -119,7 +159,12 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    if version.as_deref() == Some("2") {
+    if version.as_deref() == Some("2")
+        && !conn
+            .prepare_cached(RETIRED_GPTS)
+            .and_then(|mut query| query.exists([]))
+            .map_err(|e| e.to_string())?
+    {
         return crate::index::ensure_fts_schema(conn);
     }
     // Take the write lock before reading the old document. Otherwise the desktop and the stdio
@@ -136,7 +181,8 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
             .optional()
             .map_err(|e| e.to_string())?;
         if version.as_deref() == Some("2") {
-            return Ok(());
+            crate::index::ensure_fts_schema(conn)?;
+            return retire_gpts(conn);
         }
         let blob: Option<String> = conn
             .query_row("SELECT json FROM workspace WHERE id = 1", [], |row| {
@@ -185,7 +231,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
         crate::index::ensure_fts_schema(conn)?;
-        Ok(())
+        retire_gpts(conn)
     })();
     if let Err(error) = locked {
         let _ = conn.execute_batch("ROLLBACK");
@@ -889,23 +935,40 @@ mod tests {
     }
 
     #[test]
-    fn a_new_bot_project_keeps_the_bot_tag() {
+    fn loading_retires_only_legacy_gpts_and_detaches_their_chats() {
         let (_dir, conn) = db();
-        let mut item = entry("chatgpt-g-abc", "project", "", 10);
-        item["provider"] = json!("chatgpt");
-        item["url"] = json!("https://chatgpt.com/g/g-abc");
-        item["title"] = json!("A custom GPT");
-        item["tags"] = json!(["bot"]);
-        save_import(&conn, &[item], &[]).unwrap();
-        let loaded = load_value(&conn).unwrap();
-        let saved = loaded["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["id"] == "chatgpt-g-abc")
+        let mut bot = entry("chatgpt-g-abc", "project", "", 10);
+        bot["provider"] = json!("chatgpt");
+        bot["url"] = json!("https://chatgpt.com/g/g-abc");
+        bot["tags"] = json!(["bot", "tax-work"]);
+        bot["note"] = json!("Keep this");
+        let mut chat = entry("chatgpt-c1", "chat", "chatgpt-g-abc", 11);
+        chat["provider"] = json!("chatgpt");
+        chat["url"] = json!("https://chatgpt.com/c/c1");
+        let mut project = entry("chatgpt-g-p-live", "project", "", 12);
+        project["provider"] = json!("chatgpt");
+        project["url"] = json!("https://chatgpt.com/g/g-p-live/project");
+        let mut other = entry("other", "project", "", 13);
+        other["tags"] = json!(["bot"]);
+        save_import(&conn, &[bot, chat, project, other], &[]).unwrap();
+        for _ in 0..2 {
+            let loaded = load_value(&conn).unwrap();
+            let items = loaded["items"].as_array().unwrap();
+            assert_eq!(items.len(), 3);
+            assert_eq!(items[0]["tags"], json!(["bot"]));
+            assert_eq!(items[1]["id"], "chatgpt-g-p-live");
+            assert_eq!(items[2]["url"], "https://chatgpt.com/c/c1");
+            assert_eq!(items[2]["projectId"], "");
+        }
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM retired_gpt_annotations WHERE item_id = 'chatgpt-g-abc'
+             AND note = 'Keep this' AND tags = ?1",
+                [json!(["tax-work"]).to_string()],
+                |row| row.get(0),
+            )
             .unwrap();
-        assert_eq!(saved["tags"], json!(["bot"]));
-        assert_eq!(saved["type"], "project");
+        assert_eq!(count, 1);
     }
 
     #[test]
