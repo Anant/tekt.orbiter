@@ -8,6 +8,11 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ## [Unreleased]
 
+### Changed
+
+- **Drive always asks before it pastes.** What is on the clipboard can reach the model with the next
+  step, so a paste no longer runs after a countdown. The question names the window, and Enter cancels.
+
 ### Fixed
 
 - **Drive asks about a control it does not recognise on Linux and macOS.** It used to take one for

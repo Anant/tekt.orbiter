@@ -117,7 +117,8 @@ commands:
       `drive::safety::Classifier` (#338) decides the class, from lists in `safety/lists.rs`: `Other`
       needs a listed control with a known role and a readable name on no risk list, and anything it
       cannot vouch for is `Unknown` and asks. Text found on the screen and not in the request is
-      `Copied` and asks. The tree is read and classified again right before a counted-down step.
+      `Copied` and asks. A paste is `Paste`: it always asks, names the window (`Scene::place`) and
+      gives Cancel the keyboard. The tree is read and classified again right before a counted-down step.
       The user's exclusions (`guide_excluded`) hold for Drive and Guide; an unreadable list stops
       Drive. Stop is the panel, the tray (`voice_host::stop_everything`), double Esc, or a key,
       scroll or click outside Orbiter. A window with too

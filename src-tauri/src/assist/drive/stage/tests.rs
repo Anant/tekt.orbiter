@@ -662,6 +662,43 @@ fn counts_down(stage: &mut Stage<Live>, line: &str) -> bool {
 }
 
 #[test]
+fn a_paste_asks_by_the_button_around_the_icon_and_the_window_is_named_by_its_title() {
+    let tree = row(&[("Button", "Paste"), ("Button", "Bold"), ("Edit", "Text")]);
+    let icon = |name: &str| UiNode {
+        role: "Image".into(),
+        name: name.into(),
+        ..tree.root.children[0].clone()
+    };
+    for (name, title, place) in [
+        (
+            "board",
+            "Diary\u{202e}",
+            r#"the window "Diary\u{202e}" of "Notes""#,
+        ),
+        ("", " ", r#"a window of "Notes""#),
+    ] {
+        let mut tree = tree.clone();
+        tree.root.name = title.into();
+        tree.root.children[0].children = vec![icon(name)];
+        let (mut stage, _) = live("Notes", tree);
+        enter(&mut stage, "Notes");
+        stage.arrived();
+        stage.look(&CancelToken::new()).unwrap();
+        assert_eq!(stage.place().as_deref(), Some(place));
+        for (line, effect) in [
+            ("click 5 5", Effect::Paste),
+            ("press ctrl+v", Effect::Paste),
+            ("click 25 5", Effect::Other),
+            ("click 45 5", Effect::Other),
+        ] {
+            let target = stage.resolve(&command(line), false).unwrap();
+            assert_eq!(target.effect, effect, "{line} {name:?}");
+            assert_eq!(counts_down(&mut stage, line), effect == Effect::Other);
+        }
+    }
+}
+
+#[test]
 fn buttons_and_keys_of_the_named_app_count_down_and_risky_ones_ask() {
     for (app, routine, risky) in [
         (

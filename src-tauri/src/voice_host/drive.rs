@@ -442,6 +442,7 @@ pub async fn drive_browser(
             Prompt::Action {
                 line: "Open provider home without sending search terms",
                 target: &target,
+                place: None,
             },
             false,
             tx,

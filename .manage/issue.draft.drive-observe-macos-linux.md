@@ -50,7 +50,23 @@ and the user scripted. It found what the fakes could not:
 - **X11 can only type what the keyboard has a key for.** "café" on a US layout stopped at "caf". The
   whole text is checked first, and refused whole.
 
+## Paste always asks
+
+Rahul, 2026-12-31, on the review of PR 440: a paste puts the clipboard on the screen, and the next look
+sends it to the model. #338 let Control and V count down. Now no paste does, on any system.
+
+- **What counts as one.** V with Control or Command, whatever else is held; a control named Paste, in
+  the languages of the word lists; an icon inside such a button; a middle click in a text field, which
+  on X11 pastes what was last selected.
+- **The prompt** asks "Paste what is on your clipboard into the window … of …?" with the title and the
+  app. Cancel has the keyboard, so Enter stops Drive. No answer in 30 seconds is a no.
+
 ## Ruled out
+
+- **Showing what is on the clipboard in the prompt.** It would put a copied password on the screen, and
+  in the log of steps, to ask whether to.
+- **Asking only when the clipboard looks private.** Orbiter would have to read it, and would be wrong
+  about it in silence.
 
 - **One constant per operating system.** Whether Drive works depends on the session (Wayland) and on
   permissions (macOS), and both can change while Orbiter runs.
@@ -72,8 +88,6 @@ and the user scripted. It found what the fakes could not:
 
 ## For Rahul to decide
 
-- **Paste counts down.** #338 lists Control and V as routine, and Command and V follows it. What was on
-  the clipboard is then on the screen, and the next look sends it to the model.
 - **A hidden field in GTK 4 that is not a `GtkPasswordEntry`** looks like any other (#336), so Drive can
   click and type in it unless its name says what it is. Asking there means asking for all typing in
   GTK 4 apps.

@@ -42,6 +42,7 @@ with Cancel, and everything else asks.
   no name, a chord that is not on the short allow-list, and running a file.
 - **Screen text.** It cannot approve a step or add one. Text Drive wants to type that is on the
   screen and not in the user's request is `Copied`, and asks, saying where it came from.
+- **Paste.** Always asks since 2026-12-31, for the reason in `issue.draft.drive-observe-macos-linux.md`.
 - **Twice.** Every step is classified at planning, and a counted-down one is read and classified
   again right before it runs. If it is no longer routine, nothing is sent.
 - **Exclusions.** The user's list holds for Drive, launch included, as well as for Guide. Kinds of app

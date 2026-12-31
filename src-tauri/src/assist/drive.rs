@@ -29,6 +29,8 @@ pub enum Effect {
     Unknown,
     /// Types something that is on the screen and that the user did not ask for.
     Copied,
+    /// Puts the clipboard on the screen, which the next look sends to the model.
+    Paste,
     Other,
 }
 
@@ -45,6 +47,9 @@ impl Effect {
             Self::Unknown => "Orbiter cannot tell what this does. Check it yourself.",
             Self::Copied => {
                 "This text came from the screen, not from your request. Check it yourself."
+            }
+            Self::Paste => {
+                "This may put what is on your clipboard on the screen, and the next step can then send it to the model."
             }
             Self::Other => return None,
         })
@@ -64,7 +69,12 @@ pub struct Target {
 
 pub enum Prompt<'a> {
     Consent(&'a PlanRequest),
-    Action { line: &'a str, target: &'a Target },
+    Action {
+        line: &'a str,
+        target: &'a Target,
+        /// What the user calls the window, from [`Scene::place`].
+        place: Option<String>,
+    },
 }
 
 pub mod inline;
@@ -95,7 +105,8 @@ fn reversible(verb: &str, effect: &Effect) -> bool {
 }
 
 /// What may count down in the app the user named (Rahul, 2026-12-25). A drag can end in another
-/// app and `open` chooses which window all of this applies to, so both always ask.
+/// app and `open` chooses which window all of this applies to, so both always ask. So does a paste,
+/// which is an effect of its own and not `Other` (Rahul, 2026-12-31).
 fn routine(verb: &str, effect: &Effect) -> bool {
     matches!(effect, Effect::Other)
         && matches!(
@@ -177,6 +188,11 @@ pub trait Scene: Desktop {
     /// that cannot tell says no, and the step asks.
     fn in_named_app(&self, _command: &freefall_lines::Command, _target: &Target) -> bool {
         false
+    }
+    /// The window in use by its title and app. `Target` has only its number, and a title may change
+    /// while an approval waits without the step being a different one.
+    fn place(&self) -> Option<String> {
+        None
     }
     /// A picture of the window last looked at, when its controls say too little to plan from.
     fn sight(&mut self) -> Option<Sight> {
@@ -576,6 +592,7 @@ impl<D: Scene> Drive<D> {
             Prompt::Action {
                 line,
                 target: &target,
+                place: self.desktop.place(),
             },
             safe,
         )?;

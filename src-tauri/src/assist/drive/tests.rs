@@ -10,7 +10,7 @@ impl Window for Dialog {
     fn ask(&mut self, _: &Session, prompt: Prompt<'_>, _: bool, reply: Sender<ConfirmPolicy>) {
         match prompt {
             Prompt::Consent(request) => assert!(!request.drive_consent),
-            Prompt::Action { line, target } => {
+            Prompt::Action { line, target, .. } => {
                 assert!(!line.is_empty());
                 assert_eq!(target.window, "1");
             }
@@ -49,6 +49,9 @@ impl Scene for Fake {
             && self
                 .routine_for_looks
                 .is_none_or(|looks| self.looks <= looks)
+    }
+    fn place(&self) -> Option<String> {
+        Some("the window \"Diary\" of \"Notes\"".into())
     }
     fn sight(&mut self) -> Option<Sight> {
         self.picture.take().map(|screen| Sight {
@@ -706,6 +709,7 @@ fn routine_steps_count_down_in_the_named_app_and_nothing_else_does() {
         Effect::SignIn,
         Effect::Unknown,
         Effect::Copied,
+        Effect::Paste,
     ] {
         let all: Vec<bool> = safe(shown(effect.clone(), true, &routine));
         assert_eq!(all, [false; 7], "{effect:?}");

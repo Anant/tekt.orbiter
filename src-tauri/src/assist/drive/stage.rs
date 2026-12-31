@@ -284,13 +284,28 @@ impl<H: Hands> Stage<H> {
     /// Every button or link around the point has to be routine too, and so does anything whose role
     /// says nothing. `element` has to be one of the controls there, or the tree does not hold it.
     fn presses_only_routine(&self, command: &Command, element: &str) -> bool {
+        self.pressed(command, element)
+            .is_none_or(|(listed, effects)| {
+                listed && effects.iter().all(|effect| *effect == Ok(Effect::Other))
+            })
+    }
+
+    /// Whether `element` is around the point, and what each thing there that can be pressed does.
+    /// `None` for a step that presses nothing.
+    #[allow(clippy::type_complexity)]
+    fn pressed(
+        &self,
+        command: &Command,
+        element: &str,
+    ) -> Option<(bool, Vec<Result<Effect, Stop>>)> {
         if !matches!(command.verb.as_str(), "click" | "double") {
-            return true;
+            return None;
         }
         let (Ok(x), Ok(y)) = (command.int("x").try_into(), command.int("y").try_into()) else {
-            return false;
+            return Some((false, vec![]));
         };
         let mut listed = false;
+        let mut effects = vec![];
         let mut stack: Vec<&UiNode> = self.tree.iter().map(|tree| &tree.root).collect();
         while let Some(node) = stack.pop() {
             stack.extend(&node.children);
@@ -301,19 +316,16 @@ impl<H: Hands> Stage<H> {
             if inert(node) {
                 continue;
             }
-            let effect = self.safety.classify(&Step {
+            effects.push(self.safety.classify(&Step {
                 command,
                 element: &node.name,
                 node: Some(node),
                 app: "",
                 tree: None,
                 asked: &self.asked,
-            });
-            if effect != Ok(Effect::Other) {
-                return false;
-            }
+            }));
         }
-        listed
+        Some((listed, effects))
     }
 
     fn node(&self, command: &Command, element: &str) -> Option<&UiNode> {
@@ -377,6 +389,14 @@ impl<H: Hands> Desktop for Stage<H> {
             tree: self.tree.as_ref(),
             asked: &self.asked,
         })?;
+        // The icon inside a Paste button asks as it is, and would not say why.
+        if matches!(target.effect, Effect::Other | Effect::Unknown)
+            && self
+                .pressed(command, &target.element)
+                .is_some_and(|(_, effects)| effects.contains(&Ok(Effect::Paste)))
+        {
+            target.effect = Effect::Paste;
+        }
         target.parameters = command.raw.clone();
         Ok(target)
     }
@@ -484,6 +504,19 @@ impl<H: Hands> Scene for Stage<H> {
         self.named = true;
         // "Switch to" was about this app. What the task opens later may have to be started.
         self.may_launch = true;
+    }
+
+    fn place(&self) -> Option<String> {
+        let Pin::Window(window) = &self.pin else {
+            return None;
+        };
+        let app = &window.app_name;
+        let title = self.tree.as_ref().map_or("", |tree| tree.root.name.trim());
+        if title.is_empty() {
+            return Some(format!("a window of {app:?}"));
+        }
+        let title: String = title.chars().take(MAX_LABEL_CHARS).collect();
+        Some(format!("the window {title:?} of {app:?}"))
     }
 
     fn in_named_app(&self, command: &Command, target: &Target) -> bool {

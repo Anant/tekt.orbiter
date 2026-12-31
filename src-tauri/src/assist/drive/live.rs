@@ -17,9 +17,10 @@ const APP: &str = r#"
 import sys, gi
 version = sys.argv[1]
 gi.require_version("Gtk", version)
+gi.require_version("Gdk", version)
 from gi.repository import GLib
 GLib.set_prgname("driveprobe")
-from gi.repository import Gtk
+from gi.repository import Gdk, Gtk
 three = version == "3.0"
 def show(app=None):
     window = Gtk.Window(title="Probe") if three else Gtk.ApplicationWindow(application=app, title="Probe")
@@ -46,6 +47,8 @@ def show(app=None):
     for row in rows:
         box.pack_start(row, False, False, 0) if three else box.append(row)
     window.show_all() if three else window.present()
+    if three: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text("copied earlier", -1)
+    else: window.get_clipboard().set("copied earlier")
 if three:
     show()
     Gtk.main()
@@ -136,14 +139,21 @@ impl PlannerModel for Reads {
 struct User {
     asked: Vec<(String, bool)>,
     cancel: bool,
+    /// Says no to a paste.
+    keeps_clipboard: bool,
+    pasted_into: Vec<String>,
 }
 impl sealed::Window for User {}
 impl Window for User {
     fn ask(&mut self, _: &Session, prompt: Prompt<'_>, safe: bool, reply: Sender<ConfirmPolicy>) {
-        if let Prompt::Action { target, .. } = prompt {
+        let mut paste = false;
+        if let Prompt::Action { target, place, .. } = prompt {
             self.asked.push((target.element.clone(), safe));
+            paste = target.effect == Effect::Paste;
+            self.pasted_into.extend(place.filter(|_| paste));
         }
         let answer = match safe {
+            false if paste && self.keeps_clipboard => ConfirmPolicy::Deny,
             true if self.cancel => ConfirmPolicy::Deny,
             true => ConfirmPolicy::Visible,
             false => ConfirmPolicy::Yes,
@@ -217,6 +227,35 @@ fn cancel_during_a_countdown_leaves_a_real_window_alone() {
     assert_eq!(result, Err(Stop::Denied), "{report}");
     assert_eq!(user.asked.last().map(|(_, safe)| *safe), Some(true));
     assert_eq!(app.said().unwrap(), "untouched");
+}
+
+#[test]
+#[ignore = "requires an isolated Xvfb display, a session bus, a window manager and python3-gi"]
+fn the_clipboard_reaches_a_real_window_only_after_a_yes() {
+    for (toolkit, keeps_clipboard) in [("3.0", true), ("3.0", false), ("4.0", true), ("4.0", false)]
+    {
+        let app = App::open(toolkit);
+        let mut user = User {
+            keeps_clipboard,
+            ..User::default()
+        };
+        let steps = vec!["click Draft", "press ctrl+v", "done"];
+        let (result, report) = drive(steps, &mut user);
+        assert_eq!(result.is_err(), keeps_clipboard, "GTK {toolkit}: {report}");
+        // The click counted down. The paste, in the same field of the same app, did not.
+        let counted: Vec<bool> = user.asked.iter().map(|(_, safe)| *safe).collect();
+        assert_eq!(counted, [false, true, false], "GTK {toolkit}: {report}");
+        let [place] = &user.pasted_into[..] else {
+            panic!("{:?}", user.pasted_into)
+        };
+        assert!(place.starts_with("the window \"Probe\" of "), "{place}");
+        let said = app.said().unwrap();
+        assert_eq!(
+            said.contains("copied earlier"),
+            !keeps_clipboard,
+            "GTK {toolkit}: {said}"
+        );
+    }
 }
 
 #[test]

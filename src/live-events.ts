@@ -70,6 +70,8 @@ export type DriveEntry = {
   countdown_ms: number | null;
   /** Why this step needs a second look. Absent for routine ones. */
   risk?: string | null;
+  /** The step pastes the clipboard, so Cancel is the button Enter presses. */
+  paste?: boolean;
   /** Escape twice works from any application, not only while Orbiter has focus. */
   escape?: boolean;
 };
