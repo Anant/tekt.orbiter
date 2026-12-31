@@ -108,7 +108,17 @@ export function agreedChatSweep(provider, first, second) {
     };
   }
   const same = left.length === right.length && left.every((id, index) => id === right[index]);
-  if (same && (isIncomplete(first) || isIncomplete(second))) {
+  // What only the first read listed was listed. Keeping the second alone dropped it (#96).
+  // Appended, because what the second read could not finish is recorded on that array.
+  const again = new Map(second.map(item => [item?.id, item]));
+  for (const item of first) {
+    if (!item?.id) continue;
+    const copy = again.get(item.id);
+    if (!copy) second.push(item);
+    // A read cut short may not have reached the project that files this chat. A finished one did.
+    else if (isIncomplete(second) && !copy.projectId && item.projectId) copy.projectId = item.projectId;
+  }
+  if (isIncomplete(first) || isIncomplete(second)) {
     return {
       items: second,
       sweep: null,

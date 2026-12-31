@@ -1,6 +1,6 @@
 // grok.com: projects, the bot roster and chats.
 
-import { annotate, describe, isThrottleError, markIncomplete, markThrottled, newContext, pageIsKnown, pause, rethrowCancel, retryWithBackoff, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
+import { annotate, describe, isThrottleError, keepRead, markIncomplete, markThrottled, newContext, pageIsKnown, pause, rethrowCancel, retryWithBackoff, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
 
 /**
  * grok.com pages with `pageToken` / `nextPageToken`. Cookies only: the same-origin session, no
@@ -424,7 +424,14 @@ export async function grokChats(ask, onProgress, context = newContext()) {
     const raw = grokWorkspaceRef(row);
     return raw && known.has(raw) ? `grok-project-${raw}` : '';
   };
-  const more = await grokChatPages(ask, '', projectFor, onProgress, found, seen, '', context);
+  let more;
+  try {
+    more = await grokChatPages(ask, '', projectFor, onProgress, found, seen, '', context);
+  } catch (failure) {
+    // The id the project read already found. Asking again here would follow a 429 with another request.
+    for (const item of found) stampGrok(item, context.grokAccountId);
+    throw keepRead(failure, found);
+  }
   if (context.savePage) return found;
   let projectMore = false;
   let projectFailure = null;
