@@ -10,6 +10,7 @@
 pub mod a11y_tree;
 pub mod audio;
 pub mod clipboard;
+pub mod drive;
 pub mod focus;
 pub mod hotkey;
 pub mod keys;

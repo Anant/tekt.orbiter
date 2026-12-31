@@ -200,9 +200,7 @@ async fn drive(app: &tauri::AppHandle, req: DriveRequest) -> Result<String, Driv
         let desktop = stage(NoHands, safety, only.may_launch)?;
         return Ok(run_inline(app.clone(), plan, desktop, NamedApp(only.app.clone())).await?);
     }
-    if !platform::READS_WINDOWS {
-        return Err("On this computer the Drive preview can only open an app or switch to it. Try “open” or “switch to” and the app's name.".into());
-    }
+    platform::drive_ready()?;
     let selection = {
         let db = app
             .try_state::<crate::Database>()
@@ -216,7 +214,8 @@ async fn drive(app: &tauri::AppHandle, req: DriveRequest) -> Result<String, Driv
         return Err("Confirm the Guide & Drive model in Settings first.".into());
     }
     let model = OfferedModel::for_drive(super::live_edges(), selection);
-    let sees = model.sees().is_some();
+    // Only where Orbiter can take one. The consent must not announce a picture nobody sends.
+    let sees = platform::GUIDES && model.sees().is_some();
     plan.disclosure = disclosure(&recipient, sees);
     let mut launches = true;
     if let Some(opening) = opening {
@@ -443,6 +442,7 @@ pub async fn drive_browser(
             Prompt::Action {
                 line: "Open provider home without sending search terms",
                 target: &target,
+                place: None,
             },
             false,
             tx,

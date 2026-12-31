@@ -26,8 +26,7 @@ two: AX on macOS and AT-SPI on Linux, behind the same `UiTreeReader`.
 - Roles come back under the names UI Automation uses ("button", "edit", "menu item"), because Drive's
   rules read those.
 
-It is not connected. `platform::READS_WINDOWS` is still Windows only, so Drive on macOS and Linux
-opens and switches apps and reads nothing.
+Drive uses all three since `issue.draft.drive-observe-macos-linux.md`.
 
 ## Why it matters
 
@@ -67,8 +66,8 @@ text, small, and can leave a password out. A picture cannot.
 - **Reading a page drawn by another process.** The exclusion check answered for one process. The part
   is left out and the tree is `truncated`. WebKitGTK apps lose their page this way.
 - **Positions on Wayland.** No client is told where its window is, so there are none, never wrong ones.
-- **Turning on `READS_WINDOWS` for Linux here.** Drive has hands on X11, so that one line would let it
-  act. Its risk rules have only been held against Windows apps, and that belongs to #338.
+- **Connecting it to Drive here.** On X11 one line would have let Drive act, before its risk rules
+  (#338) were in.
 - **A new crate.** `dbus` and `x11rb` were already here, and macOS uses the system frameworks directly,
   as `focus.rs` does.
 
@@ -82,4 +81,4 @@ text, small, and can leave a password out. A picture cannot.
 - [ ] Read on a Mac, with the Accessibility permission off and then on, including a web page with a
       password field. The code has been type-checked for macOS and never run there.
 - [ ] Read on a real Wayland session, and in a Qt app and Firefox.
-- [ ] Connected to Drive, with #338.
+- [x] Connected to Drive, in `issue.draft.drive-observe-macos-linux.md`.

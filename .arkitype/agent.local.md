@@ -132,6 +132,11 @@ verification_status:
       and exclusion logic is unit-tested on every OS. The Linux half did read real windows, under Xvfb
       with openbox: GTK 3.24, GTK 4.14 and a page in Chrome for Testing. Its Wayland path ran there
       too, but not on a Wayland session. Unobserved: Qt, Firefox, a scaled display
+    - Drive's hands on macOS (2026-12-30, cloud Linux container, no Mac): os/macos/drive.rs was type-checked
+      for aarch64-apple-darwin only; no event tap, AX hit test or Quartz event in it has ever run. What it
+      decides (which input stops Drive, key codes, click counts, drags, scroll direction) is unit-tested on
+      every OS. The Linux half ran the whole loop under Xvfb with openbox against GTK 3.24 and 4.14 windows.
+      Unobserved: a real X11 desktop, Qt, Firefox
     - model clients against a real model: no CLI, local model, Anthropic, OpenAI or OpenRouter
       key was called; the Claude Code flags were read from `claude --help` 2.1.353, not exercised
     - the OS keychain on macOS and Windows; only compiled on Linux

@@ -93,6 +93,17 @@ function drive(report) {
       row({ id: 9, phase: 'pending', risk: 'This may send something.' });
       await until('the risk', () => text('.drive-risk'));
       seen.risky = { bar: !!drawer().querySelector('.drive-countdown'), choices: choices(), risk: text('.drive-risk') };
+      // A paste is safe to answer with Enter, even with the keyboard left on the last step's Approve.
+      const first = () => ({ focus: document.activeElement?.textContent, lit: [...drawer().querySelectorAll('.drive-log button')].filter(b => getComputedStyle(b).fontWeight === '700').map(b => b.textContent) });
+      button('Approve').focus();
+      seen.riskyFirst = first();
+      row({ id: 10, phase: 'pending', paste: true, risk: 'This may paste.' });
+      await until('the paste', () => text('.drive-risk') === 'This may paste.');
+      await wait(50);
+      seen.paste = { bar: !!drawer().querySelector('.drive-countdown'), choices: choices(), ...first() };
+      const cancelled = calls.filter(c => c === 'plugin:drive|drive_cancel').length;
+      document.activeElement.click();
+      seen.paste.cancels = calls.filter(c => c === 'plugin:drive|drive_cancel').length - cancelled;
       button('Stop', drawer().querySelector('.panel-footer')).click();
       await until('the report after the countdown', () => text('[role=alert]') === report);
 
@@ -236,6 +247,8 @@ test('Stop keeps the drawer until Drive says what ran, "open Chrome" is Drive\'s
       stops: 'Runs when the bar ends. Any key, or a click outside Orbiter, stops Drive. Esc twice to stop',
     },
     risky: { bar: false, choices: ['Cancel', 'Deny', 'Approve'], risk: 'This may send something.' },
+    riskyFirst: { focus: 'Approve', lit: ['Approve'] },
+    paste: { bar: false, choices: ['Cancel', 'Deny', 'Approve'], focus: 'Cancel', lit: ['Cancel'], cancels: 1 },
     back: { stopped: true },
     spoken: {
       stop: true,

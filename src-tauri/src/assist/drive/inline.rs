@@ -20,6 +20,8 @@ pub(crate) struct Entry {
     description: String,
     countdown_ms: Option<u64>,
     risk: Option<&'static str>,
+    /// Cancel is the button that has the keyboard.
+    paste: bool,
     /// Escape twice stops this from any application, not only while Orbiter has focus.
     escape: bool,
 }
@@ -117,7 +119,7 @@ fn how(request: &PlanRequest) -> String {
     match &request.leading {
         None => "Each step asks you first. Pointer moves and scrolling run after a countdown.".into(),
         Some(leading) => format!(
-            "Drive asks before it opens {:?}. In that app, routine clicks, keys and typing then run by themselves after a {}-second countdown, and Cancel stops Drive. Drive still asks before anything that may send, delete, pay, install, close or sign in or out, anything Orbiter cannot identify, any text it took from the screen, and anything outside that app.",
+            "Drive asks before it opens {:?}. In that app, routine clicks, keys and typing then run by themselves after a {}-second countdown, and Cancel stops Drive. Drive still asks before anything that may send, delete, pay, install, close or sign in or out, anything Orbiter cannot identify, any text it took from the screen, any paste, and anything outside that app.",
             leading.app,
             COUNTDOWN.as_secs()
         ),
@@ -138,6 +140,7 @@ impl Window for Inline {
         reply: Sender<ConfirmPolicy>,
     ) {
         let mut risk = None;
+        let mut paste = false;
         let description = match prompt {
             Prompt::Consent(req) => format!(
                 "Allow Drive for this session? {}\n{}\nRequest: {:?}",
@@ -145,10 +148,21 @@ impl Window for Inline {
                 req.disclosure,
                 req.request
             ),
-            Prompt::Action { line, target } => {
+            Prompt::Action {
+                line,
+                target,
+                place,
+            } => {
                 risk = target.effect.risk();
+                paste = target.effect == Effect::Paste;
+                let question = if paste {
+                    let place = place.unwrap_or_else(|| format!("a window of {:?}", target.app));
+                    format!("Paste what is on your clipboard into {place}?\n")
+                } else {
+                    String::new()
+                };
                 format!(
-                    "{:?} · {:?} · window {:?}\nElement: {:?}\nParameters: {:?}\nCommand: {:?}",
+                    "{question}{:?} · {:?} · window {:?}\nElement: {:?}\nParameters: {:?}\nCommand: {:?}",
                     target.effect,
                     target.app,
                     target.window,
@@ -163,6 +177,7 @@ impl Window for Inline {
             description,
             countdown_ms: safe.then_some(COUNTDOWN.as_millis() as u64),
             risk,
+            paste,
             ..Entry::default()
         };
         self.put(session, entry, Some(reply));
@@ -227,6 +242,7 @@ pub(crate) mod tests {
                 phase: "pending",
                 countdown_ms: safe.then_some(3000),
                 risk: None,
+                paste: false,
                 escape: true,
             },
             token,
@@ -249,6 +265,7 @@ pub(crate) mod tests {
                 Effect::SignIn,
                 Effect::Unknown,
                 Effect::Copied,
+                Effect::Paste,
             ] {
                 assert!(effect.risk().is_some());
                 assert!(!reversible(verb, &effect));
@@ -397,6 +414,63 @@ pub(crate) mod tests {
         window.planning(&session);
         controls.respond(window.id, "cancel").unwrap();
         assert!(session.token.is_cancelled());
+    }
+
+    #[test]
+    fn a_paste_in_the_named_app_waits_for_an_approval_that_names_the_window() {
+        use super::super::tests::fixture;
+        struct Pastes;
+        impl crate::assist::PlannerModel for Pastes {
+            fn complete(
+                &self,
+                user: &str,
+                _: &CancelToken,
+            ) -> Result<String, crate::assist::PlanError> {
+                let done = user.contains(". press ctrl+v");
+                let line = if done { "done" } else { "press ctrl+v" };
+                Ok(serde_json::json!({ "lines": [line] }).to_string())
+            }
+        }
+        for decision in ["cancel", "deny", "approve"] {
+            let (mut request, desktop) = fixture(Effect::Paste);
+            request.leading = Some(crate::assist::Leading {
+                app: "Notes".into(),
+                task: "paste it".into(),
+            });
+            let controls = Controls::default();
+            let answers = controls.clone();
+            let mut window = Inline::new(controls, true, move |entry| {
+                if entry.phase != "pending" {
+                    return true;
+                }
+                if !entry.description.contains("Command: \"press ctrl+v\"") {
+                    return answers.respond(entry.id, "approve").is_ok();
+                }
+                let question =
+                    "Paste what is on your clipboard into the window \"Diary\" of \"Notes\"?\n";
+                assert!(
+                    entry.description.starts_with(question),
+                    "{}",
+                    entry.description
+                );
+                assert!(entry.paste && entry.countdown_ms.is_none());
+                assert_eq!(entry.risk, Effect::Paste.risk());
+                // Nothing the view sends for a countdown starts or skips one here.
+                assert!(answers.respond(entry.id, "visible").is_err());
+                assert!(answers.respond(entry.id, "now").is_err());
+                answers.respond(entry.id, decision).is_ok()
+            });
+            let mut drive =
+                Drive::begin(Controller::default(), request, desktop, &mut window).unwrap();
+            let result = drive.run_turn(&Pastes, &mut window);
+            let (ended, posted) = match decision {
+                "cancel" => (Err(Stop::Interrupted), false),
+                "deny" => (Err(Stop::Denied), false),
+                _ => (Ok(()), true),
+            };
+            assert_eq!(result, ended, "{decision}");
+            assert_eq!(!drive.desktop.posted.is_empty(), posted, "{decision}");
+        }
     }
 
     #[test]

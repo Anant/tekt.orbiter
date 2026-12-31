@@ -8,8 +8,15 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 ## [Unreleased]
 
+### Changed
+
+- **Drive always asks before it pastes.** What is on the clipboard can reach the model with the next
+  step, so a paste no longer runs after a countdown. The question names the window, and Enter cancels.
+
 ### Fixed
 
+- **Drive asks about a control it does not recognise on Linux and macOS.** It used to take one for
+  harmless.
 - **Import stopped short of the whole chat list** ([#96](https://github.com/Anant/tekt.orbiter/issues/96)).
   An empty or all-archived page no longer ends a list early, chats only one of the two reads saw are
   saved, and a ChatGPT or Grok page that fails no longer discards the pages before it. A list that
@@ -28,9 +35,13 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   ask, in more languages than English, and so does text copied from the screen. The apps you
   exclude in Settings now hold for Drive as well as Guide. The tray has **Stop voice, Guide and
   Drive**, and a click outside Orbiter during a countdown stops Drive.
+- **Drive works in apps on Linux and macOS** ([#338](https://github.com/Anant/tekt.orbiter/issues/338)).
+  On Linux with X11 and on macOS it now reads the app's controls and does the steps, with the same
+  countdowns and approvals as on Windows. macOS needs Accessibility and Input Monitoring turned on
+  for Orbiter, and has not been tried on a real Mac yet. On Wayland it still only opens apps.
 - **Accessibility-tree readers for macOS and Linux** ([#336](https://github.com/Anant/tekt.orbiter/issues/336)).
   They read a window's controls through AX and AT-SPI as the Windows one does, without passwords or
-  excluded apps. Drive does not use them yet.
+  excluded apps.
 - **Orbiter Link Settings and Advanced Search** ([#268](https://github.com/Anant/tekt.orbiter/issues/268)).
   Pairing, chat-site access, import and diagnostics sit behind the gear. Full-page search has a
   filter toggle for provider, type, pinned and tags, with a count of the filters in use.
@@ -213,9 +224,8 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
   after two minutes. Settings has a list of apps Guide never looks at. Password managers are always
   on it.
 - **Drive Preview runs** ([#338](https://github.com/Anant/tekt.orbiter/issues/338)).
-  Type or say what to do and press Start Drive. On Windows it reads the app's controls, proposes
-  one step, waits for your approval, runs it, and looks again. On Linux (X11) and macOS it opens
-  and switches apps only. "Open Notepad" and "switch to Slack" use no model. Stop, double Esc, or
+  Type or say what to do and press Start Drive. It reads the app's controls, proposes
+  one step, waits for your approval, runs it, and looks again. "Open Notepad" and "switch to Slack" use no model. Stop, double Esc, or
   using the mouse or keyboard ends it, and the report names the steps that ran. In an AI chat Drive
   only types: it never sends. With a hosted model the first approval says the provider may retain
   what it is sent. The risk check is a first version, so this stays labelled a preview.

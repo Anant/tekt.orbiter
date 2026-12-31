@@ -64,7 +64,8 @@ const ACTIVE: u64 = 1 << 1;
 const EDITABLE: u64 = 1 << 7;
 const SHOWING: u64 = 1 << 25;
 
-/// AT-SPI's role numbers under the names UI Automation uses, which is what Drive's rules read.
+/// AT-SPI's role numbers under the names UI Automation uses, which is what Drive's rules read. One
+/// that is not here is "element", and every step on it or inside it asks.
 fn role_name(role: u32, states: u64) -> &'static str {
     match role {
         5 => "calendar",
@@ -81,7 +82,8 @@ fn role_name(role: u32, states: u64) -> &'static str {
         40 | 79 => "edit",
         41 => "menu",
         42 | 103 => "progress bar",
-        43 | 62 => "button",
+        43 | 62 | 129 => "button",
+        130 => "switch",
         44 => "radio button",
         48 => "scroll bar",
         50 => "separator",
@@ -93,15 +95,38 @@ fn role_name(role: u32, states: u64) -> &'static str {
         10 | 47 | 57 | 58 => "header item",
         60 => "terminal",
         61 | 76 if states & EDITABLE != 0 => "edit",
-        29 | 61 | 73 | 81 | 83 | 116 => "text",
+        1 | 29 | 61 | 73 | 81 | 83 | 116 => "text",
         63 => "tool bar",
         64 => "tool tip",
         65 => "tree",
         82 | 92..=96 => "document",
         88 => "link",
+        90 => "row",
         91 => "tree item",
         104 => "title bar",
-        18 | 20 | 39 | 46 | 49 | 68 | 85 | 87 | 99 | 109 | 110 => "group",
+        2
+        | 17
+        | 18
+        | 20
+        | 24
+        | 25
+        | 30
+        | 36
+        | 39
+        | 46
+        | 49
+        | 53
+        | 68
+        | 71
+        | 72
+        | 84..=87
+        | 97
+        | 99
+        | 101
+        | 102
+        | 105
+        | 109
+        | 110 => "group",
         _ => "element",
     }
 }
@@ -171,9 +196,14 @@ fn pick(frames: &[Frame], window: &Frame) -> Result<usize, &'static str> {
     }
 }
 
+pub(super) const COMPONENT: &str = "org.a11y.atspi.Component";
+/// What a position is asked for from: the screen's corner or the window's.
+pub(super) const SCREEN: u32 = 0;
+pub(super) const WINDOW: u32 = 1;
+
 /// Where a control's position is counted from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Origin {
+pub(super) enum Origin {
     Screen,
     /// The window's own corner, which is here on the screen.
     Window(i32, i32),
@@ -185,7 +215,11 @@ enum Origin {
 /// not pixels, so an answer counts only when it puts the window where X11 has it. Zeros can do that by
 /// chance, for a window near the corner of the screen, so they never count. A window that is really
 /// there comes out the same from its own corner.
-fn origin(screen: Option<BoundingBox>, own: Option<BoundingBox>, x11: BoundingBox) -> Origin {
+pub(super) fn origin(
+    screen: Option<BoundingBox>,
+    own: Option<BoundingBox>,
+    x11: BoundingBox,
+) -> Origin {
     let at_corner = BoundingBox { x: 0, y: 0, ..x11 };
     if screen.is_some_and(|b| (b.x, b.y) != (0, 0) && near(b, x11)) {
         Origin::Screen
@@ -220,12 +254,9 @@ mod live {
 
     const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
     const APPLICATION: &str = "org.a11y.atspi.Application";
-    const COMPONENT: &str = "org.a11y.atspi.Component";
     const TEXT: &str = "org.a11y.atspi.Text";
     const DAEMON: &str = "org.freedesktop.DBus";
     const NULL: &str = "/org/a11y/atspi/null";
-    const SCREEN: u32 = 0;
-    const WINDOW: u32 = 1;
     /// For a tree that was finished at the deadline to be handed over.
     const HANDOVER: Duration = Duration::from_millis(10);
 
@@ -330,13 +361,7 @@ mod live {
             Some(id) => u32::try_from(id).map_err(|_| gone())?,
             None => front.ok_or_else(|| A11yError::Backend("there is no active window".into()))?,
         };
-        let at = x
-            .conn
-            .get_geometry(id)
-            .ok()
-            .zip(x.conn.translate_coordinates(id, x.root, 0, 0).ok())
-            .and_then(|(size, at)| Some((size.reply().ok()?, at.reply().ok()?)));
-        let (size, at) = at.ok_or_else(gone)?;
+        let place = x.place(id).ok_or_else(gone)?;
         let app = x.identity(id).map_err(capture_error)?;
         check_exclusions(exclusions, &app)?;
         // The class is the application's own word. What the kernel calls it has to pass as well.
@@ -358,12 +383,7 @@ mod live {
         let frame = Frame {
             title: title.unwrap_or_default(),
             active: front == Some(id),
-            bounds: Some(BoundingBox {
-                x: at.dst_x.into(),
-                y: at.dst_y.into(),
-                width: size.width.into(),
-                height: size.height.into(),
-            }),
+            bounds: Some(place),
         };
         Ok((app.app_id, app.pid, frame))
     }
@@ -746,6 +766,9 @@ mod tests {
         assert_eq!(role_name(61, EDITABLE), "edit");
         assert_eq!(role_name(61, 0), "text");
         assert_eq!(role_name(PASSWORD_TEXT, 0), "edit");
+        // A button that opens a menu, and the pane a divider splits.
+        assert_eq!(role_name(129, 0), "button");
+        assert_eq!(role_name(53, 0), "group");
         assert_eq!(role_name(9999, 0), "element");
     }
 

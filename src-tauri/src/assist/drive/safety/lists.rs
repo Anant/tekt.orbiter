@@ -445,6 +445,38 @@ pub(super) const NAMED: &[(Effect, &[&str])] = &[
         ],
     ),
     (
+        Effect::Paste,
+        &[
+            "paste",
+            // de, fr, es, pt, it, nl
+            "einfügen",
+            "coller",
+            "pegar",
+            "colar",
+            "incolla",
+            "incollare",
+            "plakken",
+            // sv, da, no, fi, pl, cs, tr, id
+            "klistra in",
+            "indsæt",
+            "sæt ind",
+            "lim inn",
+            "liitä",
+            "wklej",
+            "vložit",
+            "yapıştır",
+            "tempel",
+            // ru, uk, zh, ja, ko
+            "вставить",
+            "вставити",
+            "粘贴",
+            "貼上",
+            "貼り付け",
+            "ペースト",
+            "붙여넣기",
+        ],
+    ),
+    (
         Effect::Install,
         &[
             "install",

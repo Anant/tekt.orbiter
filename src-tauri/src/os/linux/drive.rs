@@ -6,6 +6,7 @@ use super::{
 };
 use crate::assist::drive::{
     input::{Event, Monitor, Physical, EVENT_TAG},
+    stage::Hands,
     Desktop, Effect, Stop, Target,
 };
 use freefall_lines::Command;
@@ -63,6 +64,10 @@ fn wheel(dx: i64, dy: i64) -> impl Iterator<Item = u8> {
 
 impl X11 {
     fn keycode(&self, sym: u32) -> Result<(u8, bool), Stop> {
+        self.keycodes(&[sym])?[0].ok_or(Stop::Unavailable)
+    }
+
+    fn keycodes(&self, syms: &[u32]) -> Result<Vec<Option<(u8, bool)>>, Stop> {
         let setup = self.conn.setup();
         let first = setup.min_keycode;
         let map = self
@@ -71,8 +76,32 @@ impl X11 {
             .map_err(unavailable)?
             .reply()
             .map_err(unavailable)?;
-        find_keycode_for_keysym(first, map.keysyms_per_keycode.into(), &map.keysyms, sym)
-            .ok_or(Stop::Unavailable)
+        let per = map.keysyms_per_keycode.into();
+        Ok(syms
+            .iter()
+            .map(|sym| find_keycode_for_keysym(first, per, &map.keysyms, *sym))
+            .collect())
+    }
+
+    /// Asked before the first letter goes out: stopping at the "é" leaves "caf" behind.
+    fn can_type(&self, text: &str) -> Result<(), Stop> {
+        let mut letters: Vec<char> = text.chars().collect();
+        letters.sort_unstable();
+        letters.dedup();
+        // No keyboard has a key for 0.
+        let syms: Vec<u32> = letters
+            .iter()
+            .map(|ch| keys::char_to_keysym(*ch).unwrap_or(0))
+            .collect();
+        let codes = self.keycodes(&syms)?;
+        for (i, ch) in letters.iter().enumerate() {
+            if syms[i] == 0 || codes[i].is_none() {
+                return Err(Stop::Refused(format!(
+                    "The keyboard layout in use has no key for “{ch}”, so Drive did not type the text."
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn foreground(&self, pid: u32, window: u64) -> Result<String, Stop> {
@@ -378,6 +407,9 @@ impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Desktop for LinuxDesk
         }
         let _deadline = x.deadline().map_err(unavailable)?;
         let app = x.foreground(self.pid, self.window)?;
+        if c.verb == "type" {
+            x.can_type(c.args["text"].as_str().ok_or(Stop::Invalid)?)?;
+        }
         let mut points = vec![];
         if c.args.contains_key("x") {
             points.push(point((c.int("x"), c.int("y")))?);
@@ -389,7 +421,9 @@ impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Desktop for LinuxDesk
         for p in &points {
             x.hit(self.pid, self.window, *p)?;
         }
-        let element = atspi::inspect(self.pid, points)?;
+        let window = u32::try_from(self.window).map_err(|_| Stop::Invalid)?;
+        let place = x.place(window).ok_or(Stop::Stale)?;
+        let element = atspi::inspect(self.pid, place, points)?;
         Ok(Target {
             app,
             window: self.window.to_string(),
@@ -433,6 +467,22 @@ impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Desktop for LinuxDesk
     }
 }
 
+impl<F: FnMut(&Command) -> Result<(Effect, String), Stop>> Hands for LinuxDesktop<F> {
+    fn pin(&mut self, pid: u32, window: u64) {
+        (self.pid, self.window) = (pid, window);
+    }
+}
+
+/// Wayland lets no client list, read or type into another's window, so Drive says so before it asks
+/// for consent or sends anything.
+pub fn ready(session: Session) -> Result<(), &'static str> {
+    match session {
+        Session::X11 => Ok(()),
+        Session::Wayland => Err("Wayland does not let Orbiter use another app's window, so here the Drive preview can only open an app. Say “open” and the app's name, or sign in with an X11 session."),
+        Session::Unknown => Err("Orbiter could not tell which kind of desktop session this is, so the Drive preview can only open an app. Say “open” and the app's name."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,6 +502,13 @@ mod tests {
             assert_eq!(keysym(&key), Ok(sym), "{name}");
         }
         assert_eq!(point((65536, 0)), Err(Stop::Invalid));
+    }
+    #[test]
+    fn only_x11_is_ready_and_the_others_say_what_still_works() {
+        assert_eq!(ready(Session::X11), Ok(()));
+        for session in [Session::Wayland, Session::Unknown] {
+            assert!(ready(session).unwrap_err().contains("open an app"));
+        }
     }
     #[test]
     fn no_untagged_or_unbound_press() {

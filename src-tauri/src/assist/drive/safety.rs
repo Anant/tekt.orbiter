@@ -8,7 +8,8 @@ use lists::{CONSENTING, GUARDED, NAMED, RUNS, SECRET, SECRET_NAMES};
 use super::{Effect, Stop};
 use crate::os::a11y_tree::{UiNode, UiTree};
 use crate::os::capture::{AppIdentity, Exclusions};
-use freefall_lines::Command;
+use crate::os::platform::COMMAND_IS_MAIN;
+use freefall_lines::{keys::MODIFIERS, Command};
 use std::sync::LazyLock;
 
 /// One step, as the native hit-test found it, not as the planner described it.
@@ -209,7 +210,10 @@ fn never_sends(step: &Step<'_>, named: &str) -> Result<(), Stop> {
         .node
         .is_some_and(|node| names_one(&node.role, TEXT_FIELDS).is_some());
     let sends = match step.command.verb.as_str() {
-        "press" => matches!(keys(step.command), Effect::Send | Effect::Unknown),
+        "press" => matches!(
+            keys(step.command, COMMAND_IS_MAIN),
+            Effect::Send | Effect::Unknown
+        ),
         "click" | "double" if field => false,
         "click" | "double" | "drag" if here => words(name) != " new chat ",
         "click" | "double" | "drag" => {
@@ -229,7 +233,8 @@ fn never_sends(step: &Step<'_>, named: &str) -> Result<(), Stop> {
     Ok(())
 }
 
-/// Roles that hold, show or choose something. A click on one goes by its name alone.
+/// Roles that hold, show or choose something. A click on one goes by its name alone. "element" is not
+/// here: it is what the macOS and Linux readers call a control whose role they do not know.
 const PLAIN: &[&str] = &[
     "article",
     "calendar",
@@ -242,7 +247,6 @@ const PLAIN: &[&str] = &[
     "dataitem",
     "dialog",
     "document",
-    "element",
     "form",
     "grid",
     "group",
@@ -429,7 +433,7 @@ impl Safety for Classifier {
         never_sends(step, &named)?;
         let verb = step.command.verb.as_str();
         if verb == "press" {
-            return Ok(keys(step.command));
+            return Ok(keys(step.command, COMMAND_IS_MAIN));
         }
         if verb == "type" && copied(step) {
             return Ok(Effect::Copied);
@@ -444,6 +448,13 @@ impl Safety for Classifier {
                 "click" | "double" => is_field(node) && button != Some("middle"),
                 _ => false,
             };
+            // On X11 this pastes whatever was last selected, in any app.
+            if matches!(verb, "click" | "double")
+                && button == Some("middle")
+                && (is_field(node) || editor)
+            {
+                return Ok(Effect::Paste);
+            }
             if takes {
                 return Ok(Effect::Other);
             }
@@ -478,12 +489,19 @@ impl Safety for Classifier {
 }
 
 /// Letters that, held with Control, edit, find, save, open or select in place, in any app. The rest
-/// are not shared between apps: in a mail client Control and D deletes.
+/// are not shared between apps: in a mail client Control and D deletes. V is not here: see [`pastes`].
 const CHORDS: &[&str] = &[
-    "a", "b", "c", "f", "i", "l", "n", "o", "p", "s", "t", "u", "v", "x", "y", "z",
+    "a", "b", "c", "f", "i", "l", "n", "o", "p", "s", "t", "u", "x", "y", "z",
 ];
 
-fn keys(command: &Command) -> Effect {
+/// The same with Command on a Mac, without O: in Finder it opens whatever is selected.
+const MAC_CHORDS: &[&str] = &[
+    "a", "b", "c", "f", "i", "l", "n", "p", "s", "t", "u", "x", "y", "z",
+];
+
+/// `mac`: Command does there what Control does elsewhere. Anywhere else it is the Windows key, whose
+/// shortcuts belong to the desktop and not to the app.
+fn keys(command: &Command, mac: bool) -> Effect {
     let keys: Vec<&str> = command
         .args
         .get("keys")
@@ -491,15 +509,21 @@ fn keys(command: &Command) -> Effect {
         .map(|keys| keys.iter().filter_map(serde_json::Value::as_str).collect())
         .unwrap_or_default();
     let has = |key| keys.contains(&key);
+    let main = |key| has("control") && has(key) || mac && has("cmd") && has(key);
     if has("delete") || has("forwarddelete") {
         Effect::Delete
-    } else if has("return") && has("control") {
+    } else if main("return") || mac && has("cmd") && has("shift") && has("d") {
+        // Mail sends with Command, Shift and D.
         Effect::Send
-    } else if has("control") && (has("w") || has("q")) || has("option") && has("f4") {
+    } else if main("w") || main("q") || has("option") && has("f4") {
         Effect::Close
+    } else if pastes(&keys) {
+        Effect::Paste
     } else if !keys.is_empty() && keys.iter().all(|key| moves(key) || held(key))
         || matches!(*keys, ["control", key] if CHORDS.contains(&key) || digit(key))
         || matches!(*keys, ["control", "shift", "z"] | ["shift", "control", "z"])
+        || mac && matches!(*keys, ["cmd", key] if MAC_CHORDS.contains(&key) || digit(key))
+        || mac && matches!(*keys, ["cmd", "shift", "z"] | ["shift", "cmd", "z"])
         // A bare letter is typed with `type`. Pressed, it is a shortcut: "e" archives a mail.
         || matches!(*keys, [key] if digit(key))
     {
@@ -508,6 +532,17 @@ fn keys(command: &Command) -> Effect {
         // Enter and Space press whatever has focus.
         Effect::Unknown
     }
+}
+
+/// V with Control or Command, whatever else is held and on every system: with Shift it pastes in a
+/// terminal or without formatting, and with the Windows key it opens the clipboard's history.
+fn pastes(keys: &[&str]) -> bool {
+    let held = |key: &&str| MODIFIERS.contains(key);
+    keys.contains(&"v")
+        && keys.iter().all(|key| *key == "v" || held(key))
+        && keys
+            .iter()
+            .any(|key| key.ends_with("control") || key.ends_with("cmd"))
 }
 
 fn digit(key: &str) -> bool {
@@ -647,10 +682,18 @@ pub(super) mod tests {
             ("press ctrl+enter", Effect::Send),
             ("press backspace", Effect::Delete),
             ("press delete", Effect::Delete),
+            ("press ctrl+v", Effect::Paste),
+            ("press ctrl+shift+v", Effect::Paste),
+            ("press shift+ctrl+v", Effect::Paste),
+            ("press ctrl+alt+v", Effect::Paste),
+            ("press rightctrl+v", Effect::Paste),
+            ("press win+v", Effect::Paste),
+            ("press alt+v", Effect::Unknown),
+            ("press v", Effect::Unknown),
             ("press ctrl+w", Effect::Close),
             ("press alt+f4", Effect::Close),
         ] {
-            assert_eq!(keys(&command(line)), effect, "{line}");
+            assert_eq!(keys(&command(line), false), effect, "{line}");
         }
     }
 
@@ -780,6 +823,44 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn command_is_the_main_key_on_a_mac_and_the_desktops_own_elsewhere() {
+        for (line, on_mac) in [
+            ("press cmd+s", Effect::Other),
+            ("press cmd+shift+z", Effect::Other),
+            ("press cmd+1", Effect::Other),
+            ("press cmd+w", Effect::Close),
+            ("press cmd+q", Effect::Close),
+            ("press cmd+return", Effect::Send),
+            ("press cmd+shift+d", Effect::Send),
+            ("press cmd+backspace", Effect::Delete),
+            ("press cmd+v", Effect::Paste),
+            ("press cmd+shift+alt+v", Effect::Paste),
+            // Opens the selected file in Finder, changes the app in front, goes back a page.
+            ("press cmd+o", Effect::Unknown),
+            ("press cmd+tab", Effect::Unknown),
+            ("press cmd+left", Effect::Unknown),
+            ("press cmd+d", Effect::Unknown),
+        ] {
+            assert_eq!(keys(&command(line), true), on_mac, "{line}");
+            let elsewhere = keys(&command(line), false);
+            assert_ne!(elsewhere, Effect::Other, "{line} off a Mac");
+        }
+        for line in [
+            "press ctrl+s",
+            "press ctrl+w",
+            "press ctrl+v",
+            "press ctrl+enter",
+            "press e",
+        ] {
+            assert_eq!(
+                keys(&command(line), true),
+                keys(&command(line), false),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
     fn a_risky_name_in_another_language_is_named_or_unknown_but_never_routine() {
         for (name, effect) in [
             ("Senden", Effect::Send),
@@ -818,8 +899,35 @@ pub(super) mod tests {
         ] {
             assert_eq!(at("click 1 2", role, "Bold"), Ok(Effect::Other), "{role}");
         }
-        for role in ["Schaltfläche", "bouton", "", "hologram"] {
+        // "element" is what the macOS and Linux readers say for a role they do not know.
+        for role in ["Schaltfläche", "bouton", "", "hologram", "element"] {
             assert_eq!(at("click 1 2", role, "Bold"), Ok(Effect::Unknown), "{role}");
+        }
+    }
+
+    #[test]
+    fn every_way_to_paste_is_a_paste() {
+        for (line, role, name) in [
+            ("click 1 2", "menu item", "Paste"),
+            ("click 1 2", "menu item", "Paste Special…"),
+            ("click 1 2", "button", "Paste as plain text (Ctrl+Shift+V)"),
+            ("click 1 2", "menu item", "Einfügen"),
+            ("click 1 2", "menu item", "Coller"),
+            ("click 1 2", "menu item", "粘贴"),
+            ("click 1 2 middle", "edit", "Reply"),
+            ("click 1 2 middle", "document", "Text"),
+        ] {
+            assert_eq!(at(line, role, name), Ok(Effect::Paste), "{line} {name}");
+        }
+        // Only the caret goes there.
+        assert_eq!(at("click 1 2", "edit", "Paste a link"), Ok(Effect::Other));
+        assert_eq!(click("Copy to clipboard"), Ok(Effect::Other));
+        // In an AI chat a paste is typing: it asks, and nothing is sent.
+        let chat = tree(vec![field("Message", "")]);
+        for (line, sent) in [("press ctrl+v", false), ("press ctrl+v+enter", true)] {
+            let judged = judge("claude.exe Claude", &chat, line, None);
+            assert_eq!(judged.is_err(), sent, "{line}: {judged:?}");
+            assert!(sent || judged == Ok(Effect::Paste), "{line}: {judged:?}");
         }
     }
 

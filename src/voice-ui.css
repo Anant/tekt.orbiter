@@ -248,7 +248,7 @@
 .voice-panel .drive-log strong { font-size: 12px; font-weight: 600; }
 .voice-panel .drive-log summary, .voice-panel .drive-report { font-size: 12px; line-height: 1.6; }
 .voice-panel .drive-log .voice-consent-actions button { border: 1px solid #ffffff24; font-size: 12px; }
-.voice-panel .drive-log .voice-consent-actions button:last-child { background: var(--cyan); border-color: var(--cyan); color: #18312b; font-weight: 700; }
+.voice-panel .drive-log .voice-consent-actions:not(.cancel-first) button:last-child, .voice-panel .drive-log .cancel-first button:first-child { background: var(--cyan); border-color: var(--cyan); color: #18312b; font-weight: 700; }
 .voice-panel .drive-stop { width: 100%; margin-top: 10px; color: #2a1712; font-weight: 700; }
 .guide { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .guide small { display: block; color: #8d9da6; }

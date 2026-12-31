@@ -1,10 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { DriveEntry } from './live-events';
 
 export function DriveLog({ log }: { log: DriveEntry[] }) {
   const entry = log.at(-1);
   const [failed, setFailed] = useState<number | null>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  // Approve on the last step may still have the keyboard.
+  useEffect(() => {
+    if (entry?.phase === 'pending' && entry.paste) cancel.current?.focus();
+  }, [entry]);
   useEffect(() => {
     if (!entry) return;
     if (entry.phase !== 'pending' || !entry.countdown_ms) return;
@@ -37,8 +42,8 @@ export function DriveLog({ log }: { log: DriveEntry[] }) {
       <strong>{entry.total ? `Step ${entry.step} of ${entry.total} · ` : entry.step ? `Step ${entry.step} · ` : ''}{entry.phase}</strong>
     </div>
     {pending && entry.countdown_ms && <div key={entry.id} className="drive-countdown" style={{ animationDuration: entry.countdown_ms + 'ms' }}/>}
-    {active && <div className="voice-consent-actions">
-      <button type="button" onClick={() => respond('cancel')}>Cancel</button>
+    {active && <div className={'voice-consent-actions' + (pending && entry.paste ? ' cancel-first' : '')}>
+      <button ref={cancel} type="button" onClick={() => respond('cancel')}>Cancel</button>
       {pending && (entry.countdown_ms
         ? <button type="button" onClick={() => respond('now')}>Now</button>
         : <><button type="button" onClick={() => respond('deny')}>Deny</button>
