@@ -90,7 +90,9 @@ test('restores the prompt locally and renders authenticated matches in server or
   assert.equal(count.textContent, 'Showing 2 results');
   assert.deepEqual(results.children.map(row => row.querySelector('a').href), matches.map(m => m.url));
   assert.equal(results.querySelector('mark').textContent, 'C++');
-  assert.ok(results.querySelector('p').children.join('').includes(matches[0].url));
+  assert.equal(results.querySelector('a').title, matches[0].url);
+  assert.ok(results.querySelector('p').children.join('').includes('code'));
+  assert.equal(results.querySelector('p').children.join('').includes(matches[0].url), false);
   assert.deepEqual(messages, []);
 });
 
@@ -107,7 +109,8 @@ test('keyboard priming uses the paste-only worker and Escape clears in stages', 
   key('Escape');
   assert.equal(query.value, 'c++');
   assert.equal(location.searchParams.get('q'), null);
-  assert.equal([...results.children].some(row => [...row.children].some(child => child.textContent === 'Open + paste')), false);
+  const buttonsOf = node => (node?.children || []).flatMap(child => child.tag === 'button' ? [child] : buttonsOf(child));
+  assert.equal([...results.children].some(row => buttonsOf(row).some(child => child.textContent === 'Open + paste')), false);
   key('ArrowUp');
   key('Enter');
   assert.equal(results.querySelector('a').clicked, true);
@@ -229,6 +232,7 @@ test('pinned and tags filter the matches Orbiter already returned', async () => 
   await settle();
   await settle();
   assert.equal(results.children.length, 1);
+  assert.equal(count.textContent, 'Showing 1 result (2 before filters)');
   assert.equal(nodes['filter-count'].textContent, '1 filter');
   nodes.filters.click();
   nodes.pinned.checked = false;
@@ -237,6 +241,7 @@ test('pinned and tags filter the matches Orbiter already returned', async () => 
   await settle();
   await settle();
   assert.equal(results.children.length, 1);
+  assert.equal(count.textContent, 'Showing 1 result (2 before filters)');
   assert.equal(nodes['filter-count'].textContent, '1 filter');
 });
 
@@ -306,7 +311,8 @@ test('a prompt with no search terms leaves home, and clearing it puts home back'
   assert.equal(nodes.home.hidden, true);
   assert.equal(results.hidden, false);
   assert.equal(results.children.length, 2);
-  assert.equal([...results.children[0].children].some(child => child.textContent === 'Open + paste'), true);
+  const buttonsOf = node => (node?.children || []).flatMap(child => child.tag === 'button' ? [child] : buttonsOf(child));
+  assert.equal(buttonsOf(results.children[0]).some(child => child.textContent === 'Open + paste'), true);
   query.value = '';
   retry.click();
   await settle();

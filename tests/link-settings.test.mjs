@@ -46,9 +46,12 @@ test('full-page search hides filters behind a toggle and an Apply button', () =>
   assert.match(html, /id="filter-count"/);
   assert.match(html, /id="pinned"/);
   assert.match(html, /id="tags"/);
+  assert.match(html, /id="clear-filters"/);
   const css = read('browser-extension/search.css') + read('browser-extension/popup.css');
   assert.match(css, /:focus-visible/);
-  assert.match(css, /prefers-color-scheme: light/);
+  assert.match(css, /prefers-color-scheme: (light|dark)/);
+  assert.match(read('browser-extension/search.css'), /--ol-bg/);
+  assert.match(read('browser-extension/search.css'), /--ol-accent/);
 });
 
 test('local search filters count pins and tags, and leave provider to the route', () => {
