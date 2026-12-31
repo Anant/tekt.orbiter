@@ -1,9 +1,9 @@
 ---
 issue: draft
 title: Unflake empty-find FTS tests on slow macOS Intel CI
-state: in-progress
+state: done
 opened: 2026-12-21
-closed:
+closed: 2026-12-30
 github:
 owner: file
 arkitype: [03]

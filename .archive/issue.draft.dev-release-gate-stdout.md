@@ -1,9 +1,9 @@
 ---
 issue: draft
 title: Dev prerelease gate skips publication when gh writes to stdout
-state: in-progress
+state: done
 opened: 2026-12-21
-closed:
+closed: 2026-12-30
 github:
 owner: file
 arkitype: [01]

@@ -89,8 +89,22 @@ async function sync(env, args = []) {
   return run(bash, [manage, 'sync', ...args], { env, cwd: repo });
 }
 
+test('sync resolves a relative management root from another directory even with CDPATH set', async () => {
+  const fixture = layout('Hello', footer('Hello'));
+  try {
+    const env = { ...fixture.env, MANAGE_ROOT: 'bin/..', CDPATH: '.' };
+    const result = await run(bash, [manage, 'sync', '10', '--dry-run'], { env, cwd: fixture.root });
+    assert.match(result.stdout, /already match/);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
 test('the footer manage adds is not part of the compared body', () => {
-  assert.equal(stripFooter(`${footer('# Sample\n\nHello')}`), '# Sample\n\nHello');
+  const current = footer('# Sample\n\nHello');
+  assert.ok(current.includes('`.manage/manage sync 10`'));
+  assert.equal(stripFooter(current), '# Sample\n\nHello');
+  assert.equal(stripFooter(current.replace('.manage/manage', './manage')), '# Sample\n\nHello');
   assert.equal(stripFooter('# Sample\n\nHello'), '# Sample\n\nHello');
 });
 
