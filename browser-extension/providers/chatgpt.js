@@ -1,4 +1,4 @@
-// chatgpt.com: projects, custom GPTs and chats.
+// chatgpt.com: projects and chats.
 
 import { accountKey, annotate, describe, isIncomplete, isThrottleError, markIncomplete, markThrottled, newContext, pageIsKnown, pages, pause, projectReference, rememberLinks, rethrowCancel, rowsOf, SAFETY_PAGES, stampAccount, title, toMillis } from './shared.js';
 
@@ -51,19 +51,11 @@ export async function chatgptChats(ask, onProgress, context = newContext()) {
   context.chatgptAccountId = session.accountId;
   const headers = session.headers;
   const signed = (url, extra) => ask(url, { ...headers, ...extra });
-  const looseIds = new Set();
   const mapRow = (row, fallbackProject = '') => {
     if (typeof row?.id !== 'string') return null;
     const id = `chatgpt-${row.id}`;
     const gizmo = projectReference(row);
-    // A project gizmo files the chat under that project. A custom bot files it only when the
-    // project list already named that bot — a gizmo id on its own is not a second request.
-    const botId = isCustomGizmo(gizmo) ? `chatgpt-${gizmo}` : '';
-    let project = '';
-    if (gizmo.startsWith('g-p-')) project = `chatgpt-${gizmo}`;
-    else if (botId && context.bots?.has(botId)) project = botId;
-    else project = context.links.get(id) ?? fallbackProject;
-    if (!project && botId) looseIds.add(id);
+    const project = gizmo.startsWith('g-p-') ? `chatgpt-${gizmo}` : context.links.get(id) ?? fallbackProject;
     return stampAccount({
       id,
       type: 'chat',
@@ -120,52 +112,27 @@ export async function chatgptChats(ask, onProgress, context = newContext()) {
       `could not read chats in a ChatGPT project (${projectFailure.message}), so what it holds was not indexed`,
     ));
   }
-  const looseBots = looseIds.size;
-  if (looseBots) {
-    const one = looseBots === 1;
-    annotate(found, `${looseBots} chat${one ? '' : 's'} started in a custom bot the project list did not name, so ${one ? 'it was' : 'they were'} not filed under a bot`);
-  }
   return found;
 }
 
-/**
- * ChatGPT projects are gizmos whose ids begin `g-p-`, listed by the same endpoint the sidebar uses.
- * No public source documents it, so more than one known path is tried and only `g-p-` ids are
- * accepted. A gizmo id that does not start `g-p-` is a custom bot. The sidebar mixes some of
- * those in with projects. The rest are on the mine list the GPT page calls, read into this same
- * scan so a project sweep cannot drop them. Anything else is left out. Instructions on a gizmo
- * are not read. If none of the paths answers, the import says so instead of quietly skipping them.
- */
+// The sidebar still mixes retired custom GPTs with projects. Only g-p- ids are projects.
 const PROJECT_PATHS = [
   'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar',
   'https://chatgpt.com/backend-api/gizmos/bootstrap',
 ];
-const GPT_PATHS = [
-  'https://chatgpt.com/backend-api/gizmos/discovery/mine',
-  'https://chatgpt.com/public-api/gizmos/discovery/mine',
-];
-const GIZMO_ID = /^g-[A-Za-z0-9-]{1,48}$/;
-
-function isCustomGizmo(id) {
-  return typeof id === 'string' && GIZMO_ID.test(id) && !id.startsWith('g-p-');
-}
 
 function chatgptProject(row) {
   const gizmo = row?.gizmo?.gizmo ?? row?.gizmo ?? row?.resource?.gizmo ?? row;
   const id = gizmo?.id ?? row?.id;
-  if (typeof id !== 'string' || !GIZMO_ID.test(id)) return null;
-  const bot = isCustomGizmo(id);
-  if (!bot && !id.startsWith('g-p-')) return null;
-  const item = {
+  if (typeof id !== 'string' || !/^g-p-[A-Za-z0-9-]{1,46}$/.test(id)) return null;
+  return {
     id: `chatgpt-${id}`,
     type: 'project',
     provider: 'chatgpt',
-    title: title(gizmo?.display?.name ?? gizmo?.name ?? row?.title, bot ? 'Bot' : 'Project'),
-    url: bot ? `https://chatgpt.com/g/${id}` : `https://chatgpt.com/g/${id}/project`,
+    title: title(gizmo?.display?.name ?? gizmo?.name ?? row?.title, 'Project'),
+    url: `https://chatgpt.com/g/${id}/project`,
     updated: toMillis(gizmo?.updated_at ?? row?.update_time ?? row?.updated_at),
   };
-  if (bot) item.tags = ['bot'];
-  return item;
 }
 
 function stampChatgpt(item, context) {
@@ -203,17 +170,12 @@ async function walkGizmos(ask, path, headers, found, seen, onProgress, context) 
       if (!item || seen.has(item.id)) continue;
       seen.add(item.id);
       found.push(item);
-      if (item.tags?.includes('bot')) {
-        context.bots?.add(item.id);
-      } else if (item.id.startsWith('chatgpt-g-p-')) {
-        const rawProject = item.id.slice('chatgpt-'.length);
-        context.chatgptProjects ??= [];
-        if (!context.chatgptProjects.includes(rawProject)) context.chatgptProjects.push(rawProject);
-      }
+      const rawProject = item.id.slice('chatgpt-'.length);
+      if (!context.chatgptProjects.includes(rawProject)) context.chatgptProjects.push(rawProject);
       rememberLinks(context, item.id, row);
     }
     onProgress(found.length);
-    if (await pageIsKnown(context, listed)) return false;
+    if (listed.length && await pageIsKnown(context, listed)) return false;
     const next = parsed.cursor;
     if (!next || used.has(next)) {
       more = Boolean(next);
@@ -245,7 +207,6 @@ export async function chatgptProjects(ask, onProgress, context = newContext()) {
   const found = [];
   let refusal = null;
   let walked = false;
-  let projectHit = false;
   for (const path of PROJECT_PATHS) {
     try {
       const more = await walkGizmos(ask, path, headers, found, seen, onProgress, context);
@@ -256,9 +217,6 @@ export async function chatgptProjects(ask, onProgress, context = newContext()) {
           `listed ${found.length} and stopped while ChatGPT still had another page, so later projects were not indexed`,
         ));
       }
-      if (found.some(item => !item.tags?.includes('bot'))) projectHit = true;
-      // A page of only bots is still this path's list. The next path is the fallback
-      // for when this one named nothing, not a second copy of the same sidebar.
       if (found.length || context.savePage) break;
     } catch (failure) {
       rethrowCancel(failure);
@@ -270,39 +228,7 @@ export async function chatgptProjects(ask, onProgress, context = newContext()) {
     if (!walked) throw refusal;
     return found;
   }
-  let botFailure = null;
-  let botWalked = false;
-  for (const path of GPT_PATHS) {
-    try {
-      const more = await walkGizmos(ask, path, headers, found, seen, onProgress, context);
-      botWalked = true;
-      if (more) {
-        markIncomplete(annotate(
-          found,
-          `listed ${found.length} and stopped while ChatGPT still had another page of custom GPTs, so later bots were not indexed`,
-        ));
-      }
-      botFailure = null;
-      break;
-    } catch (failure) {
-      rethrowCancel(failure);
-      if (throttledList(found, failure)) return found;
-      botFailure = failure;
-    }
-  }
-  if (botFailure && (found.length || walked)) {
-    markIncomplete(annotate(
-      found,
-      `could not read custom GPTs (${botFailure.message}), so bots the project list did not name were not indexed`,
-    ));
-  }
-  // A fallback that answered after an earlier path refused is the list. A refusal with
-  // no project row is not: bots from the mine list must not stand in and delete projects.
-  if (!projectHit && refusal) {
-    if (!found.length) throw refusal;
-    markIncomplete(annotate(found, `could not read ChatGPT projects (${refusal.message}), so they were not indexed`));
-  }
-  if (!found.length && botFailure && !botWalked) throw botFailure;
+  if (!walked || (!found.length && refusal)) throw refusal;
   context.chatgptProjectsIncomplete = isIncomplete(found);
   return found;
 }
