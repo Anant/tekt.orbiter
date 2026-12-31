@@ -1,9 +1,9 @@
 ---
 issue: draft
 title: sweep account scope
-state: in-progress
+state: done
 opened: 2026-12-22
-closed:
+closed: 2026-12-30
 github:
 owner: file
 arkitype: [02, 03]

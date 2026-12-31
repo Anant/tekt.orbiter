@@ -1,4 +1,4 @@
-// Decides whether `./manage sync` may write a GitHub issue. The file is the source of truth
+// Decides whether `.manage/manage sync` may write a GitHub issue. The file is the source of truth
 // only when GitHub still holds what we last synced. A GitHub-only edit is pulled back; both
 // sides changing is a stop, because a blind `gh issue edit` would erase the GitHub side.
 import { createHash } from 'node:crypto';
@@ -15,7 +15,7 @@ export function normalize(text) {
 // The block `issueBody` appends. Only this block is removed, so a note written after it on
 // GitHub stays part of the body and can still conflict with a file edit.
 const FOOTER_BLOCK =
-  /\n\n---\n\nKept in the repository at `[^`\n]+`, which is the source of truth — edit it there and run `\.\/manage sync [0-9]+`\.\n?/g;
+  /\n\n---\n\nKept in the repository at `[^`\n]+`, which is the source of truth — edit it there and run `\.(?:manage)?\/manage sync [0-9]+`\.\n?/g;
 
 /** Drop the generated sync footer, and keep any note someone wrote after it. */
 export function stripFooter(body) {
@@ -115,7 +115,7 @@ export function unifiedDiff(fileBody, githubBody, fileName) {
 }
 
 export function issueBody(fileName, number, body) {
-  return `${normalize(body)}\n\n---\n\nKept in the repository at \`.manage/${fileName}\`, which is the source of truth — edit it there and run \`./manage sync ${number}\`.\n`;
+  return `${normalize(body)}\n\n---\n\nKept in the repository at \`.manage/${fileName}\`, which is the source of truth — edit it there and run \`.manage/manage sync ${number}\`.\n`;
 }
 
 function readState(path) {

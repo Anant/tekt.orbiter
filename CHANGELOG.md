@@ -17,6 +17,10 @@ was ruled out, and why — lives in `.manage/` and `.knowledge/`, not here.
 
 - **Drive asks about a control it does not recognise on Linux and macOS.** It used to take one for
   harmless.
+- **Import stopped short of the whole chat list** ([#96](https://github.com/Anant/tekt.orbiter/issues/96)).
+  An empty or all-archived page no longer ends a list early, chats only one of the two reads saw are
+  saved, and a ChatGPT or Grok page that fails no longer discards the pages before it. A list that
+  repeats itself is reported as unfinished.
 - **cargo-deny on `tiny_http` and a yanked `field-offset`**. The companion HTTP crate is 0.12.2
   (RUSTSEC-2026-0729 and RUSTSEC-2026-0730). `field-offset` is 0.3.8.
 

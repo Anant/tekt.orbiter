@@ -1,9 +1,9 @@
 ---
 issue: draft
 title: Skip macOS Apple Silicon in dev PR CI
-state: in-progress
+state: done
 opened: 2026-12-23
-closed:
+closed: 2026-12-30
 github:
 owner: file
 arkitype: [01]

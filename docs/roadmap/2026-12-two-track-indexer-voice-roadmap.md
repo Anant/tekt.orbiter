@@ -1,8 +1,8 @@
 # Two-track roadmap: chat indexer and voice (December 2026)
 
-Status: **proposed, for Rahul's review.** Nothing here is scheduled until approved. If it is approved, it
-replaces the sequencing in `ROADMAP.md` and `.manage/ROADMAP.md`, both of which lag the code; this pull
-request does not edit either.
+The approved two-track direction is summarized in the [overview](../../ROADMAP.md).
+Use the [working roadmap](../../.manage/ROADMAP.md) for current sequencing. The findings,
+proposals and dates below record the original December review at `3cada86`.
 
 | | |
 | --- | --- |

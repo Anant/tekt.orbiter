@@ -84,7 +84,7 @@ const browser = { runtime: {} };
 /** The real import of one provider, over a browser whose worker and tabs answer separately. */
 export async function importOne(provider, { worker, inTab, landing = {}, granted = () => true }) {
   const store = { token: 'paired', port: 41479 };
-  const opened = [], removed = [], saved = [], tabs = new Map();
+  const opened = [], removed = [], saved = [], sweeps = [], tabs = new Map();
   const answer = value => new Response(typeof value.body === 'string' ? value.body : JSON.stringify(value.body ?? {}), { status: value.status ?? 200 });
   const apps = Object.fromEntries(['claude', 'chatgpt', 'grok', 'gemini', 'copilot'].map(id => [id, id === provider]));
   const fetchFrom = site => async (url, init = {}) => {
@@ -92,7 +92,9 @@ export async function importOne(provider, { worker, inTab, landing = {}, granted
     if (href.includes('/health')) return answer({ body: { orbit: true } });
     if (href.includes('/apps')) return answer({ body: { apps } });
     if (href.startsWith('http://127.0.0.1')) {
-      saved.push(...(JSON.parse(init.body ?? '{}').items ?? []));
+      const { items, sweep } = JSON.parse(init.body ?? '{}');
+      saved.push(...(items ?? []));
+      if (sweep) sweeps.push(sweep);
       return answer({ body: { added: 1, skipped: 0, linked: 0, renamed: 0, removed: 0 } });
     }
     return answer(site(href));
@@ -136,7 +138,7 @@ export async function importOne(provider, { worker, inTab, landing = {}, granted
     const { agreeToImport } = await import('../../browser-extension/background/disclosure.js');
     const { runImport } = await import('../../browser-extension/background/import.js');
     await agreeToImport();
-    return { state: await runImport([provider]), opened, removed, saved };
+    return { state: await runImport([provider]), opened, removed, saved, sweeps };
   } finally {
     Object.assign(globalThis, before);
   }

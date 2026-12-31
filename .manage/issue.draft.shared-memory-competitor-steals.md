@@ -92,4 +92,4 @@ Split later into numbered issues when syncing. Each maps to an existing roadmap 
 
 ## Done when
 
-This draft has been split into filed issues (or explicitly rejected lines moved to ROADMAP "Not planned"), `./manage sync` has been run for each, and ROADMAP points at the survivors. Until then, treat this file as the single source for the competitor pass.
+This draft has been split into filed issues (or explicitly rejected lines moved to ROADMAP "Not planned"), `.manage/manage sync` has been run for each, and ROADMAP points at the survivors. Until then, treat this file as the single source for the competitor pass.
