@@ -40,7 +40,6 @@ const fixtures = {
   chatgpt: {
     session: load('chatgpt/session.json'),
     projects: load('chatgpt/projects.json'),
-    bots: load('chatgpt/bots.json'),
     chats: load('chatgpt/chats.json'),
     projectChats: load('chatgpt/project-chats.json'),
   },
@@ -118,7 +117,6 @@ function routesFor(data) {
     'https://claude.ai/v1/code/channels': { body: data.claude.coordinators },
     'https://chatgpt.com/api/auth/session': { body: data.chatgpt.session },
     'https://chatgpt.com/backend-api/gizmos/snorlax/sidebar': { body: data.chatgpt.projects },
-    'https://chatgpt.com/backend-api/gizmos/discovery/mine': { body: data.chatgpt.bots },
     'https://chatgpt.com/backend-api/gizmos/g-p-fixtureproj1/conversations': { body: data.chatgpt.projectChats },
     'https://chatgpt.com/backend-api/conversations': { body: data.chatgpt.chats },
     'https://grok.com/rest/auth/get-user': { body: data.grok.user },
@@ -237,23 +235,12 @@ const CASES = [
   },
   {
     provider: 'chatgpt',
-    dimension: 'bots',
-    scanner: 'chatgpt-projects',
-    expect: [
-      { title: 'Fixture bot 1', type: 'project', url: 'https://chatgpt.com/g/g-fixturebot1', bot: true },
-      { title: 'Fixture bot 2', type: 'project', url: 'https://chatgpt.com/g/g-fixturebot2', bot: true },
-    ],
-    moved: data => { data.chatgpt.bots = renameKeys(data.chatgpt.bots, 'id', 'id_moved'); },
-    gone: 'Fixture bot 2',
-  },
-  {
-    provider: 'chatgpt',
     dimension: 'threads',
     scanner: 'chatgpt-chats',
     expect: [
       { title: 'Fixture chat 1', type: 'chat', url: 'https://chatgpt.com/c/fixture-chat-1', projectId: 'chatgpt-g-p-fixtureproj1' },
-      { title: 'Fixture chat 2', type: 'chat', url: 'https://chatgpt.com/c/fixture-chat-2', projectId: 'chatgpt-g-fixturebot1' },
-      { title: 'Fixture chat 3', type: 'chat', url: 'https://chatgpt.com/c/fixture-chat-3', projectId: 'chatgpt-g-fixturebot2' },
+      { title: 'Fixture chat 2', type: 'chat', url: 'https://chatgpt.com/c/fixture-chat-2', projectId: '' },
+      { title: 'Fixture chat 3', type: 'chat', url: 'https://chatgpt.com/c/fixture-chat-3', projectId: '' },
       { title: 'Fixture loose chat', type: 'chat', url: 'https://chatgpt.com/c/fixture-chat-4', projectId: '' },
       { title: 'Fixture project-only chat', type: 'chat', url: 'https://chatgpt.com/c/fixture-chat-5', projectId: 'chatgpt-g-p-fixtureproj1' },
     ],

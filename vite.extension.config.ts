@@ -37,6 +37,7 @@ export default defineConfig({
     },
     buildStart() {
       for (const name of workerFiles) this.addWatchFile(resolve(root, name));
+      this.addWatchFile(resolve(root, 'theme.css'));
     },
     writeBundle({ dir }) {
       if (!dir) throw Error('Missing extension output directory');
@@ -44,6 +45,8 @@ export default defineConfig({
       for (const name of workerFiles) {
         cpSync(resolve(root, name), resolve(dir, name), { recursive: true });
       }
+      // Pages link theme.css by that name; keep the raw file beside the hashed Vite copy.
+      cpSync(resolve(root, 'theme.css'), resolve(dir, 'theme.css'));
       for (const font of ['dm-sans', 'manrope']) {
         cpSync(resolve('node_modules/@fontsource-variable', font, 'LICENSE'), resolve(dir, 'fonts', font + '-LICENSE.txt'));
       }

@@ -204,6 +204,7 @@ export function packageExtension({ root = repoRoot(), outDir, extensionDir = joi
   requireFile(join(extensionDir, 'popup.html'), 'Built popup (run pnpm build:extension)');
   requireFile(join(extensionDir, PANEL_PAGE), 'Built side panel (run pnpm build:extension)');
   requireFile(join(extensionDir, 'search.html'), 'Built search page (run pnpm build:extension)');
+  requireFile(join(extensionDir, 'theme.css'), 'Built theme (run pnpm build:extension)');
   const manifestText = readFileSync(manifestPath, 'utf8');
   const manifest = JSON.parse(manifestText);
   auditSourceManifest(manifest);
