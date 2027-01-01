@@ -210,10 +210,7 @@ button.resize-grip.edge-nw::before{left:2px;top:2px;border-left-width:2px;border
 /* The docked rail. Its colours, header, tabs and footer are the shared ones in ui/rail.css; this is what
    the desktop's own markup needs to sit in them. Nothing in it is see-through and nothing lies outside
    what is drawn, so no click meant for another window lands here. */
-.native.rail,.native.rail.compact{padding:0;border:1px solid var(--rail-edge)}
-/* Docked, three sides are the screen's own. One line faces the work. */
-.native.rail.dock-left{border-width:0 1px 0 0}
-.native.rail.dock-right{border-width:0 0 0 1px}
+.native.rail,.native.rail.compact{padding:0;border:0}
 .native.rail .companion{max-width:none;align-self:stretch}
 .rail .companion :where(button,input,select,textarea,.search-box,.provider-card,.toast,.first-run,.item-icon,.voice-line){border-radius:0}
 .rail-header{user-select:none;-webkit-user-select:none}
